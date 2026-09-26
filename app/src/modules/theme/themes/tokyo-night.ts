@@ -23,6 +23,7 @@ export const tokyoNight: Theme = {
         accent: "#292e42",
         accentForeground: "#c0caf5",
         destructive: "#f7768e",
+        destructiveForeground: "#1a1b26",
         border: "rgba(255,255,255,0.08)",
         input: "rgba(255,255,255,0.12)",
         ring: "#7aa2f7",

@@ -54,6 +54,40 @@ impl PromptTemplate {
     }
 }
 
+/// Refuses a body the reader would refuse, under the reader's OWN two calls —
+/// [`hylla_llm::fence::instructs_nothing`] and
+/// [`hylla_llm::prompts::render::check_body`].
+///
+/// BOTH halves, because either one alone still accepts a row nothing can serve:
+/// a body that instructs nothing renders fine, and a body whose fence does not
+/// enclose its content slot instructs plenty. The operator learns at the edit
+/// rather than at the ingest that consumes it.
+///
+/// The resolver keeps its own arms for a row this guard never saw: `settings.db`
+/// is a file, and a hand-edited row is still a row.
+pub(crate) fn checked_body(
+    group: &ProfileName,
+    node_type: &str,
+    action: &str,
+    template: &str,
+) -> Result<(), SettingsError> {
+    if hylla_llm::fence::instructs_nothing(template) {
+        return Err(SettingsError::BlankPromptTemplate {
+            prompt_group: group.as_str().to_string(),
+            node_type: node_type.to_string(),
+            action: action.to_string(),
+        });
+    }
+    hylla_llm::prompts::render::check_body(template).map_err(|source| {
+        SettingsError::UnservablePromptTemplate {
+            prompt_group: group.as_str().to_string(),
+            node_type: node_type.to_string(),
+            action: action.to_string(),
+            source: Box::new(source),
+        }
+    })
+}
+
 impl SettingsDb {
     /// Upserts the template for `(group, node_type, action)`, stamping
     /// `updated_at = now()`.
@@ -63,7 +97,8 @@ impl SettingsDb {
     /// is exactly the constraint the group axis forbids.
     ///
     /// # Errors
-    /// Timestamp formatting or driver failures.
+    /// [`SettingsError::BlankPromptTemplate`] for a body that instructs nothing;
+    /// timestamp formatting or driver failures.
     pub async fn prompt_upsert(
         &self,
         group: &ProfileName,
@@ -71,6 +106,7 @@ impl SettingsDb {
         action: &str,
         template: &str,
     ) -> Result<(), SettingsError> {
+        checked_body(group, node_type, action, template)?;
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
@@ -96,45 +132,6 @@ impl SettingsDb {
         )
         .await?;
         Ok(())
-    }
-
-    /// Inserts the template for `(group, node_type, action)` only when that key
-    /// holds no row; returns `true` when a row was written.
-    ///
-    /// The seeding write: an existing body — shipped or user-edited — is left
-    /// byte-identical, so re-seeding can never revert a user's edit.
-    ///
-    /// # Errors
-    /// Timestamp formatting or driver failures.
-    pub async fn prompt_insert_if_absent(
-        &self,
-        group: &ProfileName,
-        node_type: &str,
-        action: &str,
-        template: &str,
-    ) -> Result<bool, SettingsError> {
-        let now = util::now_rfc3339()?;
-        let params = vec![
-            Value::Text(group.as_str().to_string()),
-            Value::Text(node_type.to_string()),
-            Value::Text(action.to_string()),
-            Value::Text(template.to_string()),
-            Value::Text(now),
-        ];
-        let affected = execute_with_lock_retry(
-            || {
-                self.conn().execute(
-                    "INSERT INTO prompt_templates
-                     (prompt_group, node_type, action, template, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(prompt_group, node_type, action) DO NOTHING",
-                    params.clone(),
-                )
-            },
-            |_| std::future::ready(()),
-        )
-        .await?;
-        Ok(affected > 0)
     }
 
     /// Fetches the template for `(group, node_type, action)`. A miss is the
@@ -346,31 +343,134 @@ mod tests {
         );
     }
 
-    /// A seeding insert writes an absent key once and never overwrites a body
-    /// that already exists, whatever its bytes.
+    /// Seeds one component holding one body — the seeding write path.
+    async fn seed_one(db: &SettingsDb, template: &str) -> Result<(), SettingsError> {
+        db.seed_prompt_defaults(
+            &[crate::ComponentSeed {
+                name: math(),
+                description: crate::Description::parse("math books").expect("description"),
+                bodies: vec![crate::BodySeed {
+                    node_type: "function".into(),
+                    action: "summarize".into(),
+                    template: template.into(),
+                }],
+            }],
+            &[],
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Both write paths refuse a body that instructs nothing, under the rule the
+    /// resolver reads by. Three shapes: empty, whitespace, and a WHY with
+    /// nothing after the clause marker — the last is the one a stored-bytes
+    /// check cannot see, because it is not empty until the render cut is
+    /// applied. The row must be ABSENT afterwards, or a refusal that still wrote
+    /// would strand the operator exactly as before.
     #[tokio::test]
-    async fn insert_if_absent_never_overwrites() {
+    async fn a_body_that_instructs_nothing_is_refused_at_the_write() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        assert!(
-            db.prompt_insert_if_absent(&math(), "plan", "draft", "shipped")
+        for body in [
+            String::new(),
+            "   \n\t ".to_owned(),
+            format!("WHY: for the editor.{}  ", hylla_llm::fence::CLAUSE_MARKER),
+        ] {
+            let upsert = db
+                .prompt_upsert(&math(), "function", "summarize", &body)
                 .await
-                .expect("first insert")
+                .expect_err("a template that says nothing is not a template");
+            assert!(
+                matches!(upsert, SettingsError::BlankPromptTemplate { .. }),
+                "{body:?} was accepted by upsert: {upsert:?}"
+            );
+            let rendered = upsert.to_string();
+            assert!(rendered.contains("math-books"), "{rendered}");
+            assert!(rendered.contains("function/summarize"), "{rendered}");
+
+            let seeded = seed_one(&db, &body)
+                .await
+                .expect_err("the seeding write owes the same rule");
+            assert!(
+                matches!(seeded, SettingsError::BlankPromptTemplate { .. }),
+                "{body:?} was accepted by the seed: {seeded:?}"
+            );
+        }
+        assert!(
+            db.prompt_list(None, None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused body still wrote a row"
         );
-        db.prompt_upsert(&math(), "plan", "draft", "edited")
+        // THE CONTROL: a body carrying the same WHY and an instruction after the
+        // marker is accepted, so the refusals above are about the RENDERED
+        // region and not about the marker's presence.
+        db.prompt_upsert(
+            &math(),
+            "function",
+            "summarize",
+            &format!(
+                "WHY: for the editor.{}summarize it.",
+                hylla_llm::fence::CLAUSE_MARKER
+            ),
+        )
+        .await
+        .expect("a body that instructs is accepted");
+    }
+
+    /// The other half of the reader's rule: a body whose fence does not enclose
+    /// its content slot renders to a refusal, so both write paths refuse it
+    /// here. Without this the store accepted a body every ingest that consumed
+    /// it then rejected, node by node, with the graph already published.
+    ///
+    /// The control is the SAME body plus the fence, which both writes take —
+    /// so the refusal is about the arrangement and not about the slot.
+    #[tokio::test]
+    async fn a_body_whose_fence_does_not_enclose_its_slot_is_refused_at_the_write() {
+        use hylla_llm::fence::{CLAUSE_MARKER, HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, UNTRUSTED_SLOT};
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let unfenced = format!("summarize this: {UNTRUSTED_SLOT}");
+
+        let upsert = db
+            .prompt_upsert(&math(), "function", "summarize", &unfenced)
             .await
-            .expect("user edit");
+            .expect_err("a body the render path refuses is not a template");
         assert!(
-            !db.prompt_insert_if_absent(&math(), "plan", "draft", "shipped")
-                .await
-                .expect("re-seed")
+            matches!(upsert, SettingsError::UnservablePromptTemplate { .. }),
+            "{upsert:?}"
         );
-        assert_eq!(
-            db.prompt_get(&math(), "plan", "draft")
-                .await
-                .expect("get")
-                .template,
-            "edited"
+        let rendered = upsert.to_string();
+        assert!(rendered.contains("math-books"), "{rendered}");
+        assert!(rendered.contains("function/summarize"), "{rendered}");
+
+        let seeded = seed_one(&db, &unfenced)
+            .await
+            .expect_err("the seeding write owes the same rule");
+        assert!(
+            matches!(seeded, SettingsError::UnservablePromptTemplate { .. }),
+            "{seeded:?}"
         );
+        assert!(
+            db.prompt_list(None, None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused body still wrote a row"
+        );
+
+        db.prompt_upsert(
+            &math(),
+            "function",
+            "summarize",
+            &format!(
+                "editor note\n{CLAUSE_MARKER}summarize the fenced node.\n\
+                 {HYLLA_DATA_OPEN}\n{UNTRUSTED_SLOT}\n{HYLLA_DATA_CLOSE}"
+            ),
+        )
+        .await
+        .expect("the same body inside its fence is a template");
     }
 
     /// THE AXIS. Two rows differing ONLY in `prompt_group` both persist and are

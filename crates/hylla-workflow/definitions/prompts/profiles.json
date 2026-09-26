@@ -1,0 +1,7 @@
+[
+  {
+    "name": "default",
+    "description": "Every shipped summary prompt. Use it when nothing narrower fits.",
+    "components": ["default"]
+  }
+]

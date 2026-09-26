@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const invoke = vi.fn(async (_cmd: string, _args?: unknown) => null as unknown);
 type Handler = (event: { payload: unknown }) => void;
@@ -21,23 +29,33 @@ vi.mock("@tauri-apps/api/event", () => ({
 const PTY = 9;
 
 function word(connection: number | null, device = "iPhone") {
-  return {
-    pty: PTY,
-    holder: connection === null ? null : { device, connection },
-    holdMs: 400,
-  };
+  const holder = connection === null ? null : { device, connection };
+  return { pty: PTY, holder, holdMs: 400, owner: holder };
 }
 
 function takes(): unknown[][] {
   return invoke.mock.calls.filter((c) => c[0] === "terminal_take");
 }
 
-async function shown(): Promise<typeof import("./TerminalOwnerCursor")> {
+async function shown(
+  onTap?: () => void,
+): Promise<typeof import("./TerminalOwnerCursor")> {
   const mod = await import("./TerminalOwnerCursor");
-  render(<mod.TerminalOwnerCursor pty={PTY} />);
+  render(
+    <div>
+      <textarea data-testid="terminal-input" />
+      <mod.TerminalOwnerCursor pty={PTY} onTap={onTap} />
+    </div>,
+  );
   await vi.waitFor(() => expect(typeof emit).toBe("function"));
   return mod;
 }
+
+// The first import transforms the whole module graph; paid once here rather
+// than inside whichever test happens to run first.
+beforeAll(async () => {
+  await import("./TerminalOwnerCursor");
+}, 60_000);
 
 beforeEach(() => {
   vi.resetModules();
@@ -48,7 +66,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("the terminal ownership cursor", () => {
-  it("shows nothing at all while nobody holds the terminal", async () => {
+  it("shows nothing at all while nobody has taken the terminal", async () => {
     await shown();
 
     expect([
@@ -57,18 +75,18 @@ describe("the terminal ownership cursor", () => {
     ]).toEqual([null, null]);
   });
 
-  it("dims and says how to take it back when the other device holds it", async () => {
+  it("blurs and says who has control and how to take it", async () => {
     await shown();
     emit({ payload: word(3) });
 
     const blur = await screen.findByTestId("terminal-owner-blur");
     expect([
       blur.textContent,
-      blur.getAttribute("aria-label"),
+      blur.getAttribute("role"),
       blur.className.includes("backdrop-blur-[2px]"),
     ]).toEqual([
-      "Click or typeiPhone is typing",
-      "iPhone is typing. Click or type to take this terminal.",
+      "iPhone has control.Click or type to take control.",
+      "status",
       true,
     ]);
   });
@@ -77,9 +95,7 @@ describe("the terminal ownership cursor", () => {
    * The side that HOLDS it says so quietly — the system microphone dot, not a
    * banner — and nothing it draws can swallow a pointer.
    */
-  it("marks its own hold with a dot that takes no pointer", async () => {
-    const { rememberMyConnection } = await import("./lib/terminalOwner");
-    rememberMyConnection(0);
+  it("marks its own control with a dot that takes no pointer", async () => {
     await shown();
     emit({ payload: word(0, "this Mac") });
 
@@ -89,6 +105,28 @@ describe("the terminal ownership cursor", () => {
       dot.className.includes("pointer-events-none"),
       screen.queryByTestId("terminal-owner-blur"),
     ]).toEqual(["Yours", true, null]);
+  });
+
+  /**
+   * THE BLUR MUST NOT TRAP THE KEYBOARD. Typing in the terminal underneath is
+   * how control comes back, so focus stays there: the blur is never a tab stop
+   * and a press on it never moves focus onto it.
+   */
+  it("leaves keyboard focus in the terminal beneath it", async () => {
+    await shown();
+    const input = screen.getByTestId("terminal-input");
+    input.focus();
+    emit({ payload: word(3) });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+
+    const down = fireEvent.mouseDown(blur);
+
+    expect([
+      blur.tabIndex,
+      blur.matches("button, [tabindex]"),
+      down,
+      document.activeElement === input,
+    ]).toEqual([-1, false, false, true]);
   });
 
   /**
@@ -114,6 +152,73 @@ describe("the terminal ownership cursor", () => {
     expect([afterKeys, takes()]).toEqual([0, [["terminal_take", { id: PTY }]]]);
   });
 
+  /** A take the desktop refuses is shown, and the blur stays up. */
+  it("says so when the desktop refuses the take", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw 'session_held: pty 9 is being typed on by "this Mac" (connection 0); retry_after_ms=300';
+      }
+      return null;
+    });
+    const tapped = vi.fn();
+    await shown(tapped);
+    emit({ payload: word(0, "this Mac") });
+    emit({ payload: word(3) });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+
+    fireEvent.pointerDown(blur);
+    const refused = await screen.findByTestId("terminal-owner-refused");
+
+    expect([
+      refused.textContent,
+      refused.getAttribute("role"),
+      screen.queryByTestId("terminal-owner-blur") !== null,
+      tapped.mock.calls.length,
+    ]).toEqual(["Desktop is typing. Try again.", "alert", true, 1]);
+  });
+
+  /**
+   * The desktop labels CONNECTIONS, not devices, so the holder it names can be
+   * a phone that reconnected or a second view from this one. Telling a reader
+   * their own phone holds the terminal is worse than naming nobody.
+   */
+  it("never names the reader's own device, on the blur or the refusal", async () => {
+    const { thisDevice } = await import("@/modules/sidebar/lib/desktopSession");
+    const own = thisDevice();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") {
+        throw `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=300`;
+      }
+      return null;
+    });
+    await shown();
+    emit({ payload: word(4, own) });
+    const blur = await screen.findByTestId("terminal-owner-blur");
+
+    fireEvent.pointerDown(blur);
+    const refused = await screen.findByTestId("terminal-owner-refused");
+
+    expect([blur.textContent, blur.textContent?.includes(own)]).toEqual([
+      "Someone else has control.Click or type to take control.Someone else is typing. Try again.",
+      false,
+    ]);
+    expect(refused.textContent).toBe("Someone else is typing. Try again.");
+  });
+
+  it("names a refusal that is not a wait without inventing one", async () => {
+    const { refusalText } = await import("./TerminalOwnerCursor");
+
+    expect([
+      refusalText(
+        'session_held: pty 1 is being typed on by "iPad" (connection 4); retry_after_ms=9',
+      ),
+      refusalText("terminal_take: pty 1 is not attached by this connection"),
+    ]).toEqual([
+      "iPad is typing. Try again.",
+      "Could not take control. Try again.",
+    ]);
+  });
+
   /**
    * Who holds a terminal nobody else can reach is not a question. A user who
    * has never paired a phone must never see a mark on their own terminal.
@@ -137,5 +242,107 @@ describe("the terminal ownership cursor", () => {
       screen.queryByTestId("terminal-owner-blur"),
       invoke.mock.calls.filter((c) => c[0] === "terminal_owner"),
     ]).toEqual([null, []]);
+  });
+});
+
+/**
+ * The blur is read by a screen reader and by a dyslexic reader, and it must
+ * never take focus: on iOS a focus made during the tap raises the keyboard,
+ * and the keyboard belongs to the terminal beneath.
+ */
+describe("the ownership blur, for assistive tech", () => {
+  // jsdom computes no layout or colour, so these cannot be judged here: the
+  // e2e axe run in a real browser owns them.
+  const NEEDS_A_BROWSER = ["color-contrast", "link-in-text-block"];
+
+  async function blurShown(onTap?: () => void): Promise<HTMLElement> {
+    await shown(onTap);
+    emit({ payload: word(3) });
+    return screen.findByTestId("terminal-owner-blur");
+  }
+
+  it("is announced politely, saying who has it and how to take it", async () => {
+    const blur = await blurShown();
+    const lines = Array.from(blur.children, (c) => c.textContent ?? "");
+
+    expect([
+      blur.getAttribute("role"),
+      blur.getAttribute("aria-live"),
+      lines,
+      lines.every((l) => l.split(" ").length <= 6),
+    ]).toEqual([
+      "status",
+      "polite",
+      ["iPhone has control.", "Click or type to take control."],
+      true,
+    ]);
+  });
+
+  it("tells a phone reader to tap, not to click", async () => {
+    vi.stubEnv("MODE", "mobile");
+    try {
+      const blur = await blurShown();
+      expect(blur.textContent).toBe("iPhone has control.Tap to take control.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("cannot take focus, by keyboard, by script, or by a press", async () => {
+    const blur = await blurShown();
+    const input = screen.getByTestId("terminal-input");
+    input.focus();
+
+    blur.focus();
+    const afterScript = document.activeElement === input;
+    const pointer = fireEvent.pointerDown(blur);
+    const mouse = fireEvent.mouseDown(blur);
+
+    expect([
+      afterScript,
+      blur.hasAttribute("tabindex"),
+      blur.querySelector("button, a[href], input, [tabindex]"),
+      pointer,
+      mouse,
+      document.activeElement === input,
+    ]).toEqual([true, false, null, false, false, true]);
+  });
+
+  it("leaves the terminal beneath reachable, and a tap hands it focus", async () => {
+    const blur = await blurShown(() =>
+      screen.getByTestId("terminal-input").focus(),
+    );
+    const terminal = screen.getByTestId("terminal-input");
+
+    fireEvent.pointerDown(blur);
+
+    expect([
+      terminal.closest("[aria-hidden='true'], [inert]"),
+      document.querySelector("[aria-modal='true']"),
+      document.activeElement === terminal,
+    ]).toEqual([null, null, true]);
+  });
+
+  it("passes every axe rule jsdom can judge, including a refusal", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_take") throw "terminal_take: not attached";
+      return null;
+    });
+    const blur = await blurShown();
+    fireEvent.pointerDown(blur);
+    await screen.findByTestId("terminal-owner-refused");
+    const axe = (await import("axe-core")).default;
+
+    const result = await axe.run(blur, {
+      rules: Object.fromEntries(
+        NEEDS_A_BROWSER.map((id) => [id, { enabled: false }]),
+      ),
+    });
+
+    expect({
+      violations: result.violations.map((v) => `${v.id}: ${v.help}`),
+      incomplete: result.incomplete.map((v) => v.id),
+      judged: result.passes.map((p) => p.id).includes("aria-allowed-role"),
+    }).toEqual({ violations: [], incomplete: [], judged: true });
   });
 });

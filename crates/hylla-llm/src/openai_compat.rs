@@ -52,6 +52,14 @@ pub struct OpenAiCompat {
     /// `None` = no width declared to this client; downstream storage still
     /// refuses a vector that does not fit its index.
     width: Option<DeclaredWidth>,
+    /// The caller's DECLARED structured-output constraint, sent verbatim as
+    /// `response_format` on every chat request. `None` = the declaration named
+    /// none, so the body carries no such key at all.
+    response_format: Option<serde_json::Value>,
+    /// The caller's DECLARED reasoning-effort token, sent verbatim as
+    /// `reasoning_effort` on every chat request. `None` = the declaration named
+    /// none, so the body carries no such key at all.
+    reasoning_effort: Option<String>,
 }
 
 impl OpenAiCompat {
@@ -83,6 +91,8 @@ impl OpenAiCompat {
             model: model.into(),
             api_key,
             width: None,
+            response_format: None,
+            reasoning_effort: None,
         })
     }
 
@@ -94,15 +104,60 @@ impl OpenAiCompat {
         self
     }
 
-    /// Wraps an already-timed client as a [`BoundedEmbedder`]. Sound because
-    /// [`OpenAiCompat::new`] is the only ctor and it requires both timeouts.
+    /// Wraps an already-timed client as a [`BoundedEmbedder`] bound to the
+    /// declared width. Sound because [`OpenAiCompat::new`] is the only ctor and
+    /// it requires both timeouts; the width is required here so no embedding
+    /// runtime can hold a client that never checks what it was given.
     #[must_use]
-    pub fn into_bounded(self) -> BoundedEmbedder {
-        BoundedEmbedder::new(Arc::new(self))
+    pub fn into_bounded(self, declared: DeclaredWidth) -> BoundedEmbedder {
+        BoundedEmbedder::new(Arc::new(self.with_declared_width(declared)))
     }
 
-    /// [`OpenAiCompat::new`] wrapped as the [`BoundedEmbedder`] embedding
-    /// runtimes demand.
+    /// Binds the caller's DECLARED reasoning-effort token, sent verbatim as the
+    /// chat body's top-level `reasoning_effort`
+    /// (Context7 `/websites/developers_openai_api`, "Body Parameters >
+    /// reasoning_effort" on `POST /v1/chat/completions`: optional, and which
+    /// tokens a model accepts varies BY MODEL).
+    ///
+    /// Infallible and unvalidated BY DESIGN: the domain belongs to the endpoint,
+    /// not to Hylla (§1 hardcodes-nothing), so a token this adapter does not
+    /// recognise must reach the provider and surface the provider's own refusal
+    /// rather than a guess made here. The caller supplies a token its own
+    /// declaration layer already resolved.
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, declared: &str) -> Self {
+        self.reasoning_effort = Some(declared.to_owned());
+        self
+    }
+
+    /// Binds the caller's DECLARED `response_format`, supplied as its own JSON
+    /// text and passed to the endpoint verbatim.
+    ///
+    /// Hylla picks no schema and no provider: this is the only route by which
+    /// the chat body gains the key, and an endpoint that refuses the value
+    /// surfaces its own error rather than being worked around.
+    ///
+    /// Errors: [`LlmError::UnparseableResponseFormat`] iff the declaration is
+    /// not JSON, [`LlmError::NonObjectResponseFormat`] iff it is JSON of the
+    /// wrong shape. Two causes, two variants: one remedy is fixing syntax and
+    /// the other is fixing shape, and a caller must not have to read a message
+    /// to tell them apart (HYLLA.md §8).
+    pub fn with_response_format(mut self, declared: &str) -> Result<Self, LlmError> {
+        let value: serde_json::Value =
+            serde_json::from_str(declared).map_err(|e| LlmError::UnparseableResponseFormat {
+                reason: e.to_string(),
+            })?;
+        let serde_json::Value::Object(_) = &value else {
+            return Err(LlmError::NonObjectResponseFormat {
+                found: json_kind(&value),
+            });
+        };
+        self.response_format = Some(value);
+        Ok(self)
+    }
+
+    /// [`OpenAiCompat::new`] wrapped as the width-checked [`BoundedEmbedder`]
+    /// embedding runtimes demand.
     ///
     /// Errors: as [`OpenAiCompat::new`].
     pub fn bounded(
@@ -111,8 +166,12 @@ impl OpenAiCompat {
         api_key: Option<String>,
         request_timeout: Duration,
         connect_timeout: Duration,
+        declared: DeclaredWidth,
     ) -> Result<BoundedEmbedder, LlmError> {
-        Ok(Self::new(base_url, model, api_key, request_timeout, connect_timeout)?.into_bounded())
+        Ok(
+            Self::new(base_url, model, api_key, request_timeout, connect_timeout)?
+                .into_bounded(declared),
+        )
     }
 
     /// Applies bearer auth iff this instance was built with a key — keeps the
@@ -122,6 +181,19 @@ impl OpenAiCompat {
             Some(key) => req.bearer_auth(key),
             None => req,
         }
+    }
+}
+
+/// Names a JSON value's kind for a refusal, so the message says what was
+/// declared without echoing the declaration back.
+fn json_kind(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
     }
 }
 
@@ -173,6 +245,15 @@ struct ChatCompletionsRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage<'a>],
     stream: bool,
+    /// Omitted entirely when undeclared: a `null` here is a value the endpoint
+    /// may reject, and Hylla declares no schema of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<&'a serde_json::Value>,
+    /// Omitted entirely when undeclared, for the same reason as
+    /// `response_format`: a model that takes no effort token rejects the key
+    /// even carrying `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -274,6 +355,8 @@ impl ChatModel for OpenAiCompat {
             model: &self.model,
             messages: &messages,
             stream: false,
+            response_format: self.response_format.as_ref(),
+            reasoning_effort: self.reasoning_effort.as_deref(),
         };
 
         let resp = self
@@ -318,6 +401,13 @@ mod tests {
     /// Generous enough that a local fixture answers well inside it; any hang
     /// still ends red instead of stalling the suite.
     const TEST_BOUND: Duration = Duration::from_secs(10);
+
+    fn width(width: u32, request: bool) -> DeclaredWidth {
+        DeclaredWidth {
+            width: NonZeroU32::new(width).expect("non-zero fixture width"),
+            request,
+        }
+    }
 
     fn timed(base_url: impl Into<String>, model: &str) -> OpenAiCompat {
         OpenAiCompat::new(base_url, model, None, TEST_BOUND, TEST_BOUND)
@@ -435,6 +525,7 @@ mod tests {
             None,
             Duration::from_millis(150),
             Duration::from_millis(150),
+            width(3, false),
         )
         .expect("bounded client builds");
 
@@ -480,6 +571,7 @@ mod tests {
             None,
             Duration::from_millis(150),
             Duration::from_millis(150),
+            width(3, false),
         )
         .expect("bounded client builds");
 
@@ -554,29 +646,33 @@ mod tests {
         NonZeroU32::new(3).expect("non-zero")
     }
 
-    fn posted(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> serde_json::Value {
-        let raw = rx
-            .recv_timeout(TEST_BOUND)
-            .expect("fixture captured the request");
-        serde_json::from_slice(&raw).expect("request body is JSON")
+    /// The one request the fixture recorded. The server logs before it replies,
+    /// so a returned `embed` guarantees the entry exists.
+    fn posted(
+        seen: &std::sync::Mutex<Vec<hylla_test_support::fixture_server::RecordedRequest>>,
+    ) -> serde_json::Value {
+        let log = seen.lock().expect("fixture log");
+        assert_eq!(log.len(), 1, "exactly one request");
+        log[0].json()
     }
 
     /// The wire body carries the declared width when the operator asked for it.
     #[tokio::test]
     async fn embed_sends_declared_dimensions_on_the_wire() {
-        let (base_url, rx) =
-            hylla_test_support::fixture_server::spawn_capturing_fixture_server(200, THREE_WIDE.to_vec());
-        let adapter = timed(base_url, "openai/text-embedding-3-small").with_declared_width(
-            DeclaredWidth {
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            THREE_WIDE.to_vec(),
+        );
+        let adapter =
+            timed(base_url, "openai/text-embedding-3-small").with_declared_width(DeclaredWidth {
                 width: three(),
                 request: true,
-            },
-        );
+            });
 
         let vectors = adapter.embed(&["a", "b"]).await.expect("embed");
 
         assert_eq!(vectors.len(), 2);
-        let body = posted(&rx);
+        let body = posted(&seen);
         assert_eq!(body["dimensions"], 3, "body: {body}");
         assert_eq!(body["model"], "openai/text-embedding-3-small");
     }
@@ -585,18 +681,19 @@ mod tests {
     /// field, so a declared width alone must not add it.
     #[tokio::test]
     async fn embed_omits_dimensions_unless_requested() {
-        let (base_url, rx) =
-            hylla_test_support::fixture_server::spawn_capturing_fixture_server(200, THREE_WIDE.to_vec());
-        let adapter = timed(base_url, "text-embedding-ada-002").with_declared_width(
-            DeclaredWidth {
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            THREE_WIDE.to_vec(),
+        );
+        let adapter =
+            timed(base_url, "text-embedding-ada-002").with_declared_width(DeclaredWidth {
                 width: three(),
                 request: false,
-            },
-        );
+            });
 
         adapter.embed(&["a", "b"]).await.expect("embed");
 
-        let body = posted(&rx);
+        let body = posted(&seen);
         assert!(body.get("dimensions").is_none(), "body: {body}");
     }
 
@@ -630,7 +727,8 @@ mod tests {
     /// One short vector among correct ones is still caught, at its index.
     #[tokio::test]
     async fn embed_names_the_first_vector_off_the_declared_width() {
-        let ragged = br#"{"object":"list","data":[{"embedding":[0.1,0.2,0.3]},{"embedding":[0.4,0.5]}]}"#;
+        let ragged =
+            br#"{"object":"list","data":[{"embedding":[0.1,0.2,0.3]},{"embedding":[0.4,0.5]}]}"#;
         let base_url = spawn_fixture_server(200, ragged.to_vec());
         let adapter = timed(base_url, "m").with_declared_width(DeclaredWidth {
             width: three(),
@@ -700,12 +798,174 @@ mod tests {
             model: "qwen3:30b",
             messages: &messages,
             stream: false,
+            response_format: None,
+            reasoning_effort: None,
         };
         let json = serde_json::to_value(&req).expect("serialize");
         assert_eq!(json["model"], "qwen3:30b");
         assert_eq!(json["stream"], false);
         assert_eq!(json["messages"][0]["role"], "user");
         assert_eq!(json["messages"][0]["content"], "Say OK");
+        assert!(
+            json.get("response_format").is_none(),
+            "an undeclared schema must not appear on the wire: {json}"
+        );
+        assert!(
+            json.get("reasoning_effort").is_none(),
+            "an undeclared effort must not appear on the wire: {json}"
+        );
+    }
+
+    /// A DECLARED reasoning effort reaches the POSTED BYTES verbatim, and an
+    /// undeclared one leaves the key off entirely.
+    ///
+    /// Driven through `generate()` against a recording server for the same
+    /// reason the `response_format` pair is: a client holding the binding and
+    /// one without it are indistinguishable until a request leaves, so only the
+    /// posted body can see the line under test. Both arms share ONE instrument
+    /// so the "absent" half cannot pass by no request having been sent. The
+    /// token is deliberately NOT one of Hylla's own tiers: the adapter owes the
+    /// endpoint whatever was declared, never a set it recognises.
+    #[tokio::test]
+    async fn a_declared_reasoning_effort_rides_the_posted_chat_body_verbatim() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        timed(base_url.clone(), "m")
+            .with_reasoning_effort("xhigh")
+            .generate("Say OK")
+            .await
+            .expect("declared-effort generation reaches the fixture");
+        timed(base_url, "m")
+            .generate("Say OK")
+            .await
+            .expect("undeclared generation reaches the fixture");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
+
+        let with = posted[0].json();
+        assert_eq!(
+            with["reasoning_effort"], "xhigh",
+            "the declaration must ride VERBATIM: {with}"
+        );
+
+        let without = posted[1].json();
+        assert!(
+            without.get("reasoning_effort").is_none(),
+            "an undeclared effort must not appear on the wire: {without}"
+        );
+    }
+
+    /// A token outside Hylla's own tier vocabulary still reaches the endpoint —
+    /// the effort domain is the PROVIDER's, and "varies by model" is the
+    /// documented rule, so an adapter-side filter would refuse a value the
+    /// endpoint accepts (§1 hardcodes-nothing).
+    ///
+    /// No production surface can hand over `minimal` today: the one caller
+    /// passes `ReasoningEffort::as_str()`, whose domain is the compiled set. The
+    /// lock is on the ADAPTER anyway, because the compiled set is the defect
+    /// (`docs/DEFERRED.md` AF59) — opening it must not also need a change here,
+    /// and a filter added meanwhile would be invisible until it was.
+    #[tokio::test]
+    async fn an_effort_token_hylla_does_not_know_still_reaches_the_endpoint() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        timed(base_url, "m")
+            .with_reasoning_effort("minimal")
+            .generate("Say OK")
+            .await
+            .expect("an unrecognised token is still sent");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted[0].json()["reasoning_effort"], "minimal");
+    }
+
+    /// A DECLARED `response_format` reaches the POSTED BYTES verbatim, and an
+    /// undeclared one leaves the key off the posted bytes entirely.
+    ///
+    /// Driven through `generate()` against a recording server, never assembled
+    /// by hand: a test that fills `ChatCompletionsRequest` itself re-implements
+    /// the one line under test, so deleting that line stays green. Both arms run
+    /// on ONE instrument so the "absent" half cannot pass by the request never
+    /// having been sent.
+    #[tokio::test]
+    async fn a_declared_response_format_rides_the_posted_chat_body_verbatim() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            fixture.as_bytes().to_vec(),
+        );
+
+        let declared = r#"{"type":"json_schema","json_schema":{"name":"verdict","strict":true}}"#;
+        timed(base_url.clone(), "m")
+            .with_response_format(declared)
+            .expect("a JSON object is accepted")
+            .generate("Say OK")
+            .await
+            .expect("declared-format generation reaches the fixture");
+        timed(base_url, "m")
+            .generate("Say OK")
+            .await
+            .expect("undeclared generation reaches the fixture");
+
+        let posted = seen.lock().expect("recorder log").clone();
+        assert_eq!(posted.len(), 2, "both calls left the machine: {posted:?}");
+
+        assert_eq!(posted[0].request_line, "POST /chat/completions HTTP/1.1");
+        let with = posted[0].json();
+        assert_eq!(
+            with["response_format"],
+            serde_json::from_str::<serde_json::Value>(declared).expect("declared is JSON"),
+            "the declaration must ride VERBATIM: {with}"
+        );
+
+        let without = posted[1].json();
+        assert!(
+            without.get("response_format").is_none(),
+            "an undeclared schema must not appear on the wire: {without}"
+        );
+    }
+
+    /// A declaration Hylla cannot send is refused when the client is built —
+    /// before any request — and the two causes are DIFFERENT typed variants, so
+    /// rewording either message cannot make a test pass against the wrong one.
+    #[test]
+    fn an_unusable_response_format_declaration_is_refused_at_build() {
+        let not_json = timed("http://127.0.0.1:1/v1", "m")
+            .with_response_format("{nope")
+            .err()
+            .expect("unparseable JSON is refused");
+        assert!(
+            matches!(&not_json, LlmError::UnparseableResponseFormat { .. }),
+            "{not_json:?}"
+        );
+
+        // Every non-object JSON kind, so the refusal ranges over the shape
+        // domain rather than over one example of it.
+        for (declared, kind) in [
+            ("\"text\"", "string"),
+            ("7", "number"),
+            ("true", "boolean"),
+            ("null", "null"),
+            ("[{}]", "array"),
+        ] {
+            let err = timed("http://127.0.0.1:1/v1", "m")
+                .with_response_format(declared)
+                .err()
+                .unwrap_or_else(|| panic!("a JSON {kind} is refused"));
+            assert!(
+                matches!(&err, LlmError::NonObjectResponseFormat { found } if *found == kind),
+                "{declared}: {err:?}"
+            );
+        }
     }
 
     /// Deserializes a REAL captured response from a live Ollama instance
@@ -738,8 +998,40 @@ mod tests {
             None,
             Duration::from_secs(30),
             Duration::from_secs(5),
+            width(3, false),
         )
         .expect("bounded client builds");
         assert_eq!(bounded.as_arc().model_id(), "m");
+    }
+
+    /// Every `BoundedEmbedder` a runtime can hold checks its width: the minted
+    /// wrapper refuses a vector off the width it was bound to.
+    #[tokio::test]
+    async fn bounded_refuses_a_width_other_than_the_bound_one() {
+        let base_url = spawn_fixture_server(
+            200,
+            br#"{"object":"list","data":[{"embedding":[0.1,0.2]}]}"#.to_vec(),
+        );
+        let bounded =
+            OpenAiCompat::bounded(base_url, "m", None, TEST_BOUND, TEST_BOUND, width(3, false))
+                .expect("bounded client builds");
+
+        let err = bounded
+            .as_arc()
+            .embed(&["a"])
+            .await
+            .expect_err("a two-wide vector under a three-wide binding");
+
+        assert!(
+            matches!(
+                err,
+                LlmError::WidthMismatch {
+                    declared: 3,
+                    returned: 2,
+                    index: 0
+                }
+            ),
+            "{err:?}"
+        );
     }
 }

@@ -21,24 +21,7 @@ const LOCATING_KEYS: [&str; 1] = ["data_dir"];
 /// The declaration a fresh install receives, and the ONE text every shipped
 /// value lives in — the repository file is what is written, so the documented
 /// example and what lands on disk cannot drift.
-///
-/// `remote_terminal.bind` is commented out in it, so the shipped state is the
-/// server OFF with no socket bound; every key that bind makes required is
-/// declared beside it, so uncommenting one line is the whole job.
 pub const SHIPPED: &str = include_str!("../../../docs/examples/desktop-settings.toml");
-
-/// The shipped declaration of `key`, when it is one line.
-///
-/// A multi-line value is deliberately not rendered: a refusal an operator has
-/// to scroll is one Rule Zero already calls an accessibility failure.
-pub fn shipped_line(key: &str) -> Option<&'static str> {
-    let leaf = key.rsplit('.').next()?;
-    SHIPPED.lines().map(str::trim_end).find(|line| {
-        line.strip_prefix(leaf)
-            .is_some_and(|rest| rest.trim_start().starts_with('='))
-            && !line.ends_with('[')
-    })
-}
 
 #[derive(Debug, Clone)]
 pub struct DesktopSettings {
@@ -173,6 +156,18 @@ impl DesktopSettings {
         &self.path
     }
 
+    /// `Some("remote_terminal")` when the file still carries that table. The
+    /// phone link is declared in settings.db only, so the table is named to
+    /// the operator rather than silently read or silently ignored.
+    pub fn remote_terminal_table(&self) -> Option<&'static str> {
+        const TABLE: &str = "remote_terminal";
+        self.file
+            .as_ref()?
+            .keys()
+            .any(|key| key.split('.').next() == Some(TABLE))
+            .then_some(TABLE)
+    }
+
     /// The file, then `env` above it: per-launch input outranks what is on disk.
     pub fn push_with_env(&self, cascade: &mut Cascade, env: Layer) {
         if let Some(file) = &self.file {
@@ -191,28 +186,6 @@ impl DesktopSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_one_line_declaration_is_rendered_and_a_longer_one_is_not() {
-        assert_eq!(
-            (
-                shipped_line("remote_terminal.failed_auths_before_revoke"),
-                shipped_line("remote_terminal.keystroke_tick_ms"),
-                // The switch is commented out, so there is no line to restore.
-                shipped_line("remote_terminal.bind"),
-                // A multi-line array would be a wall of text in a dialog.
-                shipped_line("remote_terminal.commands"),
-                shipped_line("remote_terminal.no_such_key"),
-            ),
-            (
-                Some("failed_auths_before_revoke = 3"),
-                Some("keystroke_tick_ms = 20"),
-                None,
-                None,
-                None,
-            )
-        );
-    }
 
     #[test]
     fn the_seed_writes_the_shipped_text_and_creates_the_directory() {

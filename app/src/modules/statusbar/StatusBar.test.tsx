@@ -5,7 +5,7 @@ import { act, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const tauri = vi.hoisted(() => ({
-  invoke: vi.fn(async (cmd: string) =>
+  invoke: vi.fn(async (cmd: string): Promise<unknown> =>
     cmd === "remote_connections"
       ? [{ connection: 3, deviceId: "0b", label: "iphone" }]
       : false,
@@ -13,6 +13,10 @@ const tauri = vi.hoisted(() => ({
   listen: vi.fn(async () => () => {}),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+const settingsWindow = vi.hoisted(() => ({ open: vi.fn(async () => {}) }));
+vi.mock("@/modules/settings/openSettingsWindow", () => ({
+  openSettingsWindow: settingsWindow.open,
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 
 vi.mock("@/modules/ai", () => ({
@@ -89,6 +93,32 @@ describe("compact status bar", () => {
     expect(screen.getByTestId("phone-link").textContent).toBe(
       "iphone connected",
     );
+  });
+
+  it("shows a phone link fault and opens the phone link settings from it", async () => {
+    const fault = "Phone link is off: settings could not be read.";
+    tauri.invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_link_fault" ? fault : false,
+    );
+    try {
+      await act(async () => {
+        render(<StatusBar {...base} />);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Phone link error" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+
+      expect({
+        announced: screen.getByRole("alert").textContent,
+        opened: settingsWindow.open.mock.calls,
+      }).toEqual({ announced: fault, opened: [["pairing"]] });
+    } finally {
+      tauri.invoke.mockReset();
+      tauri.invoke.mockImplementation(async (cmd: string) =>
+        cmd === "remote_connections"
+          ? [{ connection: 3, deviceId: "0b", label: "iphone" }]
+          : false,
+      );
+    }
   });
 
   it("leaves the dot to the phone's own shell at compact width", async () => {

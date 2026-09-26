@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getBuiltinTheme, getDefaultTheme } from "./index";
 import { teraxDefault } from "./terax-default";
 
 describe("the Terax theme", () => {
@@ -7,5 +8,11 @@ describe("the Terax theme", () => {
   it("is shown as Terax and keeps its stored id", () => {
     expect(teraxDefault.name).toBe("Terax");
     expect(teraxDefault.id).toBe("terax-default");
+    expect(getBuiltinTheme("terax-default")?.name).toBe("Terax");
+  });
+
+  it("is not the default; Catppuccin is", () => {
+    expect(getDefaultTheme().id).toBe("catppuccin");
+    expect(getDefaultTheme().variants.dark?.colors?.background).toBe("#1e1e2e");
   });
 });

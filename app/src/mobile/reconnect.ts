@@ -1,0 +1,141 @@
+import type { CloseInfo } from "@/lib/remote/frames";
+import { RemoteError } from "@/lib/remote/rpcClient";
+
+/**
+ * The phone's declared redial schedule, seeded from
+ * `mobile/src-tauri/defaults/phone-link.json` into the phone store and the
+ * user's to edit there. Nothing here compiles a default: a store without them
+ * names the missing key and the phone stops redialling on its own.
+ */
+export const RETRY_KEYS = {
+  firstMs: "link.retry_first_ms",
+  maxMs: "link.retry_max_ms",
+  attempts: "link.retry_attempts",
+} as const;
+
+/** How long a link that looks up may take to answer before it counts as gone. */
+export const ALIVE_KEY = "link.alive_check_ms";
+
+export type RetryPolicy = {
+  /** Wait before the first redial after a drop. */
+  firstMs: number;
+  /** The waits double up to this. */
+  maxMs: number;
+  /** Failed redials in a row before the phone says it cannot reach the desktop. */
+  attempts: number;
+};
+
+export type RetryDeclaration =
+  | { ok: true; policy: RetryPolicy }
+  | { ok: false; problem: string };
+
+export type AliveDeclaration =
+  | { ok: true; ms: number }
+  | { ok: false; problem: string };
+
+/**
+ * The two bounds, READ APART. A spent redial budget and a link nobody checks are
+ * different failures costing different things, so one unusable key may not
+ * disarm the other half of the phone's recovery.
+ */
+export type LinkDeclaration = {
+  retry: RetryDeclaration;
+  alive: AliveDeclaration;
+};
+
+type Bound = { ok: true; value: number } | { ok: false; problem: string };
+
+function positiveWhole(get: (key: string) => unknown, key: string): Bound {
+  const v = get(key);
+  if (v === undefined || v === null) {
+    return { ok: false, problem: `\`${key}\` is not set` };
+  }
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v <= 0) {
+    return { ok: false, problem: `\`${key}\` must be a whole number above 0` };
+  }
+  return { ok: true, value: v };
+}
+
+export function readAliveCheck(
+  get: (key: string) => unknown,
+): AliveDeclaration {
+  const read = positiveWhole(get, ALIVE_KEY);
+  return read.ok ? { ok: true, ms: read.value } : read;
+}
+
+/** Every key is a positive whole number, and the cap is never below the first wait. */
+export function readRetryPolicy(
+  get: (key: string) => unknown,
+): RetryDeclaration {
+  const policy: Partial<RetryPolicy> = {};
+  for (const [field, key] of Object.entries(RETRY_KEYS) as [
+    keyof RetryPolicy,
+    string,
+  ][]) {
+    const read = positiveWhole(get, key);
+    if (!read.ok) return read;
+    policy[field] = read.value;
+  }
+  const whole = policy as RetryPolicy;
+  if (whole.maxMs < whole.firstMs) {
+    return {
+      ok: false,
+      problem: `\`${RETRY_KEYS.maxMs}\` is below \`${RETRY_KEYS.firstMs}\``,
+    };
+  }
+  return { ok: true, policy: whole };
+}
+
+/**
+ * The wait before the next redial, given how many tries in a row have failed
+ * (the drop itself counts as the first). `null` once the declared attempts are
+ * spent: from there only the user, or the app coming back, dials again.
+ */
+export function retryDelay(
+  policy: RetryPolicy,
+  failures: number,
+): number | null {
+  if (failures < 1 || failures > policy.attempts) return null;
+  return Math.min(policy.firstMs * 2 ** (failures - 1), policy.maxMs);
+}
+
+/**
+ * A desktop that refused this phone, or paused every phone, has answered: a
+ * redial asks the same question again. Only the owner's own act changes that,
+ * so the phone waits for a person rather than retrying.
+ */
+export function refusedBy(close: CloseInfo | undefined): boolean {
+  return close?.kind === "rejected" || close?.kind === "desktop-paused";
+}
+
+/**
+ * Whether a call the link carried proves the desktop is still there. Any answer,
+ * a refusal included, is the desktop answering; only the link reporting itself
+ * gone is a dead link. Unbounded, and module-private for that reason: the suspend
+ * this check exists to catch is exactly the case where no answer ever comes.
+ */
+function answers(call: () => Promise<unknown>): Promise<boolean> {
+  return call().then(
+    () => true,
+    (e: unknown) => !(e instanceof RemoteError && e.kind === "disconnected"),
+  );
+}
+
+/**
+ * Whether a link that looks up still reaches the desktop, inside the declared
+ * bound. iOS suspends the app with its socket open, and a socket the network
+ * dropped meanwhile reads as idle rather than failed; only a round trip inside a
+ * bound tells them apart.
+ */
+export function answersWithin(
+  call: () => Promise<unknown>,
+  ms: number,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void answers(call).then((alive) => {
+      clearTimeout(timer);
+      resolve(alive);
+    });
+  });
+}

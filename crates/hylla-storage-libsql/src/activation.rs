@@ -140,6 +140,35 @@ impl LibsqlStorage {
         }
         Ok(out)
     }
+
+    /// `Σ usage_count` over EVERY row of the side-table — the UCB trial count.
+    ///
+    /// Corpus-wide by construction: the sum reads the table, never a caller's id
+    /// slice, so the same node's exploration bonus is identical in every query
+    /// that returns it. An empty table sums to `0` through `coalesce` — a real
+    /// answer ("no trial recorded yet"), distinct from the trait default's
+    /// refusal ("this adapter cannot answer").
+    ///
+    /// # Errors
+    /// - [`LibsqlError::CorruptRow`] if the aggregate returns no row, or sums
+    ///   negative (no writer of this module can produce it) — fail LOUD rather
+    ///   than saturate to zero.
+    /// - [`LibsqlError::Backend`] on a libsql driver failure.
+    pub async fn total_retrievals(&self) -> Result<u64, LibsqlError> {
+        let _read_guard = self.lock_read().await;
+        let mut rows = self
+            .conn
+            .query("SELECT coalesce(sum(usage_count), 0) FROM activation", ())
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Err(LibsqlError::CorruptRow(
+                "sum over activation returned no row".to_owned(),
+            ));
+        };
+        let raw: i64 = row.get(0)?;
+        u64::try_from(raw)
+            .map_err(|_| LibsqlError::CorruptRow(format!("negative total usage_count {raw}")))
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +313,56 @@ mod tests {
             let count: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
             assert_eq!(count, 0, "{table} must stay empty after a reinforce");
         }
+    }
+
+    /// The trial count sums the TABLE, so it is blind to which ids a caller
+    /// asks about — the corpus property UCB explores against.
+    #[tokio::test]
+    async fn total_retrievals_sums_every_row_not_a_caller_id_slice() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let all = ids(&artifact, &["a", "b", "c"]);
+        assert_eq!(
+            storage.total_retrievals().await.unwrap(),
+            0,
+            "an empty table sums to zero, never a refusal after the override"
+        );
+        storage
+            .record_activation(&all, Snapshot::new(1))
+            .await
+            .unwrap();
+        storage
+            .record_activation(&[all[0].clone(), all[0].clone()], Snapshot::new(2))
+            .await
+            .unwrap();
+        assert_eq!(storage.total_retrievals().await.unwrap(), 5);
+        // Reading ONE id's row changes nothing: the total is not the page.
+        let one = storage.activations(&all[1..2]).await.unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(storage.total_retrievals().await.unwrap(), 5);
+    }
+
+    /// A hand-corrupt negative sum fails LOUD rather than saturating to zero,
+    /// which would silently zero every exploration bonus in the corpus.
+    #[tokio::test]
+    async fn negative_total_retrievals_is_typed_fail_loud() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let n = ids(&artifact, &["a"]);
+        storage
+            .conn
+            .execute(
+                "INSERT INTO activation (node_id, usage_count, last_used_snapshot)
+                 VALUES (?1, -4, 1)",
+                [n[0].as_str()],
+            )
+            .await
+            .expect("seed corrupt row");
+        let err = storage
+            .total_retrievals()
+            .await
+            .expect_err("a negative total must fail loud");
+        assert!(matches!(err, LibsqlError::CorruptRow(_)));
     }
 
     /// A hand-corrupt negative `usage_count` (no writer of this module can

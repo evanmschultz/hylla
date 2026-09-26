@@ -209,16 +209,25 @@ pub struct Holder {
     pub connection: u64,
 }
 
-/// One terminal's holder as both ends draw it. `hold_ms` rides along because
-/// the view of a session someone ELSE holds DECAYS: only a holder still typing
-/// renews it, so a link that dies cannot leave the other end dimmed.
+/// One terminal's holder as both ends draw it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ownership {
     pub pty: u32,
-    /// None means nobody holds it: either side may type with no wait at all.
+    /// The typing floor: who is mid-burst, so the other side waits `hold_ms`.
+    /// None means either side may type with no wait at all.
     pub holder: Option<Holder>,
     pub hold_ms: u64,
+    /// Whoever interacted with the terminal last. Never decays: the terminal is
+    /// sized to this side and stays theirs until the other side types or taps
+    /// in it, so the other side's view stays blurred however long this one is
+    /// idle. None means nobody has taken it, which leaves it the desktop's.
+    pub owner: Option<Holder>,
+    /// The size the PTY is at now. One PTY, one size (DL-361): the side that
+    /// does NOT own the terminal has no other way to learn its grid moved, and
+    /// a grid at a size the PTY is not at wraps every line at the wrong column.
+    /// None where the session is no longer live.
+    pub size: Option<Screen>,
 }
 
 type Watcher = Box<dyn Fn(&Ownership) + Send + Sync>;
@@ -322,19 +331,22 @@ fn claim_at(id: u32, me: &Holder, hold: Duration, now: Instant) -> Result<(), He
             }
         }
     }
-    let word = mark(&mut typists, id, me, now, Some(hold));
-    drop(typists);
-    if let Some(word) = word {
-        tell(word);
+    let changed = typists.get(&id).is_none_or(|t| t.holder != *me);
+    let told = mark(&mut typists, id, me, now, Some(hold));
+    if changed {
+        follow(&typists, id);
+    }
+    if told {
+        announce(&typists, id, hold);
     }
     Ok(())
 }
 
-/// Sets `me` as the holder and answers what the other end is owed: a word on a
-/// change, and a renewal once the last one is half a hold old — half, because
-/// the other end's view decays after a whole one. The word is returned rather
-/// than sent, so the caller sends it with the map unlocked: a watcher reaching
-/// back in would deadlock, and this one crosses into the host's emitter.
+/// Sets `me` as the holder and answers whether the other end is owed a word: one
+/// on a change, and a renewal once the last one is half a hold old — half,
+/// because the other end's view decays after a whole one. Only the ANSWER is
+/// returned, never the word: the word is `announce`'s, built and sent under the
+/// same lock this writes the holder through.
 /// `hold` is None only where no bind is declared, and then nothing is
 /// announced: with no link there is no second end, and the one end holds
 /// everything it can see.
@@ -344,7 +356,7 @@ fn mark(
     me: &Holder,
     now: Instant,
     hold: Option<Duration>,
-) -> Option<Ownership> {
+) -> bool {
     let before = typists.get(&id);
     let changed = before.is_none_or(|t| t.holder != *me);
     // Half a hold, so a renewal lands before the other end's view decays.
@@ -364,24 +376,45 @@ fn mark(
             told: kept,
         },
     );
-    match (told, hold) {
-        (true, Some(hold)) => Some(ownership(id, Some(me.clone()), hold)),
-        _ => None,
-    }
+    told
 }
 
+/// The word, built AND sent while the holder's lock is still held, and with the
+/// holder read back out of the map rather than taken from whoever is calling.
+/// Both halves are load-bearing. Two racers that build the word after releasing
+/// that lock interleave between the mark and the word, and both ends keep the
+/// LAST one they were sent: the loser's word lands last, its own view reads
+/// `owner` as itself and draws "Yours" instead of the blur, and the desktop snaps
+/// its grid to a `size` the loser read at its own moment — a column count the PTY
+/// is not at, which is the failure one-PTY-one-size exists to prevent. Nothing
+/// types again to correct either.
+/// Called after `follow`, so the size it reads is the one the PTY ended at.
+/// A watcher MUST NOT reach back into this module: it runs under the lock, and
+/// that is exactly what makes the order the ends observe the order the holder
+/// actually changed in.
+fn announce(typists: &HashMap<u32, Typist>, id: u32, hold: Duration) {
+    tell(ownership(
+        id,
+        typists.get(&id).map(|t| t.holder.clone()),
+        hold,
+    ));
+}
+
+/// A word sent at a change: whoever just took it is both mid-burst and owner.
 fn ownership(pty: u32, holder: Option<Holder>, hold: Duration) -> Ownership {
     Ownership {
         pty,
+        owner: holder.clone(),
         holder,
         hold_ms: hold.as_millis() as u64,
+        size: crate::modules::pty::live_size(pty).map(|(cols, rows)| Screen { cols, rows }),
     }
 }
 
-/// Who holds `id` NOW, or None for a session whose holder has gone quiet past
-/// the declared hold — quiet that long is free, which is exactly what `claim`
-/// would find. A view reads this on mount so it does not wait for a keystroke
-/// to learn where it stands.
+/// Where `id` stands NOW. The floor reads free once its holder has gone quiet
+/// past the declared hold — which is exactly what `claim` would find — while
+/// the owner stays. A view reads this on mount so it does not wait for a
+/// keystroke to learn where it stands.
 pub fn owner_of(id: u32) -> Option<Ownership> {
     owner_of_at(id, Instant::now())
 }
@@ -390,8 +423,29 @@ fn owner_of_at(id: u32, now: Instant) -> Option<Ownership> {
     let hold = declared_hold()?;
     let typists = typists();
     let typist = typists.get(&id)?;
-    (now.saturating_duration_since(typist.last) < hold)
-        .then(|| ownership(id, Some(typist.holder.clone()), hold))
+    let busy = now.saturating_duration_since(typist.last) < hold;
+    Some(Ownership {
+        holder: busy.then(|| typist.holder.clone()),
+        ..ownership(id, Some(typist.holder.clone()), hold)
+    })
+}
+
+/// Whether input is a person using the terminal. A terminal's own answers to
+/// a query, and the focus reports a window switch sends, are sent unasked by
+/// BOTH apps' terminals; counting them would hand the terminal to whichever
+/// answered last, and to a side that only clicked somewhere else in its app.
+pub(crate) fn is_interaction(bytes: &[u8]) -> bool {
+    let mut typed = Vec::with_capacity(bytes.len());
+    // A bound as long as the input: this only classifies, so nothing is held.
+    absorb_terminal_replies(bytes, &mut typed, bytes.len());
+    let mut rest = typed.as_slice();
+    while let Some(after) = rest
+        .strip_prefix(b"\x1b[I")
+        .or_else(|| rest.strip_prefix(b"\x1b[O"))
+    {
+        rest = after;
+    }
+    !rest.is_empty()
 }
 
 /// The machine's own keystrokes, which never travel through `claim` because
@@ -406,10 +460,13 @@ fn typed_locally_at(id: u32, now: Instant, hold: Option<Duration>) {
         connection: DESKTOP_CONNECTION,
     };
     let mut typists = typists();
-    let word = mark(&mut typists, id, &me, now, hold);
-    drop(typists);
-    if let Some(word) = word {
-        tell(word);
+    let changed = typists.get(&id).is_none_or(|t| t.holder != me);
+    let told = mark(&mut typists, id, &me, now, hold);
+    if changed {
+        follow(&typists, id);
+    }
+    if let (true, Some(hold)) = (told, hold) {
+        announce(&typists, id, hold);
     }
 }
 
@@ -443,14 +500,161 @@ fn release_with(id: u32, connection: u64, hold: Option<Duration>) {
     if freed {
         typists.remove(&id);
     }
-    drop(typists);
-    if let (true, Some(hold)) = (freed, hold) {
-        tell(ownership(id, None, hold));
+    let gave_back = forget_screen(id, connection);
+    if let (true, Some(hold)) = (freed || gave_back, hold) {
+        announce(&typists, id, hold);
     }
 }
 
+/// A terminal's size follows whoever took it last. `desktop` is the size the
+/// desktop last asked for while a phone had it, applied again the moment the
+/// desktop takes it back; `phones` is each attached phone's own screen,
+/// applied the moment that phone takes over. Recorded before it is needed, so
+/// the switch happens on the keystroke or tap itself, with no round trip.
+#[derive(Default)]
+struct Sizing {
+    by: Option<u64>,
+    desktop: Option<(u16, u16)>,
+    phones: HashMap<u64, Screen>,
+}
+
+/// One side's grid, in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Screen {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// Taken AFTER the typists lock wherever both are held, never before: a holder
+/// and the size following it change together or the size follows a side that is
+/// not typing. One order, so there is no cycle to deadlock on.
+static SIZING: LazyLock<Mutex<HashMap<u32, Sizing>>> = LazyLock::new(Mutex::default);
+
+fn sizing() -> MutexGuard<'static, HashMap<u32, Sizing>> {
+    SIZING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The phone the terminal is sized to, and that size.
 #[cfg(test)]
-mod tests {
+fn sized_by(id: u32) -> Option<(u64, u16, u16)> {
+    let all = sizing();
+    let sizing = all.get(&id)?;
+    let connection = sizing.by?;
+    let screen = sizing.phones.get(&connection)?;
+    Some((connection, screen.cols, screen.rows))
+}
+
+/// The size after whoever `typists` now records took the terminal. Takes that
+/// map rather than a holder, so the size can only move under the lock that set
+/// the holder: two connections claiming at once would otherwise apply their
+/// sizes in the opposite order to their claims, leaving the terminal sized to
+/// the side that did NOT end up with it, and nothing types again to correct it.
+/// A phone that has not said what its screen is leaves the size where it is
+/// rather than guessing one.
+fn follow(typists: &HashMap<u32, Typist>, id: u32) {
+    let mut all = sizing();
+    let Some(sizing) = all.get_mut(&id) else {
+        return;
+    };
+    let holder = typists.get(&id).map(|t| t.holder.connection);
+    match holder.filter(|c| *c != DESKTOP_CONNECTION) {
+        None => give_back(id, sizing),
+        Some(phone) => {
+            if let Some(screen) = sizing.phones.get(&phone).cloned() {
+                take_size(id, sizing, phone, &screen);
+            }
+        }
+    }
+}
+
+fn take_size(id: u32, sizing: &mut Sizing, phone: u64, screen: &Screen) {
+    if sizing.by.is_none() {
+        sizing.desktop = crate::modules::pty::live_size(id).or(sizing.desktop);
+    }
+    sizing.by = Some(phone);
+    apply_size(id, screen.cols, screen.rows);
+}
+
+fn give_back(id: u32, sizing: &mut Sizing) {
+    if sizing.by.take().is_none() {
+        return;
+    }
+    if let Some((cols, rows)) = sizing.desktop.take() {
+        apply_size(id, cols, rows);
+    }
+}
+
+fn apply_size(id: u32, cols: u16, rows: u16) {
+    if let Err(e) = crate::modules::pty::resize_live(id, cols, rows) {
+        log::warn!("remote: pty {id} could not take {cols}x{rows}: {e}");
+    }
+}
+
+/// A phone saying what fits its screen. Applied at once only while that phone
+/// holds the terminal; otherwise kept for the moment it takes it.
+/// The holder is read, the size applied and the word sent all under the SAME
+/// critical section, so a claim landing between any two of them cannot leave the
+/// terminal sized to a side that is not typing, nor the ends holding a word that
+/// names one — nothing types again to correct either.
+pub(super) fn phone_size(id: u32, me: &Holder, cols: u16, rows: u16) {
+    let screen = Screen { cols, rows };
+    let typists = typists();
+    let holds = typists
+        .get(&id)
+        .is_some_and(|t| t.holder.connection == me.connection);
+    let mut all = sizing();
+    let sizing = all.entry(id).or_default();
+    let unchanged =
+        sizing.by == Some(me.connection) && sizing.phones.get(&me.connection) == Some(&screen);
+    sizing.phones.insert(me.connection, screen);
+    if !(holds && !unchanged) {
+        return;
+    }
+    take_size(id, sizing, me.connection, &screen);
+    drop(all);
+    if let Some(hold) = declared_hold() {
+        announce(&typists, id, hold);
+    }
+}
+
+/// True when a phone has the terminal: the desktop's size is then kept for when
+/// it comes back instead of being applied over the phone's.
+/// A zero is not kept, so the caller's own write refuses it: stored, it would be
+/// applied to the PTY later by `give_back`, where nothing is left to refuse it.
+pub(crate) fn desktop_resize_held(id: u32, cols: u16, rows: u16) -> bool {
+    if cols == 0 || rows == 0 {
+        return false;
+    }
+    let mut all = sizing();
+    match all.get_mut(&id) {
+        Some(sizing) if sizing.by.is_some() => {
+            sizing.desktop = Some((cols, rows));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A phone that went away takes its screen with it; a terminal still sized to
+/// it goes back to the desktop's size rather than staying phone-shaped.
+fn forget_screen(id: u32, connection: u64) -> bool {
+    let mut all = sizing();
+    let Some(sizing) = all.get_mut(&id) else {
+        return false;
+    };
+    sizing.phones.remove(&connection);
+    let gave_back = sizing.by == Some(connection);
+    if gave_back {
+        give_back(id, sizing);
+    }
+    if sizing.by.is_none() && sizing.phones.is_empty() {
+        all.remove(&id);
+    }
+    gave_back
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
 
     /// Per test, so two tests never contend for one pty's floor.
@@ -561,12 +765,15 @@ mod tests {
     /// One watcher slot serves the whole process, so the announcing tests take
     /// turns at it. Each reads only its own pty out of what it caught, so a
     /// session another test is typing into cannot reach its assertions.
-    static SPEAKING: Mutex<()> = Mutex::new(());
+    /// One slot, one process: a listener anywhere in this crate's tests takes
+    /// this turn, or a `Heard` going out of scope in one module clears the
+    /// watcher another module is still listening through.
+    pub(crate) static SPEAKING: Mutex<()> = Mutex::new(());
 
-    struct Heard(std::sync::Arc<Mutex<Vec<Ownership>>>);
+    pub(crate) struct Heard(std::sync::Arc<Mutex<Vec<Ownership>>>);
 
     impl Heard {
-        fn listening() -> (Self, MutexGuard<'static, ()>) {
+        pub(crate) fn listening() -> (Self, MutexGuard<'static, ()>) {
             let turn = SPEAKING.lock().unwrap_or_else(PoisonError::into_inner);
             let caught: std::sync::Arc<Mutex<Vec<Ownership>>> = Default::default();
             let into = caught.clone();
@@ -586,6 +793,31 @@ mod tests {
                 .filter(|o| o.pty == id)
                 .map(|o| (o.holder.as_ref().map(|h| h.connection), o.hold_ms))
                 .collect()
+        }
+
+        /// Every size the words about `id` carried, in order. The desktop's grid
+        /// follows this field, so the FIRST word after a take must already carry
+        /// the size the PTY ended at; a word built before the size followed
+        /// carries the size it was leaving and nothing types again to correct it.
+        pub(crate) fn sizes_about(&self, id: u32) -> Vec<Option<(u16, u16)>> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|o| o.pty == id)
+                .map(|o| o.size.map(|s| (s.cols, s.rows)))
+                .collect()
+        }
+
+        /// The word a view ends up keeping: later words overwrite earlier ones,
+        /// so only the last one is what either end draws.
+        fn last_about(&self, id: u32) -> Option<u64> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .rfind(|o| o.pty == id)
+                .and_then(|o| o.owner.as_ref().map(|h| h.connection))
         }
     }
 
@@ -654,36 +886,175 @@ mod tests {
         assert_eq!(
             (heard.about(id), desktop_now),
             (
-                vec![
-                    (Some(4), 400),
-                    (None, 400),
-                    (Some(DESKTOP_CONNECTION), 400),
-                ],
+                vec![(Some(4), 400), (None, 400), (Some(DESKTOP_CONNECTION), 400),],
                 Ok(()),
             ),
         );
         release(id, DESKTOP_CONNECTION);
     }
 
-    /// A holder that has gone quiet past the hold IS free — which is what
-    /// `claim` finds — so the view a mounting end reads says so rather than
-    /// dimming it for a burst that ended hours ago.
+    /// A holder that has gone quiet past the hold frees the typing floor —
+    /// which is what `claim` finds — but the terminal stays its owner's: it
+    /// changes hands only when the other side uses it.
     #[test]
-    fn the_mount_read_reports_a_live_hold_and_never_a_stale_one() {
+    fn the_mount_read_frees_the_floor_after_the_hold_but_keeps_the_owner() {
         let id = pty();
         let t0 = Instant::now();
         let (_heard, _turn) = Heard::listening();
         remember_hold(HOLD);
         assert_eq!(claim_at(id, &phone(5), HOLD, t0), Ok(()));
 
-        let live = owner_of_at(id, t0 + Duration::from_millis(399));
-        let stale = owner_of_at(id, t0 + Duration::from_millis(400));
+        let read = |at| {
+            owner_of_at(id, t0 + Duration::from_millis(at)).map(|o| {
+                (
+                    o.holder.map(|h| h.connection),
+                    o.owner.map(|h| h.connection),
+                )
+            })
+        };
 
         assert_eq!(
-            (live.and_then(|o| o.holder).map(|h| h.connection), stale),
-            (Some(5), None),
+            (read(399), read(400), read(3_600_000)),
+            (
+                Some((Some(5), Some(5))),
+                Some((None, Some(5))),
+                Some((None, Some(5)))
+            ),
         );
         release(id, 5);
+        assert_eq!(
+            owner_of_at(id, t0),
+            None,
+            "a released terminal has no owner"
+        );
+    }
+
+    /// Both apps' terminals answer queries and report focus unasked; only a
+    /// person's input may move a terminal between them.
+    #[test]
+    fn only_a_persons_input_counts_as_using_the_terminal() {
+        let cases: [&[u8]; 8] = [
+            b"a",
+            b"\r",
+            b"\x1b[A",
+            b"\x1b[24;80R",
+            b"\x1b[?62;22c",
+            b"\x1b[I",
+            b"\x1b[O\x1b[I",
+            b"\x1b[24;80Rq",
+        ];
+        assert_eq!(
+            cases.map(is_interaction),
+            [true, true, true, false, false, false, false, true],
+        );
+    }
+
+    /// Size follows control, not the typing floor: a phone's screen is kept
+    /// from the moment it is said, used only once that phone takes the
+    /// terminal, still reported after its typing has gone quiet, and given
+    /// back the moment the desktop takes it.
+    #[test]
+    fn the_size_is_the_screen_of_whoever_took_the_terminal_last() {
+        let id = pty();
+        let t0 = Instant::now();
+        let (_heard, _turn) = Heard::listening();
+        remember_hold(HOLD);
+        let me = phone(6);
+
+        phone_size(id, &me, 43, 28);
+        let said_only = sized_by(id);
+        let mac_before = desktop_resize_held(id, 100, 30);
+        assert_eq!(claim_at(id, &me, HOLD, t0), Ok(()));
+        let taken = sized_by(id);
+        let mac_while_phone = desktop_resize_held(id, 120, 40);
+        let quiet = owner_of_at(id, t0 + Duration::from_secs(9))
+            .map(|o| (o.holder, o.owner.map(|h| h.connection), sized_by(id)));
+        typed_locally_at(id, t0 + Duration::from_secs(9), Some(HOLD));
+        let given_back = sized_by(id);
+        let mac_after = desktop_resize_held(id, 120, 40);
+
+        assert_eq!(
+            (
+                said_only,
+                mac_before,
+                taken,
+                mac_while_phone,
+                quiet,
+                given_back,
+                mac_after
+            ),
+            (
+                None,
+                false,
+                Some((6, 43, 28)),
+                true,
+                Some((None, Some(6), Some((6, 43, 28)))),
+                None,
+                false,
+            ),
+        );
+        release(id, 6);
+        release(id, DESKTOP_CONNECTION);
+    }
+
+    /// A phone that goes away holding the size must not leave the desktop
+    /// drawing a phone-shaped terminal.
+    #[test]
+    fn a_phone_that_goes_away_gives_the_size_back() {
+        let id = pty();
+        let me = phone(8);
+        phone_size(id, &me, 43, 28);
+        assert_eq!(claim_at(id, &me, HOLD, Instant::now()), Ok(()));
+        let held = sized_by(id).is_some();
+
+        release(id, 8);
+
+        assert_eq!(
+            (held, sized_by(id), desktop_resize_held(id, 1, 1)),
+            (true, None, false)
+        );
+    }
+
+    /// This label reaches a reader as free text inside a refusal string, and the
+    /// view that maps it onto a word a person recognises can only match on the
+    /// word itself. A rename here leaves both suites green and shows the phone's
+    /// reader the raw Rust label, so the two files are tied from this side — the
+    /// side that owns the name.
+    #[test]
+    fn a_reader_maps_the_desktops_own_label_onto_its_own_word() {
+        let view = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/modules/terminal/lib/terminalOwner.ts");
+        let source = std::fs::read_to_string(&view).expect("the view that reads the label");
+
+        assert!(
+            source.contains(&format!(
+                "export const DESKTOP_DEVICE = {DESKTOP_DEVICE:?};"
+            )),
+            "{} must declare DESKTOP_DEVICE as {DESKTOP_DEVICE:?}",
+            view.display()
+        );
+    }
+
+    /// A zero kept as the desktop's size is applied to the PTY later, by
+    /// `give_back`, where there is no caller left to refuse it — so it is refused
+    /// where it would be kept, and the real size it would have replaced survives.
+    #[test]
+    fn a_zero_is_never_kept_as_the_size_the_desktop_comes_back_to() {
+        let id = pty();
+        let me = phone(9);
+        phone_size(id, &me, 43, 28);
+        assert_eq!(claim_at(id, &me, HOLD, Instant::now()), Ok(()));
+        let real = desktop_resize_held(id, 120, 40);
+
+        let no_cols = desktop_resize_held(id, 0, 40);
+        let no_rows = desktop_resize_held(id, 120, 0);
+
+        release(id, 9);
+        assert_eq!(
+            (real, no_cols, no_rows, desktop_resize_held(id, 1, 1)),
+            (true, false, false, false),
+            "a phone gone gives the terminal back, so nothing holds a size now"
+        );
     }
 
     /// Nothing to announce with no link declared: one end holds everything it
@@ -697,6 +1068,285 @@ mod tests {
 
         assert_eq!(heard.about(id), Vec::new());
         release(id, DESKTOP_CONNECTION);
+    }
+
+    /// Two connections claiming at once must leave the size on whoever ended up
+    /// holding it. Nothing types again to correct it: the next thing the loser's
+    /// screen does is size the terminal for a side that is not using it.
+    /// Same instrument as its sibling below: contention on the size map is what
+    /// makes the window wide enough to be caught rather than merely to exist.
+    #[test]
+    fn concurrent_claims_leave_the_size_on_whoever_ends_up_holding_it() {
+        remember_hold(HOLD);
+        let contending = std::sync::atomic::AtomicBool::new(true);
+        let mut split = 0;
+        std::thread::scope(|noise| {
+            noise.spawn(|| {
+                while contending.load(Ordering::Relaxed) {
+                    drop(sizing());
+                }
+            });
+            // Zero only as the CLAIM's hold, so neither side is ever held off
+            // and both reach the size change: the race is the point, not the
+            // floor.
+            for _ in 0..400 {
+                let id = pty();
+                let (a, b) = (phone(1), phone(2));
+                phone_size(id, &a, 40, 10);
+                phone_size(id, &b, 90, 30);
+
+                let gate = std::sync::Barrier::new(2);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        gate.wait();
+                        claim(id, &a, Duration::ZERO)
+                    });
+                    s.spawn(|| {
+                        gate.wait();
+                        claim(id, &b, Duration::ZERO)
+                    });
+                });
+
+                if holder_of(id).map(|h| h.connection) != sized_by(id).map(|(c, ..)| c) {
+                    split += 1;
+                }
+                release(id, 1);
+                release(id, 2);
+            }
+            contending.store(false, Ordering::Relaxed);
+        });
+        assert_eq!(split, 0, "of 400 concurrent pairs");
+    }
+
+    /// A screen said while the other side is taking the terminal must not land
+    /// after it. The sayer HELD it when it spoke, so a holder read outside the
+    /// write leaves the terminal sized to the side that just lost it, and
+    /// nothing types again to correct that.
+    ///
+    /// The contender is the instrument. Left to chance the window is 3 pairs in
+    /// 20_000 — real, and far too rare for a test to be a net; holding the size
+    /// map against both racers puts the take mid-flight where the say lands.
+    #[test]
+    fn a_screen_said_as_the_other_side_takes_over_leaves_the_size_on_the_taker() {
+        remember_hold(HOLD);
+        let contending = std::sync::atomic::AtomicBool::new(true);
+        let mut split = 0;
+        std::thread::scope(|noise| {
+            noise.spawn(|| {
+                while contending.load(Ordering::Relaxed) {
+                    drop(sizing());
+                }
+            });
+            for _ in 0..400 {
+                let id = pty();
+                let (a, b) = (phone(1), phone(2));
+                phone_size(id, &a, 40, 10);
+                phone_size(id, &b, 90, 30);
+                // Zero as the claim's hold, so b never holds a off: the race is
+                // the point, not the floor.
+                claim(id, &b, Duration::ZERO).expect("b takes it first");
+
+                let gate = std::sync::Barrier::new(2);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        gate.wait();
+                        claim(id, &a, Duration::ZERO)
+                    });
+                    s.spawn(|| {
+                        gate.wait();
+                        phone_size(id, &b, 91, 31);
+                    });
+                });
+
+                if holder_of(id).map(|h| h.connection) != sized_by(id).map(|(c, ..)| c) {
+                    split += 1;
+                }
+                release(id, 1);
+                release(id, 2);
+            }
+            contending.store(false, Ordering::Relaxed);
+        });
+        assert_eq!(split, 0, "of 400 concurrent say-and-take pairs");
+    }
+
+    /// Contention on every lock the word passes through, so the window between
+    /// deciding the holder and naming it is wide enough for a test to be a net
+    /// rather than merely wide enough to exist.
+    fn contended(run: impl Fn() -> usize) -> usize {
+        let contending = std::sync::atomic::AtomicBool::new(true);
+        let split = std::thread::scope(|noise| {
+            noise.spawn(|| {
+                while contending.load(Ordering::Relaxed) {
+                    drop(sizing());
+                }
+            });
+            noise.spawn(|| {
+                while contending.load(Ordering::Relaxed) {
+                    drop(typists());
+                }
+            });
+            noise.spawn(|| {
+                while contending.load(Ordering::Relaxed) {
+                    drop(WATCH.lock().unwrap_or_else(PoisonError::into_inner));
+                }
+            });
+            let split = run();
+            contending.store(false, Ordering::Relaxed);
+            split
+        });
+        split
+    }
+
+    /// Both ends keep the LAST word they were sent, so a word built after its
+    /// holder's lock was released is a wrong view that nothing corrects: the
+    /// loser reads `owner` as itself and draws "Yours" instead of the blur, and
+    /// `followOwner` snaps the desktop's grid to the `size` the loser read at its
+    /// own moment — a column count the PTY is not at.
+    #[test]
+    fn the_last_word_of_a_race_between_two_phones_names_whoever_ended_up_holding_it() {
+        remember_hold(HOLD);
+        let (heard, _turn) = Heard::listening();
+        let inverted = contended(|| {
+            let mut inverted = 0;
+            for _ in 0..400 {
+                let id = pty();
+                let (a, b) = (phone(1), phone(2));
+                let gate = std::sync::Barrier::new(2);
+                // Zero as the hold, so neither side is ever held off and both
+                // reach the word: the race is the point, not the floor.
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        gate.wait();
+                        claim(id, &a, Duration::ZERO)
+                    });
+                    s.spawn(|| {
+                        gate.wait();
+                        claim(id, &b, Duration::ZERO)
+                    });
+                });
+                if heard.last_about(id) != holder_of(id).map(|h| h.connection) {
+                    inverted += 1;
+                }
+                release(id, 1);
+                release(id, 2);
+            }
+            inverted
+        });
+        assert_eq!(inverted, 0, "of 400 concurrent pairs, last word vs holder");
+    }
+
+    /// The desktop's own keystrokes reach the same maps by their own path, and
+    /// that path emits its own word. A Mac and a phone typing at once must not
+    /// leave the Mac drawing a terminal a phone holds, or sized to its screen.
+    #[test]
+    fn the_last_word_of_a_race_between_the_desktop_and_a_phone_names_the_holder() {
+        remember_hold(HOLD);
+        let (heard, _turn) = Heard::listening();
+        let inverted = contended(|| {
+            let mut inverted = 0;
+            for _ in 0..400 {
+                let id = pty();
+                let it = phone(3);
+                let gate = std::sync::Barrier::new(2);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        gate.wait();
+                        claim(id, &it, Duration::ZERO)
+                    });
+                    s.spawn(|| {
+                        gate.wait();
+                        typed_locally_at(id, Instant::now(), Some(HOLD));
+                    });
+                });
+                if heard.last_about(id) != holder_of(id).map(|h| h.connection) {
+                    inverted += 1;
+                }
+                release(id, 3);
+                release(id, DESKTOP_CONNECTION);
+            }
+            inverted
+        });
+        assert_eq!(
+            inverted, 0,
+            "of 400 concurrent desktop-and-phone pairs, last word vs holder"
+        );
+    }
+
+    /// A phone saying its screen, and a link going away, each emit their own
+    /// word, so each is the same race from another side: a say or a release that
+    /// names a holder after its lock is gone can land after the word of the claim
+    /// that took the terminal.
+    #[test]
+    fn the_last_word_of_a_race_with_a_screen_said_or_a_link_lost_names_the_holder() {
+        remember_hold(HOLD);
+        let (heard, _turn) = Heard::listening();
+        let inverted = contended(|| {
+            let mut inverted = 0;
+            for _ in 0..400 {
+                let (said, lost) = (pty(), pty());
+                let (a, b) = (phone(1), phone(2));
+                phone_size(said, &b, 90, 30);
+                claim(said, &b, Duration::ZERO).expect("b takes the said one first");
+                claim(lost, &b, Duration::ZERO).expect("b takes the lost one first");
+
+                let gate = std::sync::Barrier::new(4);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        gate.wait();
+                        claim(said, &a, Duration::ZERO)
+                    });
+                    s.spawn(|| {
+                        gate.wait();
+                        phone_size(said, &b, 91, 31);
+                    });
+                    s.spawn(|| {
+                        gate.wait();
+                        claim(lost, &a, Duration::ZERO)
+                    });
+                    s.spawn(|| {
+                        gate.wait();
+                        release(lost, 2);
+                    });
+                });
+
+                for id in [said, lost] {
+                    if heard.last_about(id) != holder_of(id).map(|h| h.connection) {
+                        inverted += 1;
+                    }
+                    release(id, 1);
+                    release(id, 2);
+                }
+            }
+            inverted
+        });
+        assert_eq!(
+            inverted, 0,
+            "of 800 concurrent say-or-lose words, last word vs holder"
+        );
+    }
+
+    /// The word as the views parse it. A renamed or dropped field leaves the
+    /// side that does not own the terminal with no size to follow, silently.
+    #[test]
+    fn the_word_carries_the_size_under_the_names_the_views_read() {
+        let word = Ownership {
+            pty: 3,
+            holder: None,
+            hold_ms: 400,
+            owner: None,
+            size: Some(Screen { cols: 43, rows: 28 }),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&word).expect("the word serializes"),
+            serde_json::json!({
+                "pty": 3,
+                "holder": null,
+                "holdMs": 400,
+                "owner": null,
+                "size": {"cols": 43, "rows": 28},
+            }),
+        );
     }
 
     #[test]

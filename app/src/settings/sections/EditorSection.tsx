@@ -7,11 +7,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { fmtShortcut } from "@/lib/platform";
 import {
   FORMATTER_LABELS,
   FORMATTERS,
 } from "@/modules/editor/lib/externalFormat";
 import { EXPOSED_LANGUAGES } from "@/modules/editor/lib/languageDefinitions";
+import {
+  AUTO_SAVE_MODES,
+  type AutoSaveMode,
+  isAutoSaveMode,
+} from "@/modules/settings/autoSaveMode";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   AUTO_SAVE_DELAY_MAX,
@@ -19,8 +25,8 @@ import {
   clampAutoSaveDelay,
   EDITOR_FONT_SIZES,
   type EditorFormatter,
-  setEditorAutoSave,
   setEditorAutoSaveDelay,
+  setEditorAutoSaveMode,
   setEditorCustomFormatCommand,
   setEditorFontSize,
   setEditorFormatOnSave,
@@ -29,6 +35,7 @@ import {
   setEditorWordWrap,
   setVimMode,
 } from "@/modules/settings/store";
+import { useShortcutLabel } from "@/modules/shortcuts";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
@@ -36,14 +43,16 @@ import { LspServersGroup } from "../components/LspServersGroup";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
 
-const AUTO_SAVE_STEP = 100;
+const AUTO_SAVE_STEP_SECONDS = 0.1;
+
+function msToSeconds(ms: number): string {
+  return String(ms / 1000);
+}
 
 export function EditorSection() {
   const editorFontSize = usePreferencesStore((s) => s.editorFontSize);
   const vimMode = usePreferencesStore((s) => s.vimMode);
   const editorWordWrap = usePreferencesStore((s) => s.editorWordWrap);
-  const editorAutoSave = usePreferencesStore((s) => s.editorAutoSave);
-  const editorAutoSaveDelay = usePreferencesStore((s) => s.editorAutoSaveDelay);
   const editorFormatOnSave = usePreferencesStore((s) => s.editorFormatOnSave);
   const editorFormatter = usePreferencesStore((s) => s.editorFormatter);
   const editorFormatterByLang = usePreferencesStore(
@@ -109,24 +118,10 @@ export function EditorSection() {
 
       <div className="flex flex-col gap-2">
         <Label>Saving</Label>
-        <SettingRow
-          title="Auto save"
-          description="Automatically save files after a delay when changes are detected."
-        >
-          <Switch
-            checked={editorAutoSave}
-            onCheckedChange={(v) => void setEditorAutoSave(v)}
-          />
-        </SettingRow>
-        {editorAutoSave && (
-          <AutoSaveDelayInput
-            value={editorAutoSaveDelay}
-            onChange={(v) => void setEditorAutoSaveDelay(v)}
-          />
-        )}
+        <AutoSaveSettings />
         <SettingRow
           title="Format on save"
-          description="Format the file on explicit save (Cmd+S / :w) with the formatter below."
+          description="Format the file when it saves. Not when saving after a delay."
         >
           <Switch
             checked={editorFormatOnSave}
@@ -152,6 +147,55 @@ export function EditorSection() {
 
       <LspServersGroup />
     </div>
+  );
+}
+
+const AUTO_SAVE_LABELS: Record<AutoSaveMode, string> = {
+  off: "Off",
+  afterDelay: "After a short wait",
+  onFocusChange: "When you leave the editor",
+  onWindowChange: "When you leave the app",
+};
+
+export function AutoSaveSettings() {
+  const mode = usePreferencesStore((s) => s.editorAutoSaveMode);
+  const delay = usePreferencesStore((s) => s.editorAutoSaveDelay);
+  const saveKey = fmtShortcut(...useShortcutLabel("editor.save").split(" "));
+  return (
+    <>
+      <SettingRow
+        title="Auto save"
+        description={`When to save without ${saveKey}.`}
+      >
+        <Select
+          value={mode}
+          onValueChange={(v) => {
+            if (isAutoSaveMode(v)) void setEditorAutoSaveMode(v);
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            className="h-8 w-48 text-[12px]"
+            aria-label="Auto save"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {AUTO_SAVE_MODES.map((m) => (
+              <SelectItem key={m} value={m} className="text-[12px]">
+                {AUTO_SAVE_LABELS[m]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SettingRow>
+      {mode === "afterDelay" && (
+        <AutoSaveDelayInput
+          value={delay}
+          onChange={(v) => void setEditorAutoSaveDelay(v)}
+        />
+      )}
+    </>
   );
 }
 
@@ -304,34 +348,35 @@ function AutoSaveDelayInput({
   value: number;
   onChange: (v: number) => void;
 }) {
-  const [draft, setDraft] = useState(String(value));
+  const [draft, setDraft] = useState(msToSeconds(value));
 
   useEffect(() => {
-    setDraft(String(value));
+    setDraft(msToSeconds(value));
   }, [value]);
 
   const commit = () => {
     const n = Number(draft);
     if (!Number.isFinite(n)) {
-      setDraft(String(value));
+      setDraft(msToSeconds(value));
       return;
     }
-    const clamped = clampAutoSaveDelay(n);
-    setDraft(String(clamped));
+    const clamped = clampAutoSaveDelay(n * 1000);
+    setDraft(msToSeconds(clamped));
     if (clamped !== value) onChange(clamped);
   };
 
   return (
     <SettingRow
-      title="Auto save delay"
-      description="Delay before unsaved changes are saved automatically."
+      title="Wait time"
+      description="How long to wait after you stop typing."
     >
       <div className="flex items-center gap-2">
         <Input
           type="number"
-          min={AUTO_SAVE_DELAY_MIN}
-          max={AUTO_SAVE_DELAY_MAX}
-          step={AUTO_SAVE_STEP}
+          aria-label="Wait time in seconds"
+          min={AUTO_SAVE_DELAY_MIN / 1000}
+          max={AUTO_SAVE_DELAY_MAX / 1000}
+          step={AUTO_SAVE_STEP_SECONDS}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
@@ -342,7 +387,7 @@ function AutoSaveDelayInput({
           }}
           className="h-8 w-20 rounded-md border border-border bg-background px-2.5 text-right text-[12px] md:text-[12px] tabular-nums outline-none focus:border-foreground/40 focus-visible:ring-0 focus-visible:border-foreground/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
         />
-        <span className="text-[11px] text-muted-foreground">ms</span>
+        <span className="text-[11px] text-muted-foreground">sec</span>
       </div>
     </SettingRow>
   );

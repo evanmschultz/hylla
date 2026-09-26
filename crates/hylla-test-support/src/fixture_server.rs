@@ -8,18 +8,18 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-/// Drains request line, headers and body off `stream`, returning the request
-/// line and the body bytes.
+/// Drains request line, headers and body off `stream`.
 ///
 /// The body must leave the socket even where the reply ignores it: leftover
 /// bytes wedge clients that reuse a connection. The request line comes back so
 /// an endpoint can refuse a method or path it does not serve.
-fn read_request(stream: &TcpStream) -> (String, Vec<u8>) {
+fn read_request(stream: &TcpStream) -> (String, Vec<(String, String)>, Vec<u8>) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream for read"));
     let mut request_line = String::new();
+    let mut headers = Vec::new();
     let mut content_length = 0usize;
     loop {
         let mut line = String::new();
@@ -31,15 +31,19 @@ fn read_request(stream: &TcpStream) -> (String, Vec<u8>) {
             request_line = line.trim_end().to_string();
             continue;
         }
-        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-            content_length = rest.trim().parse().unwrap_or(0);
+        if let Some((name, value)) = line.trim_end().split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            if name == "content-length" {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+            headers.push((name, value.trim().to_owned()));
         }
     }
     let mut body = vec![0u8; content_length];
     // A short read means the peer hung up mid-body; the caller answers on the
     // truncated bytes rather than killing this detached thread.
     let _ = reader.read_exact(&mut body);
-    (request_line, body)
+    (request_line, headers, body)
 }
 
 /// Reason phrase for `status`.
@@ -105,40 +109,6 @@ pub fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
     format!("http://{addr}")
 }
 
-/// [`spawn_fixture_server`] that also hands back the posted request body.
-///
-/// A request-shape claim is only observable from the server's side: a serde
-/// round-trip of the request struct proves nothing about what the client
-/// actually sent. Still a byte replay — the reply never depends on the request.
-pub fn spawn_capturing_fixture_server(
-    status: u16,
-    body: Vec<u8>,
-) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
-    let addr = listener.local_addr().expect("read bound addr");
-    let (tx, rx) = std::sync::mpsc::channel();
-
-    std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let (_, request) = read_request(&stream);
-        // The receiver may already be gone if the test failed first; nothing
-        // is left to report to on this detached thread.
-        let _ = tx.send(request);
-        let header = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-            reason = reason_phrase(status),
-            len = body.len(),
-        );
-        // Best-effort write: a client that already hung up has no reader.
-        let _ = stream.write_all(header.as_bytes());
-        let _ = stream.write_all(&body);
-    });
-
-    (format!("http://{addr}"), rx)
-}
-
 /// Spins up a MULTI-connection server on an OS-assigned loopback port,
 /// replaying `status`/`body` verbatim to EVERY connection. Returns its
 /// `http://addr` base URL.
@@ -175,6 +145,89 @@ pub fn spawn_repeating_fixture_server(status: u16, body: Vec<u8>) -> String {
     });
 
     format!("http://{addr}")
+}
+
+/// One request this fixture received, as it arrived on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedRequest {
+    /// The HTTP request line, e.g. `POST /v1/chat/completions HTTP/1.1`.
+    pub request_line: String,
+    /// Every header in arrival order, names lowercased, values trimmed.
+    pub headers: Vec<(String, String)>,
+    /// The request body bytes, undecoded.
+    pub body: Vec<u8>,
+}
+
+impl RecordedRequest {
+    /// Every value sent under `name`, matched case-insensitively.
+    #[must_use]
+    pub fn header_values(&self, name: &str) -> Vec<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .filter(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
+    /// The body decoded as JSON.
+    ///
+    /// # Panics
+    /// If the body is not valid JSON — a caller asserting on request SHAPE has
+    /// no fallback worth taking, and a silent `None` would read as "the field
+    /// was absent" when the truth is "nothing was parsed".
+    #[must_use]
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).expect("recorded request body is JSON")
+    }
+}
+
+/// [`spawn_repeating_fixture_server`] that also RECORDS every request it
+/// received, newest last. Returns its `http://addr` base URL and the log.
+///
+/// What a byte-replay server cannot show: that a value the caller DECLARED
+/// actually left the machine. A test asserting on an adapter's own struct
+/// re-implements the adapter instead of observing it, so deleting the line that
+/// fills the field stays invisible; only the posted bytes can catch that.
+///
+/// Still a **WIRE** fixture: the reply never branches on what was recorded, so
+/// nothing here can be cited as provider semantics.
+///
+/// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
+pub fn spawn_recording_fixture_server(
+    status: u16,
+    body: Vec<u8>,
+) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let (request_line, headers, request_body) = read_request(&stream);
+            // A poisoned log means an asserting test already panicked; there is
+            // nowhere to surface that from this detached thread.
+            if let Ok(mut entries) = log.lock() {
+                entries.push(RecordedRequest {
+                    request_line,
+                    headers,
+                    body: request_body,
+                });
+            }
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = reason_phrase(status),
+                len = body.len(),
+            );
+            // Best-effort write on a detached background thread — a client that
+            // already hung up leaves nowhere to surface a write failure.
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+
+    (format!("http://{addr}"), seen)
 }
 
 /// Spins up a loopback server that ACCEPTS every connection, drains the
@@ -243,53 +296,87 @@ pub fn spawn_counting_echo_embeddings_server(dim: usize) -> (String, Arc<AtomicU
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
             counter.fetch_add(1, Ordering::SeqCst);
-            let (request_line, request) = read_request(&stream);
-            let mut target = request_line.split_whitespace();
-            let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
-            let count = serde_json::from_slice::<serde_json::Value>(&request)
-                .ok()
-                .and_then(|v| match &v["input"] {
-                    serde_json::Value::Array(items) => Some(items.len()),
-                    serde_json::Value::String(_) => Some(1),
-                    _ => None,
-                });
-            let (status, body) = match (on_route, count) {
-                (false, _) => (
-                    404,
-                    format!(
-                        r#"{{"error":{{"message":"fixture serves POST /v1/embeddings only; got {request_line}"}}}}"#
-                    ),
-                ),
-                (true, Some(n)) => {
-                    let data: Vec<serde_json::Value> = (0..n)
-                        .map(|_| {
-                            serde_json::json!({
-                                "object": "embedding",
-                                "embedding": vec![0.5f32; dim],
-                            })
-                        })
-                        .collect();
-                    let payload = serde_json::json!({ "object": "list", "data": data });
-                    (200, payload.to_string())
-                }
-                (true, None) => (
-                    400,
-                    r#"{"error":{"message":"request carried no decodable `input`"}}"#.to_string(),
-                ),
-            };
-            let header = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-                reason = reason_phrase(status),
-                len = body.len(),
-            );
-            // Best-effort write on a detached background thread — a client that
-            // already hung up leaves nowhere to surface a write failure.
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(body.as_bytes());
+            let (request_line, _headers, request) = read_request(&stream);
+            write_echo_reply(&mut stream, &request_line, &request, dim);
         }
     });
 
     (format!("http://{addr}"), requests)
+}
+
+/// [`spawn_echo_embeddings_server`] that also RECORDS every request, newest
+/// last: a request-shape claim on a path whose batch size follows a real corpus
+/// needs both an arity-following reply and the posted bytes.
+pub fn spawn_recording_echo_embeddings_server(
+    dim: usize,
+) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let (request_line, headers, body) = read_request(&stream);
+            // Logged BEFORE the reply, so a caller whose call returned can read
+            // its own entry without racing this thread.
+            if let Ok(mut entries) = log.lock() {
+                entries.push(RecordedRequest {
+                    request_line: request_line.clone(),
+                    headers,
+                    body: body.clone(),
+                });
+            }
+            write_echo_reply(&mut stream, &request_line, &body, dim);
+        }
+    });
+
+    (format!("http://{addr}"), seen)
+}
+
+fn write_echo_reply(stream: &mut TcpStream, request_line: &str, request: &[u8], dim: usize) {
+    let mut target = request_line.split_whitespace();
+    let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
+    let count = serde_json::from_slice::<serde_json::Value>(request)
+        .ok()
+        .and_then(|v| match &v["input"] {
+            serde_json::Value::Array(items) => Some(items.len()),
+            serde_json::Value::String(_) => Some(1),
+            _ => None,
+        });
+    let (status, body) = match (on_route, count) {
+        (false, _) => (
+            404,
+            format!(
+                r#"{{"error":{{"message":"fixture serves POST /v1/embeddings only; got {request_line}"}}}}"#
+            ),
+        ),
+        (true, Some(n)) => {
+            let data: Vec<serde_json::Value> = (0..n)
+                .map(|_| {
+                    serde_json::json!({
+                        "object": "embedding",
+                        "embedding": vec![0.5f32; dim],
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({ "object": "list", "data": data });
+            (200, payload.to_string())
+        }
+        (true, None) => (
+            400,
+            r#"{"error":{"message":"request carried no decodable `input`"}}"#.to_string(),
+        ),
+    };
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+        reason = reason_phrase(status),
+        len = body.len(),
+    );
+    // Best-effort write on a detached background thread — a client that
+    // already hung up leaves nowhere to surface a write failure.
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
 }
 
 #[cfg(test)]
@@ -298,7 +385,8 @@ mod tests {
     use std::net::TcpStream;
 
     use super::{
-        spawn_echo_embeddings_server, spawn_fixture_server, spawn_repeating_fixture_server,
+        spawn_echo_embeddings_server, spawn_fixture_server, spawn_recording_fixture_server,
+        spawn_repeating_fixture_server,
     };
 
     /// Real captured Ollama `/v1/embeddings` body — the SAME artifact
@@ -498,6 +586,35 @@ mod tests {
         let (wrong_method, _, _) =
             split_response(&request(&base_url, "GET", "/v1/embeddings", countable));
         assert_eq!(wrong_method, "HTTP/1.1 404 ERROR");
+    }
+
+    /// The recorder is only worth trusting if it distinguishes requests: two
+    /// different bodies over two connections come back in order, each with its
+    /// own request line, while the REPLY stays the caller's constant bytes.
+    ///
+    /// A recorder that returned the same entry twice, or dropped one, would let
+    /// a consumer's "the declared value rode the wire" assertion pass on the
+    /// wrong request.
+    #[test]
+    fn the_recorder_keeps_every_request_distinct_and_in_order() {
+        let (base_url, seen) = spawn_recording_fixture_server(200, br#"{"ok":true}"#.to_vec());
+
+        let first = request(&base_url, "POST", "/v1/chat/completions", br#"{"n":1}"#);
+        let (status_line, _, reply) = split_response(&first);
+        assert_eq!(status_line, "HTTP/1.1 200 OK");
+        assert_eq!(reply, br#"{"ok":true}"#, "the reply is the caller's bytes");
+
+        let _ = request(&base_url, "GET", "/v1/models", br#"{"n":2}"#);
+
+        let entries = seen.lock().expect("recorder log").clone();
+        assert_eq!(entries.len(), 2, "one entry per connection: {entries:?}");
+        assert_eq!(
+            entries[0].request_line,
+            "POST /v1/chat/completions HTTP/1.1"
+        );
+        assert_eq!(entries[0].json()["n"], 1);
+        assert_eq!(entries[1].request_line, "GET /v1/models HTTP/1.1");
+        assert_eq!(entries[1].json()["n"], 2);
     }
 
     /// An `input` the fixture cannot count is refused, never coerced to a count

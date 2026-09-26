@@ -4,7 +4,7 @@ use hylla_app_lib::settings_groups::{
     group_create_impl, group_delete_impl, group_get_impl, group_list_impl, GroupCommandError,
     ReferencingTemplateWire,
 };
-use hylla_settings::{ProfileName, SettingsDb};
+use hylla_settings::{Description, ProfileName, SettingsDb};
 
 /// The complete group-command sequence uses one real settings database.  Its
 /// final listing is compared with an independently declared set, while the
@@ -32,9 +32,18 @@ async fn group_cores_drive_one_real_database_and_refuse_orphaning() {
         .await
         .expect("seed referencing template");
 
-    group_create_impl(&settings, "created-through-core")
+    group_create_impl(&settings, "created-through-core", "Core prompts.")
         .await
         .expect("create through core");
+    assert_eq!(
+        settings
+            .group_get(&ProfileName::parse("created-through-core").expect("name"))
+            .await
+            .expect("created")
+            .description,
+        Some(Description::parse("Core prompts.").expect("description")),
+        "the create must store the description it was given"
+    );
 
     let persisted_fetched = settings
         .group_get(&fetched)
@@ -90,4 +99,83 @@ async fn group_cores_drive_one_real_database_and_refuse_orphaning() {
         "seeded-for-get".to_owned(),
     ]);
     assert_eq!(observed, expected);
+}
+
+/// A saved profile naming a component makes its delete refuse with the
+/// profile-specific error, naming every profile — never collapsed into the
+/// template refusal or a generic settings error. Once released, it deletes.
+#[tokio::test]
+async fn a_component_named_by_a_profile_refuses_deletion_by_name() {
+    let settings = SettingsDb::open_in_memory()
+        .await
+        .expect("open settings.db");
+    let component = ProfileName::parse("named-component").expect("name");
+    let other = ProfileName::parse("other-component").expect("name");
+    group_create_impl(&settings, component.as_str(), "Named prompts.")
+        .await
+        .expect("component");
+    group_create_impl(&settings, other.as_str(), "Other prompts.")
+        .await
+        .expect("other");
+    let describe = |raw: &str| Description::parse(raw).expect("description");
+    for profile in ["zeta-books", "alpha-books"] {
+        settings
+            .profile_create(
+                &ProfileName::parse(profile).expect("name"),
+                &describe(profile),
+                std::slice::from_ref(&component),
+            )
+            .await
+            .expect("profile");
+    }
+
+    let refusal = group_delete_impl(&settings, component.as_str())
+        .await
+        .expect_err("a named component must not be deleted");
+    assert_eq!(
+        refusal,
+        GroupCommandError::NamedByProfiles {
+            name: "named-component".to_owned(),
+            profiles: vec!["alpha-books".to_owned(), "zeta-books".to_owned()],
+        }
+    );
+    assert!(group_get_impl(&settings, component.as_str()).await.is_ok());
+
+    for profile in ["zeta-books", "alpha-books"] {
+        settings
+            .profile_update(
+                &ProfileName::parse(profile).expect("name"),
+                &describe(profile),
+                std::slice::from_ref(&other),
+            )
+            .await
+            .expect("profile lets go");
+    }
+    assert!(group_delete_impl(&settings, component.as_str())
+        .await
+        .expect("an unnamed component deletes"));
+}
+
+/// A component is never born without a description: a blank one is refused
+/// with a short plain message, and nothing is created.
+#[tokio::test]
+async fn a_component_without_a_description_is_refused() {
+    let settings = SettingsDb::open_in_memory()
+        .await
+        .expect("open settings.db");
+    for blank in ["", "  \t", "\u{200B}"] {
+        let refusal = group_create_impl(&settings, "undescribed", blank)
+            .await
+            .expect_err("a blank description must refuse");
+        assert_eq!(
+            refusal,
+            GroupCommandError::InvalidDescription {
+                message: "Add a description: say what this component is for.".to_owned(),
+            }
+        );
+    }
+    assert!(matches!(
+        group_get_impl(&settings, "undescribed").await,
+        Err(GroupCommandError::NotFound { .. })
+    ));
 }

@@ -30,7 +30,7 @@
 //! rather than failing the whole ingest — the same behavior this command
 //! had before the key existed.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -266,7 +266,65 @@ pub struct IngestArgs {
     /// silent partial binding to an arbitrary root.
     #[arg(long)]
     pub doi: Option<String>,
+    /// Content-split size in characters for THIS ingest, overriding whatever
+    /// `ingest.split.max_chars` the cascade declares globally (DL-319: settable
+    /// globally AND per ingest).
+    ///
+    /// Checked against the declared embedding model's cap on the SAME
+    /// constructor the global value goes through, so a size no piece could ever
+    /// be embedded at refuses before any write rather than reaching the walk.
+    ///
+    /// A run that splits nothing — `--mode structural`, an undeclared embedding
+    /// route, or `fallback_policy = "reject"` — REFUSES this flag instead of
+    /// dropping it. An ambient global may sit inert under such a declaration;
+    /// a size typed for this one call and silently ignored is the quiet degrade
+    /// splitting exists to prevent.
+    #[arg(long)]
+    pub split_max_chars: Option<NonZeroUsize>,
+    /// The prompt profile this corpus is summarized under (DL-253) — a
+    /// user-named set such as `math-books` or `rust-project`. Checked BEFORE
+    /// any write: a profile that is undeclared, or that holds no body for a
+    /// kind this ingest will summarize, refuses with the graph byte-identical.
+    /// OMITTED keeps whatever profile this artifact@branch was last ingested
+    /// under; the choice belongs to the corpus, not to one call.
+    #[arg(long)]
+    pub prompt_profile: Option<String>,
 }
+
+/// A per-ingest `--split-max-chars` this run has nowhere to apply.
+///
+/// Typed so an operator branches the two shapes rather than substring-matching,
+/// and raised BEFORE any write so a refused flag leaves zero nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitSizeUnusable {
+    /// The run writes no embeddings, so no unit is an embedding unit to split.
+    NoEmbeddingRoute,
+    /// The declared fallback is `reject`: the operator asked for refusal of an
+    /// over-cap unit, and a per-call size cannot quietly convert that to a
+    /// split.
+    FallbackRejects,
+}
+
+impl std::fmt::Display for SplitSizeUnusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SplitSizeUnusable::NoEmbeddingRoute => f.write_str(
+                "--split-max-chars declares the size content is EMBEDDED in, but this ingest \
+                 writes no embeddings (`--mode structural`, or no models.embed_content \
+                 declaration resolved), so nothing was ingested. Drop the flag, or ingest with \
+                 `--mode embeddings` and a declared embedding route.",
+            ),
+            SplitSizeUnusable::FallbackRejects => f.write_str(
+                "--split-max-chars needs models.embed_content.fallback_policy = \"split\"; this \
+                 declaration says \"reject\", which refuses an over-cap unit rather than \
+                 splitting it, so nothing was ingested. Declare `split` to split at the size you \
+                 asked for.",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SplitSizeUnusable {}
 
 /// The CLI-side result of `hylla ingest repo`: the committed [`IngestReport`]
 /// PLUS an optional post-ingest `--doi` bind failure.
@@ -309,6 +367,10 @@ pub async fn run(
         IngestMode::Embeddings => true,
         IngestMode::Structural => false,
     };
+    // Beside the mode it contradicts, so the refusal costs no corpus open.
+    if !embed_content && args.split_max_chars.is_some() {
+        return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
+    }
 
     // Validate + bit-pack `--release-version` FIRST, before ANY write (before
     // `pipeline.ingest` consumes a committed band). The mapping row is recorded
@@ -337,6 +399,8 @@ pub async fn run(
     // reuses this exact resolved set rather than rebuilding a second cascade.
     let (dirs, cascade, embedding_dim) =
         common::resolve_dirs_and_embedding_dim(config_path).await?;
+    let artifact = ArtifactRef::new(&args.artifact_id, &args.branch)
+        .context("construct ArtifactRef from --artifact-id/--branch")?;
     // Opening seeds the shipped unit rules and server declarations, so the data
     // dir an ingest writes never lacks the declarations its graph is read by.
     let settings = common::open_settings_db(config_path).await?;
@@ -356,6 +420,17 @@ pub async fn run(
         .unit_language_containers()
         .await
         .context("read the declared container above the file per language")?;
+    // Read BEFORE the corpus opens; the gate itself runs inside the pipeline,
+    // after the walk and before the first write, on the kinds THIS ingest will
+    // summarize. A body discovered missing after publication would leave a
+    // graph only partly summarizable and nothing to say which nodes those are.
+    let prompt_profile = resolve_ingest_profile(
+        config_path,
+        &settings,
+        &artifact,
+        args.prompt_profile.as_deref(),
+    )
+    .await?;
     drop(settings);
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
@@ -366,8 +441,6 @@ pub async fn run(
         vector_index,
     )
     .await?;
-    let artifact = ArtifactRef::new(args.artifact_id, args.branch)
-        .context("construct ArtifactRef from --artifact-id/--branch")?;
 
     // Default snapshot = ingest-count (band N+1 after the artifact's current
     // max; first ingest = band 1). Replaces the KILLED unix-timestamp default
@@ -383,6 +456,10 @@ pub async fn run(
         .with_language_servers(language_servers)
         .with_language_containers(language_containers)
         .with_embedding_units(embedding_units);
+    let pipeline = match &prompt_profile {
+        Some(gate) => pipeline.with_plan_gate(std::sync::Arc::new(gate.clone())),
+        None => pipeline,
+    };
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
     // width came from — the identical call `serve` makes at serve.rs:145, so
@@ -411,9 +488,28 @@ pub async fn run(
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
                 .context("resolve the content-embedding runtime this ingest writes through")?;
+            // The per-ingest half of DL-319, rebound on the SAME cap-checking
+            // constructor the global declaration goes through, so one route
+            // decides every split size and none of them can skip the check.
+            let runtime = match args.split_max_chars {
+                None => runtime,
+                Some(chars) => {
+                    if runtime.fallback() != hylla_ingest::embedding::ContentFallback::Split {
+                        return Err(SplitSizeUnusable::FallbackRejects.into());
+                    }
+                    runtime
+                        .with_split_size(chars)
+                        .context("bind the --split-max-chars size this ingest splits content at")?
+                }
+            };
             pipeline.with_content_embedding(runtime)
         }
-        None => pipeline,
+        None => {
+            if args.split_max_chars.is_some() {
+                return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
+            }
+            pipeline
+        }
     };
     // Dirty-tree default-reject flows through the pipeline (ratified): a dirty
     // work tree without `--allow-dirty` errors BEFORE any write, so
@@ -428,6 +524,14 @@ pub async fn run(
         .await
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
+            IngestError::PlanRefused(refusal) => {
+                match refusal.downcast::<hylla_prompt::ProfileResolveError>() {
+                    Ok(refused) => anyhow::Error::new(*refused),
+                    Err(other) => anyhow::Error::new(
+                        IngestError::<hylla_doc::DocLoadError>::PlanRefused(other),
+                    ),
+                }
+            }
             other => anyhow::Error::new(other),
         })
         .with_context(|| format!("ingest {}", args.repo))?;
@@ -456,8 +560,8 @@ pub async fn run(
             .with_context(|| format!("canonicalize the ingested checkout {}", args.repo))?,
     )
     .map_err(|bad| anyhow::anyhow!("ingested checkout is not UTF-8: {}", bad.display()))?;
-    common::open_settings_db(config_path)
-        .await?
+    let settings = common::open_settings_db(config_path).await?;
+    settings
         .artifact_root_set(
             artifact.artifact_id.as_str(),
             artifact.branch.as_str(),
@@ -465,6 +569,19 @@ pub async fn run(
         )
         .await
         .context("record the checkout this artifact's path ids are relative to")?;
+    // ACCEPTED RESIDUAL: the pin lands AFTER publication and cannot join the
+    // corpus transaction, because the corpus and settings are separate databases
+    // by ruling. A failure here is loud and a re-ingest re-records it.
+    if let Some(resolved) = &prompt_profile {
+        settings
+            .artifact_prompt_profile_set(
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                resolved.group(),
+            )
+            .await
+            .context("record the prompt profile this artifact is summarized under")?;
+    }
 
     // OQ5 DOI binding: recorded AFTER a successful ingest so the `doc.Doc`
     // root it targets actually exists at HEAD. A binding failure (no root /
@@ -486,6 +603,36 @@ pub async fn run(
         ingest: report,
         doi_bind_error,
     })
+}
+
+/// The prompt gate this ingest installs, through the shared entry point every
+/// ingest host calls.
+///
+/// This function is the CLI's ADAPTER — it reads this surface's declarations and
+/// adds this surface's context to a refusal. The rule itself is `hylla-prompt`'s:
+/// a second copy here is how two ingest surfaces come to accept different
+/// profiles for one corpus.
+///
+/// # Errors
+/// Every refusal the shared resolution raises, each before any corpus write.
+async fn resolve_ingest_profile(
+    config_path: Option<&Utf8Path>,
+    settings: &hylla_settings::SettingsDb,
+    artifact: &ArtifactRef,
+    declared: Option<&str>,
+) -> anyhow::Result<Option<hylla_prompt::IngestPromptGate>> {
+    let taxonomy = hylla_prompt::Taxonomy::resolve(config_path, Some(settings))
+        .await
+        .context("read the declared prompt node-type taxonomy")?;
+    hylla_prompt::resolve_ingest_profile(
+        &taxonomy,
+        settings,
+        artifact,
+        declared,
+        hylla_prompt::SUMMARIZE_ACTION,
+    )
+    .await
+    .context("resolve the prompt profile this ingest will be summarized under")
 }
 
 /// A `--doi` bind could not resolve to exactly ONE `doc.Doc` root (DL-42) —
@@ -818,6 +965,8 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await
@@ -877,6 +1026,8 @@ mod tests {
             release_label: None,
             allow_dirty: false,
             doi: None,
+            split_max_chars: None,
+            prompt_profile: None,
         }
     }
 
@@ -1055,6 +1206,8 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await;
@@ -1116,6 +1269,8 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await
@@ -1181,6 +1336,8 @@ mod tests {
             release_label: None,
             allow_dirty: false,
             doi: None,
+            split_max_chars: None,
+            prompt_profile: None,
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -1229,6 +1386,8 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await
@@ -1271,6 +1430,8 @@ mod tests {
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await
@@ -1308,6 +1469,8 @@ mod tests {
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: true,
                 doi: None,
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await
@@ -1346,6 +1509,8 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await
@@ -1402,6 +1567,8 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await
@@ -1889,6 +2056,8 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: Some("10.5/z".to_string()),
+                split_max_chars: None,
+                prompt_profile: None,
             },
         )
         .await
@@ -2307,5 +2476,166 @@ mod tests {
             // the default and the accepted spelling could drift apart.
             assert_eq!(expected.to_string(), token);
         }
+    }
+
+    /// The flag is DECLARED on this command line, not only on `serve` — DL-253
+    /// puts the choice AT INGEST, so an artifact ingested through the CLI has to
+    /// be able to record one. Parsed from the tokens rather than matched against
+    /// rendered help, which a neighbouring token would satisfy.
+    #[test]
+    fn the_prompt_profile_is_declarable_on_the_ingest_command_line() {
+        let cli = crate::cmd::Cli::parse_from([
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--prompt-profile",
+            "math-books",
+        ]);
+        let crate::cmd::Commands::Ingest {
+            action: IngestAction::Repo(args),
+        } = cli.command
+        else {
+            panic!("expected ingest repo");
+        };
+        assert_eq!(args.prompt_profile.as_deref(), Some("math-books"));
+    }
+
+    /// Declares `group` in `config_path`'s settings.db and gives it a body at
+    /// every coordinate the taxonomy that ingest will build requires.
+    async fn seed_cli_profile(config_path: &camino::Utf8Path, group: &str) {
+        let db = common::open_settings_db(Some(config_path))
+            .await
+            .expect("settings.db");
+        let name = hylla_settings::ProfileName::parse(group).expect("usable profile name");
+        db.group_create(&name).await.expect("create profile");
+        let taxonomy = hylla_mcp::prompt_profile::Taxonomy::resolve(Some(config_path), Some(&db))
+            .await
+            .expect("the taxonomy this ingest will read");
+        for (node_type, action) in taxonomy.required_coordinates() {
+            db.prompt_upsert(&name, &node_type, &action, &format!("{group} {node_type}"))
+                .await
+                .expect("seed body");
+        }
+    }
+
+    async fn recorded_profile(config_path: &camino::Utf8Path, artifact_id: &str) -> Option<String> {
+        common::open_settings_db(Some(config_path))
+            .await
+            .expect("settings.db")
+            .artifact_prompt_profile_get(artifact_id, "main")
+            .await
+            .expect("read the recorded profile")
+            .map(|p| p.as_str().to_owned())
+    }
+
+    /// END TO END on the CLI surface: the declared profile is RECORDED, a second
+    /// run that names none keeps it, and an undeclared one is refused with the
+    /// corpus untouched.
+    #[tokio::test]
+    async fn a_cli_declared_prompt_profile_is_recorded_and_an_undeclared_one_refuses() {
+        const ARTIFACT: &str = "github.com/hylla-io/cli-prompt-profile-fixture";
+        let repo_dir = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, &embed_declaration());
+        seed_cli_profile(&config_path, "math-books").await;
+
+        // THE CONTROL, FIRST: a profile nobody declared must refuse with the
+        // graph byte-identical, or the accept half below proves only that a run
+        // finished.
+        let mut refused = ingest_args(repo.clone(), ARTIFACT);
+        refused.prompt_profile = Some("no-such-profile".to_owned());
+        let err = run(Some(&config_path), refused)
+            .await
+            .expect_err("an undeclared profile cannot serve an ingest");
+        assert!(
+            format!("{err:#}").contains("no-such-profile"),
+            "the refusal must name what was declared: {err:#}"
+        );
+        assert_eq!(
+            Storage::graph_head(
+                &reopen_corpus(&config_path).await,
+                Some(Scope::Artifact(ArtifactRef::new(ARTIFACT, "main").unwrap()))
+            )
+            .await
+            .expect("read the refused artifact's head")
+            .node_count,
+            0,
+            "a refused profile published nodes"
+        );
+        assert_eq!(recorded_profile(&config_path, ARTIFACT).await, None);
+
+        let mut accepted = ingest_args(repo.clone(), ARTIFACT);
+        accepted.prompt_profile = Some("math-books".to_owned());
+        run(Some(&config_path), accepted)
+            .await
+            .expect("a covered profile ingests");
+        assert_eq!(
+            recorded_profile(&config_path, ARTIFACT).await.as_deref(),
+            Some("math-books"),
+            "the CLI ingest recorded no profile, so enrichment would run without one"
+        );
+
+        // OMITTED keeps the corpus's own choice rather than clearing it.
+        let again = ingest_args(repo, ARTIFACT);
+        run(Some(&config_path), again)
+            .await
+            .expect("a re-ingest naming no profile keeps the recorded one");
+        assert_eq!(
+            recorded_profile(&config_path, ARTIFACT).await.as_deref(),
+            Some("math-books")
+        );
+    }
+
+    /// THE §1 ROUTE ON THIS SURFACE: `prompts.node_types` in the operator's own
+    /// `hylla.toml` reaches the taxonomy the CLI ingest enforces coverage
+    /// against. The declaration files a kind under a key the shipped taxonomy
+    /// never names, so a profile covering only the shipped coordinates is
+    /// REFUSED naming that key — which no compiled taxonomy could produce.
+    #[tokio::test]
+    async fn an_operator_toml_node_type_declaration_reaches_the_cli_ingest_gate() {
+        const ARTIFACT: &str = "github.com/hylla-io/cli-node-type-declaration";
+        const DECLARED_KEY: &str = "operator.function";
+        let repo_dir = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let (repo, config_path) = repo_and_config(
+            &repo_dir,
+            &config_dir,
+            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"operator-fn\", \
+             required = [{ action = \"summarize\", key = \"operator.function\" }] }]\n",
+        );
+        let db = common::open_settings_db(Some(&config_path))
+            .await
+            .expect("settings.db");
+        let name = hylla_settings::ProfileName::parse("math-books").expect("usable name");
+        db.group_create(&name).await.expect("create profile");
+        // The SHIPPED coordinates only, so the one the declaration added is the
+        // single gap — an accept-versus-control on the declaration itself.
+        for (node_type, action) in hylla_mcp::prompt_profile::Taxonomy::shipped()
+            .expect("the shipped taxonomy reads")
+            .required_coordinates()
+        {
+            assert_ne!(
+                node_type, DECLARED_KEY,
+                "the shipped taxonomy already names it"
+            );
+            db.prompt_upsert(&name, &node_type, &action, "shipped body")
+                .await
+                .expect("seed body");
+        }
+        drop(db);
+
+        let mut args = ingest_args(repo, ARTIFACT);
+        args.mode = IngestMode::Structural;
+        args.prompt_profile = Some("math-books".to_owned());
+        let err = run(Some(&config_path), args)
+            .await
+            .expect_err("the declared coordinate has no body");
+        assert!(
+            format!("{err:#}").contains(DECLARED_KEY),
+            "the operator's declaration did not reach the gate: {err:#}"
+        );
     }
 }

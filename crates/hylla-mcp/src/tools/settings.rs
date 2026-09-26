@@ -1,5 +1,7 @@
 //! `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin family
-//! for per-algo model tiering (EM4B, DL-89; SPEC §7.7 / §5.4).
+//! for per-algo model tiering (EM4B, DL-89; SPEC §7.7 / §5.4) — and
+//! `hylla_settings_enrichment_claim_policy_{set,get}`, the declared lease and
+//! foreign-submit rule every enrichment claim runs under.
 //!
 //! These three tools read/mint the `models.<algo_id>` settings.db rows the
 //! config cascade later layers ([`hylla_config::AlgoModelSetting`] →
@@ -60,6 +62,10 @@ pub(crate) enum SettingsModelToolError {
         /// The deserialization failure.
         source: serde_json::Error,
     },
+    /// A zero lease: every claim would expire as it was taken, so no caller
+    /// could ever hold work. Refused before any write.
+    #[error("enrichment claim policy refused: lease_ms must be greater than zero")]
+    ZeroLease,
 }
 
 impl From<SettingsModelToolError> for rmcp::ErrorData {
@@ -71,6 +77,19 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-model-setting" })),
             ),
+            SettingsModelToolError::ZeroLease => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-claim-policy" })),
+            ),
+            // A value the CALLER declared, refused before anything was written:
+            // theirs to fix, and an internal error would send them to file a bug
+            // about their own declaration.
+            SettingsModelToolError::Settings(inner) if inner.is_declaration_refusal() => {
+                rmcp::ErrorData::invalid_params(
+                    err.to_string(),
+                    Some(serde_json::json!({ "hylla_error": "invalid-declaration" })),
+                )
+            }
             SettingsModelToolError::SettingsNotConfigured
             | SettingsModelToolError::Settings(_)
             | SettingsModelToolError::Corrupt { .. } => {
@@ -92,7 +111,7 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
 pub struct ModelSettingDto {
     /// Provider-prefixed model identifier (required; blank = loud on validate).
     pub model: String,
-    /// Raw reasoning-effort token (`low|medium|high|xhigh`), or absent.
+    /// Raw reasoning-effort token (`low|medium|high|xhigh|max`), or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     /// Embedding input-token cap; `<= 0` is a loud validate error.
@@ -253,8 +272,76 @@ pub struct SettingsModelListOutput {
     pub truncated: bool,
 }
 
+/// Wire shape of the enrichment claim policy — the declared lease and whether
+/// a caller other than the holder may submit a held node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimPolicyDto {
+    /// Lease length in milliseconds; a claim not released within it is
+    /// offered again. Must be greater than zero.
+    pub lease_ms: u64,
+    /// Whether a caller other than the holder may submit a held node.
+    pub foreign_submit: bool,
+}
+
+/// `hylla_settings_enrichment_claim_policy_get` output — the declared policy,
+/// or a typed absent. Absent means every claim refuses until one is declared.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct ClaimPolicyGetOutput {
+    /// `true` iff a policy is declared.
+    pub found: bool,
+    /// The declared policy when `found`.
+    pub policy: Option<ClaimPolicyDto>,
+}
+
+/// `hylla_settings_enrichment_claim_policy_set` output.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct ClaimPolicySetOutput {
+    /// The policy now declared, read back from settings.db.
+    pub policy: ClaimPolicyDto,
+}
+
+/// Wire params for `hylla_settings_enrichment_claim_policy_get`; it takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimPolicyGetParams {}
+
 #[tool_router(router = settings_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
+    /// Declares the enrichment claim policy (orch-only).
+    #[tool(
+        name = "hylla_settings_enrichment_claim_policy_set",
+        description = "Orch-only: declares the enrichment claim lease (lease_ms > 0) and whether another caller may submit a held node."
+    )]
+    async fn hylla_settings_enrichment_claim_policy_set_tool(
+        &self,
+        Parameters(params): Parameters<ClaimPolicyDto>,
+    ) -> Result<Json<ClaimPolicySetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_enrichment_claim_policy_set")?;
+        self.run_claim_policy_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads the declared enrichment claim policy (orch-only).
+    #[tool(
+        name = "hylla_settings_enrichment_claim_policy_get",
+        description = "Orch-only: reads the declared enrichment claim policy; absent means claims refuse."
+    )]
+    async fn hylla_settings_enrichment_claim_policy_get_tool(
+        &self,
+        Parameters(_params): Parameters<ClaimPolicyGetParams>,
+    ) -> Result<Json<ClaimPolicyGetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_enrichment_claim_policy_get")?;
+        self.run_claim_policy_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
     /// Validates then persists a per-algo model setting (orch-only).
     #[tool(
         name = "hylla_settings_model_set",
@@ -305,6 +392,46 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
+    /// Refuses a zero lease before any write, then reads the row back so the
+    /// answer is what a claim will actually run under.
+    async fn run_claim_policy_set(
+        &self,
+        params: ClaimPolicyDto,
+    ) -> Result<ClaimPolicySetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let lease_ms =
+            std::num::NonZeroU64::new(params.lease_ms).ok_or(SettingsModelToolError::ZeroLease)?;
+        db.enrichment_claim_policy_set(&hylla_settings::EnrichmentClaimPolicy {
+            lease_ms,
+            foreign_submit: params.foreign_submit,
+        })
+        .await?;
+        let stored = db.enrichment_claim_policy().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::ENRICHMENT_CLAIM_POLICY_KEY
+            ))
+        })?;
+        Ok(ClaimPolicySetOutput {
+            policy: ClaimPolicyDto {
+                lease_ms: stored.lease_ms.get(),
+                foreign_submit: stored.foreign_submit,
+            },
+        })
+    }
+
+    async fn run_claim_policy_get(&self) -> Result<ClaimPolicyGetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let policy = db.enrichment_claim_policy().await?.map(|p| ClaimPolicyDto {
+            lease_ms: p.lease_ms.get(),
+            foreign_submit: p.foreign_submit,
+        });
+        Ok(ClaimPolicyGetOutput {
+            found: policy.is_some(),
+            policy,
+        })
+    }
+
     /// Validate (`ZERO` write on reject) → serialize → upsert.
     async fn run_settings_model_set(
         &self,
@@ -411,7 +538,10 @@ mod tests {
             reasoning_effort: Some("high".into()),
             max_input_tokens: Some(8000),
             max_batch_tokens: Some(300_000),
+            max_batch_items: Some(96),
+            max_batch_bytes: Some(400_000),
             embedding_dim: Some(1536),
+            request_dimensions: Some(true),
             tokenizer: Some("o200k_base".into()),
             fallback_policy: Some("reject".into()),
             margin: Some(128),
@@ -507,6 +637,61 @@ mod tests {
         assert!(
             err.to_string().contains("unknown field"),
             "deny_unknown_fields must reject `embeddding_dim`: {err}"
+        );
+    }
+
+    /// The claim policy round-trips through a real settings.db, and a zero
+    /// lease is refused with the prior declaration left in place.
+    #[tokio::test]
+    async fn claim_policy_set_get_round_trips_and_a_zero_lease_writes_nothing() {
+        let server = orch_server().await;
+        let absent = server.run_claim_policy_get().await.expect("get");
+        assert_eq!(
+            absent,
+            ClaimPolicyGetOutput {
+                found: false,
+                policy: None
+            }
+        );
+
+        let declared = ClaimPolicyDto {
+            lease_ms: 90_000,
+            foreign_submit: true,
+        };
+        let set = server
+            .run_claim_policy_set(declared)
+            .await
+            .expect("a positive lease is declared");
+        assert_eq!(set.policy, declared);
+        let read = server.run_claim_policy_get().await.expect("get");
+        assert_eq!(read.policy, Some(declared));
+        assert_eq!(
+            server
+                .settings
+                .as_ref()
+                .unwrap()
+                .enrichment_claim_policy()
+                .await
+                .unwrap()
+                .map(|p| (p.lease_ms.get(), p.foreign_submit)),
+            Some((90_000, true)),
+            "the row the claim path reads must be the one the tool wrote"
+        );
+
+        let err = server
+            .run_claim_policy_set(ClaimPolicyDto {
+                lease_ms: 0,
+                foreign_submit: false,
+            })
+            .await
+            .expect_err("a zero lease holds nothing");
+        assert!(matches!(err, SettingsModelToolError::ZeroLease), "{err:?}");
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            server.run_claim_policy_get().await.expect("get").policy,
+            Some(declared),
+            "a refused set must leave the prior declaration in place"
         );
     }
 
