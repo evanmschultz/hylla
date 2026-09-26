@@ -3,12 +3,16 @@
 //! and the prompt templates every shipped definition and composite references.
 //!
 //! The assets are JSON beside the composites, so changing our default is an
-//! edit to data. Seeding only ever INSERTS an absent row: a row a user edited,
-//! or wrote before seeding ever ran, is never touched.
+//! edit to data. A row a user edited, or wrote before seeding ever ran, is
+//! never touched. Prompt components, bodies and profiles seed ONCE PER NAME
+//! (DL-378 item 1): a shipped one the user deleted stays deleted.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use hylla_settings::{ProfileName, ProfileNameError, SettingsDb, SettingsError};
+use hylla_settings::{
+    BodySeed, ComponentSeed, Description, DescriptionError, ProfileName, ProfileNameError,
+    ProfileSeed, SettingsDb, SettingsError, SkippedBody, SkippedProfile,
+};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -40,6 +44,34 @@ const SHIPPED_DELIVERED_PROMPTS: [&str; 2] = [
 /// why the fence is visible to whoever edits the row.
 const SHIPPED_RENDERED_PROMPTS: [&str; 1] = [include_str!("../definitions/prompts/rendered.json")];
 
+/// What each shipped prompt component is for.
+const SHIPPED_COMPONENTS: &str = include_str!("../definitions/prompts/components.json");
+
+/// The shipped prompt profiles.
+const SHIPPED_PROFILES: &str = include_str!("../definitions/prompts/profiles.json");
+
+/// One shipped component's description.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShippedComponent {
+    /// Component (prompt group) name.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+}
+
+/// One shipped profile.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShippedProfile {
+    /// Profile name.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+    /// Component names, in order.
+    pub components: Vec<String>,
+}
+
 /// One shipped prompt template row.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,14 +92,22 @@ impl ShippedPrompt {
     }
 }
 
-/// What one seeding pass wrote. Zero on both counts means every shipped row was
-/// already present, edited or not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What one seeding pass wrote. Zero on every count means every shipped row
+/// was already present, edited, or deleted by the user.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SeedReport {
     /// Workflow definitions inserted.
     pub definitions_inserted: usize,
     /// Prompt templates inserted.
     pub prompts_inserted: usize,
+    /// Prompt components inserted, or given a description they lacked.
+    pub components_inserted: usize,
+    /// Prompt profiles inserted.
+    pub profiles_inserted: usize,
+    /// Shipped bodies left out because the user deleted their component.
+    pub prompts_skipped: Vec<SkippedBody>,
+    /// Shipped profiles left out because the user deleted a component.
+    pub profiles_skipped: Vec<SkippedProfile>,
 }
 
 /// Why the shipped defaults could not be seeded. Every variant is raised BEFORE
@@ -110,13 +150,35 @@ pub enum SeedError {
     /// Two shipped templates claim one key.
     #[error("shipped prompt {0:?} is declared twice")]
     DuplicatePrompt(PromptKey),
-    /// A shipped template's group is not a usable group name.
+    /// A shipped template's group, component or profile is not a usable name.
     #[error("shipped prompt group {group:?} is not a usable name: {source}")]
     Group {
         /// The declared group.
         group: String,
         /// Why it was refused.
         source: ProfileNameError,
+    },
+    /// A shipped template's group has no shipped component description.
+    #[error("shipped prompt group {0:?} has no component description")]
+    UndescribedComponent(String),
+    /// A shipped component or profile description shows nothing.
+    #[error("shipped {owner:?} has no usable description: {source}")]
+    Description {
+        /// The component or profile.
+        owner: String,
+        /// Why it was refused.
+        source: DescriptionError,
+    },
+    /// A shipped component or profile is declared twice.
+    #[error("shipped prompt component or profile {0:?} is declared twice")]
+    DuplicateName(String),
+    /// A shipped profile names a component nothing ships.
+    #[error("shipped profile {profile:?} names component {component:?}, which is not shipped")]
+    UnknownProfileComponent {
+        /// The profile.
+        profile: String,
+        /// The unshipped component.
+        component: String,
     },
     /// The settings store refused a write.
     #[error("settings.db refused a seed write: {0}")]
@@ -199,9 +261,88 @@ fn reject_duplicate_keys(prompts: &[ShippedPrompt]) -> Result<(), SeedError> {
     Ok(())
 }
 
-/// Seeds every shipped definition and prompt template into `db`, inserting only
-/// absent rows, and registers each template's group so a run's render can find
-/// it.
+/// The shipped prompt components (each with its bodies) and profiles, checked
+/// against each other: every body's group is a described component, no name
+/// is declared twice, and every profile names only shipped components.
+///
+/// # Errors
+/// Any [`SeedError`] except [`SeedError::Settings`].
+pub fn shipped_prompt_seeds() -> Result<(Vec<ComponentSeed>, Vec<ProfileSeed>), SeedError> {
+    shipped_prompt_seeds_from(&shipped_prompts()?)
+}
+
+fn parse_name(raw: &str) -> Result<ProfileName, SeedError> {
+    ProfileName::parse(raw).map_err(|source| SeedError::Group {
+        group: raw.to_owned(),
+        source,
+    })
+}
+
+fn parse_description(owner: &str, raw: &str) -> Result<Description, SeedError> {
+    Description::parse(raw).map_err(|source| SeedError::Description {
+        owner: owner.to_owned(),
+        source,
+    })
+}
+
+fn shipped_prompt_seeds_from(
+    prompts: &[ShippedPrompt],
+) -> Result<(Vec<ComponentSeed>, Vec<ProfileSeed>), SeedError> {
+    let declared: Vec<ShippedComponent> = serde_json::from_str(SHIPPED_COMPONENTS)?;
+    let mut components: BTreeMap<ProfileName, ComponentSeed> = BTreeMap::new();
+    for c in &declared {
+        let name = parse_name(&c.name)?;
+        let seed = ComponentSeed {
+            name: name.clone(),
+            description: parse_description(&c.name, &c.description)?,
+            bodies: Vec::new(),
+        };
+        if components.insert(name, seed).is_some() {
+            return Err(SeedError::DuplicateName(c.name.clone()));
+        }
+    }
+    for p in prompts {
+        let component = components
+            .get_mut(&parse_name(&p.group)?)
+            .ok_or_else(|| SeedError::UndescribedComponent(p.group.clone()))?;
+        component.bodies.push(BodySeed {
+            node_type: p.node_type.clone(),
+            action: p.action.clone(),
+            template: p.template.clone(),
+        });
+    }
+
+    let declared: Vec<ShippedProfile> = serde_json::from_str(SHIPPED_PROFILES)?;
+    let mut profiles = Vec::new();
+    let mut seen = BTreeSet::new();
+    for p in &declared {
+        let name = parse_name(&p.name)?;
+        if !seen.insert(name.clone()) {
+            return Err(SeedError::DuplicateName(p.name.clone()));
+        }
+        let mut members = Vec::new();
+        for c in &p.components {
+            let member = parse_name(c)?;
+            if !components.contains_key(&member) {
+                return Err(SeedError::UnknownProfileComponent {
+                    profile: p.name.clone(),
+                    component: c.clone(),
+                });
+            }
+            members.push(member);
+        }
+        profiles.push(ProfileSeed {
+            name,
+            description: parse_description(&p.name, &p.description)?,
+            components: members,
+        });
+    }
+    Ok((components.into_values().collect(), profiles))
+}
+
+/// Seeds every shipped definition, prompt component, body and profile into
+/// `db`. Definitions are inserted only when absent; prompt rows seed once per
+/// name, so a shipped one the user deleted stays deleted.
 ///
 /// Every asset is parsed and cross-checked before the first write: a shipped
 /// definition or composite naming a prompt no shipped template supplies is
@@ -228,32 +369,17 @@ pub async fn seed_shipped_defaults(db: &SettingsDb) -> Result<SeedReport, SeedEr
         }
     }
 
-    let mut groups = Vec::new();
-    for p in &prompts {
-        let group = ProfileName::parse(&p.group).map_err(|source| SeedError::Group {
-            group: p.group.clone(),
-            source,
-        })?;
-        groups.push(group);
-    }
+    let (components, profiles) = shipped_prompt_seeds_from(&prompts)?;
 
-    let mut report = SeedReport::default();
-    let mut registered = BTreeSet::new();
-    for group in &groups {
-        // A registered group carries no body, so re-creating one cannot revert
-        // anything a user declared under it.
-        if registered.insert(group.as_str()) {
-            db.group_create(group).await?;
-        }
-    }
-    for (p, group) in prompts.iter().zip(&groups) {
-        if db
-            .prompt_insert_if_absent(group, &p.node_type, &p.action, &p.template)
-            .await?
-        {
-            report.prompts_inserted += 1;
-        }
-    }
+    let prompt_report = db.seed_prompt_defaults(&components, &profiles).await?;
+    let mut report = SeedReport {
+        prompts_inserted: prompt_report.bodies_inserted,
+        components_inserted: prompt_report.components_inserted,
+        profiles_inserted: prompt_report.profiles_inserted,
+        prompts_skipped: prompt_report.bodies_skipped,
+        profiles_skipped: prompt_report.profiles_skipped,
+        ..SeedReport::default()
+    };
     for def in &definitions {
         let value = serde_json::to_value(def)?;
         if db
@@ -347,6 +473,29 @@ mod tests {
         assert!(!delivered.is_empty() && !rendered.is_empty());
         let both: Vec<&PromptKey> = delivered.intersection(&rendered).collect();
         assert!(both.is_empty(), "claimed by both shapes: {both:?}");
+    }
+
+    /// Every shipped body lands inside a described component, and a body filed
+    /// under a group no component describes is refused before any write.
+    #[test]
+    fn every_shipped_body_belongs_to_a_described_component() {
+        let prompts = shipped_prompts().expect("prompts");
+        let (components, profiles) = shipped_prompt_seeds().expect("seeds");
+        let carried: usize = components.iter().map(|c| c.bodies.len()).sum();
+        assert_eq!(carried, prompts.len(), "a shipped body was dropped");
+        assert!(!profiles.is_empty());
+
+        let mut stray = prompts.clone();
+        stray.push(ShippedPrompt {
+            group: "undescribed".into(),
+            node_type: "x".into(),
+            action: "y".into(),
+            template: "z".into(),
+        });
+        assert!(matches!(
+            shipped_prompt_seeds_from(&stray),
+            Err(SeedError::UndescribedComponent(g)) if g == "undescribed"
+        ));
     }
 
     /// The pre-write cross-check refuses a definition naming a prompt no

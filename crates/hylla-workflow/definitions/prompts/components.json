@@ -1,0 +1,10 @@
+[
+  {
+    "name": "default",
+    "description": "Summary prompts for code, Markdown, papers, books and concepts."
+  },
+  {
+    "name": "workflow",
+    "description": "Task prompts for the shipped workflow steps: plan, build, review, commit."
+  }
+]

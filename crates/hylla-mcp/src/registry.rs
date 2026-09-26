@@ -363,7 +363,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_group_delete",
-        summary: "Orch-only: deletes one prompt group when no template still references it.",
+        summary: "Orch-only: deletes one prompt group when no template or saved profile still references it.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

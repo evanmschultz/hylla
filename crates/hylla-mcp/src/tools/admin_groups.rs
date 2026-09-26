@@ -8,7 +8,7 @@
 //! surface must tell an UNKNOWN group from a KNOWN EMPTY one before it offers to
 //! write a body, and a blank success collapses the two.
 
-use hylla_settings::{ProfileName, PromptGroupError, ReferencingTemplate};
+use hylla_settings::{GroupDeleteError, ProfileName, PromptGroupError, ReferencingTemplate};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -34,6 +34,14 @@ pub(crate) enum AdminGroupToolError {
         name: String,
         /// Every referencing template's key halves, ascending.
         templates: Vec<ReferencingTemplate>,
+    },
+    /// A delete targeted a group saved profiles still name.
+    #[error("prompt group {name:?} is still named by profiles {profiles:?}")]
+    NamedByProfiles {
+        /// The group the delete targeted.
+        name: String,
+        /// Every naming profile, ascending.
+        profiles: Vec<String>,
     },
     /// The caller's group name is not a usable [`ProfileName`].
     #[error(transparent)]
@@ -66,6 +74,18 @@ impl From<PromptGroupError> for AdminGroupToolError {
     }
 }
 
+impl From<GroupDeleteError> for AdminGroupToolError {
+    fn from(err: GroupDeleteError) -> Self {
+        match err {
+            GroupDeleteError::NamedByProfiles { name, profiles } => Self::NamedByProfiles {
+                name: name.as_str().to_string(),
+                profiles: profiles.iter().map(|p| p.as_str().to_string()).collect(),
+            },
+            GroupDeleteError::Group(inner) => inner.into(),
+        }
+    }
+}
+
 impl From<AdminGroupToolError> for rmcp::ErrorData {
     fn from(err: AdminGroupToolError) -> Self {
         let message = err.to_string();
@@ -91,6 +111,16 @@ impl From<AdminGroupToolError> for rmcp::ErrorData {
                         .collect::<Vec<_>>(),
                 })),
             ),
+            AdminGroupToolError::NamedByProfiles { name, profiles } => {
+                rmcp::ErrorData::invalid_params(
+                    message,
+                    Some(serde_json::json!({
+                        "hylla_error": "group-named-by-profiles",
+                        "name": name,
+                        "profiles": profiles,
+                    })),
+                )
+            }
             AdminGroupToolError::InvalidName(_) => rmcp::ErrorData::invalid_params(
                 message,
                 Some(serde_json::json!({ "hylla_error": "invalid-prompt-group" })),
@@ -244,7 +274,7 @@ impl HyllaServer {
     /// Retires a group, refusing while templates still key on it.
     #[tool(
         name = "hylla_admin_group_delete",
-        description = "Orch-only: deletes one prompt group when no template still references it."
+        description = "Orch-only: deletes one prompt group when no template or saved profile still references it."
     )]
     async fn hylla_admin_group_delete_tool(
         &self,

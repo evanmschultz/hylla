@@ -5,7 +5,8 @@
 //! can be tested without constructing a Tauri application or managed state.
 
 use hylla_settings::{
-    ProfileName, PromptGroup, PromptGroupError, ReferencingTemplate, SettingsDb, SettingsError,
+    GroupDeleteError, ProfileName, PromptGroup, PromptGroupError, ReferencingTemplate, SettingsDb,
+    SettingsError,
 };
 use tauri::State;
 
@@ -51,6 +52,13 @@ pub enum GroupCommandError {
         name: String,
         /// Every referencing template key, in repository order.
         templates: Vec<ReferencingTemplateWire>,
+    },
+    /// Saved profiles still name the group, so deletion was refused.
+    NamedByProfiles {
+        /// The normalized key whose deletion was refused.
+        name: String,
+        /// Every naming profile, ascending.
+        profiles: Vec<String>,
     },
     /// Storage, reconstruction, or contention failed.
     Settings {
@@ -102,6 +110,18 @@ impl From<PromptGroupError> for GroupCommandError {
                     .collect(),
             },
             PromptGroupError::Settings(error) => error.into(),
+        }
+    }
+}
+
+impl From<GroupDeleteError> for GroupCommandError {
+    fn from(error: GroupDeleteError) -> Self {
+        match error {
+            GroupDeleteError::NamedByProfiles { name, profiles } => Self::NamedByProfiles {
+                name: name.as_str().to_owned(),
+                profiles: profiles.iter().map(|p| p.as_str().to_owned()).collect(),
+            },
+            GroupDeleteError::Group(error) => error.into(),
         }
     }
 }

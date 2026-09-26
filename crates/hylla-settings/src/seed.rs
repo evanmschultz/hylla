@@ -19,9 +19,9 @@ pub(crate) struct SeedRow {
 }
 
 /// Inserts every row of `set` whose key was never seeded, through
-/// `insert_sql` (which must be `ON CONFLICT DO NOTHING`, so a row present from
-/// before the record existed is kept as-is), and records each key. Returns the
-/// count of rows actually inserted.
+/// `insert_sql` (whose conflict arm must never overwrite a declared value, so
+/// a row present from before the record existed keeps what it holds), and
+/// records each key. Returns the count of rows actually written.
 ///
 /// # Errors
 /// Driver failures, or [`SettingsError::LockRetryExhausted`] under a held lock.

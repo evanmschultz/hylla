@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! THIRTY-ONE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! THIRTY-TWO versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -49,7 +49,9 @@
 //! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
 //! an artifact was last ingested from — the machine-local anchor a root-relative
 //! path id resolves against, v31 a `uuid` on every row of every table created
-//! before `uuid` was part of each new table's shape). Each
+//! before `uuid` was part of each new table's shape, v32 a `description` on
+//! every prompt group (component) and `prompt_profiles`, the named ordered
+//! lists of components). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -64,7 +66,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -1077,6 +1079,42 @@ CREATE TRIGGER IF NOT EXISTS {table}_uuid_required BEFORE UPDATE OF uuid ON {tab
     )
 }
 
+/// The first v32 column: `prompt_groups.description`, what a component is for.
+///
+/// DEFAULT `''` rather than NULL: a row that predates the column has no
+/// description, and the repo reads the empty string as MISSING and says so
+/// rather than hiding the row. No `CHECK` on length or wording — a description
+/// is the user's text.
+///
+/// `ALTER ADD COLUMN` is not self-idempotent, so [`apply_step`] guards it with
+/// [`column_exists`]. FROZEN once shipped.
+const DDL_V32_GROUP_DESCRIPTION: &str = r#"
+ALTER TABLE prompt_groups ADD COLUMN description TEXT NOT NULL DEFAULT '';
+"#;
+
+/// The second v32 table: `prompt_profiles`, a named, ordered list of prompt
+/// components (DL-378 item 3).
+///
+/// `components` is a JSON array of component names in the user's order: one
+/// row per profile, so a profile carries one uuid and its order is the array's.
+/// Which component supplies a body when two supply the same kind is NOT decided
+/// here — the list is stored as declared.
+///
+/// A profile with no description is refused by the `CHECK`, so no write path,
+/// raw inserts included, can store one. No `CHECK` enumerating names.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
+const DDL_V32_PROFILES: &str = r#"
+CREATE TABLE IF NOT EXISTS prompt_profiles (
+    name        TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    components  TEXT NOT NULL CHECK (json_valid(components) AND json_type(components) = 'array'),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uuid        TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1771,7 +1809,17 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
             }
         }
-        // Unreachable while SCHEMA_VERSION == 31: every gap has a step above.
+        31 => {
+            // TABLE guard as on the `15` arm, then the column probe as on the
+            // `4` arm, so a part-applied file re-enters cleanly.
+            if table_exists(tx, "prompt_groups").await?
+                && !column_exists(tx, "prompt_groups", "description").await?
+            {
+                tx.execute_batch(DDL_V32_GROUP_DESCRIPTION).await.seal()?;
+            }
+            tx.execute_batch(DDL_V32_PROFILES).await.seal()?;
+        }
+        // Unreachable while SCHEMA_VERSION == 32: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -4160,7 +4208,8 @@ mod tests {
             vec![
                 ("name".to_owned(), 1),
                 ("updated_at".to_owned(), 0),
-                ("uuid".to_owned(), 0)
+                ("uuid".to_owned(), 0),
+                ("description".to_owned(), 0)
             ],
             "the live table must key on the group NAME alone"
         );
@@ -4993,6 +5042,108 @@ mod tests {
                 "a replay re-minted {table}'s uuid"
             );
         }
+    }
+
+    /// THE ORACLE for v32 on an OLD file: a real v31 file — every shipped step
+    /// applied, nothing newer — holding groups and their templates migrates to
+    /// groups with a MISSING description, templates byte-identical, and a
+    /// working profile table whose rows carry uuids. A replayed step is a no-op.
+    #[tokio::test]
+    async fn v32_describes_nothing_it_was_not_told_and_keeps_every_template() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build");
+            let conn = raw.connect().expect("connect");
+            for from in 0..31 {
+                let tx = begin_migration_tx(&conn).await.expect("tx");
+                apply_step(&tx, from).await.expect("shipped step");
+                tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+                commit_migration_tx(tx).await.expect("commit");
+            }
+            assert_eq!(user_version(&conn).await.expect("uv"), 31);
+            assert!(
+                !column_exists(&conn, "prompt_groups", "description")
+                    .await
+                    .expect("probe")
+            );
+            conn.execute_batch(
+                "INSERT INTO prompt_groups (name, updated_at) VALUES ('rust', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_groups (name, updated_at) VALUES ('math-books', '2020-01-02T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('rust', 'code.function', 'summarize', 'rust body', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('math-books', 'book.chapter', 'summarize', 'math body', '2020-01-02T00:00:00Z');",
+            )
+            .await
+            .expect("v31 rows");
+        }
+        let before = template_rows(&path).await;
+        assert_eq!(before.len(), 2);
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 31 -> 32");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let groups = db.group_list(None).await.expect("groups").items;
+        assert_eq!(
+            groups
+                .iter()
+                .map(|g| (g.name.as_str(), g.description.is_none()))
+                .collect::<Vec<_>>(),
+            vec![("math-books", true), ("rust", true)],
+            "every pre-existing group must list, marked missing"
+        );
+        assert_eq!(template_rows(&path).await, before, "a template moved");
+
+        let rust = crate::ProfileName::parse("rust").expect("name");
+        let described = crate::Description::parse("Rust code.").expect("description");
+        db.profile_create(&rust, &described, std::slice::from_ref(&rust))
+            .await
+            .expect("the new table works on a migrated file");
+        assert!(
+            uuid_where(db.conn(), "prompt_profiles", "name = 'rust'")
+                .await
+                .is_some()
+        );
+        assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= 5);
+
+        let tx = begin_migration_tx(db.conn()).await.expect("tx");
+        apply_step(&tx, 31).await.expect("replayed v32 step");
+        tx.commit().await.expect("commit");
+        assert_eq!(template_rows(&path).await, before);
+        assert_eq!(db.profile_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// Every template row, whole, in key order — read from a second connection
+    /// so nothing the repo caches can stand in for the bytes.
+    async fn template_rows(path: &camino::Utf8Path) -> Vec<Vec<String>> {
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let conn = raw.connect().expect("connect");
+        let mut rows = conn
+            .query(
+                "SELECT prompt_group, node_type, action, template, updated_at, uuid
+                 FROM prompt_templates ORDER BY prompt_group, node_type, action",
+                (),
+            )
+            .await
+            .expect("read templates");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            out.push(
+                (0..6)
+                    .map(|i| row.get::<String>(i).expect("text cell"))
+                    .collect(),
+            );
+        }
+        out
     }
 
     /// THE ORACLE for the v31 step on FRESH writes: rows the typed write paths
