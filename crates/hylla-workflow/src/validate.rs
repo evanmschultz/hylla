@@ -760,6 +760,7 @@ mod tests {
             prompt: PromptKey::new("g", "t", "act"),
             inputs: Inputs::new(),
             gate: None,
+            dispatch: crate::Dispatch::Once,
         }
     }
 
@@ -770,6 +771,7 @@ mod tests {
             prompt: PromptKey::new("g", "t", "act"),
             inputs: Inputs::new(),
             gate: Some(gate),
+            dispatch: crate::Dispatch::Once,
         }
     }
 
@@ -926,6 +928,7 @@ mod tests {
                     prompt: key,
                     inputs: Inputs::new(),
                     gate: None,
+                    dispatch: crate::Dispatch::Once,
                 }],
                 edges: vec![],
             });
@@ -1054,6 +1057,7 @@ mod tests {
                     },
                 )]),
                 gate: None,
+                dispatch: crate::Dispatch::Once,
             }],
             edges: vec![],
         });
@@ -1174,6 +1178,7 @@ mod tests {
                     },
                 )]),
                 gate: None,
+                dispatch: crate::Dispatch::Once,
             }],
             edges: vec![],
         });
@@ -1244,6 +1249,7 @@ mod tests {
                                 },
                             )]),
                             gate: None,
+                            dispatch: crate::Dispatch::Once,
                         }],
                         edges: vec![],
                     },
@@ -1286,6 +1292,7 @@ mod tests {
                                 },
                             )]),
                             gate: None,
+                            dispatch: crate::Dispatch::Once,
                         }],
                         edges: vec![],
                     },
@@ -1322,6 +1329,7 @@ mod tests {
                         },
                     )]),
                     gate: None,
+                    dispatch: crate::Dispatch::Once,
                 },
             ],
             edges: vec![],
@@ -1343,6 +1351,7 @@ mod tests {
                 },
             )]),
             gate: None,
+            dispatch: crate::Dispatch::Once,
         }
     }
 

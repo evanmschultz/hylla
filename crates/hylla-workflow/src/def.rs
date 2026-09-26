@@ -224,6 +224,30 @@ pub struct Arm {
     pub body: Graph,
 }
 
+/// How an agent step turns into agents. The ENGINE owes each arm; which one a
+/// step uses is the definition's declaration.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Dispatch {
+    /// One agent for the step, handed the step's own prompt.
+    #[default]
+    Once,
+    /// One agent per node the enrichment frontier offers, until it offers none.
+    /// Each is handed that ONE node with its grounding rendered into its prompt,
+    /// and is pinned to write that node only (DL-387 item 1).
+    PerReadyNode,
+}
+
+impl Dispatch {
+    /// Whether this is the one-agent default, which the wire omits.
+    #[must_use]
+    pub fn is_once(&self) -> bool {
+        matches!(self, Self::Once)
+    }
+}
+
 /// The FIVE executable node primitives, internally tagged by `kind` (INV-209).
 /// The leaf kind (`agent`) carries `inputs` [`Selector`]s; container kinds carry
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
@@ -254,6 +278,10 @@ pub enum Node {
         /// with them its content hash and run-cache keys, are unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gate: Option<Gate>,
+        /// How many agents the step runs. Omitted from the wire when it is the
+        /// one-agent default, so an existing step's content hash is unchanged.
+        #[serde(default, skip_serializing_if = "Dispatch::is_once")]
+        dispatch: Dispatch,
     },
     /// Concurrent fan-out over `body` (bounded map at run time).
     Parallel {
@@ -1172,6 +1200,7 @@ mod tests {
                         prompt: key("enrichment"),
                         inputs: Inputs::new(),
                         gate: None,
+                        dispatch: crate::Dispatch::Once,
                     },
                     Node::Loop {
                         id: "l".into(),
@@ -1188,6 +1217,7 @@ mod tests {
                                     },
                                 )]),
                                 gate: None,
+                                dispatch: crate::Dispatch::Once,
                             }],
                             edges: vec![],
                         },

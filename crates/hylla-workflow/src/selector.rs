@@ -97,6 +97,7 @@ mod tests {
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Default::default(),
                     gate: None,
+                    dispatch: crate::Dispatch::Once,
                 })
                 .collect(),
             edges: vec![Edge {

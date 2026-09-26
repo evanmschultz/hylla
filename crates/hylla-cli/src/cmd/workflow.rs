@@ -438,38 +438,62 @@ mod tests {
         path.to_str().expect("utf8 tempdir").to_owned()
     }
 
-    /// An upstream stub answering the probe with the sealed enrichment ceiling's tools, plus the
-    /// shipped `packaging/lagom` assets copied under `dir/policies` in their shipped layout, so a
-    /// route's refs resolve against the declared policy root, the deny floor also vouching the
-    /// harness stub `program`. Returns the upstream's path.
+    /// An upstream stub answering the probe with the enrichment tools, plus the shipped
+    /// `packaging/lagom` assets copied under `dir/policies` in their shipped layout, so a route's
+    /// refs resolve against the declared policy root, each deny floor also vouching the harness
+    /// stub `program`. Returns the upstream's path.
+    ///
+    /// The stub also answers the one-node drive Hylla runs itself: the FIRST claim on the ready
+    /// feed offers one node, every later read offers none, and that node's context carries a
+    /// prompt — so a run spawns exactly one agent and then finds the frontier empty.
     fn stub_upstream_and_policies(dir: &std::path::Path, program: &str) -> String {
-        let tools: Vec<serde_json::Value> = [
+        let triple = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "artifact_id": {"type": "string"},
+                "branch": {"type": "string"},
+                "version_pin": {"type": "string"}
+            },
+            "required": ["artifact_id", "branch", "version_pin"]
+        });
+        let mut tools: Vec<serde_json::Value> = [
             "hylla_enrichment_context",
-            "hylla_submit_summary",
             "hylla_enrichment_ready",
             "hylla_search",
             "hylla_node_full",
         ]
         .into_iter()
-        .map(|name| {
-            serde_json::json!({
-                "name": name,
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "artifact_id": {"type": "string"},
-                        "branch": {"type": "string"},
-                        "version_pin": {"type": "string"}
-                    },
-                    "required": ["artifact_id", "branch", "version_pin"]
-                }
-            })
-        })
+        .map(|name| serde_json::json!({"name": name, "inputSchema": triple}))
         .collect();
+        tools.push(serde_json::json!({
+            "name": "hylla_submit_summary",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "node_id": {"type": ["string", "null"]},
+                    "caller_id": {"type": ["string", "null"]},
+                    "items": {"type": "array"}
+                },
+                "required": ["artifact_id", "branch", "items"]
+            }
+        }));
         let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {
             "protocolVersion": "2025-11-25", "capabilities": {},
             "serverInfo": {"name": "stub", "version": "0.0.0"}}});
         let listing = serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
+        let answer = |content: serde_json::Value| {
+            serde_json::json!({"jsonrpc": "2.0", "id": 9, "result": {
+                "content": [], "structuredContent": content}})
+        };
+        let one_unit =
+            answer(serde_json::json!({"units": [{"node_ids": ["stub::node"], "level": 0}]}));
+        let no_units = answer(serde_json::json!({"units": []}));
+        let context =
+            answer(serde_json::json!({"node_id": "stub::node", "prompt": "summarise it"}));
+        let offered = dir.join("stub-offered");
+        let offered = offered.to_str().expect("utf8 tempdir");
         let upstream = stub_script(
             dir,
             "upstream.sh",
@@ -478,6 +502,10 @@ mod tests {
                  case \"$line\" in\n\
                  *'\"method\":\"initialize\"'*) printf '%s\\n' '{initialize}' ;;\n\
                  *'\"method\":\"tools/list\"'*) printf '%s\\n' '{listing}' ;;\n\
+                 *'hylla_enrichment_context'*) printf '%s\\n' '{context}' ;;\n\
+                 *'\"claim\"'*) if [ -e {offered:?} ]; then printf '%s\\n' '{no_units}'; \
+                 else : > {offered:?}; printf '%s\\n' '{one_unit}'; fi ;;\n\
+                 *'hylla_enrichment_ready'*) printf '%s\\n' '{no_units}' ;;\n\
                  esac\n\
                  done\n"
             ),
@@ -486,19 +514,20 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom");
         let policies = dir.join("policies");
         std::fs::create_dir_all(policies.join("deny")).expect("create the policy root");
-        std::fs::copy(
-            packaging.join("enrichment.toml"),
-            policies.join("enrichment.toml"),
-        )
-        .expect("copy the sealed ceiling");
-        // The SHIPPED deny set in its shipped layout, with `argv_allow` also vouching the stub this
-        // probe runs instead of a real `claude` — everything else stays the policy the product
-        // stamps.
-        hylla_test_support::vouching_the_stub(
-            &packaging.join("deny/claude-default.toml"),
-            &policies.join("deny/claude-default.toml"),
-            program,
-        );
+        for ceiling in ["enrichment.toml", "summary.toml"] {
+            std::fs::copy(packaging.join(ceiling), policies.join(ceiling))
+                .expect("copy the sealed ceiling");
+        }
+        // The SHIPPED deny sets in their shipped layout, with `argv_allow` also vouching the stub
+        // this probe runs instead of a real `claude` — everything else stays the policy the
+        // product stamps.
+        for floor in ["deny/claude-default.toml", "deny/claude-summary.toml"] {
+            hylla_test_support::vouching_the_stub(
+                &packaging.join(floor),
+                &policies.join(floor),
+                program,
+            );
+        }
         upstream
     }
 
@@ -700,6 +729,7 @@ mod tests {
                     prompt: PromptKey::new(PROMPT_GROUP, "enrichment", "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
+                    dispatch: hylla_workflow::Dispatch::Once,
                 }],
                 edges: vec![],
             },

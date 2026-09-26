@@ -61,13 +61,20 @@ const SEEDED_AT: &str = ".hylla/agent-protocol.md";
 /// compiled in.
 const ADVERTISED: &str = "advertised by this run's declared upstream";
 
-/// The tools this route pins, and therefore the exact set the skill may name.
+/// The tools the declared upstream advertises, which this run pins against.
 const PINNED: [&str; 5] = [
     "hylla_enrichment_context",
     "hylla_submit_summary",
     "hylla_enrichment_ready",
     "hylla_search",
     "hylla_node_full",
+];
+
+/// The pinned tools `enrichment.toml` keeps: the only ones the skill may name.
+const KEPT: [&str; 3] = [
+    "hylla_enrichment_context",
+    "hylla_submit_summary",
+    "hylla_enrichment_ready",
 ];
 
 /// A tool inside the sealed ceiling but NOT pinned by this run — the discriminator for
@@ -192,6 +199,7 @@ fn definition() -> WorkflowDefinition {
                 prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                 inputs: Inputs::new(),
                 gate: None,
+                dispatch: hylla_workflow::Dispatch::Once,
             }],
             edges: Vec::new(),
         },
@@ -258,6 +266,7 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
             // The route declares NO extra files of its own: the skill must arrive because the
             // spawner seeds it, never because this test handed it over.
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     let spawner = resolve_spawner(
@@ -320,12 +329,19 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
         "the seeded file is not the rendered protocol skill: {seeded:?}"
     );
 
-    // GENERATED FROM THE PINNED INVENTORY, not from a list compiled in here: every pinned tool
-    // appears carrying the summary the declared upstream advertised.
-    for name in PINNED {
+    // GENERATED FROM THE PINNED INVENTORY, not from a list compiled in here: every pinned tool the
+    // ceiling keeps appears carrying the summary the declared upstream advertised…
+    for name in KEPT {
         assert!(
             seeded.contains(&format!("- `{name}` — {ADVERTISED}")),
             "the generated block omits {name} or did not render the advertised summary"
+        );
+    }
+    // …and one the upstream advertises but the ceiling drops is never named to the agent.
+    for name in PINNED.iter().filter(|name| !KEPT.contains(name)) {
+        assert!(
+            !seeded.contains(name),
+            "{name} was named to an agent its ceiling keeps it from calling"
         );
     }
 

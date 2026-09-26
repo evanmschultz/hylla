@@ -188,6 +188,7 @@ impl HarnessAdapter for ClaudeAdapter {
         // still declare `permissions.allow`, `defaultMode` or
         // `additionalDirectories` — reserving the whole object would put every
         // sibling out of reach, which is the §1 violation this merge avoids.
+        deny.check_env()?;
         let generated = settings
             .as_object_mut()
             .expect("the generated settings literal is an object");
@@ -1011,6 +1012,55 @@ mod tests {
                 kind: HarnessKind::Claude,
                 key: "permissions.deny".to_string(),
             }
+        );
+    }
+
+    /// DL-387 item 4 at the last gate before bytes reach disk: a floor built without the loader
+    /// still cannot carry an unlisted env value into the generated settings file.
+    #[test]
+    fn a_floor_env_value_off_the_switch_list_refuses_before_any_file() {
+        let (_tmp, run) = seeded();
+        let floor_with = |env: serde_json::Value| -> BuiltinDenySet {
+            let mut settings = serde_json::Map::new();
+            settings.insert("env".to_string(), env);
+            crate::deny::DenySetDocument {
+                deny: Vec::new(),
+                allow: Vec::new(),
+                args: Vec::new(),
+                settings,
+                argv_allow: vouch(&[]),
+                config_allow: Vec::new(),
+            }
+            .into()
+        };
+        let err = ClaudeAdapter
+            .prepare(
+                &profile(),
+                &run,
+                "hi",
+                &floor_with(json!({"OPENROUTER_API_KEY": "sk-x"})),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                AdapterError::FloorEnv(crate::deny::FloorEnvError::UnlistedName { name, .. })
+                    if name == "OPENROUTER_API_KEY"
+            ),
+            "{err:?}"
+        );
+
+        let prep = ClaudeAdapter
+            .prepare(
+                &profile(),
+                &run,
+                "hi",
+                &floor_with(json!({"CLAUDE_CODE_DISABLE_CRON": "1"})),
+            )
+            .expect("a listed switch prepares");
+        assert_eq!(
+            settings_json(&prep)["env"],
+            json!({"CLAUDE_CODE_DISABLE_CRON": "1"})
         );
     }
 

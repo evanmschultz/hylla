@@ -81,10 +81,17 @@ async fn the_enrichment_step_prompt_resolves() {
         .find(|d| d.id == ENRICH_ID)
         .expect("an enrichment definition ships");
 
+    let mut steps = 0;
     for node in &def.graph.nodes {
-        let Node::Agent { prompt, .. } = node else {
+        let Node::Agent {
+            prompt, dispatch, ..
+        } = node
+        else {
             continue;
         };
+        steps += 1;
+        // DL-387 item 1: Hylla drains the feed and hands each agent ONE node.
+        assert_eq!(*dispatch, hylla_workflow::Dispatch::PerReadyNode);
         let group = ProfileName::parse(&prompt.group).expect("usable group");
         db.group_get(&group).await.expect("group registered");
         let body = db
@@ -93,19 +100,21 @@ async fn the_enrichment_step_prompt_resolves() {
             .expect("the step's prompt resolves")
             .template;
 
-        // The agent drains the ready feed; a body that never names the wire
-        // methods would spawn an agent that summarizes nothing.
-        for tool in [
-            "hylla_enrichment_ready",
-            "hylla_enrichment_context",
-            "hylla_submit_summary",
-        ] {
+        // The agent's one tool is the write; a body that never names it spawns
+        // an agent that submits nothing.
+        assert!(
+            body.contains("hylla_submit_summary"),
+            "the enrichment prompt never names its write: {body}"
+        );
+        // Naming a tool the agent cannot call sends it looking for one.
+        for unreachable in ["hylla_enrichment_ready", "hylla_enrichment_context"] {
             assert!(
-                body.contains(tool),
-                "the enrichment prompt never names {tool}: {body}"
+                !body.contains(unreachable),
+                "the one-node prompt names {unreachable}, which its ceiling drops: {body}"
             );
         }
     }
+    assert_eq!(steps, 1, "the enrichment definition is one agent step");
 }
 
 /// A user's own row WINS: re-seeding an edited definition never reverts it, so

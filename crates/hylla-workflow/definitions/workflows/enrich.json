@@ -9,7 +9,8 @@
         "id": "enrich",
         "agent_type": "enrichment",
         "prompt": { "group": "workflow", "node_type": "enrich", "action": "summarize" },
-        "inputs": {}
+        "inputs": {},
+        "dispatch": "per_ready_node"
       }
     ],
     "edges": []

@@ -344,6 +344,7 @@ pub(crate) async fn spawn_agent<S: AgentSpawner>(
         authority,
         prompt: None,
         inputs,
+        dispatch: crate::Dispatch::Once,
     };
     let out = spawner.spawn(req, cancel.clone()).await?;
     Ok(out.output)

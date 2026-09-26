@@ -256,6 +256,7 @@ fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRo
         // Read-only researcher route: no GDD write identity is bound.
         bind_gdd_identity: false,
         card_id: None,
+        node: None,
         credentials: SpawnCredentials::None,
         // The agent protocol every production claude route seeds; the adapter refuses a run tree
         // without one.
@@ -279,6 +280,7 @@ fn req(agent_type: &str, step_key: &str) -> AgentSpawnRequest {
         },
         prompt: None,
         inputs: json!({}),
+        dispatch: hylla_workflow::Dispatch::Once,
     }
 }
 

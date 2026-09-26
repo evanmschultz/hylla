@@ -104,6 +104,7 @@ fn definition() -> WorkflowDefinition {
         prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
         inputs,
         gate,
+        dispatch: hylla_workflow::Dispatch::Once,
     };
     let mut after_inputs = Inputs::new();
     after_inputs.insert(
