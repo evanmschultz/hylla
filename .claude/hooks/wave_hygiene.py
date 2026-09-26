@@ -136,7 +136,9 @@ def main() -> int:
 
     dirty = lanes_with_uncommitted()
     if dirty:
-        notes.append("work stranded in a lane: " + ", ".join(dirty))
+        notes.append(
+            f"{len(dirty)} parked lane(s), idle, holding unlanded work: " + ", ".join(dirty)
+        )
 
     idle = spent_lanes_still_present()
     if idle:
