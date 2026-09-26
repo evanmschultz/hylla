@@ -616,7 +616,10 @@ fn validate_wire_model(wire_model: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-fn parse_base_url(provider: &ProviderRef, value: &str) -> Result<ProviderBaseUrl, ConfigError> {
+pub(crate) fn parse_base_url(
+    provider: &ProviderRef,
+    value: &str,
+) -> Result<ProviderBaseUrl, ConfigError> {
     let authority = value
         .strip_prefix("https://")
         .or_else(|| value.strip_prefix("http://"))
