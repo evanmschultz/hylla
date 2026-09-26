@@ -14736,3 +14736,29 @@ Broken if: a summary or concept feature called proven with no recorded OAuth Cla
 detected only at ingest; an ingest accepted without an artifact type, or with a prompt set declared
 for another type; an invisible default prompt set; an ingest that skips an unparseable file
 instead of refusing; a breaking pairing change that leaves a stale pairing silently in place.
+
+## DL-384 · AGENTS START WITH EVERYTHING OFF; OPENAI-COMPATIBLE MODELS RETURN FOR INGEST WORK (dev-ruled 2026-09-26)
+
+**Partly supersedes DL-193.** DL-193 said summary and concept generation run only as spawned harness
+agents. That is narrowed here.
+
+1. **Agents start with everything off, and only what the role needs is added.** Hylla's default
+   declaration for each spawned agent turns off every harness feature and tool the role does not
+   need, then adds back only what it does. These are shipped DEFAULTS, editable by the user. They are
+   never compiled in, and users may turn anything back on.
+2. **Claude Code is the only harness this is done for at MVP.** The same work for other harnesses is
+   roadmap. The docs say so, and they also say:
+   - when a harness adds a feature that is on by default, Hylla's defaults lag until we update them;
+   - every Hylla update that changes these defaults shows what changed and why.
+3. **OpenAI-compatible "thinking" models return as a first-class route** for ingestion work:
+   summaries, concept mapping and remapping, and database maintenance. They are declared exactly the
+   way embeddings are (an openai-compat endpoint and a model the user declares). The DEFAULT stays
+   Claude Code on the user's subscription. Harness-only routes remain for GDD and other agentic
+   work.
+4. **Proof.** Integration tests run each kind of work (summaries, concepts) at least twice through
+   the developer's OpenRouter key. The model is a recent open-weights model served by a provider
+   headquartered in California (e.g. Together AI). The orchestrator picks it and reports the choice.
+
+Broken if: a spawned agent whose default carries a harness feature its role does not use; a
+default change shipped with no stated what and why; ingestion work that cannot be declared onto an
+openai-compat route; the openai-compat route shipped without the integration runs recorded.
