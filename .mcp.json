@@ -17,6 +17,15 @@
         "HYLLA_DATA_DIR": "/Users/evanschultz/Developer/hylla/hylla/main/.hylla/codex-researcher"
       }
     },
+    "hylla_board": {
+      "type": "stdio",
+      "command": "/Users/evanschultz/.cargo/bin/hylla",
+      "args": ["serve"],
+      "env": {
+        "HYLLA_DATA_DIR": "/Users/evanschultz/Library/Application Support/io.hylla.app",
+        "OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}"
+      }
+    },
     "graphify": {
       "type": "stdio",
       "command": "uv",
