@@ -14984,3 +14984,26 @@ Answered as board questions (DL-391 item 1).
 
 Broken if: an approximate index picked without a benchmark; a phone refused a theme read; an
 artifact type with no declared splitter; a workflow YAML alias silently accepted.
+
+## DL-396 · APPROXIMATE VECTOR SEARCH IS DiskANN3 (dev-ruled 2026-09-26)
+
+**Supersedes DL-395 item 1's option set.** Research found neither named option met the bar:
+sqlite-vec's approximate mode had no commits in 90 days and one author; the Rust HNSW crates either
+cannot delete a vector (`hnsw_rs`) or are archived or dead. The developer chose DiskANN3.
+
+1. **Approximate search uses Microsoft's `diskann` crate (DiskANN3; pure Rust, MIT)**, approved as a
+   new dependency (DL-382). Pin exactly; its API is pre-1.0 and breaks often, so its docs say it may
+   be flaky and each bump is a deliberate move.
+2. **The index is stored in the corpus SQLite database** through Hylla's own `DataProvider`. Writes
+   join `apply()`'s transaction, or the provider proves it cannot drift from the rows. A vector
+   whose node is deleted is never returned (DL-348, "a deleted node's embedding window closes with
+   it"), including the stale neighbour ids DiskANN leaves after an in-place delete.
+3. **It never silently under-returns** (DL-348 item 8): a filtered query (artifact, branch, open
+   window or temporal pin) that returns fewer than asked says so, and exact search stays the default.
+4. **Every tuning knob is declared** (graph degree, search list size, quantization), never compiled.
+5. **It lands after the SQLite move** (DL-363) and is benchmarked in `hylla-bench` against exact
+   search, including recall after heavy deletes and under selective filters, and the iOS build is
+   proven or reported.
+
+Broken if: an approximate result that includes a deleted node; a filtered approximate query that
+returns short without saying so; a DiskANN knob a user cannot declare.
