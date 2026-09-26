@@ -75,8 +75,8 @@ pub mod run {
     use hylla_work::Author;
     use hylla_workflow::engine::RunAdmission;
     use hylla_workflow::{
-        CancelToken, CompositeLibrary, Engine, EventEmitter, RetryPolicy, RunReport, RunSpec,
-        StepCache, WorkflowDefinition,
+        CancelToken, Engine, EventEmitter, RetryPolicy, RunReport, RunSpec, StepCache,
+        WorkflowDefinition,
     };
 
     use crate::RuntimeError;
@@ -759,13 +759,10 @@ pub mod run {
             /// The id that resolved to nothing.
             workflow_id: String,
         },
-        /// The stored declaration failed a read gate. Boxed so this variant does not size every
-        /// `Result`.
+        /// The stored declaration failed a read gate, including an unusable stored composite or an
+        /// unresolvable composite reference. Boxed so this variant does not size every `Result`.
         #[error(transparent)]
         Definition(Box<hylla_workflow::WorkflowPersistError>),
-        /// The shipped composite assets could not be loaded.
-        #[error(transparent)]
-        Composites(#[from] hylla_workflow::CompositeError),
         /// A run bound or the policy root is undeclared or invalid.
         #[error(transparent)]
         Config(#[from] hylla_config::ConfigError),
@@ -812,8 +809,7 @@ pub mod run {
         settings: &SettingsDb,
         workflow_id: &str,
     ) -> Result<WorkflowDefinition, DeclaredRunError> {
-        let composites = CompositeLibrary::shipped()?;
-        WorkflowDefinition::load_declared(settings, workflow_id, &composites)
+        WorkflowDefinition::load_stored(settings, workflow_id)
             .await?
             .ok_or_else(|| DeclaredRunError::UnknownDefinition {
                 workflow_id: workflow_id.to_owned(),
@@ -1271,6 +1267,113 @@ pub mod run {
                 super::with_resolved_api_key(&profile).expect("subscription needs no secret");
 
             assert!(resolved.env.is_empty(), "no env synthesized: {resolved:?}");
+        }
+
+        /// ORACLE for the RUN's resolution source: `load_definition` resolves a declaration's
+        /// composite reference against the ROWS in `settings.db`, so a replaced `judge` is what
+        /// the run would execute and a DELETED one refuses.
+        ///
+        /// The arms discriminate against both wrong sources. Against the shipped set the replaced
+        /// body would still be `judge` and the deleted name would still resolve; against an EMPTY
+        /// library the accept arm could not resolve at all.
+        #[tokio::test]
+        async fn load_definition_resolves_composites_from_settings_rows() {
+            const WF: &str = "wf-runtime-composite-4e1a";
+            let db = SettingsDb::open_in_memory().await.expect("open settings");
+            hylla_workflow::seed_shipped_defaults(&db)
+                .await
+                .expect("seed");
+            db.workflow_upsert(
+                WF,
+                "review",
+                hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                &json!({
+                    "id": WF,
+                    "name": "review",
+                    "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                    "graph": {
+                        "nodes": [
+                            { "kind": "agent", "id": "draft", "agent_type": "writer",
+                              "prompt": { "group": "workflow", "node_type": "writer",
+                                          "action": "run" },
+                              "inputs": {} },
+                            { "kind": "composite", "id": "review", "composite": "judge",
+                              "inputs": { "candidates": { "step": "draft", "field": null } } }
+                        ],
+                        "edges": [ { "from": "draft", "to": "review" } ]
+                    }
+                }),
+            )
+            .await
+            .expect("store the declaration");
+
+            let agent_types = |def: &hylla_workflow::WorkflowDefinition| -> Vec<String> {
+                let scope = def
+                    .graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.id() == "review")
+                    .expect("review scope");
+                let hylla_workflow::Node::Parallel { body, .. } = scope else {
+                    panic!("a composite reference lowers to a parallel scope, got {scope:?}");
+                };
+                body.nodes
+                    .iter()
+                    .map(|n| match n {
+                        hylla_workflow::Node::Agent { agent_type, .. } => agent_type.clone(),
+                        other => panic!("unexpected node {other:?}"),
+                    })
+                    .collect()
+            };
+
+            // Accept control: the seeded row resolves.
+            let shipped = super::load_definition(&db, WF)
+                .await
+                .expect("the seeded judge resolves");
+            assert_eq!(agent_types(&shipped), vec!["judge"]);
+
+            // The user REPLACES the row; the run must execute the replacement.
+            db.composite_upsert(
+                "judge",
+                &json!({
+                    "name": "judge",
+                    "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                    "body": {
+                        "nodes": [ { "kind": "agent", "id": "score",
+                                     "agent_type": "strict-judge",
+                                     "prompt": { "group": "workflow", "node_type": "judge",
+                                                 "action": "score" },
+                                     "inputs": { "candidates": { "step": "candidates",
+                                                                 "field": null } } } ],
+                        "edges": []
+                    }
+                }),
+            )
+            .await
+            .expect("replace judge");
+            let replaced = super::load_definition(&db, WF)
+                .await
+                .expect("the replaced judge resolves");
+            assert_eq!(
+                agent_types(&replaced),
+                vec!["strict-judge"],
+                "the run resolved a source other than settings.db"
+            );
+
+            // The user DELETES the row; the run must refuse, not fall back.
+            assert!(db.composite_delete("judge").await.expect("delete"));
+            let err = super::load_definition(&db, WF)
+                .await
+                .expect_err("a deleted composite must refuse the run");
+            assert!(
+                matches!(
+                    err,
+                    super::DeclaredRunError::Definition(ref inner)
+                        if matches!(**inner, hylla_workflow::WorkflowPersistError::Composite(
+                            hylla_workflow::CompositeError::UnknownComposite { .. }))
+                ),
+                "got {err:?}"
+            );
         }
     }
 }

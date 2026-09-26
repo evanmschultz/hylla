@@ -49,7 +49,9 @@
 //! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
 //! an artifact was last ingested from — the machine-local anchor a root-relative
 //! path id resolves against, v31 a `uuid` on every row of every table created
-//! before `uuid` was part of each new table's shape). Each
+//! before `uuid` was part of each new table's shape, then [`SEEDED_HASH_STEP`]
+//! `shipped_seed_rows.seeded_hash`, the hash of the body a seed last wrote, so
+//! an unedited shipped row can take a newer shipped body). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -64,7 +66,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = SEEDED_HASH_STEP;
+
+/// The version the `seeded_hash` step produces. The ONE place its number
+/// lives: the step arm, the DDL and the tests all derive from it.
+pub(crate) const SEEDED_HASH_STEP: i64 = 32;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -1028,6 +1034,19 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`SEEDED_HASH_STEP`] column: `shipped_seed_rows.seeded_hash`, the hash
+/// of the body a seed last wrote under a key.
+///
+/// A later seed compares it with the row's CURRENT body: equal means the user
+/// never edited the row, so a newer shipped body may replace it; different
+/// means the edit is theirs and is kept. NULLABLE with no backfill: a key
+/// seeded before this column existed has no record of what was written, and
+/// guessing one would let a later seed overwrite a user's edit. FROZEN once
+/// shipped.
+const DDL_SEEDED_HASH: &str = r#"
+ALTER TABLE shipped_seed_rows ADD COLUMN seeded_hash TEXT;
+"#;
+
 /// An RFC 4122 v4 uuid minted in SQL — the expression every `uuid DEFAULT`
 /// from v18 on spells inline, so a row gets one on every write path, raw
 /// inserts included, without a dependency this crate does not have.
@@ -1771,7 +1790,14 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
             }
         }
-        // Unreachable while SCHEMA_VERSION == 31: every gap has a step above.
+        from if from == SEEDED_HASH_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not
+            // self-idempotent. The table exists wherever the `22` arm ran.
+            if !column_exists(tx, "shipped_seed_rows", "seeded_hash").await? {
+                tx.execute_batch(DDL_SEEDED_HASH).await.seal()?;
+            }
+        }
+        // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
