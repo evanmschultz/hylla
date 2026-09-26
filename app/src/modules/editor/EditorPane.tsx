@@ -38,6 +38,7 @@ import {
   inlineCompletion,
   triggerInlineCompletion,
 } from "./lib/autocomplete/inlineExtension";
+import { useFocusAutoSave } from "./lib/autoSave";
 import { diagnosticsReporter } from "./lib/diagnosticsReporter";
 import { useEditorDraft } from "./lib/drafts";
 import { useDiagnosticsStore } from "./lib/diagnosticsStore";
@@ -86,12 +87,14 @@ export type EditorPaneHandle = {
   triggerAiComplete: () => void;
   /** Open CodeMirror's completion popup. */
   triggerCodeComplete: () => void;
-  /** Same path as Mod-s: format-on-save, then the conflict-checked write. */
+  /** The one save path: format-on-save, then the conflict-checked write. */
   save: () => Promise<boolean>;
 };
 
 type Props = {
   path: string;
+  /** The visible tab. Leaving it counts as focus leaving the editor. */
+  active?: boolean;
   overrideLanguage?: string | null;
   onDirtyChange?: (dirty: boolean) => void;
   onSaved?: () => void;
@@ -112,13 +115,28 @@ function formatBytes(n: number): string {
 // skip re-rendering entirely when App re-renders (terminal events, tab churn).
 export const EditorPane = memo(
   forwardRef<EditorPaneHandle, Props>(function EditorPane(props, ref) {
-    const { path, overrideLanguage, onDirtyChange, onSaved, onClose } = props;
+    const {
+      path,
+      active = true,
+      overrideLanguage,
+      onDirtyChange,
+      onSaved,
+      onClose,
+    } = props;
 
-    const { doc, dirty, onChange, save, reload, adoptDiskText, openAnyway } =
-      useDocument({
-        path,
-        onDirtyChange,
-      });
+    const {
+      doc,
+      dirty,
+      needsSave,
+      onChange,
+      save,
+      reload,
+      adoptDiskText,
+      openAnyway,
+    } = useDocument({
+      path,
+      onDirtyChange,
+    });
     const draft = useEditorDraft({
       enabled: isPhoneBuild(),
       path,
@@ -266,6 +284,10 @@ export const EditorPane = memo(
     }, []);
     const performSaveRef = useRef(performSave);
     performSaveRef.current = performSave;
+    const focusAutoSave = useFocusAutoSave(
+      { needsSave, save: () => performSaveRef.current() },
+      active,
+    );
 
     const pathRef = useRef(path);
     pathRef.current = path;
@@ -358,17 +380,9 @@ export const EditorPane = memo(
           getPath: () => pathRef.current,
           getLanguage: () => languageRef.current,
         }),
-        keymap.of([
-          {
-            key: "Mod-s",
-            preventDefault: true,
-            run: () => {
-              void performSaveRef.current();
-              return true;
-            },
-          },
-          { key: "Ctrl-g", run: gotoLine },
-        ]),
+        // Save is the app-level `editor.save` shortcut, so a rebind reaches
+        // the editor too and one keypress saves once.
+        keymap.of([{ key: "Ctrl-g", run: gotoLine }]),
       ],
       [],
     );
@@ -631,7 +645,10 @@ export const EditorPane = memo(
     }
 
     return (
-      <div className="flex h-full min-h-0 flex-col zoom-exempt">
+      <div
+        className="flex h-full min-h-0 flex-col zoom-exempt"
+        ref={focusAutoSave.containerRef}
+      >
         {draft.offer ? (
           <div
             role="alert"
