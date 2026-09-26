@@ -36,7 +36,13 @@ const DECLARED: Required<AlgoModelSetting> = {
   reasoning_effort: "high",
   max_input_tokens: 8192,
   max_batch_tokens: 300_000,
+  max_batch_items: 96,
+  max_batch_bytes: 400_000,
   embedding_dim: 8,
+  // `false`, not `true`: the backend refuses `true` without `embedding_dim`, so
+  // `true` would make the clear-that-field case a refusal. `false` still differs
+  // from absent, so a dropped carry still reddens.
+  request_dimensions: false,
   tokenizer: "cl100k_base",
   fallback_policy: "split",
   margin: 16,

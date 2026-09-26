@@ -144,6 +144,15 @@ pub enum GateError {
         tool: String,
     },
 
+    /// The spawn scope binds one node, but no tool the ceiling keeps declares a
+    /// top-level `node_id` to pin it to. The binding would then bind nothing, so
+    /// a one-node agent would run under a limit nobody applied.
+    #[error("the spawn scope binds node `{node_id}` but no kept tool declares a `node_id` to pin")]
+    UnpinnableNodeScope {
+        /// The node the scope binds.
+        node_id: String,
+    },
+
     /// The live upstream schema drifted from the compiled authority overlay: a
     /// pinned arg vanished or changed type. Wraps lagom's [`validate`] drift
     /// findings (never a silent forward of a broken pin, SPEC §5.3).
@@ -686,14 +695,24 @@ const ARG_AGENT_ID: &str = "agent_id";
 /// The card pair. Unlike the triple, each is pinned wherever a kept tool declares it:
 /// `hylla_card_get` carries the card and no author, and that is the whole read shape.
 const CARD_ARGS: [&str; 2] = [ARG_CARD_ID, ARG_AGENT_ID];
+/// The one item argument a node-bound mint can pin. The secret screen admits only
+/// the fixed [`SCOPE_PINNED`] set, so a fan-out binding any other name is refused
+/// by its driver rather than minted unpinned.
+pub const NODE_PIN_ARG: &str = "node_id";
+/// Wire arg name of the ONE node a one-node spawn may write (`hylla_submit_summary`).
+const ARG_NODE_ID: &str = NODE_PIN_ARG;
+/// Wire arg name of the claim holder a one-node spawn submits under.
+const ARG_CALLER_ID: &str = "caller_id";
 /// Every arg a mint pins from the [`SpawnScope`] — the exact set
 /// [`AuthorityAdmission`] admits and [`verify_authority_pins`] re-checks.
-const SCOPE_PINNED: [&str; 5] = [
+const SCOPE_PINNED: [&str; 7] = [
     ARG_ARTIFACT_ID,
     ARG_BRANCH,
     ARG_VERSION_PIN,
     ARG_CARD_ID,
     ARG_AGENT_ID,
+    ARG_NODE_ID,
+    ARG_CALLER_ID,
 ];
 
 /// `hylla serve --artifact-id` (the CLI spelling of [`ARG_ARTIFACT_ID`]).
@@ -760,6 +779,23 @@ pub struct SpawnScope {
     /// binds no card, and a mint whose ceiling keeps a card-shaped tool then
     /// refuses ([`GateError::UnboundCardTool`]) rather than leaving the card open.
     pub card: Option<CardScope>,
+    /// The ONE node the spawn may write, and the claim it writes under. `Some`
+    /// pins `node_id` and `caller_id` on every kept tool declaring them at the top
+    /// level, so a one-node agent can neither see nor change either (DL-387
+    /// item 1). `None` pins neither: a read tool's `node_id` is then the agent's
+    /// to choose.
+    pub node: Option<NodeScope>,
+}
+
+/// The node half of a [`SpawnScope`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeScope {
+    /// The node id, in the corpus wire spelling (non-blank).
+    pub node_id: String,
+    /// The claim holder the node was claimed under (non-blank). The server
+    /// refuses a submit whose holder differs, so pinning it keeps a one-node
+    /// agent's write inside the claim its driver took.
+    pub caller_id: String,
 }
 
 /// The card half of a [`SpawnScope`]: pinned as `card_id`/`agent_id` on every kept
@@ -1010,6 +1046,7 @@ pub fn compile_authority_overlay(
     // (AC2 "via lagom validate"). A hand-built overlay could otherwise smuggle a
     // pin onto a vanished arg — caught loud here, never forwarded.
     pin_card_tools(scope, upstream, &kept, &mut overlay)?;
+    pin_node_tools(scope, upstream, &kept, &mut overlay)?;
 
     let merged = merge(base, &overlay)?;
     validate(&merged, upstream).map_err(|errs| GateError::SchemaDrift(join_drift(&errs)))?;
@@ -1057,6 +1094,52 @@ fn pin_card_tools(
         }
     }
     Ok(())
+}
+
+/// Pin the scope's node on every KEPT tool declaring a top-level [`ARG_NODE_ID`] or
+/// [`ARG_CALLER_ID`], merged into whatever pins that tool already carries.
+///
+/// Top level only, because lagom pins top-level args only: a `node_id` nested in
+/// an array item is out of its reach, which is why the one-node write tool
+/// carries its binding at the top and the server holds every item to it.
+///
+/// # Errors
+/// [`GateError::UnpinnableNodeScope`] when the scope binds a node and no kept tool
+/// declares `node_id`.
+fn pin_node_tools(
+    scope: &SpawnScope,
+    upstream: &[ToolDef],
+    kept: &BTreeSet<String>,
+    overlay: &mut Policy,
+) -> Result<(), GateError> {
+    let Some(node) = &scope.node else {
+        return Ok(());
+    };
+    let mut pinned_node = false;
+    for tool in upstream.iter().filter(|tool| kept.contains(&tool.name)) {
+        for (arg, value) in [
+            (ARG_NODE_ID, &node.node_id),
+            (ARG_CALLER_ID, &node.caller_id),
+        ] {
+            if !schema_has_arg(&tool.input_schema, arg) {
+                continue;
+            }
+            pinned_node |= arg == ARG_NODE_ID;
+            overlay
+                .tools
+                .entry(tool.name.clone())
+                .or_default()
+                .args
+                .insert(arg.to_string(), ArgPolicy::Pin(json!(value)));
+        }
+    }
+    if pinned_node {
+        Ok(())
+    } else {
+        Err(GateError::UnpinnableNodeScope {
+            node_id: node.node_id.clone(),
+        })
+    }
 }
 
 /// Verify a persisted [`MintRecord`]'s authority pins MATCH the pins the compiler
@@ -1129,6 +1212,10 @@ fn scope_version_pin(scope: &SpawnScope) -> Result<String, GateError> {
         // blank from reaching the lagom pins it would otherwise be minted into.
         require_non_blank("card_id", &card.card_id)?;
         require_non_blank("agent_id", &card.agent_id)?;
+    }
+    if let Some(node) = &scope.node {
+        require_non_blank("node_id", &node.node_id)?;
+        require_non_blank("caller_id", &node.caller_id)?;
     }
     match scope.snapshot {
         SnapshotPin::Concrete(n) => Ok(format!("snapshot:{n}")),
@@ -1830,6 +1917,7 @@ mod tests {
             branch: "release".into(),
             snapshot: SnapshotPin::Concrete(n),
             card: None,
+            node: None,
         }
     }
 
@@ -2430,6 +2518,7 @@ mod tests {
             branch: "main".into(),
             snapshot: SnapshotPin::Concrete(n),
             card: None,
+            node: None,
         }
     }
 
@@ -2516,6 +2605,115 @@ mod tests {
         let loaded = load_mint(&gate.record_path).await.unwrap();
         verify_authority_pins(&card_scope(), &card_base(), &card_upstream(), &loaded)
             .expect("the persisted card pins match the scope");
+    }
+
+    /// The one-node summary ceiling: only the submit tool, in the shape `hylla
+    /// serve` lists it — pair authority, a top-level `node_id` and `caller_id`,
+    /// and the items array whose own `node_id` lagom cannot reach.
+    fn node_base() -> Policy {
+        serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": { "hylla_submit_summary": { "presence": "keep" } }
+        }))
+        .unwrap()
+    }
+
+    fn node_upstream() -> Vec<ToolDef> {
+        vec![ToolDef::new(
+            "hylla_submit_summary",
+            None,
+            json!({
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "node_id": {"type": ["string", "null"]},
+                    "caller_id": {"type": ["string", "null"]},
+                    "items": {"type": "array"}
+                },
+                "required": ["artifact_id", "branch", "items"]
+            }),
+        )]
+    }
+
+    fn node_scope() -> SpawnScope {
+        SpawnScope {
+            node: Some(NodeScope {
+                node_id: "crate::a::f".into(),
+                caller_id: "run-7".into(),
+            }),
+            ..scope_snap(3)
+        }
+    }
+
+    /// DL-387 item 1: a node-bound scope pins `node_id` and `caller_id` on the
+    /// submit tool, lagom then hides both and overwrites whatever the agent sends,
+    /// and the pins survive the free-text refusal as admitted scope identity.
+    #[tokio::test]
+    async fn node_scope_pins_the_submit_tool_to_one_node() {
+        let c = compile_authority_overlay(&node_scope(), &node_base(), &node_upstream()).unwrap();
+        let args = &c.overlay.tools["hylla_submit_summary"].args;
+        assert_eq!(args["node_id"], ArgPolicy::Pin(json!("crate::a::f")));
+        assert_eq!(args["caller_id"], ArgPolicy::Pin(json!("run-7")));
+        assert!(!args.contains_key("items"), "only scope args are pinned");
+
+        let merged = merge(&node_base(), &c.overlay).unwrap();
+        let seen = project(&node_upstream(), &merged);
+        let props = &seen[0].input_schema["properties"];
+        assert!(props.get("node_id").is_none(), "the pinned node is hidden");
+        assert!(
+            props.get("caller_id").is_none(),
+            "the pinned holder is hidden"
+        );
+
+        let call = lagom_core::ToolCall::new(
+            "hylla_submit_summary",
+            json!({"node_id": "crate::b::g", "caller_id": "thief", "items": []}),
+        );
+        let sent = lagom_core::rewrite(&call, &merged).expect("rewrite");
+        assert_eq!(sent.arguments["node_id"], json!("crate::a::f"));
+        assert_eq!(sent.arguments["caller_id"], json!("run-7"));
+
+        let (_tmp, run) = seeded().await;
+        let gate = mint_and_seed(
+            &run,
+            "node-mint",
+            &node_base(),
+            Some(&c.overlay),
+            UpstreamCommand {
+                command: "hylla".into(),
+                args: vec!["serve".into()],
+                env: vec![],
+            },
+            "hylla",
+        )
+        .await
+        .expect("admitted node pins persist");
+        let loaded = load_mint(&gate.record_path).await.unwrap();
+        verify_authority_pins(&node_scope(), &node_base(), &node_upstream(), &loaded)
+            .expect("the persisted node pins match the scope");
+    }
+
+    /// A node binding the ceiling cannot express refuses rather than minting a
+    /// spawn whose write is unbounded; the unbound scope over the same ceiling
+    /// mints and pins nothing node-shaped.
+    #[test]
+    fn a_node_scope_no_kept_tool_can_carry_refuses() {
+        let mut upstream = node_upstream();
+        upstream[0].input_schema["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("node_id");
+        let err = compile_authority_overlay(&node_scope(), &node_base(), &upstream)
+            .expect_err("nothing to pin the node on");
+        assert!(
+            matches!(&err, GateError::UnpinnableNodeScope { node_id } if node_id == "crate::a::f"),
+            "{err:?}"
+        );
+
+        let c = compile_authority_overlay(&scope_snap(3), &node_base(), &node_upstream()).unwrap();
+        let args = &c.overlay.tools["hylla_submit_summary"].args;
+        assert!(!args.contains_key("node_id") && !args.contains_key("caller_id"));
     }
 
     /// A kept card tool with no card bound refuses naming the tool; a ceiling

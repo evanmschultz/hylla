@@ -99,6 +99,7 @@ fn definition(gate_timeout_ms: u64) -> WorkflowDefinition {
         prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
         inputs,
         gate,
+        for_each: None,
     };
     let mut after_inputs = Inputs::new();
     after_inputs.insert(

@@ -1,0 +1,28 @@
+# hylla-chat-client — ONE `[providers.<key>]` declaration → an OpenAI-compatible client.
+#
+# Its own crate because neither host may hold it: hylla-mcp may not reach hylla-runtime (DL-186
+# mint guard), and hylla-llm takes no hylla-config edge. Sits below both, like hylla-agent-skill.
+[package]
+name = "hylla-chat-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+# the provider resolver and the SOLE environment reader for the key variable.
+hylla-config = { path = "../hylla-config" }
+# the adapter the declaration configures.
+hylla-llm = { path = "../hylla-llm" }
+
+[dev-dependencies]
+tokio = { workspace = true }
+serde_json = { workspace = true }
+# the recording loopback server: assertions are on POSTED bytes. Dev-dep only.
+hylla-test-support = { path = "../hylla-test-support" }
+
+[lints]
+workspace = true

@@ -44,6 +44,10 @@
           {
             "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/rg_replace_guard.py\""
+          },
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/cargo_target_guard.py\""
           }
         ]
       },

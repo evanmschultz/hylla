@@ -246,6 +246,10 @@ pub enum AdapterError {
         /// The colliding key.
         key: String,
     },
+    /// The floor's `[settings.env]` carries a value for a name off the fixed
+    /// switch list, or a switch set to anything but `"1"` (DL-387 item 4).
+    #[error(transparent)]
+    FloorEnv(#[from] crate::deny::FloorEnvError),
     /// A declared token is dash-prefixed but names no flag (`--`, `-`, `--=`). A bare `--` ends
     /// option parsing in every harness we spawn, so everything the adapter appends after it —
     /// the whole generated isolation tail — arrives as an OPERAND and applies nothing, while the

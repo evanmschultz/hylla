@@ -16,14 +16,28 @@ fn policy_path(file: &str) -> PathBuf {
 
 #[test]
 fn enrichment_policy_descriptions_equal_their_registry_summaries() {
-    let path = policy_path("enrichment.toml");
-    let text = std::fs::read_to_string(&path).expect("enrichment policy is shipped");
-    let doc: toml::Table = text.parse().expect("enrichment policy parses");
+    assert_descriptions_mirror_the_registry("enrichment.toml");
+}
+
+#[test]
+fn summary_policy_descriptions_equal_their_registry_summaries() {
+    assert_descriptions_mirror_the_registry("summary.toml");
+}
+
+#[test]
+fn concept_policy_descriptions_equal_their_registry_summaries() {
+    assert_descriptions_mirror_the_registry("concept.toml");
+}
+
+fn assert_descriptions_mirror_the_registry(file: &str) {
+    let path = policy_path(file);
+    let text = std::fs::read_to_string(&path).expect("policy is shipped");
+    let doc: toml::Table = text.parse().expect("policy parses");
 
     let tools = doc
         .get("tools")
         .and_then(toml::Value::as_table)
-        .expect("enrichment policy declares a [tools] table");
+        .expect("policy declares a [tools] table");
 
     // A vacuous pass would read identically to a real one.
     assert!(

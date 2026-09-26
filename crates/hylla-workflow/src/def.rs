@@ -224,6 +224,39 @@ pub struct Arm {
     pub body: Graph,
 }
 
+/// A declared fan-out: one agent per item a feed tool yields, until it yields
+/// none it has not already tried. The engine knows no tool and no process; every
+/// name here is the definition's (DL-311).
+///
+/// Each item's agent is handed the prompt `context_tool` renders for it, and its
+/// mint pins `bind` to that item, so the agent writes that item only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForEach {
+    /// The tool whose answer yields the items.
+    pub feed_tool: String,
+    /// The tool that renders one item's prompt, called with `bind` set to it.
+    pub context_tool: String,
+    /// The argument that carries the item: passed to `context_tool` and pinned
+    /// on the spawned agent's tools.
+    pub bind: String,
+}
+
+impl ForEach {
+    /// The first field left blank, if any. A blank name would call or pin nothing.
+    #[must_use]
+    pub fn blank_field(&self) -> Option<&'static str> {
+        [
+            ("feed_tool", &self.feed_tool),
+            ("context_tool", &self.context_tool),
+            ("bind", &self.bind),
+        ]
+        .into_iter()
+        .find(|(_, v)| v.trim().is_empty())
+        .map(|(k, _)| k)
+    }
+}
+
 /// The FIVE executable node primitives, internally tagged by `kind` (INV-209).
 /// The leaf kind (`agent`) carries `inputs` [`Selector`]s; container kinds carry
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
@@ -254,6 +287,10 @@ pub enum Node {
         /// with them its content hash and run-cache keys, are unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gate: Option<Gate>,
+        /// A declared fan-out; `None` runs one agent. Omitted from the wire when
+        /// absent, so an existing step's content hash is unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        for_each: Option<ForEach>,
     },
     /// Concurrent fan-out over `body` (bounded map at run time).
     Parallel {
@@ -1172,6 +1209,7 @@ mod tests {
                         prompt: key("enrichment"),
                         inputs: Inputs::new(),
                         gate: None,
+                        for_each: None,
                     },
                     Node::Loop {
                         id: "l".into(),
@@ -1188,6 +1226,7 @@ mod tests {
                                     },
                                 )]),
                                 gate: None,
+                                for_each: None,
                             }],
                             edges: vec![],
                         },

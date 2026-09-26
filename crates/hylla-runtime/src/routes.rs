@@ -144,6 +144,9 @@ pub enum DenySetLoadError {
     /// misspelled key is a refusal rather than a document parsing to an EMPTY deny set.
     #[error("parse failed: {0}")]
     Parse(#[from] toml::de::Error),
+    /// `[settings.env]` sets a value for a name off the fixed switch list (DL-387 item 4).
+    #[error(transparent)]
+    Env(#[from] hylla_harness::FloorEnvError),
 }
 
 /// Loads a DECLARED builtin-tool deny set from the asset a route's `deny_set_ref` names.
@@ -169,7 +172,9 @@ pub fn load_deny_set(path: impl AsRef<Path>) -> Result<BuiltinDenySet, RuntimeEr
     };
     let bytes = std::fs::read_to_string(path).map_err(|e| named(e.into()))?;
     let doc: DenySetDocument = toml::from_str(&bytes).map_err(|e| named(e.into()))?;
-    Ok(doc.into())
+    let floor = BuiltinDenySet::from(doc);
+    floor.check_env().map_err(|e| named(e.into()))?;
+    Ok(floor)
 }
 
 /// The spawn-scoped half of an [`AgentRoute`] — everything the `agent_routes` row deliberately
@@ -265,6 +270,11 @@ impl DeclaredRoute {
         &self.passed_env
     }
 
+    /// The sealed ceiling this route's agents run under.
+    pub fn base_policy(&self) -> &Policy {
+        &self.base_policy
+    }
+
     /// The adapter this route's declared `kind` resolved to — read by the spawner to pick the
     /// RunDir destination that harness reaches the seeded agent protocol through.
     pub fn kind(&self) -> HarnessKind {
@@ -286,6 +296,8 @@ impl DeclaredRoute {
             bind_gdd_identity: spawn.bind_gdd_identity,
             // A card belongs to a workflow step, which only the step spawner knows.
             card_id: None,
+            // A node belongs to a one-node dispatch, which only the step spawner drives.
+            node: None,
             credentials: spawn.credentials,
             extra_seed_files: spawn.extra_seed_files,
         }
@@ -444,6 +456,19 @@ pub struct RouteInputs {
     pub bind_gdd_identity: bool,
     /// Extra opaque files seeded into every run tree of this route.
     pub extra_seed_files: Vec<ExtraSeedFile>,
+    /// The route's declared upstream as HYLLA opens it for itself, to drive a one-node dispatch.
+    /// `None` refuses such a step rather than letting an agent read the feed in Hylla's place.
+    pub driver: Option<RouteDriver>,
+}
+
+/// A route's declared upstream, env values resolved for this run, plus the bound on every call
+/// Hylla makes to it. Spawn-scoped: never persisted.
+#[derive(Debug, Clone)]
+pub struct RouteDriver {
+    /// The declared upstream, carrying the values of exactly its declared variable names.
+    pub upstream: hylla_harness::UpstreamCommand,
+    /// The ceiling on each call.
+    pub ceiling: std::time::Duration,
 }
 
 /// Resolves EVERY persisted `agent_routes` row into the spawn table a workflow run keys by
