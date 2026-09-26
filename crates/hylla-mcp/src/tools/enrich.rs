@@ -335,11 +335,11 @@ const SUMMARIZE_ACTION: &str = "summarize";
 pub struct EnrichmentContextOutput {
     /// The node this context was requested for.
     pub node_id: String,
-    /// The target node's own raw content (Layer2 page text for `doc.Page`
-    /// nodes; `None` for `code.*`/`doc.Section` nodes, whose text lives in
-    /// the source file at their locator's range instead) — the grounding
-    /// text an agent reads before writing this node's own summary, distinct
-    /// from `children`'s already-summarized text.
+    /// The target node's own raw text — the grounding an agent reads beside
+    /// `children` and `dependencies` summaries. A container stores no text,
+    /// so this is its own pieces that no child summary covers (imports,
+    /// module docs, an `impl` header), in source order. `None` when the node
+    /// has no text of its own.
     pub content: Option<String>,
     /// Whether the TARGET itself is a valid enrichment target (DL-124) — an
     /// agent must know "may I summarize THIS node", not only its children's
@@ -776,7 +776,7 @@ impl HyllaServer {
 
         Ok(EnrichmentContextOutput {
             node_id: ctx.node.core.id.to_string(),
-            content: ctx.node.core.content.clone(),
+            content: ctx.own_content,
             eligible,
             ineligible_reason,
             children,
@@ -1645,6 +1645,62 @@ mod tests {
         assert_eq!(out.children[0].id, child.core.id.to_string());
         assert!(out.children[0].eligible);
         assert_eq!(out.children[0].enrichment_status, None);
+    }
+
+    /// A container stores no text, so the wire `content` must be its
+    /// reassembled graph-only pieces — never the stored row's `None`, and
+    /// never a summarizable piece's bytes, which reach the agent as a summary.
+    #[tokio::test]
+    async fn hylla_enrichment_context_serves_a_containers_own_pieces_as_content() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = node(&artifact, "parent", "code.struct");
+        let piece = |segment: &str, kind: &str, text: &str| {
+            let mut n = node(&artifact, segment, kind);
+            n.core.content = Some(text.into());
+            n
+        };
+        let spanned = |from: &str, to: &str, ordinal: u32, start: u64, end: u64| {
+            let mut e = contains_edge(&artifact, from, to);
+            e.span = Some(hylla_model::ContainsSpan {
+                ordinal,
+                start,
+                end,
+            });
+            e
+        };
+        // `body` is a graph-only container: its bytes live in its own pieces,
+        // one of which is a summarizable unit reaching the agent as a summary.
+        let server = server_with(
+            vec![
+                parent.clone(),
+                piece("head", "code.block", "struct S { "),
+                piece("method", "code.function", "fn f() {}"),
+                node(&artifact, "body", "code.block"),
+                piece("open", "code.block", "{ "),
+                piece("inner", "code.function", "fn g() {}"),
+                piece("close", "code.block", " }"),
+                piece("tail", "code.block", " }"),
+            ],
+            vec![
+                spanned("parent", "tail", 3, 33, 35),
+                spanned("parent", "body", 2, 20, 33),
+                spanned("body", "close", 2, 31, 33),
+                spanned("body", "inner", 1, 22, 31),
+                spanned("body", "open", 0, 20, 22),
+                spanned("parent", "method", 1, 11, 20),
+                spanned("parent", "head", 0, 0, 11),
+            ],
+            scope,
+        )
+        .await;
+
+        let out = server
+            .run_enrichment_context(ctx_params(parent.core.id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("enrichment_context");
+
+        assert_eq!(out.content.as_deref(), Some("struct S { {  } }"));
     }
 
     /// The load-bearing acceptance behavior: `hylla_submit_summary` REJECTS
