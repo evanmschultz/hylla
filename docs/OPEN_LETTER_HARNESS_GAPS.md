@@ -18,6 +18,13 @@ main session is passed to each newly started agent — and it outranks the agent
 both the builder and the reviewer dropped their task and answered the user's unrelated question
 instead. A brief that said "ignore relayed messages" did not stop it.
 
+**This contradicts the docs.** The workflows page lists "No mid-run user input" as a constraint
+(code.claude.com/docs/en/workflows, "Behavior and limits"). The only isolation option it documents
+gives each agent its own git worktree, which separates files, not messages.
+
+**Our workaround:** spawn each worker as its own `claude -p` process in its own folder, so it gets
+only its prompt. That works, but it means rebuilding what workflows already provide.
+
 **Why it matters:** the pattern "one human talks to one orchestrator, which runs many workers" breaks.
 The human has to stay silent while work fans out.
 
