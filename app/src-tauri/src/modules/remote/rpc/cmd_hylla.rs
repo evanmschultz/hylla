@@ -695,7 +695,7 @@ mod tests {
         pairs.push(("hylla_group_delete", r, d));
 
         // Model settings.
-        let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openai/gpt-5", "reasoning_effort": "medium"}});
+        let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openrouter/z-ai/glm-5.3-flash", "reasoning_effort": "medium"}});
         let r = p
             .call(
                 "hylla_model_settings_upsert",

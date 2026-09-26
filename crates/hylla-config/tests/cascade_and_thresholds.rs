@@ -64,7 +64,7 @@ fn thresholds_are_looked_up_per_model_never_a_shared_constant() {
         embed = 0.82
         judge = 0.90
 
-        ["claude-haiku"]
+        ["z-ai/glm-5.3-flash"]
         embed = 0.75
         judge = 0.88
         "#,
@@ -72,9 +72,9 @@ fn thresholds_are_looked_up_per_model_never_a_shared_constant() {
     .unwrap();
 
     let qwen = table.get("qwen3-embedding:8b").unwrap();
-    let haiku = table.get("claude-haiku").unwrap();
+    let glm = table.get("z-ai/glm-5.3-flash").unwrap();
     assert_ne!(
-        qwen.embed, haiku.embed,
+        qwen.embed, glm.embed,
         "different models must not share one threshold"
     );
 

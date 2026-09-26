@@ -649,7 +649,7 @@ async fn omp_first_run_inherits_zero_parent_mcp_and_smoke_runs() {
             config_dir: run.omp_profile(),
             mcp_seed: serde_json::json!({ "mcpServers": {} }),
         },
-        ..shipped("omp", "z-ai/glm-5.2")
+        ..shipped("omp", "z-ai/glm-5.3-flash@together")
     };
     profile.validate().expect("profile validates");
 

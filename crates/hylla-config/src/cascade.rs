@@ -49,6 +49,16 @@ impl Cascade {
         self
     }
 
+    /// Every key any layer declares under `prefix`, sorted and deduplicated.
+    pub fn keys_with_prefix(&self, prefix: &str) -> std::collections::BTreeSet<String> {
+        self.layers
+            .iter()
+            .flat_map(|layer| layer.keys())
+            .filter(|key| key.starts_with(prefix))
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Resolve a dotted key (e.g. `"thresholds.model-a.embed"`) to its raw
     /// TOML value plus the layer that supplied it.
     ///

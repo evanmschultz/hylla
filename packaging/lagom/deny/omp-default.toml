@@ -37,7 +37,7 @@ deny = [
 # THE LIST COVERS THE PROGRAM AND ITS PREFIX TOO. `prefix` is argv the harness
 # runs BEFORE the command, so a word there can replace the program outright.
 #
-# A FLAG'S VALUE ATTACHES WITH `=` — `--model=z-ai/glm-5.2` — and is covered by
+# A FLAG'S VALUE ATTACHES WITH `=` — `--model=z-ai/glm-5.3-flash@together` — and is covered by
 # vouching the flag; a BARE word is vouched on its own, because telling a value
 # from a subcommand needs an arity no adapter holds.
 #

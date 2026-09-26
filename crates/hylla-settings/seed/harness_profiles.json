@@ -91,6 +91,17 @@
         "api_auth_mode": "api_key",
         "api_key_env_var": "OPENROUTER_API_KEY",
         "api_base_url": "https://openrouter.ai/api/v1"
+      },
+      {
+        "argv": ["omp", "-p", "--model=z-ai/glm-5.3-flash@together"],
+        "cwd": null,
+        "config_dir": "omp",
+        "mcp_seed": null,
+        "output_mode": "text",
+        "timeout_ms": 120000,
+        "api_auth_mode": "api_key",
+        "api_key_env_var": "OPENROUTER_API_KEY",
+        "api_base_url": "https://openrouter.ai/api/v1"
       }
     ]
   }

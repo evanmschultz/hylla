@@ -231,6 +231,28 @@ describe("edit form — credential-less harness", () => {
     const names = screen.getByLabelText("Env vars to pass (one name per line)");
     expect((names as HTMLTextAreaElement).value).toBe("PATH\nHOME");
   });
+
+  it("says the key variable is added only when auth is by API key", async () => {
+    stored.rows = [
+      ollama,
+      {
+        ...ollama,
+        name: "keyed",
+        api_auth_mode: "api_key",
+        api_key_env_var: "K",
+      },
+    ];
+    await act(async () => {
+      render(<HarnessSection />);
+    });
+    const hint = () => screen.getByTestId("harness-env-names-hint").textContent;
+
+    fireEvent.click(screen.getByTestId("harness-edit-ollama"));
+    expect(hint()).not.toContain("API key");
+
+    fireEvent.click(screen.getByTestId("harness-edit-keyed"));
+    expect(hint()).toContain("The API key variable is added for you.");
+  });
 });
 
 describe("env var names", () => {
@@ -240,7 +262,22 @@ describe("env var names", () => {
         ...otherwiseValid("{}"),
         env_names: ["PATH", ""],
       }),
-    ).toMatch(/Env vars to pass has a blank line/);
+    ).toBe("Env vars to pass: remove the blank line.");
+  });
+
+  it("refuses a name listed twice, naming it", () => {
+    expect(
+      validateHarnessDraft({
+        ...otherwiseValid("{}"),
+        env_names: ["PATH", "KEY", "HOME", "KEY"],
+      }),
+    ).toBe("Env vars to pass: KEY is listed twice.");
+    expect(
+      validateHarnessDraft({
+        ...otherwiseValid("{}"),
+        env_names: ["PATH", "HOME"],
+      }),
+    ).toBeNull();
   });
 
   /** Opens the create form with every required field but the names filled. */
