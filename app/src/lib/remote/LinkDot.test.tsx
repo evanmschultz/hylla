@@ -54,6 +54,56 @@ describe("the link indicator", () => {
     ]).toEqual([1, 0, null]);
   });
 
+  it("moves focus into the detail, and Escape closes it and returns focus to the dot", () => {
+    render(<LinkDot tone="fault" label="Phone link error" detail={["why"]} />);
+    const trigger = screen.getByRole("button", { name: "Phone link error" });
+    trigger.focus();
+
+    fireEvent.click(trigger);
+    const focusedOnOpen = document.activeElement === screen.getByRole("dialog");
+    fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" });
+
+    expect({
+      focusedOnOpen,
+      closed: screen.queryByRole("dialog"),
+      focusBack: document.activeElement === trigger,
+    }).toEqual({ focusedOnOpen: true, closed: null, focusBack: true });
+  });
+
+  it("closes on a click outside it, and not on a click inside it", () => {
+    render(
+      <div>
+        <button type="button">elsewhere</button>
+        <LinkDot tone="live" label="On the link" detail={["mac.tailnet"]} />
+      </div>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "On the link" }));
+
+    fireEvent.pointerDown(screen.getByRole("dialog"));
+    const afterInside = screen.queryByRole("dialog") !== null;
+    fireEvent.pointerDown(screen.getByRole("button", { name: "elsewhere" }));
+
+    expect({ afterInside, afterOutside: screen.queryByRole("dialog") }).toEqual(
+      { afterInside: true, afterOutside: null },
+    );
+  });
+
+  it("returns focus to the dot after an action is taken", () => {
+    render(
+      <LinkDot
+        tone="live"
+        label="On the link"
+        detail={["mac.tailnet"]}
+        actions={[{ label: "Pause", onClick: () => {} }]}
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "On the link" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    expect(document.activeElement === trigger).toBe(true);
+  });
+
   it("opens away from the edge it is pinned to, so the detail stays on screen", () => {
     render(
       <LinkDot tone="live" label="On the link" detail={["mac.tailnet"]} />,

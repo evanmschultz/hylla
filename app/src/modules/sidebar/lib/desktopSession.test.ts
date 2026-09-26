@@ -30,7 +30,13 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { setLinkStatus } from "@/lib/remote/linkStatus";
-import { desktopSession, pastWaitLimit } from "./desktopSession";
+import {
+  desktopSession,
+  heldBy,
+  heldByOther,
+  pastWaitLimit,
+  thisDevice,
+} from "./desktopSession";
 
 const PTY = 7;
 
@@ -58,14 +64,28 @@ function writes(): unknown[][] {
   return tauri.invoke.mock.calls.filter((c) => c[0] === "pty_write");
 }
 
-/** The stream callback the newest attach registered. */
-function stream(): (m: unknown) => void {
-  const all = attaches();
-  const last = all[all.length - 1]?.[1] as { onData?: string } | undefined;
-  const id = Number(String(last?.onData).replace("__CHANNEL__:", ""));
+function callbackOf(args: unknown): (m: unknown) => void {
+  const channel = (args as { onData?: string } | undefined)?.onData;
+  const id = Number(String(channel).replace("__CHANNEL__:", ""));
   const fn = tauri.callbacks.get(id);
   if (!fn) throw new Error(`no stream callback for channel ${id}`);
   return fn;
+}
+
+/** The stream callback the newest attach registered. */
+function stream(): (m: unknown) => void {
+  const all = attaches();
+  return callbackOf(all[all.length - 1]?.[1]);
+}
+
+/** Every attach's pty id, oldest first. */
+function attachedIds(): unknown[] {
+  return attaches().map((c) => (c[1] as { id: unknown }).id);
+}
+
+/** Every live attach's stream callback, oldest first. */
+function streams(): ((m: unknown) => void)[] {
+  return attaches().map((c) => callbackOf(c[1]));
 }
 
 async function settle(): Promise<void> {
@@ -122,6 +142,48 @@ describe("desktop session over the phone's link", () => {
     expect(writes()).toHaveLength(1);
   });
 
+  // The phone can hold several desktop terminals at once, and a drop takes the
+  // whole socket with it. Each one owns its own pty, so each owes its own
+  // reattach: one session speaking for the others would point every tab at one
+  // shell.
+  it("reattaches every open session to its own pty when the link returns", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const ids = [3, 11, 7];
+    const made = ids.map((id) => {
+      const s = session(`iPhone ${id}`);
+      s.connection.attach(id);
+      return s;
+    });
+    await settle();
+    expect(attachedIds()).toEqual(ids);
+
+    // Every channel dies with the socket, and none of those ends is a desktop
+    // session closing.
+    setLinkStatus("lost");
+    for (const end of streams()) end({ end: true, index: 0 });
+    expect(made.map((s) => s.connection.state)).toEqual([
+      "attached",
+      "attached",
+      "attached",
+    ]);
+
+    setLinkStatus("live");
+    await settle();
+    expect(attachedIds()).toEqual([...ids, ...ids]);
+
+    // And each types on its own pty over the stream it just got back.
+    for (const [i, s] of made.entries())
+      s.connection.sendInput(`on ${ids[i]}\r`);
+    expect(writes().map((c) => c[2])).toEqual(
+      ids.map((id) => ({ headers: { "x-pty-id": String(id) } })),
+    );
+    expect(typedBytes()).toEqual(ids.map((id) => `on ${id}\r`));
+  });
+
   // A keystroke typed across a drop is the user's, and the link coming
   // back is what it was waiting for. Painting "that reached no shell" and
   // eating it loses work the phone was holding anyway.
@@ -176,7 +238,7 @@ describe("desktop session over the phone's link", () => {
 
     expect([
       silent,
-      painted.join("").includes("1 keystroke"),
+      painted.join("").includes("your typing was not sent"),
       closes,
       connection.state,
     ]).toEqual(["", true, [], "attached"]);
@@ -248,8 +310,51 @@ describe("desktop session over the phone's link", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await settle();
 
-    expect(painted.join("")).toContain("1 keystroke");
+    expect(painted.join("")).toContain("your typing was not sent");
     vi.useRealTimers();
+  });
+
+  /**
+   * The desktop labels CONNECTIONS, not devices, so the holder it names can be
+   * a phone that reconnected or a second view from this one — carrying the
+   * reader's own name. A line telling you your own phone holds the terminal is
+   * worse than one that names nobody.
+   */
+  it("never names this reader's own device as the holder", async () => {
+    const own = thisDevice();
+    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=9`;
+
+    expect([heldBy(byMe), heldByOther(byMe), heldByOther(held(9))]).toEqual([
+      own,
+      null,
+      "this Mac",
+    ]);
+  });
+
+  it("says someone else, not this phone's own name, when it drops the typing", async () => {
+    const own = thisDevice();
+    const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=11000`;
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.reject(byMe),
+    );
+    const { connection } = session(own);
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+
+    const shown = painted.join("");
+    expect([
+      shown.includes("someone else has been typing"),
+      shown.includes(own),
+    ]).toEqual([true, false]);
   });
 
   // The limit bounds what one keystroke is held for IN TOTAL. Held first by
@@ -284,10 +389,10 @@ describe("desktop session over the phone's link", () => {
     await vi.advanceTimersByTimeAsync(2);
     await settle();
 
-    expect([inside, painted.join("").includes("1 keystroke")]).toEqual([
-      "",
-      true,
-    ]);
+    expect([
+      inside,
+      painted.join("").includes("your typing was not sent"),
+    ]).toEqual(["", true]);
     vi.useRealTimers();
   });
 
@@ -315,7 +420,7 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     // 5 000 away + a 5 001 ms burst hold passes the declared 10 000.
-    expect(painted.join("")).toContain("1 keystroke");
+    expect(painted.join("")).toContain("your typing was not sent");
     vi.useRealTimers();
   });
 
@@ -408,7 +513,7 @@ describe("desktop session over the phone's link", () => {
     expect([beforeTyping, atLimit, painted.join("")]).toEqual([
       "",
       "",
-      expect.stringContaining("1 keystroke"),
+      expect.stringContaining("your typing was not sent"),
     ]);
     vi.useRealTimers();
   });
@@ -444,7 +549,7 @@ describe("desktop session over the phone's link", () => {
 
     expect([
       firstDropAtMs,
-      painted.join("").match(/dropped/g)?.length ?? 0,
+      painted.join("").match(/not sent/g)?.length ?? 0,
     ]).toEqual([11_000, 1]);
     vi.useRealTimers();
   });
@@ -480,7 +585,7 @@ describe("desktop session over the phone's link", () => {
     expect([atLimit[0], atLimit[1], painted.join("")]).toEqual([
       "",
       2,
-      expect.stringContaining("1 keystroke"),
+      expect.stringContaining("your typing was not sent"),
     ]);
     vi.useRealTimers();
   });

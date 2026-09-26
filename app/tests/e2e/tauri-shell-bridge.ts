@@ -1,5 +1,20 @@
 import type { Page } from "@playwright/test";
 
+/** A native window the app asked the shell to open. */
+export interface WindowRequest {
+  readonly label: string;
+  readonly url?: string;
+}
+
+/** Every native window the page has asked for, in order. */
+export async function windowRequests(page: Page): Promise<WindowRequest[]> {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __hyllaWindowRequests?: WindowRequest[] })
+        .__hyllaWindowRequests ?? [],
+  );
+}
+
 /**
  * The terminal shell calls `window.__TAURI_INTERNALS__` unconditionally on
  * mount, so a bare Chromium tab renders an empty `#root`. This installs the
@@ -60,6 +75,13 @@ export async function installTauriShellBridge(
         return res.json();
       };
 
+      // A browser cannot open a second native window, so the request is
+      // recorded for the spec to open itself — the desktop app's own route to
+      // the graph and the board, asserted rather than skipped.
+      const windowRequests: Array<{ label: string; url?: string }> = [];
+      (w as unknown as Record<string, unknown>).__hyllaWindowRequests =
+        windowRequests;
+
       const callbacks = new Map<number, (data: unknown) => unknown>();
       w.__TAURI_INTERNALS__.invoke = async (
         cmd: string,
@@ -85,6 +107,13 @@ export async function installTauriShellBridge(
             return null;
           case "secrets_get_all":
             return ((args?.accounts as string[]) ?? []).map(() => null);
+          case "plugin:window|get_all_windows":
+            return ["main", ...windowRequests.map((r) => r.label)];
+          case "plugin:webview|create_webview_window": {
+            const options = args?.options as { label: string; url?: string };
+            windowRequests.push({ label: options.label, url: options.url });
+            return null;
+          }
           default:
             if (cmd.startsWith("hylla_"))
               throw new Error(`e2e bridge has no route for ${cmd}`);

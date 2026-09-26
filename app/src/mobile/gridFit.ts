@@ -1,9 +1,9 @@
 /**
- * How the phone shows a grid whose size the desktop owns. The phone never
- * resizes the desktop PTY, so it scales the font instead, capped by BOTH axes
- * so the desktop's rows fit on screen where legibility allows: `fit` shrinks
- * until every column is visible; `read` never drops below a legible size and
- * lets the grid pan past the screen edge.
+ * How the phone shows a grid sized to whichever device has control. Until the
+ * phone takes it, that is the desktop's size, so the phone scales the font,
+ * capped by BOTH axes so the desktop's rows fit on screen where legibility
+ * allows: `fit` shrinks until every column is visible; `read` never drops below
+ * a legible size and lets the grid pan past the screen edge.
  */
 export type GridMode = "fit" | "read";
 
@@ -39,6 +39,22 @@ export function gridFontSize(
   const size = Math.min(MAX_FONT, Math.max(floor, Math.min(byWidth, byHeight)));
   // Tenth-px steps: finer gains nothing visible and churns xterm's re-measure.
   return Math.floor(size * 10) / 10;
+}
+
+/**
+ * The grid this screen holds at the reader's own font: what the terminal is
+ * resized to when this phone takes control. Null until laid out.
+ */
+export function screenGrid(
+  box: GridBox,
+  cell: CellRatio,
+  fontSize: number,
+): { cols: number; rows: number } | null {
+  if (!(box.width > 0) || !(box.height > 0) || !(fontSize > 0)) return null;
+  if (!(cell.advance > 0) || !(cell.line > 0)) return null;
+  const cols = Math.floor(box.width / (cell.advance * fontSize));
+  const rows = Math.floor(box.height / (cell.line * fontSize));
+  return cols > 0 && rows > 0 ? { cols, rows } : null;
 }
 
 /** True when the grid at `fontSize` is wider than the screen, so it pans. */

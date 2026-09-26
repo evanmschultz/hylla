@@ -92,6 +92,35 @@ pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
     .expect("test runtime values are self-consistent")
 }
 
+/// A `split`-policy runtime capped at `max_input_tokens`, for the per-ingest
+/// split-size surface.
+///
+/// The cap is the caller's so a fixture can sit ABOVE it unsplit: a pass that
+/// came from a cap nothing reaches would prove nothing about splitting.
+///
+/// # Panics
+/// On a failure that can only be a defect in this file's own declared values.
+pub(crate) fn splitting_content_embedding_runtime(
+    max_input_tokens: usize,
+) -> ContentEmbeddingRuntime {
+    ContentEmbeddingRuntime::new(
+        BoundedEmbedder::from_double_for_tests(
+            Arc::new(FixedEmbedder),
+            std::time::Duration::from_secs(5),
+        ),
+        GuardConfig {
+            max_input_tokens,
+            margin: 0,
+            batch: one_request_limits(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
+        MODEL,
+        dimension(),
+        FallbackPolicy::Split,
+    )
+    .expect("test runtime values are self-consistent")
+}
+
 /// A declaration for hand-built fixtures: every node routes to language
 /// `fixture`, whose kinds are spelled as the fixtures store them.
 pub(crate) fn eligibility_policy() -> hylla_enrich::DeclaredEligibilityPolicy {

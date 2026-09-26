@@ -53,6 +53,22 @@ describe("the phone's terminal size is its own", () => {
     expect(written.keys).toEqual([["terminalFontSize", 20]]);
   });
 
+  it("offers 11 px, as the editor does", async () => {
+    const store = await import("./store");
+    expect(store.TERMINAL_FONT_SIZES).toContain(11);
+  });
+
+  // A size the picker offers but the clamp moves would snap on write.
+  it("writes every offered size unchanged", async () => {
+    const store = await import("./store");
+    for (const size of store.TERMINAL_FONT_SIZES) {
+      await store.setTerminalFontSize(size);
+    }
+    expect(written.keys).toEqual(
+      store.TERMINAL_FONT_SIZES.map((s) => ["terminalFontSize", s]),
+    );
+  });
+
   it("each build reads its own size", async () => {
     const store = await import("./store");
     const prefs = { terminalFontSize: 14, phoneTerminalFontSize: 11 };
@@ -65,8 +81,10 @@ describe("the phone's terminal size is its own", () => {
   // pref renders the desktop's size beside a phone-sized terminal. Ranging
   // over the whole source tree catches the next one too, which a list of files
   // cannot — and the settings UI that edits the size lives outside `modules/`.
+  // Rooted at `src/`, never `app/`: that adds node_modules — ~20x the files,
+  // no source — and a walk slow enough to time out under load.
   it("no surface renders from the raw desktop pref", () => {
-    const src = fileURLToPath(new URL("../../../", import.meta.url));
+    const src = fileURLToPath(new URL("../../", import.meta.url));
     const offenders: string[] = [];
     const walk = (dir: string): void => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {

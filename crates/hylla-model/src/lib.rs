@@ -27,6 +27,8 @@ pub mod search_types;
 pub mod slug;
 pub mod snapshot;
 pub mod unit_rules;
+pub mod veracity;
+pub mod weights;
 
 pub use artifact::ArtifactRef;
 pub use blob::{BlobError, BlobRef};
@@ -49,13 +51,17 @@ pub use release::{
 pub use report::ApplyReport;
 pub use scope::{EvictIdBounds, Scope, corpus_concept_namespace, evict_id_bounds};
 pub use search_types::{
-    AnnIndexParamError, AnnIndexParams, EmbeddingFacet, NeighborCompression, SearchHit,
+    AnnIndexParamError, AnnIndexParams, EmbeddingFacet, MatchTier, NeighborCompression, SearchHit,
     SearchQuery, VectorSearchMode,
 };
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
 pub use unit_rules::{
     ContainerScope, LanguageContainer, UnitClass, UnitRuleError, UnitRules, declared_spelling,
+};
+pub use veracity::{Veracity, VeracityOutOfRange};
+pub use weights::{
+    BaseScale, DepthMultiple, NonNegativeWeight, PositiveWeight, UnitWeight, WeightDomainError,
 };
 
 use thiserror::Error;

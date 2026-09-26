@@ -62,11 +62,13 @@ describe("Header graph entry point", () => {
     searchRef: createRef<SearchInlineHandle>(),
   });
 
-  it("offers a named Graph button that opens the graph", () => {
+  it("offers a named graph button that opens the graph", () => {
     const p = props();
     render(<Header {...p} />);
 
-    const button = screen.getByRole("button", { name: "Graph" });
+    // Named for the action, not the panel: the sidebar rail's "Graph" toggle
+    // switches a panel, and one name must not mean two things.
+    const button = screen.getByRole("button", { name: "Open the graph" });
     fireEvent.click(button);
 
     expect(p.onOpenGraph).toHaveBeenCalledTimes(1);

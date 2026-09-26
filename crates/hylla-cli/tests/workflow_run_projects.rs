@@ -137,17 +137,18 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         policies.join("enrichment.toml"),
     )
     .expect("copy the sealed ceiling");
-    // The route's deny-set asset resolves under the same root. The SHIPPED default is copied so
-    // this fixture cannot drift from the policy the product actually stamps.
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packaging/lagom/deny/claude-default.toml"),
-        policies.join("claude-default.toml"),
-    )
-    .expect("copy the shipped deny set");
-
     let harness = dir.join("harness.sh");
     write_script(&harness, "printf 'stub harness done\\n'\n");
+    // The route's deny-set asset resolves under the same root. The SHIPPED default is taken so
+    // this fixture cannot drift from the policy the product actually stamps, with `argv_allow`
+    // pointed at the stub this probe runs instead of a real `claude`.
+    hylla_test_support::vouching_the_stub(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/lagom/deny/claude-default.toml"),
+        &policies.join("claude-default.toml"),
+        harness.to_str().expect("utf8"),
+    );
+
     let upstream = stub_upstream(dir);
     settings
         .seed_default_harness_profiles()

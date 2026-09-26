@@ -1475,6 +1475,12 @@ impl Storage for LibsqlStorage {
             .map_err(StorageError::from)
     }
 
+    async fn total_retrievals(&self) -> Result<u64, StorageError> {
+        LibsqlStorage::total_retrievals(self)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         LibsqlStorage::apply(self, cs)
             .await

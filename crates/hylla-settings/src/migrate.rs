@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! One step per version up to [`SCHEMA_VERSION`] (v1 base tables, v2
+//! [`SCHEMA_VERSION`] versions today (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -48,7 +48,15 @@
 //! `.send_process_id`, the two `initialize` handshake members that belong to
 //! the server rather than to a timing bound, v30 `artifact_roots`, the checkout
 //! an artifact was last ingested from — the machine-local anchor a root-relative
-//! path id resolves against). Each
+//! path id resolves against, v31 a `uuid` on every row of every table created
+//! before `uuid` was part of each new table's shape, then [`SEEDED_HASH_STEP`]
+//! `shipped_seed_rows.seeded_hash`, the hash of the body a seed last wrote, so
+//! an unedited shipped row can take a newer shipped body, then the
+//! prompt-profiles step ([`PROMPT_PROFILES_STEP_FROM`]) a `description` on
+//! every prompt group (component) and `prompt_profiles`, the named ordered
+//! lists of components, then [`PHONE_LINK_RECHECK_STEP`] writes the shipped
+//! `tuning.settings_recheck_ms` into a `phone_link` row that predates it, then
+//! [`UUID_MINT_TOTAL_STEP`] makes every stored uuid mint total). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -63,8 +71,23 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = UUID_MINT_TOTAL_STEP;
 
+/// The version the `seeded_hash` step produces. The ONE place its number
+/// lives: the step arm, the DDL and the tests all derive from it.
+pub(crate) const SEEDED_HASH_STEP: i64 = 32;
+
+/// The pre-step version of the prompt-profiles step: the ONE place its number
+/// lives, so a renumber at landing edits this line alone.
+const PROMPT_PROFILES_STEP_FROM: i64 = 32;
+
+/// The version the `phone_link` `settings_recheck_ms` step stamps. ONE constant,
+/// so its place in the sequence moves in one place.
+pub(crate) const PHONE_LINK_RECHECK_STEP: i64 = 34;
+
+/// The version the uuid-mint repair stamps. ONE constant, so its place in the
+/// sequence moves in one place.
+pub(crate) const UUID_MINT_TOTAL_STEP: i64 = 35;
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
 /// `user_version` stamp, so schema and version land together or not at all.
@@ -1027,6 +1050,146 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
+/// existed gains the shipped value, written into the row where the panel and
+/// MCP show it. Without it every such row reads as corrupt and the link goes
+/// off. A row with no `tuning` object is left as it is: it is corrupt either
+/// way, and filling one field would not make it whole. `?1` the value, `?2`
+/// the timestamp. Self-idempotent. FROZEN once shipped.
+const DDL_PHONE_LINK_RECHECK: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.tuning.settings_recheck_ms', ?1),
+       updated_at = ?2
+ WHERE key = 'phone_link'
+   AND json_type(value, '$.tuning') = 'object'
+   AND json_type(value, '$.tuning.settings_recheck_ms') IS NULL
+"#;
+
+/// The [`UUID_MINT_TOTAL_STEP`] step: every stored uuid mint — the column
+/// `DEFAULT`s from v18 on and the v31 mint triggers — draws its variant nibble
+/// from `random() & 3` instead of `abs(random()) % 4`.
+///
+/// `random()` can return `i64::MIN`, and `abs` of that raises an integer
+/// overflow, so the old mint failed the insert it was minting for. The frozen
+/// blocks still spell it; this step repairs what they left in every file.
+///
+/// A rewrite of the stored schema text rather than a rebuild: a `DEFAULT` or a
+/// trigger body changes no row format, and SQLite documents `writable_schema`
+/// plus a `schema_version` bump as the procedure for changing a default. A
+/// rebuild would have to restate every `CHECK`, key and index of nine tables.
+/// The arm then bumps `schema_version`, so every open connection reloads the
+/// schema. Self-idempotent: a rewritten row no longer matches. FROZEN once
+/// shipped.
+const DDL_UUID_MINT_TOTAL: &str = r#"
+PRAGMA writable_schema = ON;
+UPDATE sqlite_schema
+   SET sql = replace(sql, 'abs(random()) % 4', 'random() & 3')
+ WHERE type IN ('table', 'trigger')
+   AND instr(sql, 'abs(random()) % 4') > 0;
+PRAGMA writable_schema = OFF;
+"#;
+
+/// The [`SEEDED_HASH_STEP`] column: `shipped_seed_rows.seeded_hash`, the hash
+/// of the body a seed last wrote under a key.
+///
+/// A later seed compares it with the row's CURRENT body: equal means the user
+/// never edited the row, so a newer shipped body may replace it; different
+/// means the edit is theirs and is kept. NULLABLE with no backfill: a key
+/// seeded before this column existed has no record of what was written, and
+/// guessing one would let a later seed overwrite a user's edit. FROZEN once
+/// shipped.
+const DDL_SEEDED_HASH: &str = r#"
+ALTER TABLE shipped_seed_rows ADD COLUMN seeded_hash TEXT;
+"#;
+
+/// An RFC 4122 v4 uuid minted in SQL — the expression every `uuid DEFAULT`
+/// from v18 on spells inline, so a row gets one on every write path, raw
+/// inserts included, without a dependency this crate does not have.
+const UUID_V4_SQL: &str = "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))";
+
+/// The v31 tables: every settings.db table created before `uuid` became part
+/// of each new table's shape. Every row in every Hylla database carries a uuid.
+const V31_UUID_TABLES: [&str; 14] = [
+    "settings",
+    "harness_profiles",
+    "prompt_templates",
+    "workflow_defs",
+    "trusted_paths",
+    "workflow_events",
+    "lsp_servers",
+    "gdd_sessions",
+    "usage_skills",
+    "agent_routes",
+    "summary_granularity",
+    "prompt_groups",
+    "workflow_composites",
+    "artifact_roots",
+];
+
+/// The v31 step for ONE table of [`V31_UUID_TABLES`]: backfill, uniqueness, and
+/// the two triggers that keep a uuid on every row.
+///
+/// Triggers rather than a table rebuild: `ALTER TABLE ADD COLUMN` refuses a
+/// `UNIQUE` column and a non-constant `DEFAULT`, and rebuilding fourteen shipped
+/// tables would have to restate every `CHECK`, key and index they carry — a
+/// dropped constraint is invisible to a column count. The mint trigger fills a
+/// row inserted without a uuid on EVERY write path, so no insert site can
+/// forget one; the guard refuses an update back to NULL, standing in for the
+/// `NOT NULL` the ALTER cannot declare; the unique index refuses a duplicate.
+///
+/// Self-idempotent apart from the ALTER, which [`apply_step`] guards with
+/// [`column_exists`]. Each trigger sits on ONE line with its `CREATE TRIGGER`
+/// so the transaction-opener scan can tell its body keyword from an opener.
+/// FROZEN once shipped.
+fn v31_uuid_ddl(table: &str) -> String {
+    format!(
+        "UPDATE {table} SET uuid = {UUID_V4_SQL} WHERE uuid IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_uuid ON {table} (uuid);
+CREATE TRIGGER IF NOT EXISTS {table}_uuid_mint AFTER INSERT ON {table} FOR EACH ROW WHEN NEW.uuid IS NULL BEGIN UPDATE {table} SET uuid = {UUID_V4_SQL} WHERE rowid = NEW.rowid; END;
+CREATE TRIGGER IF NOT EXISTS {table}_uuid_required BEFORE UPDATE OF uuid ON {table} FOR EACH ROW WHEN NEW.uuid IS NULL BEGIN SELECT RAISE(ABORT, '{table}.uuid may not be NULL'); END;
+"
+    )
+}
+
+/// The prompt-profiles step's column: `prompt_groups.description`, what a
+/// component is for.
+///
+/// DEFAULT `''` rather than NULL: a row that predates the column has no
+/// description, and the repo reads the empty string as MISSING and says so
+/// rather than hiding the row. No `CHECK` on length or wording — a description
+/// is the user's text.
+///
+/// `ALTER ADD COLUMN` is not self-idempotent, so [`apply_step`] guards it with
+/// [`column_exists`]. FROZEN once shipped.
+const DDL_PROMPT_GROUP_DESCRIPTION: &str = r#"
+ALTER TABLE prompt_groups ADD COLUMN description TEXT NOT NULL DEFAULT '';
+"#;
+
+/// The prompt-profiles step's table: `prompt_profiles`, a named, ordered list
+/// of prompt components (DL-378 item 3).
+///
+/// `components` is a JSON array of component names in the user's order: one
+/// row per profile, so a profile carries one uuid and its order is the array's.
+/// Which component supplies a body when two supply the same kind is NOT decided
+/// here — the list is stored as declared.
+///
+/// A profile with no description, or with no components — it could serve no
+/// kind — is refused by a `CHECK`, so no write path, raw inserts and seeding
+/// included, can store one. No `CHECK` enumerating names.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
+const DDL_PROMPT_PROFILES: &str = r#"
+CREATE TABLE IF NOT EXISTS prompt_profiles (
+    name        TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    components  TEXT NOT NULL CHECK (json_valid(components) AND json_type(components) = 'array'
+                                     AND json_array_length(components) > 0),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uuid        TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1705,7 +1868,80 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V30_ARTIFACT_ROOTS).await.seal()?;
         }
-        // Unreachable while SCHEMA_VERSION == 30: every gap has a step above.
+        30 => {
+            // TABLE guard as on the `15` arm: a table a file never had carries
+            // no row to give a uuid. The ALTER is not self-idempotent, so it
+            // probes the column, as on the `4` arm.
+            for table in V31_UUID_TABLES {
+                if !table_exists(tx, table).await? {
+                    continue;
+                }
+                if !column_exists(tx, table, "uuid").await? {
+                    tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN uuid TEXT"))
+                        .await
+                        .seal()?;
+                }
+                tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
+            }
+        }
+        from if from == SEEDED_HASH_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not
+            // self-idempotent. The table exists wherever the `22` arm ran.
+            if !column_exists(tx, "shipped_seed_rows", "seeded_hash").await? {
+                tx.execute_batch(DDL_SEEDED_HASH).await.seal()?;
+            }
+        }
+        PROMPT_PROFILES_STEP_FROM => {
+            // TABLE guard as on the `15` arm, then the column probe as on the
+            // `4` arm, so a part-applied file re-enters cleanly.
+            if table_exists(tx, "prompt_groups").await?
+                && !column_exists(tx, "prompt_groups", "description").await?
+            {
+                tx.execute_batch(DDL_PROMPT_GROUP_DESCRIPTION)
+                    .await
+                    .seal()?;
+            }
+            tx.execute_batch(DDL_PROMPT_PROFILES).await.seal()?;
+        }
+        from if from == PHONE_LINK_RECHECK_STEP - 1 => {
+            // TABLE guard as on the `15` arm: a file without `settings` has no
+            // row to complete.
+            if table_exists(tx, "settings").await? {
+                let shipped = crate::shipped_phone_link()?.tuning.settings_recheck_ms;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped phone_link settings_recheck_ms {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_RECHECK,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .await
+                .seal()?;
+            }
+        }
+        from if from == UUID_MINT_TOTAL_STEP - 1 => {
+            tx.execute_batch(DDL_UUID_MINT_TOTAL).await.seal()?;
+            // Bumped unconditionally: a replay that rewrote nothing costs one
+            // schema reload, and a skipped bump would leave other connections
+            // minting from the text they already parsed.
+            let mut rows = tx.query("PRAGMA schema_version", ()).await.seal()?;
+            let cookie: i64 = rows
+                .next()
+                .await
+                .seal()?
+                .ok_or_else(|| {
+                    SettingsError::CorruptRow("PRAGMA schema_version returned no row".into())
+                })?
+                .get(0)
+                .seal()?;
+            drop(rows);
+            tx.execute_batch(&format!("PRAGMA schema_version = {}", cookie + 1))
+                .await
+                .seal()?;
+        }
+        // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -2759,8 +2995,8 @@ mod tests {
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(
             profile_columns(&conn).await.len(),
-            11,
-            "v11 shape unchanged"
+            12,
+            "current shape unchanged"
         );
         assert_eq!(
             read_marker(&conn).await.as_deref(),
@@ -3217,8 +3453,9 @@ mod tests {
             .map(|r| r.get::<String>(0).expect("argv"))
     }
 
-    const V11_COLUMNS: &str = "name,argv,cwd,config_dir,mcp_seed,output_mode,timeout_ms,\
-                               api_auth_mode,api_key_env_var,api_base_url,updated_at";
+    /// The v11 shape plus the v31 `uuid`: what a migrated file carries today.
+    const CURRENT_PROFILE_COLUMNS: &str = "name,argv,cwd,config_dir,mcp_seed,output_mode,\
+                               timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at,uuid";
     const V10_COLUMNS: &str = "prefix,cmd,headless_cmd,args,cwd,config_dir,mcp_seed,output_mode,\
                                timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at";
 
@@ -3235,7 +3472,7 @@ mod tests {
         migrate(&conn).await.expect("migrate 10 -> current");
 
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
-        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert_eq!(profile_column_list(&conn).await, CURRENT_PROFILE_COLUMNS);
         assert!(
             profile_columns(&conn)
                 .await
@@ -3325,7 +3562,7 @@ mod tests {
             "F3: harness_profiles PERMANENTLY LOST"
         );
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
-        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert_eq!(profile_column_list(&conn).await, CURRENT_PROFILE_COLUMNS);
         assert_eq!(
             read_argv(&conn, "claude").await.as_deref(),
             Some(r#"["claude","-p"]"#)
@@ -3344,7 +3581,7 @@ mod tests {
         migrate(&conn).await.expect("second migrate is a no-op");
 
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
-        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert_eq!(profile_column_list(&conn).await, CURRENT_PROFILE_COLUMNS);
         assert!(!table_present(&conn, "harness_profiles_v11").await);
         assert_eq!(
             read_argv(&conn, "codex").await.as_deref(),
@@ -3374,7 +3611,7 @@ mod tests {
     /// rules PER ROUTE.
     const ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
                                  upstream_command,upstream_args,upstream_env_names,updated_at,\
-                                 deny_set_ref";
+                                 deny_set_ref,uuid";
 
     /// Comma-joined column names of `table`, in `PRAGMA table_info` order.
     async fn table_column_list(conn: &Connection, table: &str) -> String {
@@ -3869,6 +4106,7 @@ mod tests {
                 ("action".to_owned(), 3),
                 ("template".to_owned(), 0),
                 ("updated_at".to_owned(), 0),
+                ("uuid".to_owned(), 0),
             ],
             "the live table's PK must be the full triple, in key order"
         );
@@ -4089,7 +4327,12 @@ mod tests {
         );
         assert_eq!(
             table_key_ordinals(db.conn(), "prompt_groups").await,
-            vec![("name".to_owned(), 1), ("updated_at".to_owned(), 0)],
+            vec![
+                ("name".to_owned(), 1),
+                ("updated_at".to_owned(), 0),
+                ("uuid".to_owned(), 0),
+                ("description".to_owned(), 0)
+            ],
             "the live table must key on the group NAME alone"
         );
     }
@@ -4718,7 +4961,11 @@ mod tests {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         // Whole-word and case-insensitive: the SQL keyword in any casing is a
         // hit, while `begin_migration_tx` and friends are identifiers, not
-        // openers. `//` lines are prose about the keyword, never SQL.
+        // openers. `//` lines are prose about the keyword, never SQL. A trigger
+        // body opens with the same keyword and cannot hold a transaction
+        // statement, so the FIRST whole-word hit after a `CREATE TRIGGER` on the
+        // same line is its body; any further hit on that line still counts.
+        let trigger = concat!("create ", "trigger");
         let keyword_lines = |from: usize, to: usize| -> Vec<usize> {
             let mut found = Vec::new();
             for (index, line) in lines[from..to].iter().enumerate() {
@@ -4726,6 +4973,7 @@ mod tests {
                     continue;
                 }
                 let lower = line.to_lowercase();
+                let mut trigger_at = lower.find(trigger);
                 let mut at = 0;
                 while let Some(found_at) = lower[at..].find(keyword) {
                     let start = at + found_at;
@@ -4733,6 +4981,11 @@ mod tests {
                     if !lower[..start].chars().next_back().is_some_and(word)
                         && !lower[end..].chars().next().is_some_and(word)
                     {
+                        if trigger_at.is_some_and(|t| t < start) {
+                            trigger_at = None;
+                            at = end;
+                            continue;
+                        }
                         found.push(from + index + 1);
                         break;
                     }
@@ -4773,5 +5026,612 @@ mod tests {
             "the keyword scan no longer matches its own control at line {}",
             control + 1
         );
+    }
+
+    /// Every row of every table carries a well-formed v4 uuid, unique across
+    /// the whole file. Ranges over `sqlite_master` rather than a list, so a
+    /// table added later without a uuid fails here by name. Returns the rows
+    /// checked so a caller can refuse a vacuous pass.
+    async fn assert_every_row_has_a_unique_uuid(conn: &Connection) -> usize {
+        let mut tables = Vec::new();
+        let mut rows = conn
+            .query(
+                r"SELECT name FROM sqlite_master
+                  WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
+                  ORDER BY name",
+                (),
+            )
+            .await
+            .expect("table inventory");
+        while let Some(row) = rows.next().await.expect("next table") {
+            tables.push(row.get::<String>(0).expect("table name"));
+        }
+        drop(rows);
+        for expected in V31_UUID_TABLES {
+            assert!(
+                tables.iter().any(|t| t == expected),
+                "{expected} missing from the inventory: {tables:?}"
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for table in &tables {
+            assert!(
+                column_exists(conn, table, "uuid").await.expect("probe"),
+                "{table} has no uuid column"
+            );
+            let mut rows = conn
+                .query(&format!("SELECT uuid FROM {table}"), ())
+                .await
+                .expect("read uuids");
+            while let Some(row) = rows.next().await.expect("next uuid") {
+                let uuid = row
+                    .get::<Option<String>>(0)
+                    .expect("uuid cell")
+                    .unwrap_or_else(|| panic!("{table} holds a row with no uuid"));
+                let b = uuid.as_bytes();
+                assert!(
+                    b.len() == 36
+                        && [8, 13, 18, 23].iter().all(|&i| b[i] == b'-')
+                        && b[14] == b'4'
+                        && matches!(b[19], b'8' | b'9' | b'a' | b'b'),
+                    "{table}: malformed uuid {uuid}"
+                );
+                assert!(seen.insert(uuid.clone()), "{table}: duplicate uuid {uuid}");
+            }
+        }
+        seen.len()
+    }
+
+    /// One row's uuid, by a key predicate the caller spells.
+    async fn uuid_where(conn: &Connection, table: &str, predicate: &str) -> Option<String> {
+        let mut rows = conn
+            .query(&format!("SELECT uuid FROM {table} WHERE {predicate}"), ())
+            .await
+            .expect("read uuid");
+        rows.next()
+            .await
+            .expect("next")
+            .and_then(|row| row.get::<Option<String>>(0).expect("uuid cell"))
+    }
+
+    /// THE ORACLE for the v31 step on an OLD file: a real v9 file holding a
+    /// row in every table it has migrates to a uuid on every row, and a
+    /// replayed step leaves those uuids exactly as they were.
+    #[tokio::test]
+    async fn v31_gives_every_pre_existing_row_a_unique_uuid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        seed_v9_file_with_env(&path).await.expect("seed v9 file");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("reopen v9 file");
+            let conn = raw.connect().expect("connect");
+            conn.execute_batch(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('legacy.key', '1', 't');
+                 INSERT INTO prompt_templates (node_type, action, template, updated_at)
+                     VALUES ('fn', 'summarize', 'body', 't');
+                 INSERT INTO workflow_defs (id, name, schema_version, definition, created_at,
+                     updated_at) VALUES ('wf', 'wf', 1, '{}', 't', 't');
+                 INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                     VALUES ('/legacy', 'dir', 'trusted', 't');
+                 INSERT INTO workflow_events (id, ts_ms, scope, name, payload)
+                     VALUES ('e1', 1, 'run', 'run_started', '{}');
+                 INSERT INTO lsp_servers (language, command, args, updated_at)
+                     VALUES ('legacylang', 'srv', '[]', 't');
+                 INSERT INTO gdd_sessions (artifact_id, branch, band, bound_at)
+                     VALUES ('a', 'main', 1, 't');
+                 INSERT INTO usage_skills (name, content, updated_at) VALUES ('s', 'c', 't');",
+            )
+            .await
+            .expect("a row in every v9 table");
+        }
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 9 -> current");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let legacy = [
+            ("settings", "key = 'legacy.key'"),
+            ("harness_profiles", "name = 'a'"),
+            ("prompt_templates", "node_type = 'fn'"),
+            ("workflow_defs", "id = 'wf'"),
+            ("trusted_paths", "path = '/legacy'"),
+            ("workflow_events", "id = 'e1'"),
+            ("lsp_servers", "language = 'legacylang'"),
+            ("gdd_sessions", "artifact_id = 'a'"),
+            ("usage_skills", "name = 's'"),
+        ];
+        let mut before = Vec::new();
+        for (table, predicate) in legacy {
+            let uuid = uuid_where(db.conn(), table, predicate).await;
+            assert!(uuid.is_some(), "legacy {table} row carries no uuid");
+            before.push(uuid);
+        }
+        assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= legacy.len());
+
+        let tx = begin_migration_tx(db.conn())
+            .await
+            .expect("step transaction");
+        apply_step(&tx, 30).await.expect("replayed v31 step");
+        tx.commit().await.expect("commit");
+        for ((table, predicate), uuid) in legacy.iter().zip(before) {
+            assert_eq!(
+                uuid_where(db.conn(), table, predicate).await,
+                uuid,
+                "a replay re-minted {table}'s uuid"
+            );
+        }
+    }
+
+    /// THE ORACLE for the prompt-profiles step on an OLD file: a real file at
+    /// the step's pre-version — every earlier step applied, nothing newer —
+    /// holding groups and their templates migrates to groups with a MISSING
+    /// description, templates byte-identical, and a working profile table whose
+    /// rows carry uuids. A replayed step is a no-op.
+    #[tokio::test]
+    async fn prompt_profiles_step_describes_nothing_it_was_not_told_and_keeps_every_template() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build");
+            let conn = raw.connect().expect("connect");
+            for from in 0..PROMPT_PROFILES_STEP_FROM {
+                let tx = begin_migration_tx(&conn).await.expect("tx");
+                apply_step(&tx, from).await.expect("shipped step");
+                tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+                commit_migration_tx(tx).await.expect("commit");
+            }
+            assert_eq!(
+                user_version(&conn).await.expect("uv"),
+                PROMPT_PROFILES_STEP_FROM
+            );
+            assert!(
+                !column_exists(&conn, "prompt_groups", "description")
+                    .await
+                    .expect("probe")
+            );
+            conn.execute_batch(
+                "INSERT INTO prompt_groups (name, updated_at) VALUES ('rust', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_groups (name, updated_at) VALUES ('math-books', '2020-01-02T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('rust', 'code.function', 'summarize', 'rust body', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('math-books', 'book.chapter', 'summarize', 'math body', '2020-01-02T00:00:00Z');
+                 INSERT INTO workflow_composites (name, body, created_at, updated_at)
+                     VALUES ('judge', '{\"k\":1}', '2020-01-03T00:00:00Z', '2020-01-03T00:00:00Z');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at, seeded_hash)
+                     VALUES ('workflow_composites', 'judge', '2020-01-03T00:00:00Z', 'abc123');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at)
+                     VALUES ('lsp_servers', 'rust', '2020-01-03T00:00:00Z');",
+            )
+            .await
+            .expect("pre-step rows");
+        }
+        let before = template_rows(&path).await;
+        assert_eq!(before.len(), 5, "two templates, one composite, two records");
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate across the prompt-profiles step");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let groups = db.group_list(None).await.expect("groups").items;
+        assert_eq!(
+            groups
+                .iter()
+                .map(|g| (g.name.as_str(), g.description.is_none()))
+                .collect::<Vec<_>>(),
+            vec![("math-books", true), ("rust", true)],
+            "every pre-existing group must list, marked missing"
+        );
+        assert_eq!(template_rows(&path).await, before, "a template moved");
+
+        let rust = crate::ProfileName::parse("rust").expect("name");
+        let described = crate::Description::parse("Rust code.").expect("description");
+        db.profile_create(&rust, &described, std::slice::from_ref(&rust))
+            .await
+            .expect("the new table works on a migrated file");
+        assert!(
+            uuid_where(db.conn(), "prompt_profiles", "name = 'rust'")
+                .await
+                .is_some()
+        );
+        assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= 5);
+
+        let tx = begin_migration_tx(db.conn()).await.expect("tx");
+        apply_step(&tx, PROMPT_PROFILES_STEP_FROM)
+            .await
+            .expect("replayed prompt-profiles step");
+        tx.commit().await.expect("commit");
+        assert_eq!(template_rows(&path).await, before);
+        assert_eq!(db.profile_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// A file at the phone-link step's pre-version — every earlier step applied,
+    /// prompt profiles and seed hashes included — holding a phone_link row saved
+    /// before `settings_recheck_ms`, plus a template, a composite and a seed
+    /// record: the step completes the phone_link row and touches nothing else.
+    #[tokio::test]
+    async fn phone_link_step_completes_the_row_and_keeps_every_template_and_composite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let saved = crate::PhoneLink {
+            enabled: true,
+            listen: Some("100.64.0.1:4960".to_owned()),
+            ..crate::shipped_phone_link().expect("seed parses")
+        };
+        let mut old_shape = serde_json::to_value(&saved).expect("json");
+        old_shape["tuning"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("settings_recheck_ms");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build");
+            let conn = raw.connect().expect("connect");
+            for from in 0..PHONE_LINK_RECHECK_STEP - 1 {
+                let tx = begin_migration_tx(&conn).await.expect("tx");
+                apply_step(&tx, from).await.expect("shipped step");
+                tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+                commit_migration_tx(tx).await.expect("commit");
+            }
+            assert_eq!(
+                user_version(&conn).await.expect("uv"),
+                PHONE_LINK_RECHECK_STEP - 1
+            );
+            conn.execute_batch(
+                "INSERT INTO prompt_groups (name, updated_at) VALUES ('rust', '2020-01-01T00:00:00Z');
+                 INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+                     VALUES ('rust', 'code.function', 'summarize', 'rust body', '2020-01-01T00:00:00Z');
+                 INSERT INTO workflow_composites (name, body, created_at, updated_at)
+                     VALUES ('judge', '{\"k\":1}', '2020-01-03T00:00:00Z', '2020-01-03T00:00:00Z');
+                 INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at, seeded_hash)
+                     VALUES ('workflow_composites', 'judge', '2020-01-03T00:00:00Z', 'abc123');",
+            )
+            .await
+            .expect("pre-step rows");
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('phone_link', ?1, '2020-01-04T00:00:00Z')",
+                [Value::Text(old_shape.to_string())],
+            )
+            .await
+            .expect("the pre-step phone_link row");
+        }
+        let before = template_rows(&path).await;
+        assert_eq!(before.len(), 3, "one template, one composite, one record");
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate across the phone-link step");
+        let shipped = crate::shipped_phone_link()
+            .expect("seed parses")
+            .tuning
+            .settings_recheck_ms;
+
+        assert_eq!(
+            (
+                user_version(db.conn()).await.expect("uv"),
+                db.phone_link().await.expect("reads cleanly"),
+                template_rows(&path).await == before,
+            ),
+            (
+                SCHEMA_VERSION,
+                Some(crate::PhoneLink {
+                    tuning: crate::PhoneLinkTuning {
+                        settings_recheck_ms: shipped,
+                        ..saved.tuning.clone()
+                    },
+                    ..saved
+                }),
+                true,
+            )
+        );
+    }
+
+    /// Every template, composite and seed-record row, whole, in key order —
+    /// read from a second connection so nothing the repo caches can stand in
+    /// for the bytes.
+    async fn template_rows(path: &camino::Utf8Path) -> Vec<Vec<String>> {
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let conn = raw.connect().expect("connect");
+        let mut out = Vec::new();
+        for (sql, width) in [
+            (
+                "SELECT prompt_group, node_type, action, template, updated_at, uuid
+                 FROM prompt_templates ORDER BY prompt_group, node_type, action",
+                6,
+            ),
+            (
+                "SELECT name, body, created_at, updated_at, uuid
+                 FROM workflow_composites ORDER BY name",
+                5,
+            ),
+            (
+                "SELECT seed_set, seed_key, seeded_at, coalesce(seeded_hash, '<null>'), uuid
+                 FROM shipped_seed_rows ORDER BY seed_set, seed_key",
+                5,
+            ),
+        ] {
+            let mut rows = conn.query(sql, ()).await.expect("read rows");
+            while let Some(row) = rows.next().await.expect("next") {
+                out.push(
+                    (0..width)
+                        .map(|i| row.get::<String>(i).expect("text cell"))
+                        .collect(),
+                );
+            }
+        }
+        out
+    }
+
+    /// THE ORACLE for the v31 step on FRESH writes: rows the typed write paths
+    /// and a raw insert add after migration each carry a uuid; an upsert keeps
+    /// the row's uuid; a NULL or duplicate uuid is refused.
+    #[tokio::test]
+    async fn v31_mints_a_uuid_on_every_fresh_insert() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = camino::Utf8PathBuf::from_path_buf(
+            dir.path().canonicalize().expect("canonical tempdir"),
+        )
+        .expect("utf8 path");
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set("probe.key", &serde_json::json!(1))
+            .await
+            .expect("setting");
+        let first = uuid_where(db.conn(), "settings", "key = 'probe.key'")
+            .await
+            .expect("typed setting insert carries a uuid");
+        db.setting_set("probe.key", &serde_json::json!(2))
+            .await
+            .expect("setting upsert");
+        assert_eq!(
+            uuid_where(db.conn(), "settings", "key = 'probe.key'").await,
+            Some(first.clone()),
+            "an upsert re-minted the row's uuid"
+        );
+        db.lsp_set(&crate::LspServer {
+            language: "probelang".into(),
+            command: "srv".into(),
+            args: vec![],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("lsp");
+        db.trust_set(&root, crate::TrustKind::Dir, crate::TrustDecision::Trusted)
+            .await
+            .expect("trust");
+        db.artifact_root_set("art", "main", &root)
+            .await
+            .expect("artifact root");
+        db.conn()
+            .execute(
+                "INSERT INTO usage_skills (name, content, updated_at, uuid) \
+                 VALUES ('raw', 'c', 't', NULL)",
+                (),
+            )
+            .await
+            .expect("raw insert naming a NULL uuid");
+        for (table, predicate) in [
+            ("lsp_servers", "language = 'probelang'"),
+            ("trusted_paths", "decision = 'trusted'"),
+            ("artifact_roots", "artifact_id = 'art'"),
+            ("usage_skills", "name = 'raw'"),
+        ] {
+            assert!(
+                uuid_where(db.conn(), table, predicate).await.is_some(),
+                "fresh {table} row carries no uuid"
+            );
+        }
+        assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= 5);
+
+        db.conn()
+            .execute(
+                "UPDATE settings SET uuid = NULL WHERE key = 'probe.key'",
+                (),
+            )
+            .await
+            .expect_err("a uuid cleared to NULL must be refused");
+        db.conn()
+            .execute(
+                "INSERT INTO settings (key, value, updated_at, uuid) VALUES ('dup', '1', 't', ?1)",
+                [Value::Text(first)],
+            )
+            .await
+            .expect_err("a duplicate uuid must be refused");
+    }
+
+    /// `random()`'s most negative value, spelled so the parser reads an integer
+    /// instead of overflowing a literal.
+    const MOST_NEGATIVE_RANDOM: &str = "(-9223372036854775807 - 1)";
+
+    /// `expr` evaluated with every `random()` forced to its most negative value.
+    async fn mint_at_the_edge(conn: &Connection, expr: &str) -> Result<String, libsql::Error> {
+        assert!(expr.contains("random()"), "nothing to force in {expr}");
+        let sql = format!("SELECT {}", expr.replace("random()", MOST_NEGATIVE_RANDOM));
+        let mut rows = conn.query(&sql, ()).await?;
+        let row = rows
+            .next()
+            .await?
+            .expect("a SELECT of one expression yields a row");
+        row.get::<String>(0)
+    }
+
+    /// Every uuid mint the file stores, as `(owner, expression)`: each column
+    /// `DEFAULT` on a `uuid` column, and each v31 mint trigger's `SET` expression.
+    /// Ranges over `sqlite_schema`, so a table added later is checked too.
+    async fn stored_uuid_mints(
+        conn: &Connection,
+    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let mut defaults = Vec::new();
+        let mut rows = conn
+            .query(
+                "SELECT m.name, p.dflt_value FROM sqlite_schema m, pragma_table_info(m.name) p
+                 WHERE m.type = 'table' AND p.name = 'uuid' AND p.dflt_value IS NOT NULL
+                 ORDER BY m.name",
+                (),
+            )
+            .await
+            .expect("uuid defaults");
+        while let Some(row) = rows.next().await.expect("next default") {
+            defaults.push((row.get(0).expect("name"), row.get(1).expect("dflt")));
+        }
+        let mut triggers = Vec::new();
+        let mut rows = conn
+            .query(
+                "SELECT name, sql FROM sqlite_schema
+                 WHERE type = 'trigger' AND name LIKE '%\\_uuid\\_mint' ESCAPE '\\'
+                 ORDER BY name",
+                (),
+            )
+            .await
+            .expect("mint triggers");
+        while let Some(row) = rows.next().await.expect("next trigger") {
+            let (name, sql): (String, String) =
+                (row.get(0).expect("name"), row.get(1).expect("sql"));
+            let expr = sql
+                .split_once("SET uuid = ")
+                .and_then(|(_, rest)| rest.split_once(" WHERE rowid"))
+                .map(|(expr, _)| expr.to_owned())
+                .unwrap_or_else(|| panic!("{name} carries no mint expression: {sql}"));
+            triggers.push((name, expr));
+        }
+        (defaults, triggers)
+    }
+
+    /// Every stored mint yields a v4-shaped uuid when `random()` is at its edge.
+    async fn assert_every_uuid_mint_is_total(conn: &Connection) {
+        let (defaults, triggers) = stored_uuid_mints(conn).await;
+        assert!(
+            !defaults.is_empty(),
+            "no uuid DEFAULT found; the scan binds nothing"
+        );
+        assert_eq!(
+            triggers.len(),
+            V31_UUID_TABLES.len(),
+            "one mint trigger per v31 table: {triggers:?}"
+        );
+        for (owner, expr) in defaults.iter().chain(&triggers) {
+            let uuid = mint_at_the_edge(conn, expr)
+                .await
+                .unwrap_or_else(|e| panic!("{owner}'s uuid mint fails at the edge: {e}"));
+            let bytes = uuid.as_bytes();
+            assert!(
+                bytes.len() == 36 && bytes[14] == b'4' && b"89ab".contains(&bytes[19]),
+                "{owner} minted a non-v4 uuid at the edge: {uuid}"
+            );
+        }
+    }
+
+    /// CONTROL: the forced edge really is the overflow — the frozen mint fails
+    /// there, so a pass below is the repair and not an edge never reached.
+    #[tokio::test]
+    async fn the_frozen_uuid_mint_overflows_at_the_edge() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let err = mint_at_the_edge(db.conn(), UUID_V4_SQL)
+            .await
+            .expect_err("abs(i64::MIN) must overflow");
+        assert!(err.to_string().contains("integer overflow"), "{err}");
+    }
+
+    /// A fresh file: every mint it stores — frozen blocks included — is total.
+    #[tokio::test]
+    async fn every_stored_uuid_mint_is_total_on_a_fresh_file() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        assert_every_uuid_mint_is_total(db.conn()).await;
+    }
+
+    /// A file left at the prior version: the step repairs every stored mint, a
+    /// connection already open before the upgrade reloads the repaired schema,
+    /// the file stays sound, and a replay changes nothing.
+    #[tokio::test]
+    async fn the_uuid_mint_step_repairs_a_file_at_the_prior_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..UUID_MINT_TOTAL_STEP - 1 {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        let (before, _) = stored_uuid_mints(&early).await;
+        assert!(
+            mint_at_the_edge(&early, &before[0].1).await.is_err(),
+            "the prior-version file must carry the overflowing mint, or this test proves nothing"
+        );
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert_every_uuid_mint_is_total(db.conn()).await;
+        assert_every_uuid_mint_is_total(&early).await;
+
+        early
+            .execute(
+                "INSERT INTO workflow_board_columns (name, position) VALUES ('probe', 99)",
+                (),
+            )
+            .await
+            .expect("the repaired DEFAULT mints on the early connection");
+        assert!(
+            uuid_where(&early, "workflow_board_columns", "name = 'probe'")
+                .await
+                .is_some()
+        );
+
+        let mut rows = early
+            .query("PRAGMA integrity_check", ())
+            .await
+            .expect("check");
+        let verdict: String = rows
+            .next()
+            .await
+            .expect("next")
+            .expect("row")
+            .get(0)
+            .expect("text");
+        assert_eq!(verdict, "ok");
+        drop(rows);
+
+        let schema_before = schema_text(&early).await;
+        let tx = begin_migration_tx(&early).await.expect("tx");
+        apply_step(&tx, UUID_MINT_TOTAL_STEP - 1)
+            .await
+            .expect("replayed step");
+        commit_migration_tx(tx).await.expect("commit");
+        assert_eq!(schema_text(&early).await, schema_before);
+    }
+
+    /// Every schema object's stored SQL, in name order.
+    async fn schema_text(conn: &Connection) -> Vec<String> {
+        let mut rows = conn
+            .query(
+                "SELECT coalesce(sql, '') FROM sqlite_schema ORDER BY type, name",
+                (),
+            )
+            .await
+            .expect("schema");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            out.push(row.get(0).expect("text"));
+        }
+        out
     }
 }

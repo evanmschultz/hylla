@@ -37,11 +37,11 @@ pub struct SkillTool<'a> {
 /// Which harness a rendered skill is destined for.
 ///
 /// Drives two things: codex's lazy MCP loading (DL-83 gate 2 — codex agents MUST be told to
-/// `tool_search` because tools are not auto-injected), and the RunDir destination, since each
-/// harness auto-reads a different filename from its cwd.
+/// `tool_search` because tools are not auto-injected), and the RunDir destination the harness
+/// reaches the body through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillHarness {
-    /// Claude Code (`claude -p`) — tools auto-injected; reads `CLAUDE.md` from cwd.
+    /// Claude Code (`claude -p`) — tools auto-injected; the protocol is DELIVERED by flag.
     Claude,
     /// OpenAI Codex CLI (`codex exec`) — lazy MCP loading; reads `AGENTS.md` from cwd.
     Codex,
@@ -53,12 +53,17 @@ impl SkillHarness {
     /// RunDir-RELATIVE destination the rendered skill is seeded to.
     ///
     /// Under `workspace/` because that is the spawn's cwd: `spawn_one` forces `profile.cwd =
-    /// None` and every adapter then resolves cwd to the seeded workspace, so a file placed here
-    /// is one the harness auto-reads. A path outside the agent's cwd would seed a file nothing
-    /// loads — the same unreached-capability defect one layer down.
+    /// None` and every adapter then resolves cwd to the seeded workspace. A path outside the
+    /// agent's cwd would seed a file nothing reaches — the same unreached-capability defect one
+    /// layer down.
+    ///
+    /// Codex and omp auto-read `AGENTS.md` from cwd. Claude's `CLAUDE.md` auto-discovery is
+    /// switchable OFF by the same flag that keeps the PARENT's config out, so the claude adapter
+    /// delivers this path explicitly instead — and the name stays off `CLAUDE.md` so that a
+    /// `CLAUDE.md` in the spawn cwd remains purely a parent-config surface, provably unread.
     pub fn rundir_dest(self) -> &'static str {
         match self {
-            Self::Claude => "workspace/CLAUDE.md",
+            Self::Claude => "workspace/.hylla/agent-protocol.md",
             Self::Codex | Self::Omp => "workspace/AGENTS.md",
         }
     }
@@ -224,10 +229,13 @@ mod tests {
         assert!(!render_agent_protocol_skill(&tools, SkillHarness::Omp).contains("tool_search"));
     }
 
-    /// Each harness is seeded where it actually auto-reads from cwd.
+    /// Each harness is seeded where that harness actually reaches the body from.
     #[test]
     fn rundir_dest_is_the_harness_auto_read_file_under_the_spawn_cwd() {
-        assert_eq!(SkillHarness::Claude.rundir_dest(), "workspace/CLAUDE.md");
+        assert_eq!(
+            SkillHarness::Claude.rundir_dest(),
+            "workspace/.hylla/agent-protocol.md"
+        );
         assert_eq!(SkillHarness::Codex.rundir_dest(), "workspace/AGENTS.md");
         assert_eq!(SkillHarness::Omp.rundir_dest(), "workspace/AGENTS.md");
     }

@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ConnectionError,
   type ConnectionEvents,
@@ -12,8 +10,14 @@ import {
   decodeClientFrame,
   encodeServerFrame,
 } from "@/lib/remote/frames";
-import { LINK_FAILED, openNativeLink } from "@/lib/remote/nativeLink";
+import {
+  LINK_FAILED,
+  openNativeLink,
+  PhoneLinkError,
+} from "@/lib/remote/nativeLink";
 import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 let link: FakeNativeLink;
 
@@ -73,16 +77,16 @@ describe("native link", () => {
 
     link.end({
       kind: "close",
-      code: CLOSE.OPERATOR_BUSY,
-      reason: "another device is typing",
+      code: CLOSE.UNKNOWN_SESSION,
+      reason: "unknown_session",
     });
     expect(events.filter((e) => e.type === "error")).toEqual([]);
     expect(events[events.length - 1]).toEqual({
       type: "close",
       payload: {
-        kind: "operator-busy",
-        code: CLOSE.OPERATOR_BUSY,
-        reason: "another device is typing",
+        kind: "unknown-session",
+        code: CLOSE.UNKNOWN_SESSION,
+        reason: "unknown_session",
       },
     });
     expect(conn.state).toBe("closed");
@@ -118,7 +122,7 @@ describe("native link", () => {
   });
 
   it("a refused link_open surfaces as an error and a failed close carrying the reason", async () => {
-    link.refuseOpen = "no desktop is paired";
+    link.refuseOpen = { kind: "not-paired", message: "no desktop is paired" };
     const conn = connect();
     const events = watch(conn);
     await settle();
@@ -134,6 +138,54 @@ describe("native link", () => {
         reason: "no desktop is paired",
       },
     });
+  });
+
+  // The close code can only say the link failed, so the phone's own reason has
+  // to arrive beside it or it is gone: 1006 alone reads as a lost network.
+  it("a link this phone refused carries the native kind, and a desktop it could not reach does not", async () => {
+    for (const kind of [
+      "locked",
+      "not-paired",
+      "corrupt-pin",
+      "identity",
+      "crypto",
+      "bad-link",
+      "unstorable-timeout",
+    ]) {
+      link.refuseOpen = { kind, message: `${kind} happened` };
+      const socket = openNativeLink("/rpc");
+      const errors: unknown[] = [];
+      socket.addEventListener("error", (e) => errors.push(e));
+      await settle();
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toBeInstanceOf(PhoneLinkError);
+      expect((errors[0] as PhoneLinkError).kind).toBe(kind);
+      expect((errors[0] as PhoneLinkError).message).toBe(`${kind} happened`);
+    }
+
+    link.unreachable = true;
+    const socket = openNativeLink("/rpc");
+    const errors: unknown[] = [];
+    socket.addEventListener("error", (e) => errors.push(e));
+    await settle();
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).not.toBeInstanceOf(PhoneLinkError);
+  });
+
+  // A desktop that answered no is not a desktop that was never reached: only
+  // its own code lets the phone stop redialling it.
+  it("a handshake the desktop refused ends with the desktop's code, not as a failed link", async () => {
+    link.refuseOpen = {
+      kind: "refused",
+      message: 'desktop refused the link: 4000 "rejected"',
+      code: CLOSE.REJECTED,
+      reason: "rejected",
+    };
+    const socket = openNativeLink("/rpc");
+    const closes: unknown[] = [];
+    socket.addEventListener("close", (ev) => closes.push(ev));
+    await settle();
+    expect(closes).toEqual([{ code: CLOSE.REJECTED, reason: "rejected" }]);
   });
 
   it("a native link error ends the link as failed", async () => {

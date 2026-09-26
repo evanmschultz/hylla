@@ -19,10 +19,16 @@ pub mod docload;
 pub mod ids;
 pub mod registry;
 
-pub use chunk::{ChunkBuildOutput, ChunkParams, ChunkParamsError, build_page_chunks, chunk_text};
+pub use chunk::{
+    ChunkBuildOutput, ChunkParams, ChunkParamsError, PAGE_CHUNK_KIND, build_page_chunks, chunk_text,
+};
 pub use code::{BuildError, BuildOutput, CodeBuilder, file_node_id};
 pub use container::{ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers, build_containers};
-pub use doc::{DocBuildError, DocBuildOutput, DocBuilder};
-pub use docload::{DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PageContent};
+pub use doc::{
+    DocBuildError, DocBuildOutput, DocBuilder, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND,
+};
+pub use docload::{
+    DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PAGED_DOC_KIND, PAGED_PAGE_KIND, PageContent,
+};
 pub use ids::{BlockPos, build_id, nest};
 pub use registry::{NodeLookup, SlotResolution};
