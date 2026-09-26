@@ -94,15 +94,18 @@ pub enum WorkEdgeKind {
     CausedBy,
     /// card -> branch.
     OnBranch,
+    /// any -> any: context a writer pointed at, never a dependency.
+    RefersTo,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
         Self::CausedBy,
         Self::OnBranch,
+        Self::RefersTo,
     ];
 
     /// Storage `relation_kind` token.
@@ -114,6 +117,7 @@ impl WorkEdgeKind {
             Self::Answers => "answers",
             Self::CausedBy => "caused_by",
             Self::OnBranch => "on_branch",
+            Self::RefersTo => "refers_to",
         }
     }
 
@@ -128,7 +132,7 @@ impl WorkEdgeKind {
             Self::StepOf => from == K::Card && to == K::Run,
             Self::On => matches!(from, K::Comment | K::Question | K::Outcome) && to == K::Card,
             Self::Answers => from == K::Answer && to == K::Question,
-            Self::CausedBy => true,
+            Self::CausedBy | Self::RefersTo => true,
             Self::OnBranch => from == K::Card && to == K::Branch,
         }
     }
@@ -182,12 +186,138 @@ pub struct WorkNode {
     pub author: Author,
     /// Free text.
     pub body: String,
-    /// A card's title; `None` on every other kind.
+    /// A board card's or a question's title; `None` on every other kind.
     pub title: Option<String>,
     /// A card's board column, one the caller's registry declared.
     pub column: Option<String>,
     /// The branch a card's work happens on.
     pub branch: Option<String>,
+    /// Corpus nodes the writer pointed at. They live in another file, so they
+    /// ride the payload; refs to work nodes are `refers_to` edges instead.
+    pub refs: Vec<CorpusRef>,
+}
+
+/// A pointer from a work node to one corpus node.
+///
+/// `work.db` and the corpus are separate files, so no edge can cross; the ref
+/// is a typed address instead. It is checked for shape only: the corpus it
+/// names may be closed, re-ingested or on another machine, and the address
+/// stays meaningful regardless.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorpusRef {
+    artifact_id: String,
+    branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uuid: Option<Uuid>,
+}
+
+/// What a [`CorpusRef`] addresses inside its artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorpusTarget {
+    /// The path id shared by every version of the node.
+    PathId(String),
+    /// The uuid of one version of the node.
+    Uuid(Uuid),
+}
+
+impl CorpusRef {
+    /// # Errors
+    /// [`WorkError::InvalidRef`] naming what is wrong.
+    pub fn new(
+        artifact_id: impl Into<String>,
+        branch: impl Into<String>,
+        target: CorpusTarget,
+    ) -> Result<Self, WorkError> {
+        let (path_id, uuid) = match target {
+            CorpusTarget::PathId(p) => (Some(p), None),
+            CorpusTarget::Uuid(u) => (None, Some(u)),
+        };
+        let made = Self {
+            artifact_id: artifact_id.into(),
+            branch: branch.into(),
+            path_id,
+            uuid,
+        };
+        made.validate()?;
+        Ok(made)
+    }
+
+    /// Artifact the node lives in.
+    #[must_use]
+    pub fn artifact_id(&self) -> &str {
+        &self.artifact_id
+    }
+
+    /// Branch the node lives on.
+    #[must_use]
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+
+    /// The addressed node.
+    #[must_use]
+    pub fn target(&self) -> CorpusTarget {
+        match (&self.path_id, self.uuid) {
+            (Some(p), _) => CorpusTarget::PathId(p.clone()),
+            (None, Some(u)) => CorpusTarget::Uuid(u),
+            // `validate` admits exactly one of the two.
+            (None, None) => unreachable!("validated CorpusRef carries a target"),
+        }
+    }
+
+    fn validate(&self) -> Result<(), WorkError> {
+        let bad = |reason: String| Err(WorkError::InvalidRef { reason });
+        let artifact = match ArtifactRef::new(self.artifact_id.clone(), self.branch.clone()) {
+            Ok(a) => a,
+            Err(e) => return bad(e.to_string()),
+        };
+        if self.artifact_id == WORK_ARTIFACT_ID {
+            return bad("a work node is a work ref, not a corpus ref".to_owned());
+        }
+        for (field, value) in [("artifact_id", &self.artifact_id), ("branch", &self.branch)] {
+            if value.trim() != value {
+                return bad(format!(
+                    "{field} {value:?} has leading or trailing whitespace"
+                ));
+            }
+        }
+        match (&self.path_id, self.uuid) {
+            (Some(_), Some(_)) => bad("give path_id or uuid, not both".to_owned()),
+            (None, None) => bad("give path_id or uuid".to_owned()),
+            (None, Some(u)) if u.is_nil() => bad("uuid must not be nil".to_owned()),
+            (None, Some(_)) => Ok(()),
+            (Some(path), None) => {
+                // A path id is rooted at `<artifact_id>@<branch>`; any other
+                // root names a node outside the artifact the ref claims.
+                let root = artifact.to_string();
+                let rooted = path
+                    .strip_prefix(&root)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+                if rooted {
+                    Ok(())
+                } else {
+                    bad(format!("path_id {path:?} is not under {root:?}"))
+                }
+            }
+        }
+    }
+}
+
+/// Input for [`WorkGraph::ask`] and [`WorkGraph::follow_up`].
+#[derive(Debug, Clone)]
+pub struct NewQuestion {
+    /// Caller-stable key.
+    pub key: String,
+    /// Who asked.
+    pub author: Author,
+    /// One line; never blank.
+    pub title: String,
+    /// The full explanation.
+    pub body: String,
+    /// Corpus nodes the question points at.
+    pub refs: Vec<CorpusRef>,
 }
 
 /// The board columns a caller's registry declares. Columns are an open
@@ -294,6 +424,28 @@ pub enum WorkError {
     /// A card title was blank.
     #[error("card title must not be empty")]
     EmptyTitle,
+    /// A question title was blank or spanned lines; it is the one line a
+    /// notification shows.
+    #[error("question title must be one non-empty line")]
+    BadQuestionTitle,
+    /// A corpus ref was malformed.
+    #[error("bad ref: {reason}")]
+    InvalidRef {
+        /// What was wrong.
+        reason: String,
+    },
+    /// A work ref named no work node.
+    #[error("work ref {id} does not exist")]
+    UnknownRef {
+        /// The missing id.
+        id: NodeId,
+    },
+    /// The same ref was listed twice.
+    #[error("ref listed twice: {what}")]
+    DuplicateRef {
+        /// The repeated ref.
+        what: String,
+    },
     /// A declared column name was blank.
     #[error("a declared column name must not be empty")]
     EmptyColumn,
@@ -395,6 +547,8 @@ struct Payload {
     column: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refs: Vec<CorpusRef>,
 }
 
 impl Payload {
@@ -406,8 +560,21 @@ impl Payload {
             title: node.title.clone(),
             column: node.column.clone(),
             branch: node.branch.clone(),
+            refs: node.refs.clone(),
         }
     }
+}
+
+/// Refuses a repeated corpus ref; a second copy would read as two pointers.
+fn refuse_duplicate_refs(refs: &[CorpusRef]) -> Result<(), WorkError> {
+    for (i, r) in refs.iter().enumerate() {
+        if refs[..i].contains(r) {
+            return Err(WorkError::DuplicateRef {
+                what: format!("{}@{} {:?}", r.artifact_id, r.branch, r.target()),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn encode(id: &NodeId, payload: &Payload) -> Result<String, WorkError> {
@@ -466,6 +633,9 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     let payload: Payload =
         serde_json::from_str(content).map_err(|e| corrupt(format!("payload: {e}")))?;
     let author = Author::new(payload.author).map_err(|e| corrupt(e.to_string()))?;
+    for r in &payload.refs {
+        r.validate().map_err(|e| corrupt(e.to_string()))?;
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -475,6 +645,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         title: payload.title,
         column: payload.column,
         branch: payload.branch,
+        refs: payload.refs,
     })
 }
 
@@ -598,6 +769,7 @@ impl WorkGraph {
             title: None,
             column: None,
             branch: None,
+            refs: Vec::new(),
         };
         self.insert(fresh, &new.key, links).await
     }
@@ -612,10 +784,30 @@ impl WorkGraph {
         new: NewCard,
         columns: &DeclaredColumns,
     ) -> Result<WorkNode, WorkError> {
+        self.create_card_referencing(new, columns, Vec::new(), &[])
+            .await
+    }
+
+    /// [`create_card`](Self::create_card), pointing at corpus nodes (`refs`)
+    /// and at work nodes (`related`, as `refers_to` edges) in the same write.
+    ///
+    /// # Errors
+    /// As [`create_card`](Self::create_card), plus
+    /// [`WorkError::DuplicateRef`] and [`WorkError::UnknownRef`].
+    pub async fn create_card_referencing(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        refs: Vec<CorpusRef>,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
         if new.title.trim().is_empty() {
             return Err(WorkError::EmptyTitle);
         }
         columns.admit(&new.column)?;
+        refuse_duplicate_refs(&refs)?;
+        let mut links = Vec::new();
+        self.push_related(&mut links, related).await?;
         let fresh = WorkNode {
             id: self.id_for(WorkNodeKind::Card, &new.key)?,
             uuid: Uuid::new_v4(),
@@ -625,8 +817,117 @@ impl WorkGraph {
             title: Some(new.title),
             column: Some(new.column),
             branch: None,
+            refs,
         };
-        self.insert(fresh, &new.key, &[]).await
+        self.insert(fresh, &new.key, &links).await
+    }
+
+    /// Raises a titled question on `card`, pointing at corpus nodes and at
+    /// `related` work nodes in the same write.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] when `card` is not a card,
+    /// [`WorkError::BadQuestionTitle`], [`WorkError::DuplicateRef`],
+    /// [`WorkError::UnknownRef`], or as [`create`](Self::create).
+    pub async fn ask(
+        &self,
+        card: &NodeId,
+        new: NewQuestion,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(&self.read_node(card).await?, WorkNodeKind::Card)?;
+        self.insert_question(card.clone(), None, new, related).await
+    }
+
+    /// Raises a question that replies to `question` rather than answering it:
+    /// it hangs on the same card with a `caused_by` edge to `question`, which
+    /// stays open. A question takes one answer, so a clarifying question is a
+    /// question of its own, never a second answer.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] when `question` is not a question, a
+    /// [`WorkError::Corrupt`] question hanging on no card, or as
+    /// [`ask`](Self::ask).
+    pub async fn follow_up(
+        &self,
+        question: &NodeId,
+        new: NewQuestion,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(&self.read_node(question).await?, WorkNodeKind::Question)?;
+        let card = self
+            .edges_from(question)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::On)
+            .ok_or_else(|| WorkError::Corrupt {
+                id: question.clone(),
+                reason: "question hangs on no card".to_owned(),
+            })?
+            .to;
+        self.insert_question(card, Some(question.clone()), new, related)
+            .await
+    }
+
+    async fn insert_question(
+        &self,
+        card: NodeId,
+        replies_to: Option<NodeId>,
+        new: NewQuestion,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
+        if new.title.trim().is_empty() || new.title.contains(['\n', '\r']) {
+            return Err(WorkError::BadQuestionTitle);
+        }
+        refuse_duplicate_refs(&new.refs)?;
+        let mut links = vec![(WorkEdgeKind::On, card)];
+        if let Some(prior) = replies_to {
+            links.push((WorkEdgeKind::CausedBy, prior));
+        }
+        self.push_related(&mut links, related).await?;
+        let fresh = WorkNode {
+            id: self.id_for(WorkNodeKind::Question, &new.key)?,
+            uuid: Uuid::new_v4(),
+            kind: WorkNodeKind::Question,
+            author: new.author,
+            body: new.body,
+            title: Some(new.title),
+            column: None,
+            branch: None,
+            refs: new.refs,
+        };
+        self.insert(fresh, &new.key, &links).await
+    }
+
+    /// Appends one `refers_to` link per `related` node, refusing a repeat or a
+    /// node that does not exist by name.
+    async fn push_related(
+        &self,
+        links: &mut Vec<(WorkEdgeKind, NodeId)>,
+        related: &[NodeId],
+    ) -> Result<(), WorkError> {
+        for (i, id) in related.iter().enumerate() {
+            if related[..i].contains(id) {
+                return Err(WorkError::DuplicateRef {
+                    what: id.to_string(),
+                });
+            }
+            let root = format!("{}/", self.artifact);
+            if !id.as_str().starts_with(&root) {
+                return Err(WorkError::InvalidRef {
+                    reason: format!("work ref {id} is not a work node id (under {root:?})"),
+                });
+            }
+            match self.storage.get_node(&self.scope, id).await {
+                Ok(_) => {}
+                Err(StorageError::NodeNotFound { .. }) => {
+                    return Err(WorkError::UnknownRef { id: id.clone() });
+                }
+                Err(other) => return Err(other.into()),
+            }
+            links.push((WorkEdgeKind::RefersTo, id.clone()));
+        }
+        Ok(())
     }
 
     /// Answers `question` directly. A question takes one answer: an answered
@@ -926,6 +1227,7 @@ impl WorkGraph {
                     title: None,
                     column: None,
                     branch: None,
+                    refs: Vec::new(),
                 },
                 key,
             }),
@@ -1232,6 +1534,65 @@ mod tests {
         );
         assert_eq!(work.history(&card.id).await.expect("history").len(), 1);
         assert!(work.edges_from(&card.id).await.expect("edges").is_empty());
+    }
+
+    #[test]
+    fn a_corpus_ref_must_name_one_node_inside_its_artifact() {
+        let path = |p: &str| CorpusRef::new("hylla", "main", CorpusTarget::PathId(p.into()));
+        assert!(path("hylla@main").is_ok());
+        assert!(path("hylla@main/a.rs/f").is_ok());
+        for bad in ["other@main/a.rs", "hylla@mainline/a.rs", "hylla@main-x", ""] {
+            assert!(
+                matches!(path(bad), Err(WorkError::InvalidRef { .. })),
+                "{bad}"
+            );
+        }
+        let nil = CorpusRef::new("hylla", "main", CorpusTarget::Uuid(Uuid::nil()));
+        assert!(matches!(nil, Err(WorkError::InvalidRef { .. })), "{nil:?}");
+        let padded = CorpusRef::new(" hylla", "main", CorpusTarget::Uuid(Uuid::new_v4()));
+        assert!(
+            matches!(padded, Err(WorkError::InvalidRef { .. })),
+            "{padded:?}"
+        );
+        let work = CorpusRef::new(
+            WORK_ARTIFACT_ID,
+            WORK_BRANCH,
+            CorpusTarget::PathId(format!("{WORK_ARTIFACT_ID}@{WORK_BRANCH}/card/c")),
+        );
+        assert!(
+            matches!(work, Err(WorkError::InvalidRef { .. })),
+            "{work:?}"
+        );
+    }
+
+    /// A stored ref that no longer validates reads as corruption, never as a
+    /// silently accepted pointer.
+    #[test]
+    fn a_stored_malformed_ref_fails_decode() {
+        let body = serde_json::json!({
+            "uuid": Uuid::new_v4(), "author": "a", "body": "b",
+            "refs": [{"artifact_id": "hylla", "branch": "main"}],
+        });
+        let artifact = ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).expect("artifact");
+        let node = Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact)
+                    .segment("question")
+                    .segment("q")
+                    .build(),
+                scope: Scope::Artifact(artifact),
+                kind: WorkNodeKind::Question.as_str().into(),
+                name: "q".into(),
+                locator: None,
+                content: Some(body.to_string()),
+                veracity: None,
+                embedding_rejected: false,
+                external_calls: Vec::new(),
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            enrichment: None,
+        };
+        assert!(matches!(decode(&node), Err(WorkError::Corrupt { .. })));
     }
 
     #[test]

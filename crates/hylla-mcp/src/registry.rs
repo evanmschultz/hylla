@@ -495,6 +495,32 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // The orchestrator's own board writes. `Sm`: an unpinned serve only, since
+    // the author is a free argument rather than a pin.
+    ToolSpec {
+        wire_name: "hylla_card_create",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, and optional refs to corpus nodes and work nodes.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_question_ask",
+        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_question_answer",
+        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // Workflow control. `Sm`: a run spawns agents under the capability it presents, so only the
     // orchestrator's unpinned serve may start or answer one.
     ToolSpec {
@@ -958,6 +984,9 @@ mod tests {
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
             "hylla_board_get",
+            "hylla_card_create",
+            "hylla_question_ask",
+            "hylla_question_answer",
             "hylla_workflow_run",
             "hylla_workflow_resume",
         ]
@@ -1083,6 +1112,9 @@ mod tests {
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
             ("hylla_board_get", Sm),
+            ("hylla_card_create", Sm),
+            ("hylla_question_ask", Sm),
+            ("hylla_question_answer", Sm),
             ("hylla_workflow_run", Sm),
             ("hylla_workflow_resume", Sm),
             ("hylla_enrichment_context", R),

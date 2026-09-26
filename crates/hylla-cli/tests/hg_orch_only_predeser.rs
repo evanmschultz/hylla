@@ -551,11 +551,16 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// Refused by the HANDLER while VALIDATING a declaration whose shape deserialized but whose
 /// CONTENT no registry admits — a schema-synthesized string is a valid `String` and is not a
 /// declared mode token, group name, variable name or workflow identity. Reaching any of these
-/// proves the parameters deserialized.
+/// proves the parameters deserialized. The board tools' card, column and question refusals come
+/// from the same stage: a synthesized string names no declared column and no stored card or
+/// question.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 5] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 8] = [
+    ("card-not-found", "card_id"),
+    ("column-undeclared", "column"),
+    ("question-not-found", "question_id"),
     ("invalid-harness-mode", "field"),
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
