@@ -176,6 +176,46 @@ fn choices_from(
     choices
 }
 
+/// The addresses served beside `listen`, at its port: this machine's Tailscale addresses, and
+/// only when the declared order ranks Tailscale strictly before `listen`'s own kind. The tailnet
+/// reaches only the owner's own devices; any other network — a second LAN, a work VPN — is one
+/// the owner never picked, so it is never opened unasked. A tailnet listen gains nothing, and a
+/// `listen` that is not one of the choices — loopback, or an address this machine does not hold
+/// now — gains nothing.
+#[must_use]
+pub fn also_listen(
+    listen: std::net::SocketAddr,
+    choices: &[AddressChoice],
+    order: &AddressOrder,
+) -> Vec<std::net::SocketAddr> {
+    let rank = |kind: AddressKind| order.iter().position(|p| *p == kind.declared());
+    let Some(own) = choices
+        .iter()
+        .find(|c| std::net::IpAddr::V4(c.ip) == listen.ip())
+        .and_then(|c| rank(c.kind))
+    else {
+        return Vec::new();
+    };
+    choices
+        .iter()
+        .filter(|c| c.kind == AddressKind::Tailscale)
+        .filter(|c| rank(c.kind).is_some_and(|r| r < own))
+        .map(|c| std::net::SocketAddr::from((c.ip, listen.port())))
+        .collect()
+}
+
+/// Declares `also` as the addresses served beside the bind; none declares nothing.
+pub fn with_also_bind(cascade: &mut Cascade, also: &[std::net::SocketAddr]) {
+    if also.is_empty() {
+        return;
+    }
+    let listed: Vec<String> = also.iter().map(ToString::to_string).collect();
+    cascade.push(row_layer(vec![(
+        "ALSO_BIND",
+        PinnedLeaf::Str(listed.join(",")),
+    )]));
+}
+
 /// The declaration's cascade. `data_root` is the resolved data directory,
 /// where the link keeps its key and paired phones.
 ///
@@ -384,6 +424,8 @@ mod tests {
             "remote_link_rotate",
             "remote_pairing_decide",
             "remote_pair_requests",
+            "remote_pairing_panel",
+            "remote_pair_answered_in",
             "remote_link_settings_show",
             "remote_link_settings_save",
             "remote_link_addresses",
@@ -527,6 +569,79 @@ mod tests {
                 vec![(Lan, true), (Tailscale, true), (Other, false)],
                 vec![(Other, false), (Tailscale, false), (Lan, false)],
             )
+        );
+    }
+
+    /// A LAN listen gains the tailnet, which only reaches the owner's own devices, and nothing
+    /// else: not a second LAN, not a work VPN's 10.x, not shared space Tailscale does not claim,
+    /// whatever the order ranks first. A tailnet listen gains nothing, so an owner who moved the
+    /// port off the LAN keeps it off. An order that puts LAN before Tailscale keeps a LAN listen
+    /// off the tailnet.
+    #[test]
+    fn a_listen_gains_only_the_tailnet_and_only_when_the_order_ranks_it_first() {
+        let (tailnet, lan, wired, shared) = (
+            ip("100.72.3.4"),
+            ip("192.168.1.20"),
+            ip("10.0.0.7"),
+            ip("100.99.0.1"),
+        );
+        let choices = choices_from([tailnet, lan, wired, shared], &[tailnet], &shipped_order());
+        let at = |ip: std::net::Ipv4Addr| std::net::SocketAddr::from((ip, 4960));
+        let gained = |listen: std::net::SocketAddr, order: &[AddressPreference]| {
+            also_listen(listen, &choices, &order.to_vec())
+        };
+        use AddressPreference::{Lan, Other, Tailscale};
+        assert_eq!(
+            [
+                gained(at(lan), &shipped_order()),
+                gained(at(wired), &shipped_order()),
+                gained(at(lan), &[Other, Tailscale, Lan]),
+                gained(at(shared), &[Tailscale, Other]),
+                gained(at(tailnet), &shipped_order()),
+                gained(at(tailnet), &[Lan, Other, Tailscale]),
+                gained(at(lan), &[Lan, Tailscale]),
+                gained(at(ip("192.168.9.9")), &shipped_order()),
+                gained(at(ip("127.0.0.1")), &shipped_order()),
+                gained(at(lan), &[]),
+            ],
+            [
+                vec![at(tailnet)],
+                vec![at(tailnet)],
+                vec![at(tailnet)],
+                vec![at(tailnet)],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ]
+        );
+    }
+
+    #[test]
+    fn further_addresses_reach_the_cascade_as_one_declared_list() {
+        let mut cascade = cascade(&on("192.168.1.20:4960"), root()).expect("valid");
+        let before = cascade
+            .resolve_optional::<String>(remote::ALSO_BIND_KEY)
+            .expect("reads")
+            .is_none();
+        with_also_bind(
+            &mut cascade,
+            &[
+                "100.72.3.4:4960".parse().expect("addr"),
+                "10.0.0.7:4960".parse().expect("addr"),
+            ],
+        );
+        assert_eq!(
+            (
+                before,
+                cascade
+                    .resolve::<String>(remote::ALSO_BIND_KEY)
+                    .expect("declared")
+                    .value
+            ),
+            (true, "100.72.3.4:4960,10.0.0.7:4960".to_owned())
         );
     }
 

@@ -19,6 +19,7 @@ import {
   useChatStore,
   useSelectionAskAi,
 } from "@/modules/ai";
+import { PairApproval } from "@/features/pairing/PairApproval";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
 import { native } from "@/modules/ai/lib/native";
@@ -1414,6 +1415,8 @@ export default function App() {
           />
           <Toaster position="bottom-right" />
           <SettingsSheet />
+          {/* The desktop answers phones; the phone build runs this App too. */}
+          {isPhoneBuild() ? null : <PairApproval />}
 
           {hasComposer ? (
             <>

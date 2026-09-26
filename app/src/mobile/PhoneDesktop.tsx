@@ -7,7 +7,13 @@ import { LinkDot, type LinkTone } from "@/lib/remote/LinkDot";
 import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
 import * as React from "react";
-import { type DialOptions, dialDesktop, PhoneDialError } from "./desktopLink";
+import { getName } from "@tauri-apps/api/app";
+import {
+  type DialOptions,
+  dialDesktop,
+  LocalNetworkDialError,
+  PhoneDialError,
+} from "./desktopLink";
 import { installRpcLink } from "./ipc/link";
 import {
   type FaultKind,
@@ -223,6 +229,28 @@ export function PhoneDesktop({
     setFault(kind);
   }, []);
 
+  // The last dial's LAN address got "No route to host", which is what iOS says
+  // while this app's Local Network permission is off; `appLabel` is this app as
+  // Settings lists it.
+  const [blocked, setBlocked] = React.useState(false);
+  const [appLabel, setAppLabel] = React.useState("Hylla");
+  React.useEffect(() => {
+    if (!blocked) return;
+    let live = true;
+    getName().then(
+      (name) => {
+        if (live) setAppLabel(name);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [blocked]);
+  const blockedLine = blocked
+    ? `Turn on Local Network for ${appLabel} in iPhone Settings.`
+    : null;
+
   // Failed tries in a row; the drop that started them is the first.
   const failures = React.useRef(0);
   const client = React.useRef<RpcClient | null>(null);
@@ -322,13 +350,15 @@ export function PhoneDesktop({
       if (live && !link.closed) {
         failures.current = 0;
         noteFault(null);
+        setBlocked(false);
         setState({ kind: "live" });
       }
-    })().catch((e: unknown) =>
-      e instanceof PhoneDialError
+    })().catch((e: unknown) => {
+      if (live) setBlocked(e instanceof LocalNetworkDialError);
+      return e instanceof PhoneDialError
         ? down(message(e), e.close, e.phoneFault)
-        : down(message(e), e instanceof ConnectionError ? e.close : undefined),
-    );
+        : down(message(e), e instanceof ConnectionError ? e.close : undefined);
+    });
     return () => {
       live = false;
       if (timer !== null) clearTimeout(timer);
@@ -500,6 +530,7 @@ export function PhoneDesktop({
             desktop.fingerprint,
             ...(state.kind === "held" ? [UNLOCK] : []),
             ...(why ? [why] : []),
+            ...(blockedLine ? [blockedLine] : []),
             ...(reason ? [`The link said: ${reason}`] : []),
           ]}
           actions={actions}
@@ -511,8 +542,9 @@ export function PhoneDesktop({
           data-tone="error"
           className="flex shrink-0 items-center gap-2 bg-destructive/15 px-3 py-1 text-xs"
         >
-          <span className="min-w-0 flex-1">
-            {faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span>{faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}</span>
+            {blockedLine ? <span>{blockedLine}</span> : null}
           </span>
           <Button size="xs" onClick={dialNow}>
             Try again

@@ -40,7 +40,8 @@ fn admit(lock: &PhoneLock) -> Result<Option<StaticKeypair>, LinkCommandError> {
 }
 
 /// Keychain account holding the pinned desktop: its 32-byte static public key, its declared
-/// handshake timeout as big-endian milliseconds, then its `ip:port` as UTF-8.
+/// handshake timeout as big-endian milliseconds, then its `ip:port` addresses as UTF-8, joined
+/// by commas, host first.
 pub const PIN_ACCOUNT: &str = "desktop";
 const PIN_TIMEOUT_LEN: usize = 8;
 
@@ -103,6 +104,7 @@ fn client_kind(e: &ClientError) -> &'static str {
     match e {
         ClientError::Rejected { .. } => "refused",
         ClientError::WebSocket(_)
+        | ClientError::Unreachable(_)
         | ClientError::HandshakeTimeout(_)
         | ClientError::Disconnected => "unreachable",
         // This phone and nothing else: an endpoint it asked for wrongly, or its own OS refusing
@@ -119,6 +121,29 @@ fn client_kind(e: &ClientError) -> &'static str {
         | ClientError::UnexpectedText
         | ClientError::UnsealedClose { .. } => "unknown",
     }
+}
+
+/// An address iOS treats as the local network: private IPv4, and link-local in either family.
+/// A tailnet address — 100.64/10, or Tailscale's ULA — rides the VPN, which the Local Network
+/// setting never governs (Apple TN3179: a local network excludes VPN interfaces).
+fn on_local_network(addr: std::net::SocketAddr) -> bool {
+    match addr.ip().to_canonical() {
+        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => ip.is_unicast_link_local(),
+    }
+}
+
+/// `local-network` when a LAN address got "No route to host": what iOS answers while its Local
+/// Network permission for this app is off, and also what a phone on another Wi-Fi gets. The
+/// webview words the fix; nothing here claims which of the two it was.
+fn hint(e: &LinkCommandError) -> Option<&'static str> {
+    let LinkCommandError::Client(ClientError::Unreachable(tried)) = e else {
+        return None;
+    };
+    tried
+        .iter()
+        .any(|t| t.error.kind() == std::io::ErrorKind::HostUnreachable && on_local_network(t.addr))
+        .then_some("local-network")
 }
 
 impl LinkCommandError {
@@ -141,7 +166,8 @@ impl LinkCommandError {
 }
 
 /// `{kind, message}`, plus the desktop's own close `code` and `reason` on a refusal, so the
-/// webview can stop dialling a desktop that said no without reading prose.
+/// webview can stop dialling a desktop that said no without reading prose, and a `hint` when
+/// the likely fix is on this phone.
 impl serde::Serialize for LinkCommandError {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -149,15 +175,19 @@ impl serde::Serialize for LinkCommandError {
             Self::Client(ClientError::Rejected { code, reason }) => Some((*code, reason)),
             _ => None,
         };
+        let hint = hint(self);
         // serde's contract is that the declared count equals the fields emitted. serde_json reads
         // the names and ignores it, so only a non-self-describing format would be misled.
-        let declared = if refusal.is_some() { 4 } else { 2 };
+        let declared = 2 + 2 * usize::from(refusal.is_some()) + usize::from(hint.is_some());
         let mut out = s.serialize_struct("LinkCommandError", declared)?;
         out.serialize_field("kind", self.kind())?;
         out.serialize_field("message", &self.to_string())?;
         if let Some((code, reason)) = refusal {
             out.serialize_field("code", &code)?;
             out.serialize_field("reason", reason)?;
+        }
+        if let Some(hint) = hint {
+            out.serialize_field("hint", hint)?;
         }
         out.end()
     }
@@ -200,7 +230,8 @@ fn encode_pin(pin: &PinnedDesktop) -> Result<Vec<u8>, LinkCommandError> {
         .ok_or(LinkCommandError::UnstorableTimeout(pin.handshake_timeout))?;
     let mut out = pin.public.to_vec();
     out.extend_from_slice(&ms.to_be_bytes());
-    out.extend_from_slice(pin.addr.to_string().as_bytes());
+    let listed: Vec<String> = pin.addrs().iter().map(ToString::to_string).collect();
+    out.extend_from_slice(listed.join(",").as_bytes());
     Ok(out)
 }
 
@@ -214,12 +245,14 @@ fn decode_pin(stored: &[u8]) -> Result<PinnedDesktop, LinkCommandError> {
     if ms == 0 {
         return Err(corrupt());
     }
-    let addr = std::str::from_utf8(addr)
+    let addrs: Vec<std::net::SocketAddr> = std::str::from_utf8(addr)
         .ok()
-        .and_then(|a| a.parse().ok())
+        .and_then(|listed| listed.split(',').map(|a| a.parse().ok()).collect())
         .ok_or_else(corrupt)?;
+    let (addr, also) = addrs.split_first().ok_or_else(corrupt)?;
     Ok(PinnedDesktop {
-        addr,
+        addr: *addr,
+        also: also.to_vec(),
         public: *key,
         handshake_timeout: Duration::from_millis(ms),
     })
@@ -1310,9 +1343,83 @@ mod tests {
         }
     }
 
+    fn unreached(addr: &str, kind: std::io::ErrorKind) -> hylla_remote_link::client::Unreached {
+        hylla_remote_link::client::Unreached {
+            addr: addr.parse().expect("socket address"),
+            error: kind.into(),
+        }
+    }
+
+    /// iOS answers a LAN dial it will not allow with "No route to host", the same words a
+    /// wrong Wi-Fi gets. Only a LAN address earns the Local Network hint: a tailnet address
+    /// rides the VPN, which the setting never governs.
+    #[test]
+    fn no_route_to_a_lan_address_carries_the_local_network_hint_and_nothing_else_does() {
+        use std::io::ErrorKind::{ConnectionRefused, HostUnreachable};
+        let hint = |tried: Vec<hylla_remote_link::client::Unreached>| {
+            let e = LinkCommandError::Client(ClientError::Unreachable(tried));
+            let json = serde_json::to_value(&e).expect("serializes");
+            (json["kind"].clone(), json.get("hint").cloned())
+        };
+        let local = Some(json!("local-network"));
+        assert_eq!(
+            [
+                hint(vec![unreached("192.168.1.81:4960", HostUnreachable)]),
+                hint(vec![
+                    unreached("10.0.0.2:4960", HostUnreachable),
+                    unreached("100.109.253.88:4960", std::io::ErrorKind::TimedOut),
+                ]),
+                hint(vec![unreached("169.254.3.4:4960", HostUnreachable)]),
+                hint(vec![unreached("[fe80::1]:4960", HostUnreachable)]),
+                hint(vec![unreached("192.168.1.81:4960", ConnectionRefused)]),
+                hint(vec![unreached("100.109.253.88:4960", HostUnreachable)]),
+                hint(vec![unreached("[fd7a:115c:a1e0::1]:4960", HostUnreachable)]),
+            ],
+            [
+                (json!("unreachable"), local.clone()),
+                (json!("unreachable"), local.clone()),
+                (json!("unreachable"), local.clone()),
+                (json!("unreachable"), local),
+                (json!("unreachable"), None),
+                (json!("unreachable"), None),
+                (json!("unreachable"), None),
+            ]
+        );
+    }
+
+    /// Every address the link listed survives the Keychain, and a pin written before further
+    /// addresses existed still reads.
+    #[test]
+    fn a_pin_keeps_every_address_and_a_single_address_pin_still_reads() {
+        let pin = PinnedDesktop {
+            addr: "192.168.1.81:4960".parse().expect("addr"),
+            also: vec![
+                "100.109.253.88:4960".parse().expect("addr"),
+                "[fd7a:115c:a1e0::1]:4960".parse().expect("addr"),
+            ],
+            public: [7; KEY_LEN],
+            handshake_timeout: Duration::from_millis(5000),
+        };
+        let mut single = [7u8; KEY_LEN].to_vec();
+        single.extend_from_slice(&5000u64.to_be_bytes());
+        single.extend_from_slice(b"192.168.1.81:4960");
+
+        assert_eq!(
+            (
+                decode_pin(&encode_pin(&pin).expect("encodes")).expect("decodes"),
+                decode_pin(&single).expect("decodes").also,
+            ),
+            (pin, Vec::new())
+        );
+    }
+
     #[test]
     fn every_error_declares_the_field_count_it_emits() {
         let cases = [
+            LinkCommandError::Client(ClientError::Unreachable(vec![unreached(
+                "192.168.1.81:4960",
+                std::io::ErrorKind::HostUnreachable,
+            )])),
             LinkCommandError::NotPaired,
             LinkCommandError::Locked,
             LinkCommandError::NotOpen,

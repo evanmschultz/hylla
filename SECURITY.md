@@ -170,6 +170,23 @@ or `::ffff:0.0.0.0` — is refused wherever the setting is written (the desktop 
 again before the link starts (`every_way_of_writing_every_network_is_refused`,
 `every_network_is_refused_at_the_point_of_use_too`).
 
+**It also listens on this machine's Tailscale address, and on no other network.** When the address
+order (Settings row `phone_link_address_order`, shipped as Tailscale then LAN) ranks Tailscale
+before the listen address's kind, the port also opens on the Tailscale address, and the pairing
+code lists it. Nothing else is ever added: not a second LAN, not a work VPN, not shared space
+Tailscale does not claim. A Tailscale listen address never opens the port on the LAN. A loopback
+address, or one this machine does not hold, gains nothing. To keep a LAN listen address off the
+tailnet, put `lan` before `tailscale` in the order
+(`a_listen_gains_only_the_tailnet_and_only_when_the_order_ranks_it_first`,
+`a_further_address_is_served_and_listed_and_one_that_cannot_bind_is_left_out`).
+
+**The phone tries each listed address until the real desktop answers.** Another host holding one of
+those addresses cannot stop pairing: a handshake that fails before the desktop's key is proven moves
+on to the next address with a fresh handshake. Once the key is proven, the desktop's refusal is
+final and no other address is tried
+(`an_impostor_at_the_first_address_does_not_stop_pairing_through_the_next`,
+`a_refusal_from_the_proven_desktop_is_final`).
+
 **What a paired phone may start is a list you set.** An empty list is a phone with no shell of its
 own: it can list, watch and type into the terminals the desktop opened, and every other command is
 refused by name (`an_empty_command_list_grants_viewing_and_typing_and_nothing_that_starts_a_process`).

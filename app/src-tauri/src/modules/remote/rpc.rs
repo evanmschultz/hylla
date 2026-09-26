@@ -853,7 +853,7 @@ mod tests {
         async fn phone(&self) -> Ws {
             let shown = self
                 .shared
-                .pairing(self.addr, std::time::SystemTime::now())
+                .pairing(self.addr, &[], std::time::SystemTime::now())
                 .expect("a pairing")
                 .link();
             let link =

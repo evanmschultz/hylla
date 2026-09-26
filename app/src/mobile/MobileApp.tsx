@@ -1,5 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
 import { RPC_PATH } from "./desktopLink";
@@ -94,15 +95,28 @@ function message(e: unknown): string {
 /** `PAIRING_DECLINED` in `crates/hylla-remote-link/src/record.rs`. */
 const PAIRING_DECLINED = 4009;
 
+/** This app as iPhone Settings lists it; "Hylla" when the name can't be read. */
+async function appName(): Promise<string> {
+  try {
+    return await getName();
+  } catch {
+    return "Hylla";
+  }
+}
+
 /**
  * One line and its cause for a pairing that did not land; `null` when the
  * user cancelled, which is a choice rather than a fault. Reads the native
- * `{kind, code}` rejection `link_pair` sends.
+ * `{kind, code, hint}` rejection `link_pair` sends. `app` is this app's name
+ * as Settings shows it.
  */
-export function pairFailure(e: unknown): string | null {
-  const { kind, code } = (typeof e === "object" && e !== null ? e : {}) as {
+export function pairFailure(e: unknown, app = "Hylla"): string | null {
+  const { kind, code, hint } = (
+    typeof e === "object" && e !== null ? e : {}
+  ) as {
     kind?: unknown;
     code?: unknown;
+    hint?: unknown;
   };
   if (kind === "cancelled") return null;
   if (kind === "refused" && code === PAIRING_DECLINED) {
@@ -110,6 +124,11 @@ export function pairFailure(e: unknown): string | null {
   }
   if (kind === "refused") {
     return "That code no longer works. Show a new one on your computer.";
+  }
+  // iOS answers a LAN dial it blocks with "No route to host", and the first
+  // dial after install is refused while its permission prompt is still up.
+  if (kind === "unreachable" && hint === "local-network") {
+    return `Can't reach your computer. Turn on Local Network for ${app} in iPhone Settings, then scan again.`;
   }
   if (kind === "unreachable") {
     return "Can't reach your computer. Check it's on Tailscale or the same Wi-Fi.";
@@ -287,7 +306,7 @@ export function MobileApp(): React.ReactElement {
       // app opens straight away.
       setState({ kind: "paired", desktop });
     } catch (e) {
-      setState({ kind: "unpaired", error: pairFailure(e) });
+      setState({ kind: "unpaired", error: pairFailure(e, await appName()) });
     } finally {
       setMatchCode(null);
     }
