@@ -178,6 +178,7 @@ fn definition_for(agent_type: &str) -> WorkflowDefinition {
                 prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                 inputs: Inputs::new(),
                 gate: None,
+                for_each: None,
             }],
             edges: Vec::new(),
         },
@@ -242,6 +243,7 @@ fn spawn_inputs() -> HashMap<String, RouteInputs> {
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     inputs

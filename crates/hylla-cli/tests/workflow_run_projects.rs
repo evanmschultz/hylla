@@ -111,6 +111,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
                     prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 })
                 .collect(),
             edges: vec![Edge {

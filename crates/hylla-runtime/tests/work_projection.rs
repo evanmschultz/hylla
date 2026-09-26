@@ -174,6 +174,7 @@ fn definition_over(steps: &[&str]) -> WorkflowDefinition {
                     prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 })
                 .collect(),
             edges: steps
@@ -234,6 +235,7 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     let spawner = resolve_spawner(
@@ -397,6 +399,7 @@ async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     let spawner = resolve_spawner(

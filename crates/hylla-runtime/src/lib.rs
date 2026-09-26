@@ -51,6 +51,10 @@ pub mod routes;
 /// and spawn-time credentials.
 pub mod step;
 
+/// One-node dispatch: Hylla reads the ready feed and each node's context, and hands each agent
+/// ONE node with its grounding in its prompt and a write pinned to that node (DL-387 item 1).
+mod node_dispatch;
+
 /// Work projection: a run's events → run and card nodes in `work.db`.
 ///
 /// The board is a projection of the work graph; the event log stays the causal record. Columns
@@ -376,7 +380,17 @@ pub mod run {
             composition.audit,
             composition.run_root,
         );
-        Ok(StepSpawner::new(inner, routes, composition.prompts))
+        let claim_units = u32::try_from(composition.spawn_concurrency).map_err(|_| {
+            RuntimeError::SpawnBoundTooLarge {
+                spawn_concurrency: composition.spawn_concurrency,
+            }
+        })?;
+        Ok(StepSpawner::new(
+            inner,
+            routes,
+            composition.prompts,
+            claim_units,
+        ))
     }
 
     /// Everything the ENGINE needs that is not the admission itself — every field a caller-resolved
@@ -1584,6 +1598,13 @@ pub enum RuntimeError {
     MissingSpawnInputs {
         /// `agent_routes` primary key the caller supplied nothing for.
         agent_type: String,
+    },
+    /// The declared spawn bound is larger than a one-node dispatch can ask the ready feed for
+    /// in one claim. Refused rather than clamped, so the bound in force is the one declared.
+    #[error("declared spawn concurrency {spawn_concurrency} exceeds the largest claim size")]
+    SpawnBoundTooLarge {
+        /// The declared bound.
+        spawn_concurrency: usize,
     },
     /// A step's DECLARED prompt key renders to no body. Never substituted: a borrowed or empty
     /// body runs the wrong prompt under the step's name. Carries the step id and every half of
