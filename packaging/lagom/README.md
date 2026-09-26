@@ -81,9 +81,9 @@ for a worked example wiring `researcher.toml`:
 }
 ```
 
-A workflow step declared `"dispatch": "per_ready_node"` (the shipped `enrich`
-definition) never needs this: Hylla reads the ready feed and each node's context
-itself, and mints each summary agent a session that keeps only its own write. **Do not wire `gdd-editor.toml` yet:** it is a fail-closed
+A workflow step declaring a `for_each` fan-out (the shipped `enrich` definition
+names the ready feed, the context tool and `node_id`) never needs this: Hylla
+reads the declared feed and each item's context itself, and mints each summary agent a session that keeps only its own write. **Do not wire `gdd-editor.toml` yet:** it is a fail-closed
 legacy inventory that omits current edit/commit/resume/abandon tools and the
 spawned server still lacks WFAUTH-2/3 authority materialization/pinning. G12b
 will replace it with a live-registry-derived lock before dogfood. Add

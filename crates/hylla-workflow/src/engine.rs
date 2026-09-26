@@ -55,7 +55,7 @@ use xxhash_rust::xxh64::xxh64;
 use hylla_settings::{GateOpen, GateRow, GateStatus, SettingsError};
 
 use crate::def::{
-    Arm, Dispatch, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, Subscription,
+    Arm, ForEach, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, Subscription,
     WorkflowDefinition, conditional_input_hash, expiry_targets, input_hash,
 };
 use crate::event::{Event, EventEmitter, EventError, EventId, EventName};
@@ -352,7 +352,7 @@ pub struct SpawnAuthority {
 ///     authority: SpawnAuthority { workflow_id: "w".into(), artifact_id: "a".into() },
 ///     prompt: None,
 ///     inputs: serde_json::Value::Null,
-///     dispatch: hylla_workflow::Dispatch::Once,
+///     for_each: None,
 /// };
 /// ```
 ///
@@ -367,7 +367,7 @@ pub struct SpawnAuthority {
 ///     authority: None,
 ///     prompt: None,
 ///     inputs: serde_json::Value::Null,
-///     dispatch: hylla_workflow::Dispatch::Once,
+///     for_each: None,
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -393,9 +393,9 @@ pub struct AgentSpawnRequest {
     pub prompt: Option<PromptKey>,
     /// Resolved upstream inputs (a JSON object; also the `input_hash` preimage).
     pub inputs: Value,
-    /// How the step declared it turns into agents. A spawner that cannot honour
-    /// an arm refuses it rather than running the step as one agent.
-    pub dispatch: Dispatch,
+    /// The step's declared fan-out, if any. A spawner that cannot run one
+    /// refuses it rather than running the step as one agent.
+    pub for_each: Option<ForEach>,
 }
 
 /// A successful agent run's normalized result (the harness `RunOutcome` folded to
@@ -1575,7 +1575,7 @@ async fn run_node<S: AgentSpawner + 'static>(
             prompt,
             inputs,
             gate,
-            dispatch,
+            for_each,
         } => {
             let key = base_key.clone().push(StepSeg::Step(id));
             let leaf = Leaf {
@@ -1584,7 +1584,7 @@ async fn run_node<S: AgentSpawner + 'static>(
                 inputs,
                 supplied: None,
                 step_def_hash,
-                dispatch,
+                for_each,
             };
             let (output, done) =
                 run_leaf(ctx.clone(), key.clone(), leaf, scopes.clone(), cause).await?;
@@ -1910,7 +1910,7 @@ struct Leaf {
     inputs: Inputs,
     supplied: Option<Value>,
     step_def_hash: u64,
-    dispatch: Dispatch,
+    for_each: Option<ForEach>,
 }
 
 /// A gated step that has completed, plus what settling its gate needs.
@@ -2097,7 +2097,7 @@ async fn take_expiry<S: AgentSpawner + 'static>(
         id,
         agent_type,
         prompt,
-        dispatch,
+        for_each,
         ..
     }) = site.handlers.get(&target).cloned()
     else {
@@ -2117,7 +2117,7 @@ async fn take_expiry<S: AgentSpawner + 'static>(
             "timeout_ms": timeout_ms,
         })),
         step_def_hash: handler_def_hash,
-        dispatch,
+        for_each,
     };
     let key = site.scope_key.push(StepSeg::Step(id));
     let (answer, handled) = run_leaf(ctx, key, leaf, scopes, cause).await?;
@@ -2141,7 +2141,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         inputs,
         supplied,
         step_def_hash,
-        dispatch,
+        for_each,
     } = leaf;
     let key_str = key.render();
     let resolved = match supplied {
@@ -2222,7 +2222,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             },
             prompt: Some(prompt.clone()),
             inputs: resolved.clone(),
-            dispatch,
+            for_each: for_each.clone(),
         };
         let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
         drop(_permit);
@@ -2540,7 +2540,7 @@ mod tests {
             prompt: PromptKey::new("g", ty, "act"),
             inputs,
             gate: None,
-            dispatch: crate::Dispatch::Once,
+            for_each: None,
         }
     }
 
@@ -4799,7 +4799,7 @@ mod tests {
                 agent_type: "enrichment".into(),
                 prompt: PromptKey::new("g", "enrichment", "act"),
                 inputs: BTreeMap::from([("prev".to_string(), sel("s0", Some("v")))]),
-                dispatch: crate::Dispatch::Once,
+                for_each: None,
                 gate: Some(Gate {
                     recipient: Some("developer".into()),
                     timeout_ms: Some(timeout_ms),

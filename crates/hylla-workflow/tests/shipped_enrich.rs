@@ -84,14 +84,22 @@ async fn the_enrichment_step_prompt_resolves() {
     let mut steps = 0;
     for node in &def.graph.nodes {
         let Node::Agent {
-            prompt, dispatch, ..
+            prompt, for_each, ..
         } = node
         else {
             continue;
         };
         steps += 1;
-        // DL-387 item 1: Hylla drains the feed and hands each agent ONE node.
-        assert_eq!(*dispatch, hylla_workflow::Dispatch::PerReadyNode);
+        // DL-387 item 1: Hylla drains the feed and hands each agent ONE node. The
+        // tools are the definition's, never the engine's (DL-311).
+        assert_eq!(
+            for_each.as_ref(),
+            Some(&hylla_workflow::ForEach {
+                feed_tool: "hylla_enrichment_ready".into(),
+                context_tool: "hylla_enrichment_context".into(),
+                bind: "node_id".into(),
+            })
+        );
         let group = ProfileName::parse(&prompt.group).expect("usable group");
         db.group_get(&group).await.expect("group registered");
         let body = db

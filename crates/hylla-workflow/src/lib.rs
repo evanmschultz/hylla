@@ -71,7 +71,7 @@ pub use audit_agent::{
 pub use board::{Board, Column};
 pub use def::{
     Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
-    Dispatch, Edge, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError,
+    Edge, ForEach, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError,
     Subscription, WorkflowDefinition, canonical_json, conditional_input_hash,
     definition_json_schema, executable_node_kinds, input_hash,
 };
@@ -405,7 +405,7 @@ mod tests {
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
-                    dispatch: crate::Dispatch::Once,
+                    for_each: None,
                 }],
                 edges: vec![],
             },
@@ -446,7 +446,7 @@ mod tests {
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
-                    dispatch: crate::Dispatch::Once,
+                    for_each: None,
                 }],
                 edges: vec![],
             },
@@ -463,7 +463,7 @@ mod tests {
             prompt: PromptKey::new("g", "enrichment", "summarize"),
             inputs: Inputs::new(),
             gate: None,
-            dispatch: crate::Dispatch::Once,
+            for_each: None,
         });
         def
     }

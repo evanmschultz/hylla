@@ -1664,7 +1664,7 @@ pub async fn spawn_audit<S: AgentSpawner>(
         authority: spawn.authority,
         prompt: Some(spawn.prompt),
         inputs: spawn.input,
-        dispatch: crate::Dispatch::Once,
+        for_each: None,
     };
     Ok(spawner.spawn(req, cancel.clone()).await?)
 }

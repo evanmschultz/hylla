@@ -224,27 +224,36 @@ pub struct Arm {
     pub body: Graph,
 }
 
-/// How an agent step turns into agents. The ENGINE owes each arm; which one a
-/// step uses is the definition's declaration.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Dispatch {
-    /// One agent for the step, handed the step's own prompt.
-    #[default]
-    Once,
-    /// One agent per node the enrichment frontier offers, until it offers none.
-    /// Each is handed that ONE node with its grounding rendered into its prompt,
-    /// and is pinned to write that node only (DL-387 item 1).
-    PerReadyNode,
+/// A declared fan-out: one agent per item a feed tool yields, until it yields
+/// none it has not already tried. The engine knows no tool and no process; every
+/// name here is the definition's (DL-311).
+///
+/// Each item's agent is handed the prompt `context_tool` renders for it, and its
+/// mint pins `bind` to that item, so the agent writes that item only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForEach {
+    /// The tool whose answer yields the items.
+    pub feed_tool: String,
+    /// The tool that renders one item's prompt, called with `bind` set to it.
+    pub context_tool: String,
+    /// The argument that carries the item: passed to `context_tool` and pinned
+    /// on the spawned agent's tools.
+    pub bind: String,
 }
 
-impl Dispatch {
-    /// Whether this is the one-agent default, which the wire omits.
+impl ForEach {
+    /// The first field left blank, if any. A blank name would call or pin nothing.
     #[must_use]
-    pub fn is_once(&self) -> bool {
-        matches!(self, Self::Once)
+    pub fn blank_field(&self) -> Option<&'static str> {
+        [
+            ("feed_tool", &self.feed_tool),
+            ("context_tool", &self.context_tool),
+            ("bind", &self.bind),
+        ]
+        .into_iter()
+        .find(|(_, v)| v.trim().is_empty())
+        .map(|(k, _)| k)
     }
 }
 
@@ -278,10 +287,10 @@ pub enum Node {
         /// with them its content hash and run-cache keys, are unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gate: Option<Gate>,
-        /// How many agents the step runs. Omitted from the wire when it is the
-        /// one-agent default, so an existing step's content hash is unchanged.
-        #[serde(default, skip_serializing_if = "Dispatch::is_once")]
-        dispatch: Dispatch,
+        /// A declared fan-out; `None` runs one agent. Omitted from the wire when
+        /// absent, so an existing step's content hash is unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        for_each: Option<ForEach>,
     },
     /// Concurrent fan-out over `body` (bounded map at run time).
     Parallel {
@@ -1200,7 +1209,7 @@ mod tests {
                         prompt: key("enrichment"),
                         inputs: Inputs::new(),
                         gate: None,
-                        dispatch: crate::Dispatch::Once,
+                        for_each: None,
                     },
                     Node::Loop {
                         id: "l".into(),
@@ -1217,7 +1226,7 @@ mod tests {
                                     },
                                 )]),
                                 gate: None,
-                                dispatch: crate::Dispatch::Once,
+                                for_each: None,
                             }],
                             edges: vec![],
                         },

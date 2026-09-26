@@ -695,8 +695,12 @@ const ARG_AGENT_ID: &str = "agent_id";
 /// The card pair. Unlike the triple, each is pinned wherever a kept tool declares it:
 /// `hylla_card_get` carries the card and no author, and that is the whole read shape.
 const CARD_ARGS: [&str; 2] = [ARG_CARD_ID, ARG_AGENT_ID];
+/// The one item argument a node-bound mint can pin. The secret screen admits only
+/// the fixed [`SCOPE_PINNED`] set, so a fan-out binding any other name is refused
+/// by its driver rather than minted unpinned.
+pub const NODE_PIN_ARG: &str = "node_id";
 /// Wire arg name of the ONE node a one-node spawn may write (`hylla_submit_summary`).
-const ARG_NODE_ID: &str = "node_id";
+const ARG_NODE_ID: &str = NODE_PIN_ARG;
 /// Wire arg name of the claim holder a one-node spawn submits under.
 const ARG_CALLER_ID: &str = "caller_id";
 /// Every arg a mint pins from the [`SpawnScope`] — the exact set

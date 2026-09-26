@@ -10,7 +10,11 @@
         "agent_type": "enrichment",
         "prompt": { "group": "workflow", "node_type": "enrich", "action": "summarize" },
         "inputs": {},
-        "dispatch": "per_ready_node"
+        "for_each": {
+          "feed_tool": "hylla_enrichment_ready",
+          "context_tool": "hylla_enrichment_context",
+          "bind": "node_id"
+        }
       }
     ],
     "edges": []

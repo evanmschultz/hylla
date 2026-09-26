@@ -280,7 +280,7 @@ fn req(agent_type: &str, step_key: &str) -> AgentSpawnRequest {
         },
         prompt: None,
         inputs: json!({}),
-        dispatch: hylla_workflow::Dispatch::Once,
+        for_each: None,
     }
 }
 

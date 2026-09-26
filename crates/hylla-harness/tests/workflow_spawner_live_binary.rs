@@ -243,7 +243,7 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
         },
         prompt: None,
         inputs: json!({}),
-        dispatch: hylla_workflow::Dispatch::Once,
+        for_each: None,
     };
 
     // A real auth/lagom/exec failure surfaces as a typed AgentSpawnError with the

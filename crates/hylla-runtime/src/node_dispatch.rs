@@ -1,13 +1,13 @@
-//! One-node dispatch: a step declared `per_ready_node` runs one agent per ready node (DL-387
-//! item 1).
+//! A step's declared fan-out: one agent per item the declared feed tool yields (DL-387 item 1).
+//! Every tool name comes from the definition; this module knows none (DL-311).
 //!
-//! HYLLA reads the ready feed and each node's context, not the agent. Each agent is handed ONE
-//! node with its grounding already rendered into its prompt, and its mint pins its only write to
-//! that node and the claim Hylla took for it. So the agent can read nothing and write one node,
-//! and the same drive serves a model route that can only return text.
+//! HYLLA reads the feed and each item's context, not the agent. Each agent is handed ONE item
+//! with its grounding already rendered into its prompt, and its mint pins the declared binding
+//! to that item and the claim Hylla took for it. So the agent can read nothing and write one
+//! item, and the same drive serves a model route that can only return text.
 //!
-//! The drive ends when the feed offers nothing it has not already tried. Every node it could not
-//! get summarised is reported, and any agent failure fails the step, naming each node.
+//! The drive ends when the feed offers nothing it has not already tried. Every item it could
+//! not get through is reported, and any agent failure fails the step, naming each item.
 
 use std::collections::BTreeSet;
 
@@ -16,21 +16,18 @@ use hylla_harness::{
     AgentRoute, NodeScope, SnapshotPin, SpawnScope, UpstreamCommand, WorkflowAgentSpawner,
     materialize_authority_upstream,
 };
-use hylla_workflow::{AgentOutcome, AgentSpawnError, AgentSpawnRequest, CancelToken};
+use hylla_workflow::{AgentOutcome, AgentSpawnError, AgentSpawnRequest, CancelToken, ForEach};
 use serde_json::{Value, json};
 
 use crate::routes::RouteDriver;
 use crate::upstream::{UpstreamCallFault, UpstreamSession};
 
-/// The ready feed's wire name.
-const READY_TOOL: &str = "hylla_enrichment_ready";
-/// The per-node context's wire name.
-const CONTEXT_TOOL: &str = "hylla_enrichment_context";
-
 /// What the drive needs beyond the per-instance route.
 pub(crate) struct Drive {
     /// The route's declared upstream, env resolved, and its per-call ceiling.
     pub driver: RouteDriver,
+    /// The step's declared feed, context tool and item binding.
+    pub for_each: ForEach,
     /// How many nodes one claim takes: the declared spawn bound, so a claim never holds more
     /// nodes than can run at once.
     pub claim_units: u32,
@@ -45,7 +42,7 @@ struct NodeResult {
 }
 
 /// Runs the drive to its end and reports it as the step's output.
-pub(crate) async fn run_per_ready_node(
+pub(crate) async fn run_for_each(
     inner: WorkflowAgentSpawner,
     route: AgentRoute,
     drive: Drive,
@@ -63,6 +60,11 @@ pub(crate) async fn run_per_ready_node(
     let bound = materialize_authority_upstream(&scope, &drive.driver.upstream, None)
         .map_err(|e| AgentSpawnError::Spawn(format!("bind the drive's upstream: {e}")))?;
     let mut session = open(bound, drive.driver.ceiling).await?;
+    let ForEach {
+        feed_tool,
+        context_tool,
+        bind,
+    } = &drive.for_each;
     let authority = json!({
         "artifact_id": scope.artifact_id,
         "branch": scope.branch,
@@ -89,7 +91,7 @@ pub(crate) async fn run_per_ready_node(
             "max_units": drive.claim_units.saturating_add(u32::try_from(stuck.len()).unwrap_or(u32::MAX)),
             "release": [],
         });
-        let (next, offered) = call(session, READY_TOOL, claim).await;
+        let (next, offered) = call(session, feed_tool, claim).await;
         session = next;
         let offered = node_ids(&offered.map_err(fault)?);
         let fresh: Vec<String> = offered
@@ -117,17 +119,16 @@ pub(crate) async fn run_per_ready_node(
         for node_id in fresh {
             tried.insert(node_id.clone());
             let mut ask = authority.clone();
-            ask["node_id"] = json!(node_id);
-            let (next, context) = call(session, CONTEXT_TOOL, ask).await;
+            ask[bind.as_str()] = json!(node_id);
+            let (next, context) = call(session, context_tool, ask).await;
             session = next;
             let context = context.map_err(fault)?;
-            // The feed offers only nodes to summarise, so a node with no prompt is a missing
-            // declaration, never a node to hand an agent with nothing to follow.
+            // An item with no prompt is a missing declaration, never an item to hand an agent
+            // with nothing to follow.
             let Some(prompt) = context.get("prompt").and_then(Value::as_str) else {
                 failed.push(json!({
                     "node_id": node_id,
-                    "why": "no prompt profile applies to this node; declare one at ingest \
-                            (--prompt-profile) or pin the serve to one",
+                    "why": format!("`{context_tool}` rendered no prompt for this item; declare one"),
                 }));
                 stuck.insert(node_id);
                 continue;
@@ -174,11 +175,11 @@ pub(crate) async fn run_per_ready_node(
             "max_units": 0,
             "release": stuck,
         });
-        let (next, released) = call(session, READY_TOOL, give_back).await;
+        let (next, released) = call(session, feed_tool, give_back).await;
         session = next;
         released.map_err(fault)?;
     }
-    let (_, left) = call(session, READY_TOOL, authority).await;
+    let (_, left) = call(session, feed_tool, authority).await;
     let frontier_empty = node_ids(&left.map_err(fault)?).is_empty();
 
     let report = json!({
@@ -199,9 +200,8 @@ pub(crate) async fn run_per_ready_node(
     }
 }
 
-/// The ONE-node task: the step's own trusted instructions, the node it may write, then the
-/// node's prompt as `hylla_enrichment_context` rendered it — the body for its kind with its own
-/// content and its children's and dependencies' summaries fenced as untrusted data.
+/// The ONE-item task: the step's own trusted instructions, the item it may write, then the
+/// item's prompt as the declared context tool rendered it, untrusted content fenced inside it.
 fn node_task(instructions: &str, node_id: &str, prompt: &str) -> String {
     format!("{instructions}\n\nnode_id: {node_id}\n\n{prompt}")
 }
@@ -220,7 +220,7 @@ fn node_ids(answer: &Value) -> Vec<String> {
 }
 
 fn fault(err: UpstreamCallFault) -> AgentSpawnError {
-    AgentSpawnError::Spawn(format!("drive the ready feed: {err}"))
+    AgentSpawnError::Spawn(format!("drive the declared feed: {err}"))
 }
 
 async fn open(
@@ -237,11 +237,12 @@ async fn open(
 /// shared across threads.
 async fn call(
     mut session: UpstreamSession,
-    tool: &'static str,
+    tool: &str,
     arguments: Value,
 ) -> (UpstreamSession, Result<Value, UpstreamCallFault>) {
+    let tool = tool.to_owned();
     tokio::task::spawn_blocking(move || {
-        let result = session.call_tool(tool, arguments);
+        let result = session.call_tool(&tool, arguments);
         (session, result)
     })
     .await

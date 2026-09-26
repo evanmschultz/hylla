@@ -11,7 +11,7 @@
 //! ready feed and the context read, and write a node other than its own (every id on an
 //! `other_nodes:` prompt line, and every child or dependency its fenced grounding names). Last,
 //! when its prompt names a node, it writes that node. Each outcome is recorded verbatim into
-//! `<record_dir>/<node or role>.json`, and the test judges it. A prompt naming no node is a role
+//! `<record_dir>/<node or role>-<pid>.json`, and the test judges it. A prompt naming no node is a role
 //! probe: it records and tries, and writes nothing of its own.
 
 use std::collections::BTreeMap;
@@ -146,7 +146,10 @@ fn run() -> Result<(), String> {
         .as_deref()
         .unwrap_or(&role)
         .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-    let path = std::path::Path::new(&record_dir).join(format!("{name}.json"));
+    // Unique per process: a second agent for the same node must leave a second record, never
+    // overwrite the first, or "one agent per node" could not be judged.
+    let path =
+        std::path::Path::new(&record_dir).join(format!("{name}-{}.json", std::process::id()));
     std::fs::write(&path, record.to_string()).map_err(|e| format!("write the record: {e}"))?;
 
     if node_id.is_none() {

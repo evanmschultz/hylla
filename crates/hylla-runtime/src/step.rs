@@ -18,18 +18,18 @@ use std::time::Duration;
 use hylla_agent_skill::{SkillHarness, SkillTool, render_agent_protocol_skill};
 use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
 use hylla_harness::{
-    AuthMode, ExtraSeedFile, HarnessKind, HarnessProfile, SpawnCredentials, ToolDef,
+    AuthMode, ExtraSeedFile, HarnessKind, HarnessProfile, NODE_PIN_ARG, SpawnCredentials, ToolDef,
     WorkflowAgentSpawner, WorkflowSpawnError, kept_tools,
 };
 use hylla_settings::{AgentRouteRow, ProfileName, ProfileNameError, SettingsDb};
 use hylla_workflow::{
-    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Dispatch, Graph,
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, ForEach, Graph,
     Node, PromptKey, WorkflowDefinition,
 };
 
 use crate::RuntimeError;
 use crate::generation_prompt::{GenerationPromptError, GenerationPromptKey, resolve_task_text};
-use crate::node_dispatch::{Drive, run_per_ready_node};
+use crate::node_dispatch::{Drive, run_for_each};
 use crate::routes::{DeclaredRoute, RouteDriver, RouteInputs, SpawnInputs};
 use crate::run::with_resolved_api_key;
 use crate::upstream::{UpstreamCommand, probe_upstream_tools};
@@ -336,21 +336,23 @@ impl StepSpawner {
         }
     }
 
-    /// The drive a `per_ready_node` step runs, or the refusal naming what is missing.
-    fn drive(&self, req: &AgentSpawnRequest) -> Result<Drive, String> {
+    /// The drive a step's declared fan-out runs, or the refusal naming what is missing.
+    fn drive(&self, req: &AgentSpawnRequest, for_each: ForEach) -> Result<Drive, String> {
+        pinnable_bind(&req.step_key, &for_each)?;
         let driver = self
             .routes
             .get(&req.agent_type)
             .and_then(|(_, inputs)| inputs.driver.clone())
             .ok_or_else(|| {
                 format!(
-                    "step {:?} dispatches per ready node, but route `{}` carries no upstream for \
-                     Hylla to read the feed through",
-                    req.step_key, req.agent_type
+                    "step {:?} fans out over `{}`, but route `{}` carries no upstream for Hylla \
+                     to read it through",
+                    req.step_key, for_each.feed_tool, req.agent_type
                 )
             })?;
         Ok(Drive {
             driver,
+            for_each,
             claim_units: self.claim_units,
             caller_id: card_key(&req.run_id, &req.step_key),
         })
@@ -400,6 +402,20 @@ impl StepSpawner {
     }
 }
 
+/// Refuses a declared binding the mint cannot pin: an unpinned item would leave each agent free
+/// to write any item.
+fn pinnable_bind(step_key: &str, for_each: &ForEach) -> Result<(), String> {
+    if for_each.bind == NODE_PIN_ARG {
+        Ok(())
+    } else {
+        Err(format!(
+            "step {step_key:?} binds each item as `{}`, but a spawn can be pinned to one item \
+             only through `{NODE_PIN_ARG}`",
+            for_each.bind
+        ))
+    }
+}
+
 impl AgentSpawner for StepSpawner {
     fn spawn(
         &self,
@@ -407,10 +423,7 @@ impl AgentSpawner for StepSpawner {
         cancel: CancelToken,
     ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
         let route = self.instance(&req);
-        let drive = match req.dispatch {
-            Dispatch::Once => None,
-            Dispatch::PerReadyNode => Some(self.drive(&req)),
-        };
+        let drive = req.for_each.clone().map(|f| self.drive(&req, f));
         let inner = self.inner.clone();
         async move {
             let route = route.map_err(AgentSpawnError::Spawn)?;
@@ -418,9 +431,30 @@ impl AgentSpawner for StepSpawner {
                 None => inner.spawn_route(route, req, cancel).await,
                 Some(drive) => {
                     let drive = drive.map_err(AgentSpawnError::Spawn)?;
-                    run_per_ready_node(inner, route, drive, req, cancel).await
+                    run_for_each(inner, route, drive, req, cancel).await
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pinnable_argument_may_bind_an_item() {
+        let mut for_each = ForEach {
+            feed_tool: "feed".into(),
+            context_tool: "ctx".into(),
+            bind: NODE_PIN_ARG.into(),
+        };
+        assert_eq!(pinnable_bind("s", &for_each), Ok(()));
+        for_each.bind = "item_id".into();
+        let refusal = pinnable_bind("s", &for_each).unwrap_err();
+        assert!(
+            refusal.contains("`item_id`") && refusal.contains(NODE_PIN_ARG),
+            "{refusal}"
+        );
     }
 }

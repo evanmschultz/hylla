@@ -83,6 +83,9 @@ pub enum ValidationCode {
     /// a blank coordinate, so the step could only ever fail at render time;
     /// refused here where the editor can pin it to the step.
     PromptKeyBlank,
+    /// An `agent` step's `for_each` leaves a tool or the bound argument blank:
+    /// the fan-out would call, or pin, nothing.
+    ForEachBlank,
     /// A gate declares no (or a blank) `recipient` — nobody could answer it.
     GateRecipientMissing,
     /// A gate declares no `timeout_ms` — an unanswered gate would hold its run
@@ -404,9 +407,24 @@ fn walk<'a>(
             }
         }
         match n {
-            Node::Agent { prompt, gate, .. } => {
+            Node::Agent {
+                prompt,
+                gate,
+                for_each,
+                ..
+            } => {
                 if let Some(gate) = gate {
                     check_gate(n.id(), gate, g, &npath, errs);
+                }
+                if let Some(field) = for_each.as_ref().and_then(|f| f.blank_field()) {
+                    errs.push(ValidationError {
+                        code: ValidationCode::ForEachBlank,
+                        path: format!("{npath}/for_each/{field}"),
+                        message: format!(
+                            "agent step {:?} declares a blank for_each {field}",
+                            n.id()
+                        ),
+                    });
                 }
                 for (half, value) in [
                     ("group", &prompt.group),
@@ -760,7 +778,7 @@ mod tests {
             prompt: PromptKey::new("g", "t", "act"),
             inputs: Inputs::new(),
             gate: None,
-            dispatch: crate::Dispatch::Once,
+            for_each: None,
         }
     }
 
@@ -771,7 +789,7 @@ mod tests {
             prompt: PromptKey::new("g", "t", "act"),
             inputs: Inputs::new(),
             gate: Some(gate),
-            dispatch: crate::Dispatch::Once,
+            for_each: None,
         }
     }
 
@@ -928,7 +946,7 @@ mod tests {
                     prompt: key,
                     inputs: Inputs::new(),
                     gate: None,
-                    dispatch: crate::Dispatch::Once,
+                    for_each: None,
                 }],
                 edges: vec![],
             });
@@ -936,6 +954,43 @@ mod tests {
             assert_eq!(codes(&errs), vec![ValidationCode::PromptKeyBlank], "{half}");
             assert_eq!(errs[0].path, format!("graph/nodes/a/prompt/{half}"));
             assert!(errs[0].message.contains("\"a\""), "{}", errs[0].message);
+        }
+    }
+
+    /// A blank `for_each` field is refused at the step, per field; the full
+    /// declaration is the control that passes.
+    #[test]
+    fn rejects_a_blank_for_each_field_naming_the_step() {
+        let full = crate::ForEach {
+            feed_tool: "feed".into(),
+            context_tool: "ctx".into(),
+            bind: "item".into(),
+        };
+        let with = |for_each: crate::ForEach| {
+            def(Graph {
+                nodes: vec![Node::Agent {
+                    id: "a".into(),
+                    agent_type: "t".into(),
+                    prompt: PromptKey::new("g", "t", "act"),
+                    inputs: Inputs::new(),
+                    gate: None,
+                    for_each: Some(for_each),
+                }],
+                edges: vec![],
+            })
+        };
+        assert_eq!(validate(&with(full.clone())), Ok(()));
+
+        for field in ["feed_tool", "context_tool", "bind"] {
+            let mut blank = full.clone();
+            match field {
+                "feed_tool" => blank.feed_tool = " ".into(),
+                "context_tool" => blank.context_tool = String::new(),
+                _ => blank.bind = "\t".into(),
+            }
+            let errs = validate(&with(blank)).unwrap_err();
+            assert_eq!(codes(&errs), vec![ValidationCode::ForEachBlank], "{field}");
+            assert_eq!(errs[0].path, format!("graph/nodes/a/for_each/{field}"));
         }
     }
 
@@ -1057,7 +1112,7 @@ mod tests {
                     },
                 )]),
                 gate: None,
-                dispatch: crate::Dispatch::Once,
+                for_each: None,
             }],
             edges: vec![],
         });
@@ -1178,7 +1233,7 @@ mod tests {
                     },
                 )]),
                 gate: None,
-                dispatch: crate::Dispatch::Once,
+                for_each: None,
             }],
             edges: vec![],
         });
@@ -1249,7 +1304,7 @@ mod tests {
                                 },
                             )]),
                             gate: None,
-                            dispatch: crate::Dispatch::Once,
+                            for_each: None,
                         }],
                         edges: vec![],
                     },
@@ -1292,7 +1347,7 @@ mod tests {
                                 },
                             )]),
                             gate: None,
-                            dispatch: crate::Dispatch::Once,
+                            for_each: None,
                         }],
                         edges: vec![],
                     },
@@ -1329,7 +1384,7 @@ mod tests {
                         },
                     )]),
                     gate: None,
-                    dispatch: crate::Dispatch::Once,
+                    for_each: None,
                 },
             ],
             edges: vec![],
@@ -1351,7 +1406,7 @@ mod tests {
                 },
             )]),
             gate: None,
-            dispatch: crate::Dispatch::Once,
+            for_each: None,
         }
     }
 

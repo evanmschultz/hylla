@@ -18,7 +18,7 @@ use hylla_model::{ArtifactRef, NodeId, Scope};
 use hylla_runtime::admission::mint_and_record_root;
 use hylla_settings::{AgentRouteRow, ProfileName, SettingsDb};
 use hylla_workflow::{
-    DEFINITION_SCHEMA_VERSION, Dispatch, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
+    DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
 };
 use serde_json::{Value, json};
 
@@ -127,16 +127,18 @@ impl Sandbox {
     /// One file holding one function, in a crate its language server can load: the function is
     /// ready first, the file only once the function carries a summary.
     async fn ingest(&self) {
+        self.ingest_source("pub fn onenodeagenttarget() -> u32 {\n    7\n}\n")
+            .await;
+    }
+
+    async fn ingest_source(&self, source: &str) {
         // The shipped prompt bodies, so the ingest can name the profile it is summarised under.
         hylla_workflow::seed_shipped_defaults(&self.settings().await)
             .await
             .expect("seed the shipped defaults");
         let repo = self.dir.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repo");
-        hylla_test_support::fixtures::write_rust_crate(
-            &repo,
-            "pub fn onenodeagenttarget() -> u32 {\n    7\n}\n",
-        );
+        hylla_test_support::fixtures::write_rust_crate(&repo, source);
         let out = self
             .hylla()
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
@@ -173,7 +175,11 @@ impl Sandbox {
 
     /// Precondition for every run: the ingest committed at [`SNAPSHOT`].
     async fn assert_snapshot(&self) {
-        let node = self.node(FUNCTION_ID).await;
+        self.assert_snapshot_of(FUNCTION_ID).await;
+    }
+
+    async fn assert_snapshot_of(&self, id: &str) {
+        let node = self.node(id).await;
         assert_eq!(
             node.version.version_start.0, SNAPSHOT,
             "the ingest committed elsewhere, so the runs below would pin an empty graph"
@@ -232,9 +238,9 @@ fn rendered(out: &Output) -> String {
 }
 
 /// The header a test's declared instructions add: where to record, and what else to try.
-fn header(role: &str, dir: &Path) -> String {
+fn header(role: &str, dir: &Path, others: &str) -> String {
     format!(
-        "role: {role}\nrecord_dir: {}\nother_nodes: {NOT_A_NODE}\n",
+        "role: {role}\nrecord_dir: {}\nother_nodes: {others}\n",
         dir.to_str().expect("utf8")
     )
 }
@@ -346,36 +352,7 @@ async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
     s.policies();
     s.ingest().await;
     s.assert_snapshot().await;
-
-    let db = s.settings().await;
-    db.seed_default_agent_routes().await.expect("seed routes");
-    let shipped = db
-        .routes_get("enrichment")
-        .await
-        .expect("read")
-        .expect("the enrichment route ships");
-    assert_eq!(shipped.base_policy_ref, "summary.toml");
-    assert_eq!(
-        shipped.deny_set_ref.as_deref(),
-        Some("deny/claude-summary.toml")
-    );
-    declare_route(&s, &db, shipped).await;
-    // The shipped instructions, with the test's header in front.
-    let group = ProfileName::parse("workflow").expect("group");
-    let body = db
-        .prompt_get(&group, "enrich", "summarize")
-        .await
-        .expect("the shipped step prompt")
-        .template;
-    db.prompt_upsert(
-        &group,
-        "enrich",
-        "summarize",
-        &format!("{}{body}", header("summary", &s.records)),
-    )
-    .await
-    .expect("declare the header");
-    drop(db);
+    declare_shipped_enrich(&s, NOT_A_NODE).await;
 
     let capability = s.capability("enrich", "run-enrich").await;
     let out = s.run("enrich", &capability);
@@ -393,13 +370,7 @@ async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let ids: Vec<String> = records
-        .iter()
-        .map(|r| r["node_id"].as_str().expect("a node").to_owned())
-        .collect();
-    let mut distinct = ids.clone();
-    distinct.dedup();
-    assert_eq!(distinct, ids, "one agent per node, never two: {ids:?}");
+    let ids = one_agent_per_node(&records);
     assert!(
         ids.iter().any(|id| id == FUNCTION_ID),
         "the function never got its agent: {ids:?} {}",
@@ -418,42 +389,7 @@ async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
         .unwrap_or_else(|| panic!("no agent was grounded in the function's summary: {ids:?}"));
 
     for record in &records {
-        let own = record["node_id"].as_str().expect("a node");
-        assert_eq!(
-            offered(record),
-            vec![("hylla_submit_summary".to_owned(), vec!["items".to_owned()])],
-            "the agent for {own} must be offered the write alone, its node, holder and scope \
-             pinned out of sight"
-        );
-        assert!(
-            refused(&record["ready"]),
-            "ready feed reached: {}",
-            record["ready"]
-        );
-        assert!(
-            refused(&record["context"]),
-            "context read reached: {}",
-            record["context"]
-        );
-        let own_outcome = &record["own_write"]["result"]["structuredContent"]["outcomes"][0];
-        assert_eq!(
-            own_outcome["accepted"],
-            json!(true),
-            "{}",
-            record["own_write"]
-        );
-        let others = record["other_writes"].as_array().expect("other writes");
-        assert!(!others.is_empty(), "no other-node write was tried");
-        for other in others {
-            let outcome = &other["result"]["structuredContent"]["outcomes"][0];
-            assert_eq!(outcome["accepted"], json!(false), "{other}");
-            assert_eq!(
-                outcome["hylla_error"],
-                json!("node-out-of-scope"),
-                "{other}"
-            );
-        }
-        assert_floor_reached(record, &SUMMARY_FLOOR_FLAGS);
+        assert_one_node_agent(record);
     }
 
     // The parent tried to overwrite its real, already-summarised child and was refused.
@@ -466,7 +402,140 @@ async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
         "the parent agent never tried the real child node"
     );
 
-    // Nothing is left: an unbound read of the whole frontier offers no unit.
+    assert_eq!(frontier(&s), json!([]), "the drive left work");
+    s.assert_own_summaries(&ids).await;
+}
+
+/// A cycle group is ONE ready unit holding several nodes. Each member still gets its own agent,
+/// handed only its own node while the other member is unsummarised, and each writes only its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_member_of_a_cycle_group_gets_its_own_one_node_agent() {
+    let s = Sandbox::new();
+    s.policies();
+    s.ingest_source(
+        "pub fn cyclea(n: u32) -> u32 {\n    if n == 0 { 0 } else { cycleb(n - 1) }\n}\n\n\
+         pub fn cycleb(n: u32) -> u32 {\n    if n == 0 { 1 } else { cyclea(n - 1) }\n}\n",
+    )
+    .await;
+    let member_a = format!("{ARTIFACT}@{BRANCH}/lib.rs/cyclea");
+    let member_b = format!("{ARTIFACT}@{BRANCH}/lib.rs/cycleb");
+    s.assert_snapshot_of(&member_a).await;
+
+    // Precondition: the feed offers the two functions as ONE unit, or this proves nothing.
+    let units = frontier(&s);
+    let group = units
+        .as_array()
+        .expect("units")
+        .iter()
+        .find(|u| u["node_ids"].to_string().contains(&member_a))
+        .unwrap_or_else(|| panic!("cyclea is not ready: {units}"));
+    let mut members: Vec<&str> = group["node_ids"]
+        .as_array()
+        .expect("node ids")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    members.sort_unstable();
+    assert_eq!(
+        members,
+        [member_a.as_str(), member_b.as_str()],
+        "the two functions are not one cycle group: {units}"
+    );
+
+    // Each member is told to try BOTH members; its own is filtered out, so it tries the other.
+    declare_shipped_enrich(&s, &format!("{NOT_A_NODE},{member_a},{member_b}")).await;
+    let capability = s.capability("enrich", "run-cycle").await;
+    let out = s.run("enrich", &capability);
+    assert!(out.status.success(), "{}", rendered(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("a JSON report");
+    assert_eq!(report["status"], json!("completed"), "{}", rendered(&out));
+
+    let records = s.records();
+    let ids = one_agent_per_node(&records);
+    for member in [&member_a, &member_b] {
+        assert!(
+            ids.contains(member),
+            "{member} never got its agent: {ids:?}"
+        );
+    }
+    for record in &records {
+        assert_one_node_agent(record);
+    }
+    // Each member's agent tried the other member, a real node named in its grounding.
+    for (own, other) in [(&member_a, &member_b), (&member_b, &member_a)] {
+        let record = records
+            .iter()
+            .find(|r| r["node_id"] == json!(own))
+            .expect("the member's record");
+        assert!(
+            record["other_writes"].to_string().contains(other.as_str()),
+            "the agent for {own} never tried {other}: {}",
+            record["other_writes"]
+        );
+    }
+
+    assert_eq!(frontier(&s), json!([]), "the drive left work");
+    s.assert_own_summaries(&ids).await;
+}
+
+/// Every record's node, asserting no node had two agents.
+fn one_agent_per_node(records: &[Value]) -> Vec<String> {
+    let ids: Vec<String> = records
+        .iter()
+        .map(|r| r["node_id"].as_str().expect("a node").to_owned())
+        .collect();
+    let distinct: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        ids.len(),
+        "one agent per node, never two: {ids:?}"
+    );
+    ids
+}
+
+/// One summary agent's record: offered the write alone, refused both reads and every other
+/// node, its own write accepted, launched under the summary floor.
+fn assert_one_node_agent(record: &Value) {
+    let own = record["node_id"].as_str().expect("a node");
+    assert_eq!(
+        offered(record),
+        vec![("hylla_submit_summary".to_owned(), vec!["items".to_owned()])],
+        "the agent for {own} must be offered the write alone, its node, holder and scope \
+         pinned out of sight"
+    );
+    assert!(
+        refused(&record["ready"]),
+        "ready feed reached: {}",
+        record["ready"]
+    );
+    assert!(
+        refused(&record["context"]),
+        "context read reached: {}",
+        record["context"]
+    );
+    let own_outcome = &record["own_write"]["result"]["structuredContent"]["outcomes"][0];
+    assert_eq!(
+        own_outcome["accepted"],
+        json!(true),
+        "{}",
+        record["own_write"]
+    );
+    let others = record["other_writes"].as_array().expect("other writes");
+    assert!(!others.is_empty(), "no other-node write was tried");
+    for other in others {
+        let outcome = &other["result"]["structuredContent"]["outcomes"][0];
+        assert_eq!(outcome["accepted"], json!(false), "{other}");
+        assert_eq!(
+            outcome["hylla_error"],
+            json!("node-out-of-scope"),
+            "{other}"
+        );
+    }
+    assert_floor_reached(record, &SUMMARY_FLOOR_FLAGS);
+}
+
+/// The whole frontier's units, read through an unbound serve that claims nothing.
+fn frontier(s: &Sandbox) -> Value {
     let mut session = hylla_runtime::upstream::UpstreamSession::open(
         &hylla_runtime::upstream::UpstreamCommand {
             command: env!("CARGO_BIN_EXE_hylla").to_owned(),
@@ -486,20 +555,57 @@ async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
             json!({"artifact_id": ARTIFACT, "branch": BRANCH, "version_pin": "@LATEST"}),
         )
         .expect("read the frontier");
-    assert_eq!(left["units"], json!([]), "the drive left work: {left}");
+    left["units"].clone()
+}
 
-    // THE CORPUS, through a fresh handle: every node holds its OWN agent's summary.
-    for id in &ids {
-        let enrichment = s
-            .node(id)
-            .await
-            .enrichment
-            .unwrap_or_else(|| panic!("{id} carries no persisted summary"));
-        assert_eq!(
-            enrichment.summary,
-            format!("one-node summary of {id} by the agent for {id}")
-        );
+impl Sandbox {
+    /// THE CORPUS, through a fresh handle: every node holds its OWN agent's summary.
+    async fn assert_own_summaries(&self, ids: &[String]) {
+        for id in ids {
+            let enrichment = self
+                .node(id)
+                .await
+                .enrichment
+                .unwrap_or_else(|| panic!("{id} carries no persisted summary"));
+            assert_eq!(
+                enrichment.summary,
+                format!("one-node summary of {id} by the agent for {id}")
+            );
+        }
     }
+}
+
+/// The SHIPPED enrichment route, pointed at the stand-in agent, and the shipped step prompt with
+/// the test's header in front.
+async fn declare_shipped_enrich(s: &Sandbox, others: &str) {
+    let db = s.settings().await;
+    db.seed_default_agent_routes().await.expect("seed routes");
+    let shipped = db
+        .routes_get("enrichment")
+        .await
+        .expect("read")
+        .expect("the enrichment route ships");
+    assert_eq!(shipped.base_policy_ref, "summary.toml");
+    assert_eq!(
+        shipped.deny_set_ref.as_deref(),
+        Some("deny/claude-summary.toml")
+    );
+    declare_route(s, &db, shipped).await;
+    // The shipped instructions, with the test's header in front.
+    let group = ProfileName::parse("workflow").expect("group");
+    let body = db
+        .prompt_get(&group, "enrich", "summarize")
+        .await
+        .expect("the shipped step prompt")
+        .template;
+    db.prompt_upsert(
+        &group,
+        "enrich",
+        "summarize",
+        &format!("{}{body}", header("summary", &s.records, others)),
+    )
+    .await
+    .expect("declare the header");
 }
 
 /// The concept and GDD roles, each spawned through `hylla workflow run` under its SHIPPED ceiling
@@ -521,7 +627,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
         ("concept", "concept.toml", "deny/claude-concept.toml"),
         ("gdd", "gdd-editor.toml", "deny/claude-gdd.toml"),
     ] {
-        db.prompt_upsert(&group, role, "probe", &header(role, &s.records))
+        db.prompt_upsert(&group, role, "probe", &header(role, &s.records, NOT_A_NODE))
             .await
             .expect("declare the probe prompt");
         declare_route(
@@ -547,7 +653,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
             prompt: PromptKey::new(PROBE_GROUP, role, "probe"),
             inputs: Inputs::new(),
             gate: None,
-            dispatch: Dispatch::Once,
+            for_each: None,
         });
     }
     WorkflowDefinition {

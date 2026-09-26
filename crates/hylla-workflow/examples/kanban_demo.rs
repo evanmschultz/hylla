@@ -91,7 +91,7 @@ fn agent_ty(id: &str, ty: &str, inputs: Inputs) -> Node {
         prompt: PromptKey::new("kanban-demo", ty, "run"),
         inputs,
         gate: None,
-        dispatch: hylla_workflow::Dispatch::Once,
+        for_each: None,
     }
 }
 

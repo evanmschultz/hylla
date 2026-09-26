@@ -178,7 +178,7 @@ fn definition_for(agent_type: &str) -> WorkflowDefinition {
                 prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                 inputs: Inputs::new(),
                 gate: None,
-                dispatch: hylla_workflow::Dispatch::Once,
+                for_each: None,
             }],
             edges: Vec::new(),
         },

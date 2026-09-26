@@ -181,7 +181,7 @@ fn step(id: &str, agent_type: &str, node_type: &str) -> Node {
         prompt: prompt(node_type),
         inputs: Inputs::new(),
         gate: None,
-        dispatch: hylla_workflow::Dispatch::Once,
+        for_each: None,
     }
 }
 

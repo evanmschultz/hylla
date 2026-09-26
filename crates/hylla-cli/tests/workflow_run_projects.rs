@@ -111,7 +111,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
                     prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
                     inputs: Inputs::new(),
                     gate: None,
-                    dispatch: hylla_workflow::Dispatch::Once,
+                    for_each: None,
                 })
                 .collect(),
             edges: vec![Edge {
