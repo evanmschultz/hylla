@@ -130,11 +130,14 @@ async function freshMobileApp() {
   return (await import("./MobileApp")).MobileApp;
 }
 
+/** Pastes under More, as a phone with no camera does. */
 async function pairWith(value: string, label?: string): Promise<void> {
+  const more = (await screen.findByText("More")).closest("details");
+  if (more && !more.open) more.open = true;
   const input = await screen.findByRole("textbox", { name: /pairing link/i });
   fireEvent.change(input, { target: { value } });
   if (label !== undefined) {
-    fireEvent.change(screen.getByRole("textbox", { name: /phone.s name/i }), {
+    fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
       target: { value: label },
     });
   }
@@ -202,14 +205,11 @@ describe("mobile entry", () => {
     render(<MobileApp />);
     await pairWith(`  ${LINK}  `, "Evan's iPhone");
 
-    // The pinned desktop is shown so the user can compare it with the desktop's panel.
-    expect(await screen.findByText(PINNED.fingerprint)).toBeTruthy();
-    expect(screen.getByText(PINNED.host)).toBeTruthy();
+    // The computer's owner allowing it is the check: the app opens at once.
+    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
     expect(link.pairs).toEqual([
       { link: LINK, label: "Evan's iPhone", path: "/rpc" },
     ]);
-    fireEvent.click(screen.getByRole("button", { name: /it matches/i }));
-    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
 
     const held = stored(calls, disk);
     expect(held).not.toContain(SECRET);
@@ -243,22 +243,69 @@ describe("mobile entry", () => {
     expect(screen.getByRole("textbox", { name: /pairing link/i })).toBeTruthy();
   });
 
-  it("shows the native side's refusal of a link verbatim and pins nothing", async () => {
+  it("says in one line why a pairing did not land, and pins nothing", async () => {
+    const cases: [string | object, RegExp][] = [
+      [
+        { kind: "bad-link", message: "pairing link has no # fragment" },
+        /isn't a Hylla pairing code/,
+      ],
+      [
+        {
+          kind: "refused",
+          message: "x",
+          code: 4009,
+          reason: "pairing_declined",
+        },
+        /^Declined on the computer\.$/,
+      ],
+      [
+        { kind: "refused", message: "x", code: 4000, reason: "rejected" },
+        /no longer works/,
+      ],
+      [{ kind: "unreachable", message: "x" }, /Can't reach your computer/],
+    ];
+    const said: boolean[] = [];
+    for (const [refusal, want] of cases) {
+      cleanup();
+      clearMocks();
+      const link = new FakeNativeLink();
+      link.refusePair = refusal as typeof link.refusePair;
+      mockPhone({}, link);
+      const MobileApp = await freshMobileApp();
+      render(<MobileApp />);
+      await pairWith(LINK);
+      said.push(
+        want.test((await screen.findByRole("alert")).textContent ?? "") &&
+          link.paired === null,
+      );
+    }
+
+    expect(said).toEqual([true, true, true, true]);
+  });
+
+  it("waits on 'Approve on your computer' and Cancel returns to the first screen with no error", async () => {
     const link = new FakeNativeLink();
-    link.refusePair = "pairing link has no # fragment";
+    link.holdPair = true;
     mockPhone({}, link);
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    await pairWith("HYL-1234-ABCD");
+    await pairWith(LINK);
+    const waiting = await screen.findByRole("status");
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
 
-    expect((await screen.findByRole("alert")).textContent).toMatch(
-      /no # fragment/,
-    );
-    expect(link.paired).toBe(null);
+    expect(waiting.textContent).toBe("Approve on your computer");
+    expect(
+      await screen.findByRole("button", { name: /scan qr code/i }),
+    ).toBeTruthy();
+    expect([link.calls.includes("link_pair_cancel"), link.paired]).toEqual([
+      true,
+      null,
+    ]);
+    expect(screen.queryByRole("alert")).toBe(null);
   });
 
-  it("a scanned QR reaches link_pair byte-for-byte and a cancelled or denied scan leaves paste available with the error shown", async () => {
+  it("a scanned QR reaches link_pair byte-for-byte; a cancelled scan is silent and a failed one says so, leaving paste", async () => {
     // The camera answers through the plugin's own binding, so the default scanner is what runs.
     let camera: () => unknown = () => ({ content: LINK, format: "QR_CODE" });
     const disk: Record<string, unknown> = {};
@@ -268,13 +315,14 @@ describe("mobile entry", () => {
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    fireEvent.change(
-      await screen.findByRole("textbox", { name: /phone.s name/i }),
-      { target: { value: "Evan's iPhone" } },
-    );
+    const more = (await screen.findByText("More")).closest("details");
+    if (more) more.open = true;
+    fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
+      target: { value: "Evan's iPhone" },
+    });
     fireEvent.click(screen.getByRole("button", { name: /scan qr code/i }));
 
-    expect(await screen.findByText(PINNED.fingerprint)).toBeTruthy();
+    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
     expect(link.pairs).toEqual([
       { link: LINK, label: "Evan's iPhone", path: "/rpc" },
     ]);
@@ -285,7 +333,8 @@ describe("mobile entry", () => {
     ]);
     expect(stored(calls, disk)).not.toContain(SECRET);
 
-    for (const refusal of ["cancelled", "Permission denied"]) {
+    const shown: (string | null)[] = [];
+    for (const refusal of ["cancelled", "Camera failed"]) {
       cleanup();
       clearMocks();
       camera = () => {
@@ -299,18 +348,20 @@ describe("mobile entry", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: /scan qr code/i }),
       );
+      await new Promise((r) => setTimeout(r, 50));
+      shown.push(screen.queryByRole("alert")?.textContent ?? null);
 
-      expect((await screen.findByRole("alert")).textContent).toContain(refusal);
       expect(refused.pairs).toEqual([]);
-      const paste = screen.getByRole("textbox", { name: /pairing link/i });
-      expect((paste as HTMLInputElement).disabled).toBe(false);
-      expect((paste as HTMLInputElement).value).toBe("");
       await pairWith(LINK);
-      await screen.findByRole("button", { name: /it matches/i });
+      await screen.findByText(/connecting to desktop/i);
       expect(refused.pairs).toEqual([
         { link: LINK, label: expect.any(String), path: "/rpc" },
       ]);
     }
+    expect(shown).toEqual([
+      null,
+      "Couldn't scan. Try again, or paste the link under More.",
+    ]);
   });
 
   it("the device name defaults from the platform and is sent as the label", async () => {
@@ -326,7 +377,7 @@ describe("mobile entry", () => {
       render(<MobileApp />);
       await pairWith(LINK);
 
-      await screen.findByRole("button", { name: /it matches/i });
+      await screen.findByText(/connecting to desktop/i);
       expect(link.pairs).toEqual([
         { link: LINK, label: "iPhone", path: "/rpc" },
       ]);
@@ -334,26 +385,6 @@ describe("mobile entry", () => {
       // The own property shadows jsdom's prototype getter; removing it restores that.
       delete (navigator as { platform?: string }).platform;
     }
-  });
-
-  it("'Pair with a different desktop' calls link_forget and returns to the pair screen", async () => {
-    const link = new FakeNativeLink();
-    const calls = mockPhone({}, link);
-    const MobileApp = await freshMobileApp();
-
-    render(<MobileApp />);
-    await pairWith(LINK);
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: /pair with a different desktop/i,
-      }),
-    );
-
-    expect(
-      await screen.findByRole("textbox", { name: /pairing link/i }),
-    ).toBeTruthy();
-    expect(calls.map((c) => c.cmd)).toContain("link_forget");
-    expect(link.paired).toBe(null);
   });
 
   it("a pinned desktop skips the pair screen and shows its fingerprint as the secure indicator", async () => {

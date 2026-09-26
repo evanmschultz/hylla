@@ -221,6 +221,7 @@ fn shipped_settings_poll() -> Option<std::time::Duration> {
 const REMOTE_FAULT_EVENT: &str = "hylla:remote-terminal-fault";
 /// The whole live connection list, on every join and every leave.
 const REMOTE_CONNECTIONS_EVENT: &str = "hylla:remote-connections";
+const REMOTE_PAIR_REQUESTS_EVENT: &str = "hylla:remote-pair-requests";
 /// Every hold that lands, so the indicator in one window is never showing the
 /// opposite of what another window just did. `REMOTE_PAUSED_EVENT` in
 /// `src/lib/remote/phoneLink.ts` is the twin.
@@ -614,6 +615,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 .iter()
                 .map(AutoRevokedView::of)
                 .collect(),
+            requests: remote::pair_requests(),
         })
     }
 
@@ -790,6 +792,8 @@ enum PairingView {
         devices: Vec<DeviceView>,
         /// Phones this desktop unpaired by itself. Empty is the ordinary case.
         auto_revoked: Vec<AutoRevokedView>,
+        /// Phones that scanned the code and wait for Allow or Deny.
+        requests: Vec<remote::PairRequest>,
     },
     /// The link is off in settings: a state, not a fault.
     Off,
@@ -881,6 +885,18 @@ async fn remote_device_revoke(
 #[tauri::command]
 async fn remote_link_rotate(host: State<'_, RemoteHost>) -> Result<PairingView, String> {
     host.rotate().await
+}
+
+/// The owner's Allow or Deny for a phone that scanned the code. Never on the
+/// phone's allowlist: a phone may not let another phone in.
+#[tauri::command]
+async fn remote_pairing_decide(
+    host: State<'_, RemoteHost>,
+    id: String,
+    allow: bool,
+) -> Result<PairingView, String> {
+    remote::decide_pair_request(&id, allow).map_err(|e| e.to_string())?;
+    host.view().await
 }
 
 /// The phone link as settings.db holds it, and the choices the panel offers.
@@ -1332,6 +1348,7 @@ pub fn run() {
             }
             _app.manage(host);
             announce_connections(_app.handle().clone());
+            announce_pair_requests(_app.handle().clone());
             announce_terminal_owner(_app.handle().clone());
             let handle = _app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1401,6 +1418,16 @@ fn announce_connections<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
     remote::on_connections_change(Box::new(move |live| {
         if let Err(e) = emitter.emit(REMOTE_CONNECTIONS_EVENT, live.to_vec()) {
             log::error!("remote terminal: the pairing panel was not told who is on: {e}");
+        }
+    }));
+}
+
+/// Points pairing requests at this app's windows, so the panel asks the moment
+/// a phone waits. Named for the same reason `announce_connections` is.
+fn announce_pair_requests<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
+    remote::on_pair_requests_change(Box::new(move |waiting| {
+        if let Err(e) = emitter.emit(REMOTE_PAIR_REQUESTS_EVENT, waiting.to_vec()) {
+            log::error!("remote terminal: the pairing panel was not told a phone waits: {e}");
         }
     }));
 }
@@ -1495,6 +1522,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_pairing_show,
         remote_device_revoke,
         remote_link_rotate,
+        remote_pairing_decide,
         remote_link_settings_show,
         remote_link_settings_save,
         remote_link_addresses,
@@ -2963,7 +2991,7 @@ mod phone_link_host_tests {
             .expect("read");
 
         let want = format!(
-            "Can't listen on 192.0.2.1:{port}. This computer doesn't have that address. Pick one below."
+            "Can't listen on 192.0.2.1:{port}. This computer doesn't have that address. Choose Change address."
         );
         assert_eq!(
             (

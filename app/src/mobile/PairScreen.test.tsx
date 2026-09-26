@@ -1,14 +1,38 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { PairScreen } from "./PairScreen";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import type * as React from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PairScreen, type Scanner } from "./PairScreen";
 
 afterEach(cleanup);
 
-function show() {
-  return render(
-    <PairScreen onPair={async () => {}} error={null} scan={async () => "x"} />,
+function camera(over: Partial<Scanner> = {}): Scanner {
+  return {
+    scan: async () => "x",
+    blocked: async () => false,
+    openSettings: vi.fn(async () => {}),
+    ...over,
+  };
+}
+
+function show(
+  props: Partial<React.ComponentProps<typeof PairScreen>> = {},
+): void {
+  render(
+    <PairScreen
+      onPair={async () => {}}
+      onCancel={() => {}}
+      error={null}
+      scanner={camera()}
+      {...props}
+    />,
   );
 }
 
@@ -47,39 +71,96 @@ function wordsOnScreen(main: HTMLElement): number {
 }
 
 describe("the pair screen a reader meets first", () => {
-  it("leads with the action, not a paragraph", () => {
+  it("leads with Scan QR code, and nothing blocks it", () => {
     show();
     const main = screen.getByRole("main");
-    expect(wordsBeforeFirstControl(main)).toBeLessThanOrEqual(20);
+    const first = main.querySelector("button, input, summary");
+    expect({
+      before: wordsBeforeFirstControl(main),
+      first: first?.textContent,
+      enabled: !(first as HTMLButtonElement).disabled,
+    }).toEqual({ before: 10, first: "Scan QR code", enabled: true });
   });
 
-  it("is not a wall of text anywhere on it, folded prose aside", () => {
+  it("is short: one heading, one line, one button, and More", () => {
     show();
-    expect(wordsOnScreen(screen.getByRole("main"))).toBeLessThanOrEqual(40);
+    expect(wordsOnScreen(screen.getByRole("main"))).toBeLessThanOrEqual(15);
   });
 
-  it("keeps the how-to behind a disclosure", () => {
+  it("keeps the phone's name and the paste field under More", () => {
     show();
-    const details = screen.getByRole("group");
-    expect(within(details).getByText(/Settings/)).toBeTruthy();
-    expect((details as HTMLDetailsElement).open).toBe(false);
+    const more = screen
+      .getByText("More")
+      .closest("details") as HTMLDetailsElement;
+    expect({
+      open: more.open,
+      name: more.contains(screen.getByLabelText("Phone name")),
+      paste: more.contains(screen.getByLabelText(/pairing link/i)),
+    }).toEqual({ open: false, name: true, paste: true });
   });
 
-  it("says what each disabled button is waiting for", () => {
+  it("says what the disabled Pair button is waiting for", () => {
     show();
     const pair = screen.getByRole("button", { name: "Pair" });
-    expect(pair).toHaveProperty("disabled", true);
     const hintId = pair.getAttribute("aria-describedby");
-    expect(hintId).toBeTruthy();
-    expect(document.getElementById(hintId as string)?.textContent).toMatch(
-      /paste the pairing link/i,
-    );
+    expect([
+      pair.hasAttribute("disabled"),
+      document.getElementById(hintId as string)?.textContent,
+    ]).toEqual([true, "Paste the pairing link first."]);
   });
 
-  it("asks for the link in words, not in machine text", () => {
-    show();
-    const link = screen.getByLabelText(/pairing link/i) as HTMLInputElement;
-    expect(link.placeholder).not.toMatch(/http|#v=|&k=|…/);
-    expect(link.placeholder.length).toBeGreaterThan(0);
+  it("scans even with the name cleared, sending the platform name instead", async () => {
+    const onPair = vi.fn(async (_link: string, _label: string) => {});
+    show({ onPair, scanner: camera({ scan: async () => "LINK" }) });
+    fireEvent.change(screen.getByLabelText("Phone name"), {
+      target: { value: "  " },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+
+    expect(onPair).toHaveBeenCalledWith("LINK", expect.stringMatching(/\S/));
+  });
+});
+
+describe("while the computer decides", () => {
+  it("says to approve on the computer and Cancel asks to stop", async () => {
+    const onCancel = vi.fn();
+    show({ onPair: () => new Promise(() => {}), onCancel });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+    const status = screen.getByRole("status").textContent;
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect([status, onCancel.mock.calls.length]).toEqual([
+      "Approve on your computer",
+      1,
+    ]);
+  });
+});
+
+describe("a scan that fails", () => {
+  it("a blocked camera says so and opens Settings", async () => {
+    const scanner = camera({
+      scan: async () => {
+        throw new Error("Permission denied");
+      },
+      blocked: async () => true,
+    });
+    show({ scanner });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+    const said = screen.getByText("Camera blocked. Allow it in Settings.");
+    fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+
+    expect([
+      said.closest("[data-tone=error]") !== null,
+      vi.mocked(scanner.openSettings).mock.calls.length,
+    ]).toEqual([true, 1]);
   });
 });

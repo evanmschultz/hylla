@@ -11,12 +11,13 @@ import {
   type PairingClient,
   PairingPanel,
   type PairingView,
+  type PairRequest,
 } from "./PairingPanel";
 import type { PhoneLinkSettingsClient } from "./PhoneLinkSettings";
 
 afterEach(cleanup);
 
-const LINK = `http://192.168.1.20:4960/#v=2&k=${"cd".repeat(32)}&t=${"ab".repeat(32)}`;
+const LINK = `http://192.168.1.20:4960/#v=2&k=${"cd".repeat(32)}&p=${"ab".repeat(32)}`;
 const DESKTOP_FP = "aaaa:bbbb:cccc:dddd:eeee:ffff:0000:1111";
 const QR_SVG =
   '<?xml version="1.0" standalone="yes"?><svg xmlns="http://www.w3.org/2000/svg" width="29" height="29"><path d="M4 4h7v7H4z"/></svg>';
@@ -37,9 +38,16 @@ const IPHONE: PairedDevice = {
   fingerprint: "9999:aaaa:bbbb:cccc:dddd:eeee:ffff:0000",
 };
 
+const ASKING: PairRequest = {
+  id: "7",
+  label: "Evan's iPhone",
+  fingerprint: "4444:5555:6666:7777:8888:9999:aaaa:bbbb",
+};
+
 function on(
   devices: PairedDevice[] = [IPAD, IPHONE],
   autoRevoked: AutoRevoked[] = [],
+  requests: PairRequest[] = [],
 ): PairingView {
   return {
     state: "on",
@@ -49,6 +57,7 @@ function on(
     fingerprint: DESKTOP_FP,
     devices,
     autoRevoked,
+    requests,
   };
 }
 
@@ -84,9 +93,11 @@ function client(
 ): PairingClient & {
   push: FaultListener;
   pushConnections: (live: LiveConnection[]) => void;
+  pushRequests: () => void;
   held: () => boolean;
 } {
   let listener: FaultListener = () => {};
+  let asked: () => void = () => {};
   // The panel's list and its header dot both subscribe, as they do live.
   const present = new Set<(live: LiveConnection[]) => void>();
   let held = false;
@@ -106,8 +117,13 @@ function client(
     show: vi.fn(async () => view),
     revokeDevice: vi.fn(async () => view),
     rotate: vi.fn(async () => view),
+    decide: vi.fn(async () => view),
     onFault: vi.fn(async (next: FaultListener) => {
       listener = next;
+      return () => {};
+    }),
+    onRequests: vi.fn(async (next: () => void) => {
+      asked = next;
       return () => {};
     }),
     connections: vi.fn(async () => live),
@@ -119,6 +135,7 @@ function client(
     pushConnections: (next) => {
       for (const fn of present) fn(next);
     },
+    pushRequests: () => asked(),
   };
 }
 
@@ -149,14 +166,180 @@ async function click(name: string) {
   });
 }
 
-describe("PairingPanel", () => {
+async function mount(fake: PairingClient, copy?: (t: string) => Promise<void>) {
+  await act(async () => {
+    render(
+      <PairingPanel
+        settingsClient={QUIET_SETTINGS}
+        client={fake}
+        copy={copy}
+      />,
+    );
+  });
+}
+
+describe("PairingPanel: the first screen", () => {
+  it("shows the QR at once, large, with one line saying what to do", async () => {
+    await mount(client(on([])));
+
+    const qr = screen.getByRole("img", {
+      name: "Pairing QR code for this computer",
+    });
+    expect({
+      src: qr.getAttribute("src"),
+      reveal: screen.queryByRole("button", { name: /show qr/i }),
+      next: screen.getByTestId("pairing-qr-block").textContent,
+    }).toEqual({
+      src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`,
+      reveal: null,
+      next: "On your phone, open Hylla and tap Scan QR code.No camera?Copy link",
+    });
+  });
+
+  it("never draws the link's secret as text; Copy link puts it on the clipboard", async () => {
+    const copy = vi.fn(async (_t: string) => {});
+    await mount(client(on([])), copy);
+    const drawn = document.body.textContent ?? "";
+
+    await click("Copy link");
+
+    expect({
+      drawn: drawn.includes("ab".repeat(32)) || drawn.includes("#v=2"),
+      copied: copy.mock.calls,
+      said: screen.getByTestId("pairing-copied").textContent,
+    }).toEqual({
+      drawn: false,
+      copied: [[LINK]],
+      said: "Copied. Paste it in Hylla on your phone.",
+    });
+  });
+
+  it("keeps fingerprints, the key rotation and the address form folded under More settings", async () => {
+    await mount(client(on([])));
+    const more = screen.getByTestId("pairing-more") as HTMLDetailsElement;
+
+    expect({
+      open: more.open,
+      fingerprint: more.contains(screen.getByTestId("pairing-fingerprint")),
+      rotate: more.contains(
+        screen.getByRole("button", { name: "Rotate key (unpair every phone)" }),
+      ),
+      address: more.contains(screen.getByLabelText("Address")),
+    }).toEqual({ open: false, fingerprint: true, rotate: true, address: true });
+  });
+
+  it("labels no link as plaintext: the sealed link is the only one served", async () => {
+    await mount(client());
+    const onText = document.body.textContent;
+    cleanup();
+    await mount(client(OFF));
+
+    expect({
+      on: /insecure|plaintext/i.test(onText ?? ""),
+      off: /insecure|plaintext/i.test(document.body.textContent ?? ""),
+    }).toEqual({ on: false, off: false });
+  });
+
+  it("off shows no code and nothing to act on but the switch", async () => {
+    await mount(client(OFF));
+
+    expect({
+      qr: screen.queryByTestId("pairing-qr"),
+      alert: screen.queryByRole("alert"),
+      file: /\.toml|relaunch/i.test(document.body.textContent ?? ""),
+      rotate: screen
+        .getByRole("button", { name: "Rotate key (unpair every phone)" })
+        .hasAttribute("disabled"),
+    }).toEqual({ qr: null, alert: null, file: false, rotate: true });
+  });
+});
+
+describe("PairingPanel: a phone that scanned", () => {
+  it("asks Allow or Deny in the code's place the moment a phone waits", async () => {
+    const fake = client(on([]));
+    await mount(fake);
+    vi.mocked(fake.show).mockResolvedValue(on([], [], [ASKING]));
+
+    await act(async () => {
+      fake.pushRequests();
+    });
+    const ask = screen.getByTestId("pairing-request");
+
+    expect({
+      question: ask.querySelector("p")?.textContent,
+      qr: screen.queryByTestId("pairing-qr"),
+      buttons: [...ask.querySelectorAll("button")].map((b) => b.textContent),
+      fingerprintFolded:
+        (ask.querySelector("details") as HTMLDetailsElement).open === false,
+      live: ask.closest("[aria-live]")?.getAttribute("aria-live"),
+    }).toEqual({
+      question: "Allow “Evan's iPhone” to use this computer?",
+      qr: null,
+      buttons: ["Allow", "Deny"],
+      fingerprintFolded: true,
+      live: "polite",
+    });
+  });
+
+  it("Allow sends the answer, then names the phone and puts the code away", async () => {
+    const fake = client(on([], [], [ASKING]));
+    vi.mocked(fake.decide).mockResolvedValue(
+      on([{ ...IPHONE, label: ASKING.label }]),
+    );
+    await mount(fake);
+
+    await click("Allow");
+
+    expect({
+      sent: vi.mocked(fake.decide).mock.calls,
+      said: screen.getByTestId("pairing-just-paired").textContent,
+      qr: screen.queryByTestId("pairing-qr"),
+      another: screen.getByRole("button", { name: "Pair another phone" })
+        .textContent,
+    }).toEqual({
+      sent: [[ASKING.id, true]],
+      said: "✓ Evan's iPhone is paired.",
+      qr: null,
+      another: "Pair another phone",
+    });
+  });
+
+  it("Deny sends the answer and the code comes back, nothing paired", async () => {
+    const fake = client(on([], [], [ASKING]));
+    vi.mocked(fake.decide).mockResolvedValue(on([]));
+    await mount(fake);
+
+    await click("Deny");
+
+    expect({
+      sent: vi.mocked(fake.decide).mock.calls,
+      qr: screen.queryByTestId("pairing-qr") !== null,
+      paired: listed(),
+    }).toEqual({ sent: [[ASKING.id, false]], qr: true, paired: [] });
+  });
+
+  it("Pair another phone shows a fresh code", async () => {
+    const fake = client(on([IPHONE]), [
+      { connection: 1, deviceId: IPHONE.id, label: "iphone" },
+    ]);
+    await mount(fake);
+    const before = screen.queryByTestId("pairing-qr");
+
+    await click("Pair another phone");
+
+    expect([before, screen.queryByTestId("pairing-qr") !== null]).toEqual([
+      null,
+      true,
+    ]);
+  });
+});
+
+describe("PairingPanel: paired phones", () => {
   it("marks which paired phones are on the link, and follows them live", async () => {
     const fake = client(on(), [
       { connection: 3, deviceId: IPHONE.id, label: "iphone" },
     ]);
-    await act(async () => {
-      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
-    });
+    await mount(fake);
     const first = connected();
 
     await act(async () => {
@@ -176,9 +359,7 @@ describe("PairingPanel", () => {
     const fake = client(on(), [
       { connection: 3, deviceId: IPHONE.id, label: "iphone" },
     ]);
-    await act(async () => {
-      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
-    });
+    await mount(fake);
 
     await click("iphone connected");
     await click("Pause");
@@ -190,113 +371,22 @@ describe("PairingPanel", () => {
     expect([paused, fake.held()]).toEqual([[true, "Phones paused"], false]);
   });
 
-  it("renders the v2 link as selectable text beside the desktop fingerprint", async () => {
-    await act(async () => {
-      render(
-        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
-      );
-    });
-
-    const code = screen.getByTestId("pairing-code");
-    expect({
-      code: code.textContent,
-      selectable: code.className.includes("select-text"),
-      fingerprint: screen.getByTestId("pairing-fingerprint").textContent,
-    }).toEqual({ code: LINK, selectable: true, fingerprint: DESKTOP_FP });
-  });
-
-  it("the pairing QR stays hidden until revealed and renders beside the desktop fingerprint", async () => {
-    await act(async () => {
-      render(
-        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
-      );
-    });
-    const hidden = {
-      img: screen.queryByRole("img"),
-      markup: document.body.innerHTML.includes("svg+xml"),
-    };
-
-    await click("Show QR code");
-    const qr = screen.getByRole("img", {
-      name: "QR code of the pairing link",
-    });
-    const block = screen.getByTestId("pairing-qr-block");
-
-    expect({
-      hidden,
-      src: qr.getAttribute("src"),
-      beside: block.contains(qr),
-      fingerprint: block.contains(screen.getByTestId("pairing-fingerprint")),
-      hint: block.textContent?.includes(
-        "Scan with the Hylla app, not the Camera app",
-      ),
-      link: screen.getByTestId("pairing-code").textContent,
-      reveal: screen.queryByRole("button", { name: "Show QR code" }),
-    }).toEqual({
-      hidden: { img: null, markup: false },
-      src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`,
-      beside: true,
-      fingerprint: true,
-      hint: true,
-      link: LINK,
-      reveal: null,
-    });
-  });
-
-  it("labels no link as plaintext: the sealed link is the only one served", async () => {
-    await act(async () => {
-      render(
-        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
-      );
-    });
-    const onText = document.body.textContent;
-    cleanup();
-    await act(async () => {
-      render(
-        <PairingPanel settingsClient={QUIET_SETTINGS} client={client(OFF)} />,
-      );
-    });
-
-    expect({
-      banner: screen.queryByTestId("pairing-insecure"),
-      on: /insecure|plaintext/i.test(onText ?? ""),
-      off: /insecure|plaintext/i.test(document.body.textContent ?? ""),
-    }).toEqual({ banner: null, on: false, off: false });
-  });
-
-  it("lists every paired device with its label and fingerprint, or says none is paired", async () => {
-    await act(async () => {
-      render(
-        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
-      );
-    });
+  it("lists every paired device with its label and fingerprint, and lists nothing when none is", async () => {
+    await mount(client());
     const full = listed();
     const revokes = screen
       .getAllByRole("button", { name: /^Revoke / })
       .map((b) => b.getAttribute("aria-label"));
     cleanup();
-    await act(async () => {
-      render(
-        <PairingPanel
-          settingsClient={QUIET_SETTINGS}
-          client={client(on([]))}
-        />,
-      );
-    });
+    await mount(client(on([])));
 
-    expect({
-      full,
-      revokes,
-      empty: listed(),
-      none: screen.getByTestId("pairing-no-devices").textContent,
-    }).toEqual({
+    expect({ full, revokes, empty: listed() }).toEqual({
       full: [
         { label: "ipad", fingerprint: IPAD.fingerprint },
         { label: "iphone", fingerprint: IPHONE.fingerprint },
       ],
       revokes: ["Revoke ipad", "Revoke iphone"],
       empty: [],
-      none: "No phone is paired.",
     });
   });
 
@@ -306,38 +396,28 @@ describe("PairingPanel", () => {
       fingerprint: IPAD.fingerprint,
       failures: 3,
     };
-    await act(async () => {
-      render(
-        <PairingPanel
-          settingsClient={QUIET_SETTINGS}
-          client={client(on([IPHONE], [gone]))}
-        />,
-      );
-    });
+    await mount(client(on([IPHONE], [gone])));
     const notice = screen.getByTestId("pairing-auto-revoked");
 
     expect({
-      lines: [...notice.querySelectorAll("span")].map((s) => s.textContent),
-      // The code that pairs it again is on screen beside the notice.
-      code: screen.getByTestId("pairing-code").textContent,
-      // The fingerprint is detail, not the first thing read.
+      lines: [...notice.querySelectorAll(":scope > span")].map(
+        (s) => s.textContent,
+      ),
+      qr: screen.queryByTestId("pairing-qr") !== null,
       detail: notice.querySelector("details")?.open ?? null,
       fingerprint: screen.getByTestId("pairing-auto-revoked-fingerprint")
         .textContent,
-      // Nothing was silently added to or taken from the paired list.
       paired: listed().map((d) => d.label),
-      quiet: screen.queryAllByTestId("pairing-auto-revoked").length,
     }).toEqual({
       lines: [
         "Hylla unpaired ipad.",
         "Something failed 3 times to prove it was that phone.",
-        "Pair it again with the code below.",
+        "Scan the code again to pair it.",
       ],
-      code: LINK,
+      qr: true,
       detail: false,
       fingerprint: IPAD.fingerprint,
       paired: ["iphone"],
-      quiet: 1,
     });
   });
 
@@ -393,9 +473,7 @@ describe("PairingPanel", () => {
       lastFault: { kind: "desktopPaused", atUnix: AT },
     };
     const fake = client(on([held]));
-    await act(async () => {
-      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
-    });
+    await mount(fake);
 
     await click("No phone connected");
     await click("Pause");
@@ -421,22 +499,10 @@ describe("PairingPanel", () => {
     ]);
   });
 
-  it("shows no unpaired-by-itself notice when nothing was", async () => {
-    await act(async () => {
-      render(
-        <PairingPanel settingsClient={QUIET_SETTINGS} client={client()} />,
-      );
-    });
-
-    expect(screen.queryAllByTestId("pairing-auto-revoked")).toEqual([]);
-  });
-
   it("revokes only the chosen device and shows the list the backend returns", async () => {
     const fake = client();
     vi.mocked(fake.revokeDevice).mockResolvedValue(on([IPHONE]));
-    await act(async () => {
-      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
-    });
+    await mount(fake);
 
     await click("Revoke ipad");
 
@@ -458,9 +524,7 @@ describe("PairingPanel", () => {
     vi.mocked(fake.revokeDevice).mockRejectedValue(
       `no enrolled device has id ${IPAD.id}`,
     );
-    await act(async () => {
-      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
-    });
+    await mount(fake);
 
     await click("Revoke ipad");
     const alert = screen.getByRole("alert");
@@ -475,13 +539,13 @@ describe("PairingPanel", () => {
       list: ["ipad", "iphone"],
     });
   });
+});
 
+describe("PairingPanel: More settings", () => {
   it("rotates the key only after the confirm step, and cancel rotates nothing", async () => {
     const fake = client();
     vi.mocked(fake.rotate).mockResolvedValue(on([]));
-    await act(async () => {
-      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
-    });
+    await mount(fake);
 
     await click("Rotate key (unpair every phone)");
     const asked = screen.getByTestId("pairing-rotate-confirm").textContent;
@@ -495,7 +559,7 @@ describe("PairingPanel", () => {
     await click("Rotate key");
 
     expect({
-      asked: asked?.includes("every paired phone"),
+      asked: asked?.includes("Every paired phone"),
       afterAsk,
       cancelled,
       calls: vi.mocked(fake.rotate).mock.calls.length,
@@ -516,9 +580,7 @@ describe("PairingPanel", () => {
     vi.mocked(fake.rotate).mockRejectedValue(
       new Error("key rotation did not land"),
     );
-    await act(async () => {
-      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
-    });
+    await mount(fake);
 
     await click("Rotate key (unpair every phone)");
     await click("Rotate key");
@@ -527,37 +589,12 @@ describe("PairingPanel", () => {
       "key rotation did not land",
     );
   });
+});
 
-  it("says the link is off and points at the switch, never at a file", async () => {
-    await act(async () => {
-      render(
-        <PairingPanel settingsClient={QUIET_SETTINGS} client={client(OFF)} />,
-      );
-    });
-
-    const off = screen.getByTestId("pairing-off");
-    expect({
-      role: off.getAttribute("role"),
-      says: off.textContent,
-      file: /\.toml|relaunch/i.test(document.body.textContent ?? ""),
-      alert: screen.queryByRole("alert"),
-      code: screen.queryByTestId("pairing-code"),
-      rotate: screen
-        .getByRole("button", { name: "Rotate key (unpair every phone)" })
-        .hasAttribute("disabled"),
-    }).toEqual({
-      role: "status",
-      says: "Turn Pairing on to get a pairing code.",
-      file: false,
-      alert: null,
-      code: null,
-      rotate: true,
-    });
-  });
-
+describe("PairingPanel: faults", () => {
   it("a listen failure is said once, under the switch, and a cleared fault turns the switch on", async () => {
     const cant =
-      "Can't listen on 100.99.1.1:4960. This computer doesn't have that address. Pick one below.";
+      "Can't listen on 100.99.1.1:4960. This computer doesn't have that address. Choose Change address.";
     const row = {
       enabled: true,
       listen: "100.99.1.1:4960",
@@ -690,19 +727,14 @@ describe("PairingPanel", () => {
   });
 
   it("shows a fault the backend pushes, then the fresh code once it clears", async () => {
-    const fake = client();
-    await act(async () => {
-      render(<PairingPanel settingsClient={QUIET_SETTINGS} client={fake} />);
-    });
+    const fake = client(on([]));
+    await mount(fake);
 
     await act(async () => {
       fake.push("remote link file x is unreadable");
     });
     const alert = screen.queryByRole("alert");
-    const codeDuringFault = screen.queryByTestId("pairing-code");
-    const rotateDuringFault = screen
-      .getByRole("button", { name: "Rotate key (unpair every phone)" })
-      .hasAttribute("disabled");
+    const codeDuringFault = screen.queryByTestId("pairing-qr");
 
     await act(async () => {
       fake.push(null);
@@ -712,17 +744,15 @@ describe("PairingPanel", () => {
       alert: alert?.textContent,
       tone: alert?.getAttribute("data-tone"),
       codeDuringFault,
-      rotateDuringFault,
       shows: vi.mocked(fake.show).mock.calls.length,
-      code: screen.queryByTestId("pairing-code")?.textContent,
+      code: screen.queryByTestId("pairing-qr") !== null,
       alertAfter: screen.queryByRole("alert"),
     }).toEqual({
       alert: "remote link file x is unreadable",
       tone: "error",
       codeDuringFault: null,
-      rotateDuringFault: false,
       shows: 2,
-      code: LINK,
+      code: true,
       alertAfter: null,
     });
   });

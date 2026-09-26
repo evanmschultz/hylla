@@ -36,8 +36,11 @@ export class FakeNativeLink {
     host: "192.168.1.20:4953",
     fingerprint: "ab12-cd34",
   };
-  /** Set to make the next `link_pair` reject with this message. */
-  refusePair: string | null = null;
+  /** Set to make the next `link_pair` reject with this. */
+  refusePair: string | FakeLinkError | null = null;
+  /** While set, `link_pair` waits for the computer's owner until `link_pair_cancel`. */
+  holdPair = false;
+  private cancelPair: (() => void) | null = null;
   /** Set to make `link_status` reject, as unreadable stored pairing state does. */
   refuseStatus: string | null = null;
   /** Set to make `link_forget` reject, as an unreachable keystore does. */
@@ -113,9 +116,22 @@ export class FakeNativeLink {
           this.refusePair = null;
           throw why;
         }
+        if (this.holdPair) {
+          return new Promise((_, reject) => {
+            this.cancelPair = () =>
+              reject({
+                kind: "cancelled",
+                message: "pairing cancelled on this phone",
+              } satisfies FakeLinkError);
+          });
+        }
         this.paired = this.pairAnswer;
         return this.paired;
       }
+      case "link_pair_cancel":
+        this.cancelPair?.();
+        this.cancelPair = null;
+        return null;
       case "link_forget":
         if (this.refuseForget !== null) throw this.refuseForget;
         this.channel = null;

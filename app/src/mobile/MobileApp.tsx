@@ -63,7 +63,6 @@ async function linkStatus(): Promise<Paired | null> {
 type State =
   | { kind: "loading" }
   | { kind: "unpaired"; error: string | null }
-  | { kind: "confirm"; desktop: Paired }
   | { kind: "paired"; desktop: Paired }
   /** `stuck`: the forget offered as the way out did not land either. */
   | { kind: "failed"; stuck: boolean };
@@ -90,6 +89,33 @@ function message(e: unknown): string {
     return e.message;
   }
   return String(e);
+}
+
+/** `PAIRING_DECLINED` in `crates/hylla-remote-link/src/record.rs`. */
+const PAIRING_DECLINED = 4009;
+
+/**
+ * One line and its cause for a pairing that did not land; `null` when the
+ * user cancelled, which is a choice rather than a fault. Reads the native
+ * `{kind, code}` rejection `link_pair` sends.
+ */
+export function pairFailure(e: unknown): string | null {
+  const { kind, code } = (typeof e === "object" && e !== null ? e : {}) as {
+    kind?: unknown;
+    code?: unknown;
+  };
+  if (kind === "cancelled") return null;
+  if (kind === "refused" && code === PAIRING_DECLINED) {
+    return "Declined on the computer.";
+  }
+  if (kind === "refused") {
+    return "That code no longer works. Show a new one on your computer.";
+  }
+  if (kind === "unreachable") {
+    return "Can't reach your computer. Check it's on Tailscale or the same Wi-Fi.";
+  }
+  if (kind === "bad-link") return "That isn't a Hylla pairing code.";
+  return `Pairing failed. ${message(e)}`;
 }
 
 /** `LockState` in `mobile/src-tauri/src/phone_lock.rs`. */
@@ -251,10 +277,18 @@ export function MobileApp(): React.ReactElement {
           `link_pair answered without a pinned desktop: ${JSON.stringify(desktop)}`,
         );
       }
-      setState({ kind: "confirm", desktop });
+      // The computer's owner allowed this phone: that is the check, so the
+      // app opens straight away.
+      setState({ kind: "paired", desktop });
     } catch (e) {
-      setState({ kind: "unpaired", error: message(e) });
+      setState({ kind: "unpaired", error: pairFailure(e) });
     }
+  }
+
+  function cancelPair(): void {
+    invoke("link_pair_cancel").catch((e: unknown) => {
+      setState({ kind: "unpaired", error: `Couldn't cancel. ${message(e)}` });
+    });
   }
 
   async function forget(): Promise<void> {
@@ -274,14 +308,8 @@ export function MobileApp(): React.ReactElement {
     case "failed":
       return <UnreadablePairing stuck={state.stuck} onForget={forget} />;
     case "unpaired":
-      return <PairScreen onPair={pair} error={state.error} />;
-    case "confirm":
       return (
-        <ConfirmDesktop
-          desktop={state.desktop}
-          onConfirm={() => setState({ kind: "paired", desktop: state.desktop })}
-          onForget={forget}
-        />
+        <PairScreen onPair={pair} onCancel={cancelPair} error={state.error} />
       );
     case "paired":
       return <PairedPhone desktop={state.desktop} onForget={forget} />;
@@ -327,45 +355,6 @@ function UnreadablePairing({
       >
         {busy ? "Forgetting…" : "Forget link and pair again"}
       </Button>
-    </main>
-  );
-}
-
-/**
- * The fingerprint is the user's check that the link reached their own desktop
- * and not something answering on its address.
- */
-function ConfirmDesktop({
-  desktop,
-  onConfirm,
-  onForget,
-}: {
-  desktop: Paired;
-  onConfirm: () => void;
-  onForget: () => void;
-}): React.ReactElement {
-  return (
-    <main className="flex flex-1 flex-col justify-center gap-6 overflow-y-auto p-6">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">Check the desktop</h1>
-        <p className="text-sm text-muted-foreground">
-          Compare this fingerprint with the one on the desktop's pairing panel.
-        </p>
-      </header>
-      <dl className="flex flex-col gap-2 text-sm">
-        <dt className="text-muted-foreground">Desktop</dt>
-        <dd className="font-mono">{desktop.host}</dd>
-        <dt className="text-muted-foreground">Fingerprint</dt>
-        <dd className="select-text break-all font-mono text-base">
-          {desktop.fingerprint}
-        </dd>
-      </dl>
-      <div className="flex flex-col gap-2">
-        <Button onClick={onConfirm}>It matches</Button>
-        <Button variant="outline" onClick={onForget}>
-          Pair with a different desktop
-        </Button>
-      </div>
     </main>
   );
 }

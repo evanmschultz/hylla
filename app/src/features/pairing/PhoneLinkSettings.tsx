@@ -6,6 +6,7 @@ import type { PairingStatus } from "@/lib/remote/phoneLink";
 import { invoke } from "@tauri-apps/api/core";
 import {
   type JSX,
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -55,7 +56,8 @@ export interface AddressChoice {
 export interface PhoneLinkSettingsClient {
   settings(): Promise<PhoneLinkSettingsView>;
   saveSettings(settings: PhoneLinkSettings): Promise<PhoneLinkSettingsView>;
-  /** This computer's own addresses, offered as choices; never applied unpicked. */
+  /** This computer's own addresses, Tailscale first. Turning on with none
+   * saved takes the first one a phone can be told about. */
   addresses(): Promise<AddressChoice[]>;
 }
 
@@ -103,11 +105,27 @@ function portOf(listen: string, suggested: number): string {
   return m?.[1] ?? String(suggested);
 }
 
-/** Shown in place of a save the backend would refuse the same way. */
-const NEEDS_ADDRESS = [
-  "Pick an address first.",
-  "Choose one below, or type ip:port.",
+/** Turning on found nothing to take; the typed field is the way on. */
+const NO_ADDRESS = [
+  "No Tailscale or home network found.",
+  "Join Wi-Fi and try again, or type an address under More settings.",
 ];
+
+/** `other` is a shared range nobody vouched for, so it is never taken unasked. */
+function autoPick(found: AddressChoice[], suggested: number): string | null {
+  const first = found.find((c) => c.kind !== "other");
+  return first ? `${first.ip}:${suggested}` : null;
+}
+
+/** "Tailscale", or `null` when nothing names the address. */
+function addressKind(
+  listen: string,
+  found: AddressChoice[] | null,
+): string | null {
+  const ip = listen.replace(/:\d+$/, "");
+  const kind = (found ?? []).find((c) => c.ip === ip)?.kind;
+  return kind ? KIND_LABEL[kind] : null;
+}
 
 /**
  * The backend names fields as the row spells them, which MCP callers read;
@@ -157,12 +175,20 @@ function filledFrom(view: PhoneLinkSettingsView): Filled {
   return { listen: s.listen ?? "", commands: s.commands.join("\n") };
 }
 
+/**
+ * The switch, then `children` (the code to scan), then the address in use, then
+ * everything else folded under More settings. Turning on with no address saved
+ * takes this computer's first Tailscale or home address: the offer is one-time
+ * and the link sealed, so the address only says where to knock.
+ */
 export function PhoneLinkSettingsForm({
   client = tauriPhoneLinkSettingsClient,
   onSaved,
   refresh = 0,
   onProblem,
   onStatus,
+  children,
+  more,
 }: {
   client?: PhoneLinkSettingsClient;
   /** Runs after every save the backend accepted, so the pairing view re-reads. */
@@ -174,6 +200,10 @@ export function PhoneLinkSettingsForm({
   onProblem?: (problem: string | null) => void;
   /** Where the switch stands, for the header dot; `null` until read. */
   onStatus?: (status: PairingStatus | null) => void;
+  /** Under the switch: what a phone acts on. */
+  children?: ReactNode;
+  /** The end of More settings. */
+  more?: ReactNode;
 }): JSX.Element {
   const [view, setView] = useState<PhoneLinkSettingsView | null>(null);
   const [listen, setListen] = useState("");
@@ -188,7 +218,10 @@ export function PhoneLinkSettingsForm({
    * `busy` re-renders — still sends nothing. */
   const inFlight = useRef(false);
   const [choices, setChoices] = useState<AddressChoice[] | null>(null);
+  /** The lookup itself, so turning on before it lands still waits for it. */
+  const found = useRef<Promise<AddressChoice[]>>(Promise.resolve([]));
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const filled = useRef<Filled>({ listen: "", commands: "" });
   const addressRef = useRef<HTMLInputElement>(null);
   const switchRef = useRef<HTMLButtonElement>(null);
@@ -214,14 +247,12 @@ export function PhoneLinkSettingsForm({
       (e) => live && setErrors(refusal(e)),
     );
     // A failed lookup loses the shortcuts, never the field: typing still works.
-    client.addresses().then(
-      (found) => live && setChoices(found),
-      (e) => {
-        if (!live) return;
-        setChoices([]);
-        setLookupError(e instanceof Error ? e.message : String(e));
-      },
-    );
+    const lookup = client.addresses().catch((e: unknown) => {
+      if (live) setLookupError(e instanceof Error ? e.message : String(e));
+      return [] as AddressChoice[];
+    });
+    found.current = lookup;
+    void lookup.then((got) => live && setChoices(got));
     return () => {
       live = false;
     };
@@ -260,14 +291,16 @@ export function PhoneLinkSettingsForm({
     setAddressWrong(aboutAddress);
   };
 
+  /** Opens More settings at the address field. */
+  const changeAddress = () => {
+    setMoreOpen(true);
+    // After the open renders, or the focus lands on a hidden field.
+    setTimeout(() => addressRef.current?.focus(), 0);
+  };
+
   /** `keep` leaves on/off as the row has it now, wherever it was last set. */
   const save = async (enabled: boolean | "keep", via: "switch" | "save") => {
     if (current === null || busy !== null || inFlight.current) return;
-    if (enabled === true && listen.trim() === "") {
-      refuse(NEEDS_ADDRESS, true);
-      addressRef.current?.focus();
-      return;
-    }
     inFlight.current = true;
     // The switch's own line already says on or off, and is announced.
     const message = via === "save" ? "Saved." : null;
@@ -280,16 +313,21 @@ export function PhoneLinkSettingsForm({
       const row = fresh.settings ?? fresh.shipped;
       const trimmed = listen.trim();
       const edited = filled.current;
+      let address =
+        listen === edited.listen ? row.listen : trimmed === "" ? null : trimmed;
+      if (enabled === true && address === null) {
+        address = autoPick(await found.current, fresh.suggestedPort);
+        if (address === null) {
+          refuse(NO_ADDRESS, true);
+          changeAddress();
+          return;
+        }
+      }
       adopt(
         await client.saveSettings({
           ...row,
           enabled: enabled === "keep" ? row.enabled : enabled,
-          listen:
-            listen === edited.listen
-              ? row.listen
-              : trimmed === ""
-                ? null
-                : trimmed,
+          listen: address,
           commands:
             commands === edited.commands
               ? row.commands
@@ -300,10 +338,9 @@ export function PhoneLinkSettingsForm({
       onSaved?.();
     } catch (e) {
       const lines = refusal(e);
-      refuse(
-        lines,
-        lines.some((l) => l.startsWith("Address:")),
-      );
+      const aboutAddress = lines.some((l) => l.startsWith("Address:"));
+      refuse(lines, aboutAddress);
+      if (aboutAddress) setMoreOpen(true);
     } finally {
       inFlight.current = false;
       setBusy(null);
@@ -337,21 +374,18 @@ export function PhoneLinkSettingsForm({
         ? ["The whole app.", "The phone can open terminals and run commands."]
         : [`${listed.length} command${listed.length === 1 ? "" : "s"}.`];
 
-  const noAddress = listen.trim() === "";
   const hint =
     busy === "on"
       ? "Turning on…"
       : busy === "off"
         ? "Turning off…"
         : listening
-          ? "On. Pair your phone below."
+          ? "On."
           : stopped
             ? "Stopped. It isn't listening any more."
             : failed
               ? "Not on. It couldn't start."
-              : noAddress
-                ? "Off. Pick an address below first."
-                : "Off. Turn it on to pair a phone.";
+              : "Off. Turn on to pair your phone.";
   const switching = busy !== null;
   // The suggested port comes with the view, so nothing is offered before it.
   const offered =
@@ -361,40 +395,41 @@ export function PhoneLinkSettingsForm({
           ...c,
           value: `${c.ip}:${portOf(listen, view.suggestedPort)}`,
         }));
+  const serving = view?.settings?.listen ?? null;
 
   return (
     <section
       aria-label="Pairing settings"
       data-testid="phone-link-settings"
-      className="flex flex-col gap-4 rounded-md border px-4 py-3"
+      className="flex flex-col gap-4"
     >
-      <div className="flex items-center justify-between gap-3">
-        <label
-          htmlFor={`${addressId}-switch`}
-          className="text-[13px] font-medium"
-        >
-          Pairing
-        </label>
-        {/* aria-disabled, not disabled, while saving: a disabled control
-            drops keyboard focus to the page. */}
-        <Switch
-          ref={switchRef}
-          id={`${addressId}-switch`}
-          aria-describedby={
-            failed && problem ? `${hintId} ${hintId}-why` : hintId
-          }
-          aria-busy={busy === "on" || busy === "off"}
-          aria-disabled={switching || undefined}
-          data-status={status ?? "off"}
-          checked={listening}
-          disabled={current === null}
-          onCheckedChange={(next) => {
-            if (!switching) void save(next, "switch");
-          }}
-          className="aria-disabled:cursor-progress aria-disabled:opacity-50"
-        />
-      </div>
       <div className="flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-3">
+          <label
+            htmlFor={`${addressId}-switch`}
+            className="text-[13px] font-medium"
+          >
+            Pairing
+          </label>
+          {/* aria-disabled, not disabled, while saving: a disabled control
+              drops keyboard focus to the page. */}
+          <Switch
+            ref={switchRef}
+            id={`${addressId}-switch`}
+            aria-describedby={
+              failed && problem ? `${hintId} ${hintId}-why` : hintId
+            }
+            aria-busy={busy === "on" || busy === "off"}
+            aria-disabled={switching || undefined}
+            data-status={status ?? "off"}
+            checked={listening}
+            disabled={current === null}
+            onCheckedChange={(next) => {
+              if (!switching) void save(next, "switch");
+            }}
+            className="aria-disabled:cursor-progress aria-disabled:opacity-50"
+          />
+        </div>
         <p
           id={hintId}
           aria-live="polite"
@@ -423,7 +458,10 @@ export function PhoneLinkSettingsForm({
         {/* The switch reads off here and pressing it retries, so stopping
             the retries needs its own control. */}
         {failed ? (
-          <div>
+          <div className="mt-1 flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={changeAddress}>
+              Change address
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -469,156 +507,186 @@ export function PhoneLinkSettingsForm({
         </div>
       )}
 
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={addressId} className="text-[12px] font-medium">
-          Address
-        </label>
-        {offered.length > 0 && (
-          <fieldset
-            aria-label="This computer's addresses"
-            className="m-0 flex min-w-0 flex-wrap gap-2 border-0 p-0"
-          >
-            {offered.map((c) => (
-              <Button
-                key={c.ip}
-                variant={listen.trim() === c.value ? "secondary" : "outline"}
-                size="sm"
-                aria-label={
-                  KIND_LABEL[c.kind] === null
-                    ? `Use address ${c.value}`
-                    : `Use ${KIND_LABEL[c.kind]} address ${c.value}`
-                }
-                aria-pressed={listen.trim() === c.value}
-                disabled={current === null}
-                onClick={() => {
-                  setListen(c.value);
-                  refuse([], false);
-                }}
-              >
-                {KIND_LABEL[c.kind] === null ? null : `${KIND_LABEL[c.kind]} `}
-                <span className="font-mono text-[11px]">{c.ip}</span>
-              </Button>
-            ))}
-          </fieldset>
-        )}
-        <Input
-          ref={addressRef}
-          id={addressId}
-          value={listen}
-          placeholder="ip:port"
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          aria-invalid={addressWrong}
-          aria-describedby={addressWrong ? errorsId : undefined}
-          disabled={current === null}
-          onChange={(e) => {
-            setListen(e.target.value);
-            // The complaint was about what is being retyped; it is stale now.
-            if (addressWrong) refuse([], false);
-          }}
-          className="font-mono text-[12px] placeholder:font-sans placeholder:text-muted-foreground/70"
-        />
-        <span className="text-[11px] text-muted-foreground">
-          {choices !== null && offered.length === 0
-            ? "No Tailscale or home network found. Type this computer's address and a port."
-            : "This computer's own address and a port. 0.0.0.0 is not allowed."}
-        </span>
-        {lookupError !== null && (
-          <span
-            role="alert"
-            data-tone="error"
-            data-testid="phone-link-lookup-error"
-            className="text-[11px] text-destructive"
-          >
-            {lookupError}
+      {children}
+
+      {listening && serving !== null ? (
+        <p
+          data-testid="pairing-address"
+          className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted-foreground"
+        >
+          <span>
+            Using {addressKind(serving, choices) ?? ""}{" "}
+            <span className="font-mono">{serving}</span>
           </span>
-        )}
-        <details className="text-[11px] text-muted-foreground">
-          <summary className="cursor-pointer">Which address?</summary>
-          <p className="mt-1">
-            Use this computer's Tailscale address (starts with 100.) so only
-            your own devices can reach it. A home network address works too.
-            IPv6 goes in brackets: [fd7a::1]:{view?.suggestedPort ?? "port"}.
-          </p>
-        </details>
-      </div>
-
-      <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
-        <legend className="mb-1.5 p-0 text-[12px] font-medium">
-          What the phone may start
-        </legend>
-        <p
-          data-testid="phone-link-commands-summary"
-          data-tone={wholeApp ? "warning" : undefined}
-          className={`flex flex-col text-[12px] ${
-            wholeApp
-              ? "text-amber-700 dark:text-amber-400"
-              : "text-muted-foreground"
-          }`}
-        >
-          {summary.map((line) => (
-            <span key={line}>{line}</span>
-          ))}
+          <Button
+            variant="link"
+            size="sm"
+            aria-label="Change address"
+            className="h-auto p-0 text-[12px]"
+            onClick={changeAddress}
+          >
+            Change
+          </Button>
         </p>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={listed.length === 0}
-            onClick={() => setCommands("")}
-          >
-            Allow nothing
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={view === null}
-            onClick={() =>
-              setCommands((view?.fullAppCommands ?? []).join("\n"))
-            }
-          >
-            Allow the whole app
-          </Button>
+      ) : null}
+
+      <details
+        data-testid="pairing-more"
+        open={moreOpen}
+        onToggle={(e) => setMoreOpen(e.currentTarget.open)}
+        className="rounded-md border px-4 py-2"
+      >
+        <summary className="cursor-pointer py-1 text-[12px] font-medium">
+          More settings
+        </summary>
+        <div className="flex flex-col gap-4 pt-3 pb-2">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={addressId} className="text-[12px] font-medium">
+              Address
+            </label>
+            {offered.length > 0 && (
+              <fieldset
+                aria-label="This computer's addresses"
+                className="m-0 flex min-w-0 flex-wrap gap-2 border-0 p-0"
+              >
+                {offered.map((c) => (
+                  <Button
+                    key={c.ip}
+                    variant={
+                      listen.trim() === c.value ? "secondary" : "outline"
+                    }
+                    size="sm"
+                    aria-label={
+                      KIND_LABEL[c.kind] === null
+                        ? `Use address ${c.value}`
+                        : `Use ${KIND_LABEL[c.kind]} address ${c.value}`
+                    }
+                    aria-pressed={listen.trim() === c.value}
+                    disabled={current === null}
+                    onClick={() => {
+                      setListen(c.value);
+                      refuse([], false);
+                    }}
+                  >
+                    {KIND_LABEL[c.kind] === null
+                      ? null
+                      : `${KIND_LABEL[c.kind]} `}
+                    <span className="font-mono text-[11px]">{c.ip}</span>
+                  </Button>
+                ))}
+              </fieldset>
+            )}
+            <Input
+              ref={addressRef}
+              id={addressId}
+              value={listen}
+              placeholder="ip:port"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              aria-invalid={addressWrong}
+              aria-describedby={addressWrong ? errorsId : undefined}
+              disabled={current === null}
+              onChange={(e) => {
+                setListen(e.target.value);
+                // The complaint was about what is being retyped; it is stale now.
+                if (addressWrong) refuse([], false);
+              }}
+              className="font-mono text-[12px] placeholder:font-sans placeholder:text-muted-foreground/70"
+            />
+            <span className="text-[11px] text-muted-foreground">
+              Tailscale (starts 100.) reaches only your own devices. 0.0.0.0 is
+              not allowed.
+            </span>
+            {lookupError !== null && (
+              <span
+                role="alert"
+                data-tone="error"
+                data-testid="phone-link-lookup-error"
+                className="text-[11px] text-destructive"
+              >
+                {lookupError}
+              </span>
+            )}
+          </div>
+
+          <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
+            <legend className="mb-1.5 p-0 text-[12px] font-medium">
+              What the phone may start
+            </legend>
+            <p
+              data-testid="phone-link-commands-summary"
+              data-tone={wholeApp ? "warning" : undefined}
+              className={`flex flex-col text-[12px] ${
+                wholeApp
+                  ? "text-amber-700 dark:text-amber-400"
+                  : "text-muted-foreground"
+              }`}
+            >
+              {summary.map((line) => (
+                <span key={line}>{line}</span>
+              ))}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={listed.length === 0}
+                onClick={() => setCommands("")}
+              >
+                Allow nothing
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={view === null}
+                onClick={() =>
+                  setCommands((view?.fullAppCommands ?? []).join("\n"))
+                }
+              >
+                Allow the whole app
+              </Button>
+            </div>
+            <details className="text-[11px] text-muted-foreground">
+              <summary className="cursor-pointer">Edit the list</summary>
+              <label htmlFor={commandsId} className="mt-1 block">
+                Commands, one per line
+              </label>
+              <Textarea
+                id={commandsId}
+                value={commands}
+                rows={6}
+                spellCheck={false}
+                disabled={current === null}
+                onChange={(e) => setCommands(e.target.value)}
+                className="mt-1 font-mono text-[11px]"
+              />
+            </details>
+          </fieldset>
+
+          <div className="flex items-center gap-3">
+            <Button
+              size="sm"
+              aria-disabled={switching || undefined}
+              disabled={current === null}
+              onClick={() => void save("keep", "save")}
+              className="aria-disabled:cursor-progress aria-disabled:opacity-50"
+            >
+              Save
+            </Button>
+            {unsaved && (
+              <span
+                data-testid="phone-link-unsaved"
+                className="text-[12px] text-amber-700 dark:text-amber-400"
+              >
+                Not saved yet.
+              </span>
+            )}
+          </div>
+
+          {more}
         </div>
-        <details className="text-[11px] text-muted-foreground">
-          <summary className="cursor-pointer">Edit the list</summary>
-          <label htmlFor={commandsId} className="mt-1 block">
-            Commands, one per line
-          </label>
-          <Textarea
-            id={commandsId}
-            value={commands}
-            rows={6}
-            spellCheck={false}
-            disabled={current === null}
-            onChange={(e) => setCommands(e.target.value)}
-            className="mt-1 font-mono text-[11px]"
-          />
-        </details>
-      </fieldset>
-
-      {unsaved && (
-        <p
-          data-testid="phone-link-unsaved"
-          className="flex flex-col text-[12px] text-amber-700 dark:text-amber-400"
-        >
-          <span>Not saved yet.</span>
-          <span>Save keeps it. The switch saves it too.</span>
-        </p>
-      )}
-
-      <div>
-        <Button
-          size="sm"
-          aria-disabled={switching || undefined}
-          disabled={current === null}
-          onClick={() => void save("keep", "save")}
-          className="aria-disabled:cursor-progress aria-disabled:opacity-50"
-        >
-          Save
-        </Button>
-      </div>
+      </details>
     </section>
   );
 }

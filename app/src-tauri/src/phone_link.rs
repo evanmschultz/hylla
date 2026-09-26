@@ -341,6 +341,7 @@ mod tests {
             "remote_pairing_show",
             "remote_device_revoke",
             "remote_link_rotate",
+            "remote_pairing_decide",
             "remote_link_settings_show",
             "remote_link_settings_save",
             "remote_link_addresses",

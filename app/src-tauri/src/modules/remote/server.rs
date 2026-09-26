@@ -24,13 +24,13 @@ use hylla_remote_link::link::{
     is_unspecified_host as unspecified, LinkFormatError, PairingLink, PairingSecret,
 };
 use hylla_remote_link::pacing::{KeystrokePolicy, PolicyError};
-use hylla_remote_link::record::{BucketError, RecordBuckets};
+use hylla_remote_link::record::{BucketError, RecordBuckets, PAIRING_APPROVED, PAIRING_DECLINED};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
-use super::link::{self, SealedSocket};
+use super::link::{self, Incoming, SealedSocket};
 use super::link_store::{LinkStore, LinkStoreError, Offer};
 use super::pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
 use super::share::{positive, SessionLimits};
@@ -148,7 +148,7 @@ impl fmt::Display for RemoteError {
             Self::Bind { addr, source } => match source.kind() {
                 std::io::ErrorKind::AddrNotAvailable => write!(
                     f,
-                    "Can't listen on {addr}. This computer doesn't have that address. Pick one below."
+                    "Can't listen on {addr}. This computer doesn't have that address. Choose Change address."
                 ),
                 std::io::ErrorKind::AddrInUse => write!(
                     f,
@@ -573,29 +573,89 @@ impl Shared {
         epoch
     }
 
+    /// The offer the hello was keyed with is still the open, unexpired one, so
+    /// Allow could still enroll the phone holding it.
+    fn offer_open(&self, psk: &[u8; PSK_LEN], now: SystemTime) -> bool {
+        self.store()
+            .offer()
+            .is_some_and(|o| now < o.expires_at() && o.secret().as_bytes() == psk)
+    }
+
     /// Consumes the offer the hello was keyed with and enrolls the phone in one
     /// write; a replaced or expired offer refuses.
     fn enroll(
         &self,
         psk: &[u8; PSK_LEN],
-        session: &Session,
+        public: &[u8; KEY_LEN],
+        label: &str,
         now: SystemTime,
     ) -> Option<watch::Receiver<u64>> {
         let mut store = self.store();
         // Before the write, so a closed server never spends the offer.
         let epoch = self.admit_epoch(&store)?;
-        let label = session.device_label().unwrap_or_default();
-        match store.consume_offer_and_enroll(
-            &PairingSecret::from_bytes(*psk),
-            session.remote_static(),
-            label,
-            now,
-        ) {
+        match store.consume_offer_and_enroll(&PairingSecret::from_bytes(*psk), public, label, now) {
             Ok(_) => Some(epoch),
             Err(e) => {
                 log::debug!("remote terminal: a pairing did not enroll: {e}");
                 None
             }
+        }
+    }
+}
+
+/// Sealed, so only the phone that asked can read the owner's answer.
+pub(super) const CLOSE_APPROVED: (u16, &str) = PAIRING_APPROVED;
+pub(super) const CLOSE_DECLINED: (u16, &str) = PAIRING_DECLINED;
+
+/// How a waiting phone's connection ends.
+enum Waited {
+    Answered((u16, &'static str)),
+    /// The phone closed, sealed or bare.
+    PhoneClosed,
+    Gone,
+}
+
+/// Holds a phone that proved the offer until the owner answers on this
+/// desktop. It is sealed in but served nothing: no terminal, no call. No
+/// timer: the request lasts while the phone waits, and a hang-up, a stop, a
+/// pause or a new offer ends it.
+async fn await_owner(
+    shared: &Shared,
+    link: &mut SealedSocket,
+    mut epoch: watch::Receiver<u64>,
+    psk: [u8; PSK_LEN],
+    public: [u8; KEY_LEN],
+    label: String,
+    mut asked: super::requests::Asked,
+) -> Waited {
+    loop {
+        tokio::select! {
+            allow = asked.answer() => {
+                if !allow {
+                    log::info!("remote: the owner declined {label}");
+                    return Waited::Answered(CLOSE_DECLINED);
+                }
+                let Some(_) = shared.enroll(&psk, &public, &label, SystemTime::now()) else {
+                    return Waited::Answered(CLOSE_REVOKED);
+                };
+                shared.authenticated(&public);
+                log::info!("remote: the owner allowed {label}");
+                return Waited::Answered(CLOSE_APPROVED);
+            }
+            changed = epoch.changed() => {
+                let closed = changed.is_err()
+                    || shared.stopped.load(Ordering::SeqCst)
+                    || shared.paused.load(Ordering::SeqCst);
+                if closed || !shared.offer_open(&psk, SystemTime::now()) {
+                    return Waited::Answered(CLOSE_REVOKED);
+                }
+            }
+            incoming = link.recv() => match incoming {
+                // A waiting phone has nothing to ask; what it sends is dropped.
+                Incoming::Frame(_) | Incoming::Unsupported => {}
+                Incoming::Closed => return Waited::PhoneClosed,
+                Incoming::Gone => return Waited::Gone,
+            },
         }
     }
 }
@@ -977,7 +1037,12 @@ async fn admission<S, F>(
     // The slot bounds unadmitted handshakes only: an admitted link, or one
     // about to be told it was refused, no longer holds it.
     drop(permit);
-    let Some((session, epoch)) = admitted else {
+    let Some(Handshaken {
+        session,
+        epoch,
+        pair,
+    }) = admitted
+    else {
         // The wire refusal is uniform by design; only this desktop-local line
         // may say which check refused.
         let why = if gated {
@@ -1000,6 +1065,27 @@ async fn admission<S, F>(
         link::settle(&mut socket).await;
         return;
     };
+    if let Some(psk) = pair {
+        let public = *session.remote_static();
+        let label = session.device_label().unwrap_or_default().to_owned();
+        let Ok(print) = fingerprint(&public) else {
+            return;
+        };
+        // Listed before ADMIT, so the panel can ask the moment the phone waits.
+        let asked = super::requests::ask(label.clone(), print);
+        log::info!("remote: {label} scanned the code and waits for the owner");
+        let mut link =
+            SealedSocket::new(socket, session, shared.buckets.clone(), shared.keystrokes);
+        if link.admit().await.is_err() {
+            return;
+        }
+        match await_owner(&shared, &mut link, epoch, psk, public, label, asked).await {
+            Waited::Answered(close) => link.close(close).await,
+            Waited::PhoneClosed => link.finish().await,
+            Waited::Gone => {}
+        }
+        return;
+    }
     let revocation = Revocation {
         shared: shared.clone(),
         device: *session.remote_static(),
@@ -1019,13 +1105,17 @@ async fn admission<S, F>(
     serve(link, shared, revocation).await;
 }
 
+/// A handshake that opened. `pair` holds the offer a PAIR proved: that phone is
+/// enrolled only once the owner allows it.
+struct Handshaken {
+    session: Session,
+    epoch: watch::Receiver<u64>,
+    pair: Option<[u8; PSK_LEN]>,
+}
+
 /// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
 /// is admitted, and no offer consumed, until CONFIRM opens.
-async fn handshake(
-    socket: &mut WebSocket,
-    shared: &Shared,
-    path: &str,
-) -> Option<(Session, watch::Receiver<u64>)> {
+async fn handshake(socket: &mut WebSocket, shared: &Shared, path: &str) -> Option<Handshaken> {
     let hello = next_binary(socket).await?;
     let now = SystemTime::now();
     let (keys, offer) = {
@@ -1058,12 +1148,25 @@ async fn handshake(
             return None;
         }
     };
-    let epoch = match resumed {
-        Some(epoch) => epoch,
-        None => shared.enroll(offer.as_ref()?, &session, SystemTime::now())?,
+    if let Some(epoch) = resumed {
+        shared.authenticated(&claimed);
+        return Some(Handshaken {
+            session,
+            epoch,
+            pair: None,
+        });
+    }
+    let psk = offer?;
+    // A stopped or paused server lists no request the owner could not grant.
+    let epoch = {
+        let store = shared.store();
+        shared.admit_epoch(&store)?
     };
-    shared.authenticated(&claimed);
-    Some((session, epoch))
+    Some(Handshaken {
+        session,
+        epoch,
+        pair: Some(psk),
+    })
 }
 
 /// Pre-admission, only a binary message carries a handshake; anything else
@@ -1856,6 +1959,104 @@ mod tests {
         let enrolled = testing::store_in(dir.path()).devices().len();
 
         assert_eq!((answer, enrolled), (rejected(), 0));
+    }
+
+    fn enrolled(server: &RemoteServer) -> Vec<String> {
+        server
+            .pairing(SystemTime::now())
+            .expect("a pairing")
+            .devices()
+            .iter()
+            .map(|d| d.label.clone())
+            .collect()
+    }
+
+    /// The code alone pairs nothing: a phone holding it waits, is served
+    /// nothing and is not enrolled until the owner allows it. Deny leaves the
+    /// offer open, so a photographed code that lost to Deny still lets the
+    /// owner's own phone pair.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_scanned_code_enrolls_only_on_the_owners_allow_and_deny_leaves_the_offer_open() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let key = || StaticKeypair::generate().expect("a phone key");
+
+        let mut stranger = testing::Phone::try_ask(&link, key(), WS_PATH)
+            .await
+            .expect("the code opens the handshake");
+        let waiting = super::super::requests::waiting().len();
+        let served = tokio::time::timeout(Duration::from_millis(300), stranger.recv()).await;
+        let while_waiting = enrolled(&server);
+        let denied = stranger.answer(false).await;
+        let after_deny = (enrolled(&server), super::super::requests::waiting().len());
+
+        let owner = key();
+        let allowed = testing::Phone::try_ask(&link, owner.clone(), WS_PATH)
+            .await
+            .expect("the same code still opens after a Deny")
+            .answer(true)
+            .await;
+        let after_allow = enrolled(&server);
+        let resumed =
+            testing::Phone::try_resume(server.addr(), link.desktop_key(), owner, WS_PATH).await;
+        let spent = testing::Phone::try_ask(&link, key(), WS_PATH)
+            .await
+            .map(drop);
+
+        assert_eq!(
+            (
+                waiting,
+                served.is_err(),
+                while_waiting,
+                denied,
+                after_deny,
+                allowed,
+                after_allow,
+                resumed.is_ok(),
+                spent,
+            ),
+            (
+                1,
+                true,
+                Vec::<String>::new(),
+                Err((CLOSE_DECLINED.0, CLOSE_DECLINED.1.to_owned())),
+                (Vec::new(), 0),
+                Ok(()),
+                vec!["test phone".to_owned()],
+                true,
+                rejected(),
+            ),
+        );
+    }
+
+    /// A phone that stops waiting takes its request with it, so the owner is
+    /// never asked about a phone that has gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_that_stops_waiting_leaves_no_request() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let phone = testing::Phone::try_ask(
+            &link,
+            StaticKeypair::generate().expect("a phone key"),
+            WS_PATH,
+        )
+        .await
+        .expect("the code opens the handshake");
+        let before = super::super::requests::waiting().len();
+        phone.close().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !super::super::requests::waiting().is_empty() {
+            assert!(Instant::now() < deadline, "the request outlived its phone");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!((before, enrolled(&server)), (1, Vec::<String>::new()));
     }
 
     /// Whether `flip` landed while an admission held the store lock, and
