@@ -14849,3 +14849,20 @@ an env value stored for a name off the allow-list.
 
 Broken if: a splitter chunk that begins or ends inside a grapheme cluster; the dependency added
 without its written justification.
+
+## DL-389 · OUR DEV AND TEST CHAT MODEL IS GLM 5.3 FLASH ON TOGETHER, VIA OPENROUTER (dev-settled 2026-09-26)
+
+Answers DL-384 item 4. This is the model Hylla's own development, live test tiers and e2e declare
+for OpenAI-compatible chat work (summaries, concepts, verdicts). It is a DEFAULT and FIXTURE choice,
+never compiled product policy: users still declare their own.
+
+1. **Model:** `z-ai/glm-5.3-flash` (open weights, MIT, Zhipu), through OpenRouter
+   (`https://openrouter.ai/api/v1`, key variable `OPENROUTER_API_KEY`).
+2. **Host pinned:** Together AI (San Francisco), with
+   `request_extra = {"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true}}`
+   so a request never falls back to another host.
+3. **Second choice:** `deepseek/deepseek-v4.1-flash`, also on Together.
+4. **Embeddings are unchanged:** `openai/text-embedding-3-small` on OpenRouter.
+
+Broken if: a local dev, live-tier or e2e declaration naming a different chat model with no
+recorded reason; a chat request in those tiers without the Together pin.
