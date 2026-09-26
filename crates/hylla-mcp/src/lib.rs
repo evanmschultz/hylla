@@ -995,10 +995,14 @@ impl HyllaServer {
     /// gate actually cares about (does a denied tool ever appear in the list).
     fn visible_router_tools(&self) -> Vec<rmcp::model::Tool> {
         let scope = self.scope();
+        // A card-pinned serve refuses every board-state write, so it is never
+        // offered one.
+        let card_pinned = self.card_pin().is_some();
         Self::combined_tool_router()
             .list_all()
             .into_iter()
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
+            .filter(|tool| !(card_pinned && tools::card::is_board_state_write(tool.name.as_ref())))
             .collect()
     }
 
@@ -1014,16 +1018,28 @@ impl HyllaServer {
         if registry::find(request.name.as_ref())
             .is_some_and(|spec| spec.authority == AuthorityClass::Sm)
         {
+            let board_write = tools::card::is_board_state_write(request.name.as_ref());
+            let code = if board_write {
+                tools::card::BOARD_WRITE_FORBIDDEN
+            } else {
+                "settings-admin-forbidden"
+            };
             authority_gate::enforce_orch_only(
                 request.name.as_ref(),
                 self.scope().authority.as_ref(),
             )
             .map_err(|err| {
+                let message = if board_write {
+                    format!(
+                        "`{}` is orchestrator-only; an agent cannot move or archive a board card",
+                        request.name
+                    )
+                } else {
+                    err.to_string()
+                };
                 rmcp::ErrorData::invalid_params(
-                    err.to_string(),
-                    Some(serde_json::json!({
-                        "hylla_error": "settings-admin-forbidden",
-                    })),
+                    message,
+                    Some(serde_json::json!({ "hylla_error": code })),
                 )
             })?;
             // A card pin marks an agent spawn even with no artifact tuple bound,
@@ -1035,9 +1051,7 @@ impl HyllaServer {
                         request.name,
                         pin.card_id()
                     ),
-                    Some(serde_json::json!({
-                        "hylla_error": "settings-admin-forbidden",
-                    })),
+                    Some(serde_json::json!({ "hylla_error": code })),
                 ));
             }
         }

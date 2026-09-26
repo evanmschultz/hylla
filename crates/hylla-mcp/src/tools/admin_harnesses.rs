@@ -97,6 +97,10 @@ pub struct HarnessDeclarationWire {
     /// persistable secret values.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Variable NAMES the spawn passes from its environment, never values.
+    /// Required, `[]` for none: the write replaces the row, so an omitted field
+    /// would silently clear the pass-through.
+    pub env_names: Vec<String>,
     /// Working directory; omitted means per-run isolation.
     pub cwd: Option<String>,
     /// Config directory seeded for the harness.
@@ -125,6 +129,7 @@ impl HarnessDeclarationWire {
             name: self.name,
             argv: self.argv,
             env: self.env,
+            env_names: self.env_names,
             cwd: self.cwd.map(Utf8PathBuf::from),
             config_dir: Utf8PathBuf::from(self.config_dir),
             mcp_seed: self.mcp_seed,
@@ -156,6 +161,8 @@ pub struct HarnessProfileOutput {
     pub name: String,
     /// Full argv exactly as declared.
     pub argv: Vec<String>,
+    /// Variable NAMES the spawn passes from its environment.
+    pub env_names: Vec<String>,
     /// Working directory; absent means per-run isolation.
     pub cwd: Option<String>,
     /// Config directory seeded for the harness.
@@ -179,6 +186,7 @@ impl From<HarnessProfile> for HarnessProfileOutput {
         Self {
             name: row.name,
             argv: row.argv,
+            env_names: row.env_names,
             cwd: row.cwd.map(Utf8PathBuf::into_string),
             config_dir: row.config_dir.into_string(),
             mcp_seed: row.mcp_seed,

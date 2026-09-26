@@ -67,8 +67,12 @@ fn policy_root() -> PathBuf {
 fn declared_profile(base: &str) -> DeclaredProfile {
     DeclaredProfile {
         name: PROFILE.to_string(),
-        argv: vec!["/bin/echo".to_string()],
+        argv: vec![
+            "/bin/echo".to_string(),
+            format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+        ],
         env: BTreeMap::new(),
+        env_names: Vec::new(),
         cwd: None,
         config_dir: RunDir::new(base, "cfg").workspace(),
         mcp_seed: Some(json!({ "mcpServers": {} })),
@@ -86,8 +90,11 @@ fn declared_profile(base: &str) -> DeclaredProfile {
 /// vouches `omp` and nothing else, so a probe running its own binary declares its own floor.
 fn stub_floor(base: &str) -> String {
     let path = format!("{base}/omp-stub-floor.toml");
-    std::fs::write(&path, "deny = [\"bash\"]\nargv_allow = [\"/bin/echo\"]\n")
-        .expect("write the stub floor");
+    std::fs::write(
+        &path,
+        "deny = [\"bash\"]\nargv_allow = [\"/bin/echo\", \"--model\"]\n",
+    )
+    .expect("write the stub floor");
     path
 }
 

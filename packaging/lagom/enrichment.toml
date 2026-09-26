@@ -2,10 +2,11 @@
 #
 # Sealed allowlist: an enrichment spawn gets the enrichment tool trio
 # (context/submit/ready — SPEC's child-completeness-gated summary pipeline)
-# plus enough read access (`hylla_search`, `hylla_node_full`) to look up a
-# node's own content before summarizing it. No graph-edit, shadow, concept,
-# or ingest surface — an enrichment worker's whole job is writing summaries
-# through the gated `hylla_submit_summary` tool, nothing else.
+# and NOTHING else. No search and no free node read: a summary is grounded in
+# the node's own enrichment context, which already carries its content and its
+# children's and dependencies' summaries; a reach past that context lets a
+# summary drift from what it summarizes. No graph-edit, shadow, concept, or
+# ingest surface either.
 #
 # Every `description` below is the registry's summary for that wire name,
 # verbatim: an agent reads THIS text, so a hand-edit here would ship a tool
@@ -27,13 +28,3 @@ description = "Writes a grounded summary; rejected if any CONTAINMENT child is u
 [tools.hylla_enrichment_ready]
 presence = "keep"
 description = "Returns the nodes ready to summarize now: every containment child and every import target of each is already satisfied. With claim, takes up to max_units for caller_id under the declared lease; no other caller is offered them until submitted, released, or expired."
-
-# --- minimum read access to inspect a node before summarizing it ---------
-
-[tools.hylla_search]
-presence = "keep"
-description = "Keyword search over the graph, or vector nearest-neighbour when mode is set."
-
-[tools.hylla_node_full]
-presence = "keep"
-description = "Full detail for a single node."

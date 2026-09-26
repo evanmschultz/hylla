@@ -17,6 +17,7 @@ use crate::cmd::lsp::LspReport;
 use crate::cmd::retraction::RetractionReport;
 use crate::cmd::routes::RoutesReport;
 use crate::cmd::search::SearchCliReport;
+use crate::cmd::settings::SettingsReport;
 use crate::cmd::skill::SkillReport;
 use crate::cmd::trust::TrustReport;
 use crate::cmd::workflow::WorkflowRunReport;
@@ -41,6 +42,8 @@ pub enum Report {
     Lsp(LspReport),
     /// `hylla routes {set,list}`'s result.
     Routes(RoutesReport),
+    /// `hylla settings {set,get,list,reset}`'s result.
+    Settings(SettingsReport),
     /// `hylla search`'s result — ranked hits plus the drain/truncation state.
     Search(SearchCliReport),
     /// `hylla ingest retractions`' result — real veracity-reconcile counts plus
@@ -260,6 +263,7 @@ impl Report {
                     }
                 ),
             },
+            Report::Settings(r) => r.human(),
             Report::Routes(r) => match r {
                 RoutesReport::List { entries, truncated } => {
                     let mut out =

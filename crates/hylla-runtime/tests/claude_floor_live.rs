@@ -201,7 +201,24 @@ fn profile(run: &SeededRunDir, home: &Path) -> HarnessProfile {
     env.insert("PATH".to_string(), require_env("PATH"));
     env.insert("HOME".to_string(), home.to_string_lossy().into_owned());
     env.insert("USER".to_string(), require_env("USER"));
-    let mut p = hylla_harness::default_claude();
+    // The SHIPPED claude profile, the shipped enrichment route's model placed, lowered by the
+    // production lowering — what a fresh install spawns.
+    let model = hylla_settings::shipped_agent_routes()
+        .expect("the shipped routes parse")
+        .into_iter()
+        .find(|r| r.agent_type == "enrichment")
+        .expect("the enrichment route ships")
+        .model;
+    let mut declared = hylla_settings::shipped_harness_profiles()
+        .expect("the shipped profiles parse")
+        .into_iter()
+        .find(|p| p.name == "claude")
+        .expect("claude ships");
+    for arg in &mut declared.argv {
+        *arg = arg.replace(hylla_settings::MODEL_PLACEHOLDER, &model);
+    }
+    let mut p =
+        hylla_runtime::routes::to_harness_profile(&declared).expect("the shipped profile lowers");
     p.env = env;
     p.config_seed.config_dir = run.claude();
     p.config_seed.mcp_seed = serde_json::json!({ "mcpServers": {} });

@@ -605,6 +605,8 @@ impl IntoResponse for SettingsHttpError {
                     // position and the rule only — the rejected element may BE
                     // the pasted secret, so `e.to_string()` cannot echo it.
                     | SettingsError::InvalidRouteEnvName { .. }
+                    // The same refusal for a profile's passed variable NAMES.
+                    | SettingsError::InvalidProfileEnvName { .. }
                     // The caller declared a node type with a blank half, which
                     // only the caller can correct. The variant carries the raw
                     // kind the caller itself sent and a `&'static str` naming
@@ -886,6 +888,10 @@ struct HarnessWire {
     argv: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// Variable NAMES the spawn passes from its environment. Required: the
+    /// write replaces the row, so an omitted field would silently clear the
+    /// pass-through and break the next spawn far from the edit.
+    env_names: Vec<String>,
     #[serde(default)]
     cwd: Option<String>,
     config_dir: String,
@@ -909,6 +915,7 @@ impl HarnessWire {
             name: p.name,
             argv: p.argv,
             env: p.env,
+            env_names: p.env_names,
             cwd: p.cwd.map(|c| c.into_string()),
             config_dir: p.config_dir.into_string(),
             mcp_seed: p.mcp_seed,
@@ -929,6 +936,7 @@ impl HarnessWire {
             name: self.name,
             argv: self.argv,
             env: self.env,
+            env_names: self.env_names,
             cwd: self.cwd.map(Utf8PathBuf::from),
             config_dir: Utf8PathBuf::from(self.config_dir),
             mcp_seed: self.mcp_seed,
@@ -1715,10 +1723,15 @@ struct AgentRouteWire {
     model: String,
     base_policy_ref: String,
     upstream_command: String,
-    #[serde(default)]
+    /// Required, as every declared column below: the write replaces the row, so
+    /// a default would silently strip what is stored.
     upstream_args: Vec<String>,
-    #[serde(default)]
     upstream_env_names: Vec<String>,
+    /// Required key, nullable value: `null` is no declaration, `""` names the
+    /// empty-named asset, and an omitted key is refused rather than read as
+    /// either.
+    #[serde(deserialize_with = "Option::deserialize")]
+    deny_set_ref: Option<String>,
     #[serde(default)]
     updated_at: i64,
 }
@@ -1735,6 +1748,7 @@ impl AgentRouteWire {
             upstream_command: r.upstream_command,
             upstream_args: r.upstream_args,
             upstream_env_names: r.upstream_env_names,
+            deny_set_ref: r.deny_set_ref,
             updated_at: r.updated_at.unix_timestamp(),
         }
     }
@@ -1753,9 +1767,7 @@ impl AgentRouteWire {
             upstream_args: self.upstream_args,
             upstream_env_names: self.upstream_env_names,
             updated_at: donor.updated_at,
-            // The wire carries no deny-set field yet, so there is nothing to
-            // declare here and ABSENT is the only honest value.
-            deny_set_ref: None,
+            deny_set_ref: self.deny_set_ref,
         }
     }
 }
@@ -2520,6 +2532,188 @@ mod tests {
         );
     }
 
+    /// A router over a seeded settings db, plus a handle to read that db back.
+    async fn harness_app() -> (Router, Arc<SettingsDb>) {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let state = RouterState::new(api, settings, empty_work().await)
+            .await
+            .expect("state");
+        let db = Arc::clone(&state.settings);
+        (router(state), db)
+    }
+
+    /// `POST /harness` with `body` as JSON.
+    fn harness_post(body: &serde_json::Value) -> Request {
+        axum::http::Request::post("/harness")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    /// A seeded profile rendered as the wire body a client would send.
+    async fn seeded_wire(db: &SettingsDb, name: &str) -> serde_json::Value {
+        let row = db
+            .harness_get(name)
+            .await
+            .expect("get")
+            .expect("seeded row");
+        serde_json::to_value(HarnessWire::from_profile(row)).expect("wire json")
+    }
+
+    /// A profile declaring a non-NAME `env_names` element is a 400 through the
+    /// REAL handler, locating the element without echoing it (it may be a
+    /// pasted secret), and the stored row is untouched.
+    #[tokio::test]
+    async fn harness_env_name_refusal_is_a_400_locating_the_element_without_echoing_it() {
+        let placeholder = "QZSYNTHETICPLACEHOLDERVALUE9X4TVB8";
+        let (app, db) = harness_app().await;
+        let before = db.harness_get("claude").await.expect("get").expect("row");
+        let mut body = seeded_wire(&db, "claude").await;
+        body["env_names"] = serde_json::json!(["PATH", placeholder]);
+
+        let response = oneshot(app, harness_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(text.contains("env_names"), "no column: {text}");
+        assert!(text.contains("element 1"), "no position: {text}");
+        assert!(!text.contains(placeholder), "echoed the element: {text}");
+        let after = db.harness_get("claude").await.expect("get").expect("row");
+        assert_eq!(after.env_names, before.env_names);
+    }
+
+    /// An update that omits `env_names` is refused, not read as "none": the
+    /// write replaces the row, so a default would silently strip the declared
+    /// pass-through and fail the next spawn far from this edit.
+    #[tokio::test]
+    async fn harness_post_without_env_names_is_refused_and_keeps_the_row() {
+        let (app, db) = harness_app().await;
+        let before = db.harness_get("claude").await.expect("get").expect("row");
+        assert!(
+            !before.env_names.is_empty(),
+            "precondition: the seeded row declares names"
+        );
+        let mut body = seeded_wire(&db, "claude").await;
+        body.as_object_mut()
+            .expect("object")
+            .remove("env_names")
+            .expect("wire carries env_names");
+
+        let response = oneshot(app, harness_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(
+            text.contains("env_names"),
+            "refusal does not name it: {text}"
+        );
+        let after = db.harness_get("claude").await.expect("get").expect("row");
+        assert_eq!(after.env_names, before.env_names);
+    }
+
+    /// A stored route whose every declared column is non-default, so a write
+    /// that dropped any one of them is visible in the read-back.
+    async fn seeded_route(db: &SettingsDb) -> AgentRouteRow {
+        let donor = db.harness_get("claude").await.expect("get").expect("row");
+        let stored = AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: donor.name.clone(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            updated_at: donor.updated_at,
+            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+        };
+        db.routes_set(&stored).await.expect("seed route");
+        db.routes_get("enricher").await.expect("get").expect("row")
+    }
+
+    fn route_post(body: &serde_json::Value) -> axum::http::Request<Body> {
+        axum::http::Request::post("/routes")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    /// Posting back exactly what was listed leaves every declared column as
+    /// stored: an edit that re-sends the row must never wipe a column the
+    /// wire failed to carry.
+    #[tokio::test]
+    async fn route_post_of_the_listed_row_keeps_every_declared_column() {
+        let (app, db) = harness_app().await;
+        let stored = seeded_route(&db).await;
+        let body = serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+
+        let response = oneshot(app, route_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.upstream_args, stored.upstream_args);
+        assert_eq!(after.upstream_env_names, stored.upstream_env_names);
+        assert_eq!(after.deny_set_ref, stored.deny_set_ref);
+    }
+
+    /// A route update omitting any declared column is refused, not read as
+    /// "none": the write replaces the row, so a default would silently strip
+    /// what is stored. `deny_set_ref: null` stays a valid explicit absence.
+    #[tokio::test]
+    async fn route_post_omitting_a_declared_column_is_refused_and_keeps_the_row() {
+        for field in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+            let (app, db) = harness_app().await;
+            let stored = seeded_route(&db).await;
+            let mut body =
+                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+            body.as_object_mut()
+                .expect("object")
+                .remove(field)
+                .unwrap_or_else(|| panic!("wire carries {field}"));
+
+            let response = oneshot(app, route_post(&body)).await.expect("infallible");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+            assert!(
+                text.contains(field),
+                "refusal does not name {field}: {text}"
+            );
+            let after = db.routes_get("enricher").await.expect("get").expect("row");
+            assert_eq!(after.upstream_args, stored.upstream_args, "{field}");
+            assert_eq!(
+                after.upstream_env_names, stored.upstream_env_names,
+                "{field}"
+            );
+            assert_eq!(after.deny_set_ref, stored.deny_set_ref, "{field}");
+        }
+
+        let (app, db) = harness_app().await;
+        let stored = seeded_route(&db).await;
+        let mut body = serde_json::to_value(AgentRouteWire::from_row(stored)).expect("wire");
+        body["deny_set_ref"] = serde_json::Value::Null;
+        let response = oneshot(app, route_post(&body)).await.expect("infallible");
+        assert_eq!(
+            response.status(),
+            StatusCode::NO_CONTENT,
+            "null is a declaration"
+        );
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.deny_set_ref, None);
+    }
+
     /// A minimal valid model-setting payload (model id only).
     fn model_setting(model: &str) -> AlgoModelSetting {
         AlgoModelSetting {
@@ -2693,7 +2887,7 @@ mod tests {
     async fn model_settings_crud_validation_and_no_leak() {
         let db = SettingsDb::open_in_memory().await.expect("open");
 
-        let mut s = model_setting("openai/gpt-x");
+        let mut s = model_setting("openrouter/z-ai/glm-5.3-flash");
         s.max_input_tokens = Some(8000);
         store_model_setting(
             &db,
@@ -2710,7 +2904,7 @@ mod tests {
         let listed = fetch_model_settings(&db).await.expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].algo_id, "summary");
-        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.model, "openrouter/z-ai/glm-5.3-flash");
         assert_eq!(listed[0].setting.max_input_tokens, Some(8000));
         assert!(listed[0].updated_at > 0);
 
@@ -2795,7 +2989,7 @@ mod tests {
             &db,
             &ModelSettingWire {
                 algo_id: "summary".into(),
-                setting: model_setting("openai/gpt-x"),
+                setting: model_setting("openrouter/z-ai/glm-5.3-flash"),
                 updated_at: 0,
             },
             false,
@@ -3101,6 +3295,7 @@ mod tests {
             // "b c" holds an embedded space: a join/split round trip would tear it.
             upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
             updated_at: 0,
         }
     }

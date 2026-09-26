@@ -350,6 +350,18 @@ pub struct ProviderSetting {
     pub request_extra: Option<String>,
 }
 
+/// Every [`ProviderSetting`] field, so a per-field verb can refuse a name the
+/// row cannot hold.
+pub const PROVIDER_SETTING_FIELDS: [&str; 7] = [
+    "base_url",
+    "auth_mode",
+    "key_env_var",
+    "timeout_ms",
+    "connect_timeout_ms",
+    "response_format",
+    "request_extra",
+];
+
 impl ProviderSetting {
     /// Fail-loud validation REUSING the read-side domain rules.
     ///
@@ -688,6 +700,27 @@ mod tests {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(toml).expect("valid provider fixture"));
         cascade
+    }
+
+    #[test]
+    fn the_field_list_is_exactly_what_the_row_serializes() {
+        let full = ProviderSetting {
+            base_url: String::new(),
+            auth_mode: String::new(),
+            key_env_var: Some(String::new()),
+            timeout_ms: 1,
+            connect_timeout_ms: 1,
+            response_format: Some(String::new()),
+            request_extra: Some(String::new()),
+        };
+        let serde_json::Value::Object(row) = serde_json::to_value(full).expect("serialize") else {
+            panic!("a provider row is an object");
+        };
+        let mut got: Vec<&str> = row.keys().map(String::as_str).collect();
+        let mut want = PROVIDER_SETTING_FIELDS.to_vec();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want);
     }
 
     /// The developer's own route, as `README.md` declares it.

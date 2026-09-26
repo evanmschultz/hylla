@@ -56,7 +56,9 @@
 //! every prompt group (component) and `prompt_profiles`, the named ordered
 //! lists of components, then [`PHONE_LINK_RECHECK_STEP`] writes the shipped
 //! `tuning.settings_recheck_ms` into a `phone_link` row that predates it, then
-//! [`UUID_MINT_TOTAL_STEP`] makes every stored uuid mint total). Each
+//! [`UUID_MINT_TOTAL_STEP`] makes every stored uuid mint total, then
+//! [`PROFILE_ENV_NAMES_STEP`] `harness_profiles.env_names`, the variable NAMES
+//! a profile passes from the spawning environment). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -71,7 +73,10 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = UUID_MINT_TOTAL_STEP;
+pub const SCHEMA_VERSION: i64 = PROFILE_ENV_NAMES_STEP;
+
+/// The version the `harness_profiles.env_names` step stamps.
+pub(crate) const PROFILE_ENV_NAMES_STEP: i64 = 36;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -1065,6 +1070,16 @@ UPDATE settings
    AND json_type(value, '$.tuning.settings_recheck_ms') IS NULL
 "#;
 
+/// The [`PROFILE_ENV_NAMES_STEP`] column: `harness_profiles.env_names`, the
+/// variable NAMES a profile passes from the spawning environment to its
+/// harness. Names only, never values: the value is read at spawn. `'[]'`
+/// default, so a row that predates the column passes nothing, which is what it
+/// declared. FROZEN once shipped.
+const DDL_PROFILE_ENV_NAMES: &str = r#"
+ALTER TABLE harness_profiles ADD COLUMN env_names TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(env_names));
+"#;
+
 /// The [`UUID_MINT_TOTAL_STEP`] step: every stored uuid mint — the column
 /// `DEFAULT`s from v18 on and the v31 mint triggers — draws its variant nibble
 /// from `random() & 3` instead of `abs(random()) % 4`.
@@ -1940,6 +1955,14 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             tx.execute_batch(&format!("PRAGMA schema_version = {}", cookie + 1))
                 .await
                 .seal()?;
+        }
+        from if from == PROFILE_ENV_NAMES_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent.
+            if table_exists(tx, "harness_profiles").await?
+                && !column_exists(tx, "harness_profiles", "env_names").await?
+            {
+                tx.execute_batch(DDL_PROFILE_ENV_NAMES).await.seal()?;
+            }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -2995,7 +3018,7 @@ mod tests {
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(
             profile_columns(&conn).await.len(),
-            12,
+            13,
             "current shape unchanged"
         );
         assert_eq!(
@@ -3453,9 +3476,11 @@ mod tests {
             .map(|r| r.get::<String>(0).expect("argv"))
     }
 
-    /// The v11 shape plus the v31 `uuid`: what a migrated file carries today.
+    /// The v11 shape plus the v31 `uuid` and `env_names`: what a migrated file
+    /// carries today.
     const CURRENT_PROFILE_COLUMNS: &str = "name,argv,cwd,config_dir,mcp_seed,output_mode,\
-                               timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at,uuid";
+                               timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at,uuid,\
+                               env_names";
     const V10_COLUMNS: &str = "prefix,cmd,headless_cmd,args,cwd,config_dir,mcp_seed,output_mode,\
                                timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at";
 
@@ -5617,6 +5642,47 @@ mod tests {
             .expect("replayed step");
         commit_migration_tx(tx).await.expect("commit");
         assert_eq!(schema_text(&early).await, schema_before);
+    }
+
+    /// Step numbers ship: a released build left files at the uuid-mint step, so
+    /// the `env_names` column must come AFTER it or those files skip the column.
+    #[tokio::test]
+    async fn env_names_step_runs_after_the_shipped_uuid_mint_step() {
+        assert_eq!(
+            UUID_MINT_TOTAL_STEP, 35,
+            "a shipped step number never moves"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..UUID_MINT_TOTAL_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 35);
+        assert!(
+            !column_exists(&early, "harness_profiles", "env_names")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 35 carries no env_names column"
+        );
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), 36);
+        assert!(
+            column_exists(db.conn(), "harness_profiles", "env_names")
+                .await
+                .expect("probe"),
+            "upgrading a 35 file must add env_names"
+        );
     }
 
     /// Every schema object's stored SQL, in name order.

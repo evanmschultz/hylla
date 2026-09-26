@@ -26,9 +26,12 @@ const CARD: &str = "kc-card";
 const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
-/// triple; the board and skill list read no corpus.
-const KEPT: [&str; 11] = [
+/// triple; the board tools and skill list touch no corpus.
+const KEPT: [&str; 14] = [
     "hylla_board_get",
+    "hylla_card_archive",
+    "hylla_card_move",
+    "hylla_card_unarchive",
     "hylla_concept_group",
     "hylla_god_nodes",
     "hylla_graph_nav",
@@ -40,7 +43,20 @@ const KEPT: [&str; 11] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 2] = ["hylla_board_get", "hylla_skill_list"];
+const UNPINNED: [&str; 5] = [
+    "hylla_board_get",
+    "hylla_card_archive",
+    "hylla_card_move",
+    "hylla_card_unarchive",
+    "hylla_skill_list",
+];
+/// The kept tools only an unbound serve answers.
+const ORCHESTRATOR_ONLY: [&str; 4] = [
+    "hylla_board_get",
+    "hylla_card_archive",
+    "hylla_card_move",
+    "hylla_card_unarchive",
+];
 const PINNED_ARGS: [&str; 3] = ["artifact_id", "branch", "version_pin"];
 
 fn repo_root() -> PathBuf {
@@ -196,20 +212,16 @@ impl Fixture {
         entry_of(&self.mint(session))
     }
 
-    /// A sealed ceiling identical to the orchestrator's minus its orchestrator-only tool.
+    /// A sealed ceiling identical to the orchestrator's minus its orchestrator-only tools.
     fn reads_only_ceiling(&self) -> PathBuf {
-        let shipped = std::fs::read_to_string(ceiling()).expect("read the shipped ceiling");
-        let board = "[tools.hylla_board_get]\npresence = \"keep\"";
-        assert!(
-            shipped.contains(board),
-            "the shipped ceiling keeps the board"
-        );
+        let mut ceiling = std::fs::read_to_string(ceiling()).expect("read the shipped ceiling");
+        for tool in ORCHESTRATOR_ONLY {
+            let kept = format!("[tools.{tool}]\npresence = \"keep\"");
+            assert!(ceiling.contains(&kept), "the shipped ceiling keeps {tool}");
+            ceiling = ceiling.replace(&kept, &format!("[tools.{tool}]\npresence = \"drop\""));
+        }
         let path = self.dir.path().join("reads-only.toml");
-        std::fs::write(
-            &path,
-            shipped.replace(board, "[tools.hylla_board_get]\npresence = \"drop\""),
-        )
-        .expect("write ceiling");
+        std::fs::write(&path, ceiling).expect("write ceiling");
         path
     }
 }
