@@ -879,8 +879,8 @@ pub struct AgentRouteWire {
     /// containing a space.
     #[serde(default)]
     pub upstream_args: Vec<String>,
-    /// NAMES of the environment variables the upstream command needs.
-    #[serde(default)]
+    /// NAMES of the environment variables the upstream command needs. Required:
+    /// the write replaces the row, so a default would silently strip them.
     pub upstream_env_names: Vec<String>,
     /// Last-write time (Unix seconds), OUTPUT-only (restamped on write).
     #[serde(default)]
@@ -1972,5 +1972,22 @@ mod tests {
             routes_list_impl(&db).await.expect("list").is_empty(),
             "a refused declaration must leave no row"
         );
+    }
+
+    /// An IPC route payload omitting `upstream_env_names` is refused at
+    /// deserialization, never read as "none": the set replaces the row, so a
+    /// default would silently strip the stored pass-through.
+    #[test]
+    fn a_route_wire_without_upstream_env_names_is_refused() {
+        let mut value = serde_json::to_value(route_wire("omit")).expect("to json");
+        serde_json::from_value::<AgentRouteWire>(value.clone()).expect("control parses");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("upstream_env_names")
+            .expect("wire carries upstream_env_names");
+        let err = serde_json::from_value::<AgentRouteWire>(value)
+            .expect_err("an omitted upstream_env_names must refuse");
+        assert!(err.to_string().contains("upstream_env_names"), "{err}");
     }
 }

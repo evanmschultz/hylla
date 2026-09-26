@@ -240,7 +240,7 @@ describe("env var names", () => {
         ...otherwiseValid("{}"),
         env_names: ["PATH", ""],
       }),
-    ).toMatch(/Env var names has a blank line/);
+    ).toMatch(/Env vars to pass has a blank line/);
   });
 
   /** Opens the create form with every required field but the names filled. */

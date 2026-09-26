@@ -606,6 +606,7 @@ fn serve_admin_routes_set_names_an_undeclared_profile() {
             "model": "claude-opus-5",
             "base_policy_ref": "policies/probe.json",
             "upstream_command": "claude",
+            "upstream_env_names": [],
         }}),
         "unknown-harness-profile",
     );
@@ -630,7 +631,67 @@ fn serve_admin_routes_set_names_an_undeclared_profile() {
             "model": "claude-opus-5",
             "base_policy_ref": "policies/probe.json",
             "upstream_command": "claude",
+            "upstream_env_names": [],
         }}),
+    );
+}
+
+/// A route set omitting `upstream_env_names` is refused rather than read as
+/// "none": the write replaces the row, so a default would silently strip the
+/// stored pass-through.
+#[test]
+fn serve_admin_routes_set_refuses_an_omitted_upstream_env_names() {
+    let mut serve = Serve::start("admin-routes-omit");
+    serve.ok(
+        "hylla_admin_harness_upsert",
+        json!({"profile": harness_profile("probe-harness")}),
+    );
+    let mut route = json!({
+        "agent_type": "probe-agent-omit",
+        "kind": "claude",
+        "profile_name": "probe-harness",
+        "model": "claude-opus-5",
+        "base_policy_ref": "policies/probe.json",
+        "upstream_command": "claude",
+        "upstream_env_names": ["ANTHROPIC_BASE_URL"],
+    });
+    serve.ok("hylla_admin_routes_set", json!({"route": route}));
+    route
+        .as_object_mut()
+        .expect("object")
+        .remove("upstream_env_names")
+        .expect("declared");
+
+    // rmcp reports a parameter that fails to deserialize as an `isError` tool
+    // result, not a JSON-RPC error, so either shape counts as refused.
+    let response = serve.call("hylla_admin_routes_set", json!({"route": route}));
+    let refused = response.get("error").is_some()
+        || response.pointer("/result/isError") == Some(&json!(true));
+    assert!(
+        refused,
+        "an omitted upstream_env_names was accepted: {response}"
+    );
+    assert!(
+        response
+            .to_string()
+            .contains("missing field `upstream_env_names`"),
+        "refusal does not name it: {response}"
+    );
+
+    let listed = serve.ok("hylla_admin_routes_list", json!({}));
+    let row = listed
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                row.get("agent_type").and_then(Value::as_str) == Some("probe-agent-omit")
+            })
+        })
+        .unwrap_or_else(|| panic!("the stored route must survive: {listed}"));
+    assert_eq!(
+        row.get("upstream_env_names"),
+        Some(&json!(["ANTHROPIC_BASE_URL"])),
+        "the stored pass-through changed: {row}"
     );
 }
 

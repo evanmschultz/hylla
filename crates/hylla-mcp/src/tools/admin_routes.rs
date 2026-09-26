@@ -119,7 +119,8 @@ pub struct AgentRouteDeclarationWire {
     #[serde(default)]
     pub upstream_args: Vec<String>,
     /// Environment variable names required upstream, never their values.
-    #[serde(default)]
+    /// Required: the write replaces the row, so a default would silently strip
+    /// the stored names.
     pub upstream_env_names: Vec<String>,
     /// Reference to the builtin-tool deny-set asset.
     ///

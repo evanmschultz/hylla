@@ -1725,7 +1725,8 @@ struct AgentRouteWire {
     upstream_command: String,
     #[serde(default)]
     upstream_args: Vec<String>,
-    #[serde(default)]
+    /// Required: the write replaces the row, so a default would silently strip
+    /// the stored pass-through.
     upstream_env_names: Vec<String>,
     #[serde(default)]
     updated_at: i64,
@@ -2616,6 +2617,51 @@ mod tests {
         );
         let after = db.harness_get("claude").await.expect("get").expect("row");
         assert_eq!(after.env_names, before.env_names);
+    }
+
+    /// A route update omitting `upstream_env_names` is refused, not read as
+    /// "none": the write replaces the row, so a default would silently strip
+    /// the stored pass-through.
+    #[tokio::test]
+    async fn route_post_without_upstream_env_names_is_refused_and_keeps_the_row() {
+        let (app, db) = harness_app().await;
+        let donor = db.harness_get("claude").await.expect("get").expect("row");
+        let stored = AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: donor.name.clone(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: Vec::new(),
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            updated_at: donor.updated_at,
+            deny_set_ref: None,
+        };
+        db.routes_set(&stored).await.expect("seed route");
+        let row = db.routes_get("enricher").await.expect("get").expect("row");
+        let mut body = serde_json::to_value(AgentRouteWire::from_row(row)).expect("wire json");
+        body.as_object_mut()
+            .expect("object")
+            .remove("upstream_env_names")
+            .expect("wire carries upstream_env_names");
+
+        let request = axum::http::Request::post("/routes")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let response = oneshot(app, request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(
+            text.contains("upstream_env_names"),
+            "refusal does not name it: {text}"
+        );
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.upstream_env_names, stored.upstream_env_names);
     }
 
     /// A minimal valid model-setting payload (model id only).

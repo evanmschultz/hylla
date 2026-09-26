@@ -146,7 +146,7 @@ export function validateHarnessDraft(d: HarnessDraft): string | null {
   if (d.argv.some((a) => a.trim().length === 0))
     return "argv has a blank line — one argument per line, no empties.";
   if (d.env_names.some((n) => n.trim().length === 0))
-    return "Env var names has a blank line — one name per line, no empties.";
+    return "Env vars to pass has a blank line — one name per line, no empties.";
   if (!d.config_dir.trim()) return "Config dir is required.";
   if (!d.mcp_seed.trim()) return SEED_REQUIRED;
   const seed = parseMcpSeed(d.mcp_seed);

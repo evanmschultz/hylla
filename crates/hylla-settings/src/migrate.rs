@@ -5644,6 +5644,47 @@ mod tests {
         assert_eq!(schema_text(&early).await, schema_before);
     }
 
+    /// Step numbers ship: a released build left files at the uuid-mint step, so
+    /// the `env_names` column must come AFTER it or those files skip the column.
+    #[tokio::test]
+    async fn env_names_step_runs_after_the_shipped_uuid_mint_step() {
+        assert_eq!(
+            UUID_MINT_TOTAL_STEP, 35,
+            "a shipped step number never moves"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..UUID_MINT_TOTAL_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 35);
+        assert!(
+            !column_exists(&early, "harness_profiles", "env_names")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 35 carries no env_names column"
+        );
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), 36);
+        assert!(
+            column_exists(db.conn(), "harness_profiles", "env_names")
+                .await
+                .expect("probe"),
+            "upgrading a 35 file must add env_names"
+        );
+    }
+
     /// Every schema object's stored SQL, in name order.
     async fn schema_text(conn: &Connection) -> Vec<String> {
         let mut rows = conn
