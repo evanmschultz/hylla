@@ -1,11 +1,12 @@
 """board.py against the real `hylla serve` and a scratch data dir.
 
-The scratch settings.db is a copy of a template plus the two embedding-route
-rows serve needs to start. Seeding them by SQL is a test fixture only: the real
-route is the desktop app's Settings > Embedding route panel.
+Each scratch data dir is declared the way an operator declares one: `hylla
+settings set` writes the embedding route serve needs to start, and creates
+settings.db doing it. The route is never dialled; no board call embeds.
 
-BOARD_TEST_HYLLA names the binary; it must carry the move and archive tools,
-and a binary without them fails the tests rather than skipping them.
+BOARD_TEST_HYLLA names the binary; it must carry the move and archive tools.
+A missing binary or scratch root fails the run: a suite that skips its setup
+reports green having tested nothing.
 """
 
 from __future__ import annotations
@@ -13,52 +14,67 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
 import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BOARD = HERE / "board.py"
-SCRATCH = Path(os.environ.get("BOARD_TEST_SCRATCH", "/Volumes/HyllaBuild/hylla-boardtool-scratch"))
-TEMPLATE = SCRATCH / "template" / "settings.db"
+SCRATCH = Path(os.environ.get("BOARD_TEST_SCRATCH") or tempfile.mkdtemp(prefix="board-test-"))
 HYLLA = os.environ.get("BOARD_TEST_HYLLA", str(Path.home() / ".cargo" / "bin" / "hylla"))
 
 EMBED_ROWS = {
     "models.embed_content": {
-        "model": "openai/text-embedding-3-small",
-        "embedding_dim": 1536,
+        "model": "fixture/text-embedding-fixture",
+        "embedding_dim": 8,
+        "max_input_tokens": 32768,
+        "margin": 0,
         "tokenizer": "cl100k_base",
-        "max_input_tokens": 8191,
-        "max_batch_tokens": 100000,
-        "max_batch_items": 96,
-        "fallback_policy": "reject",
+        "fallback_policy": "split",
     },
-    "providers.openai": {
-        "base_url": "https://openrouter.ai/api/v1",
-        "auth_mode": "api_key",
-        "key_env_var": "OPENROUTER_API_KEY",
-        "timeout_ms": 60000,
-        "connect_timeout_ms": 10000,
+    "providers.fixture": {
+        "base_url": "http://127.0.0.1:1/v1",
+        "auth_mode": "none",
+        "timeout_ms": 30000,
+        "connect_timeout_ms": 5000,
     },
 }
 
 
-def seed_data_dir(name: str) -> Path:
+def setUpModule():
+    if not Path(HYLLA).is_file():
+        raise RuntimeError(f"no hylla binary at {HYLLA}; set BOARD_TEST_HYLLA")
+    if not SCRATCH.is_dir():
+        raise RuntimeError(f"scratch root {SCRATCH} does not exist; set BOARD_TEST_SCRATCH")
+
+
+def settings_set(data_dir: Path, key: str, value: object) -> None:
+    r = subprocess.run(
+        [HYLLA, "settings", "set", key, json.dumps(value)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "HYLLA_DATA_DIR": str(data_dir)},
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"hylla settings set {key} refused: {r.stderr}")
+
+
+def scratch_dir(name: str) -> Path:
     d = SCRATCH / f"test-{name}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     d.mkdir(parents=True)
-    shutil.copy(TEMPLATE, d / "settings.db")
-    con = sqlite3.connect(d / "settings.db")
-    with con:
-        for key, value in EMBED_ROWS.items():
-            con.execute(
-                "INSERT OR REPLACE INTO settings (key, value, updated_at) "
-                "VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
-                (key, json.dumps(value)),
-            )
-    con.close()
+    return d
+
+
+def seed_data_dir(name: str) -> Path:
+    d = scratch_dir(name)
+    for key, value in EMBED_ROWS.items():
+        settings_set(d, key, value)
+    if not (d / "settings.db").is_file():
+        raise RuntimeError(f"hylla settings set made no settings.db in {d}")
     return d
 
 
@@ -89,7 +105,6 @@ def ok(t: unittest.TestCase, r: subprocess.CompletedProcess) -> object:
     return json.loads(r.stdout)
 
 
-@unittest.skipUnless(TEMPLATE.is_file() and Path(HYLLA).is_file(), "needs template settings.db and hylla")
 class BoardRoundTrip(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -122,6 +137,9 @@ class BoardRoundTrip(unittest.TestCase):
         self.assertEqual(c["author"], "agent-x")
         card = ok(self, board(self.dir, "get", key))
         self.assertEqual([e["body"] for e in card["comments"]], ["progress one"])
+        for blank in ("", "  \n\t "):
+            failed(self, board(self.dir, "comment", key, "--body", blank, author="agent-x"), "body-empty")
+        self.assertEqual(len(ok(self, board(self.dir, "get", key))["comments"]), 1, "a blank comment writes nothing")
 
         asked = ok(self, board(self.dir, "ask", "--card", key, "--title", "Q?", "--body", "why"))
         self.assertEqual(asked["notify"]["status"], "disabled")
@@ -210,7 +228,6 @@ class BoardRoundTrip(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["data"]["hylla_error"], "card-not-found")
 
 
-@unittest.skipUnless(Path(HYLLA).is_file(), "needs hylla")
 class BoardRefusals(unittest.TestCase):
     def test_missing_data_dir_refuses_and_creates_nothing(self):
         missing = SCRATCH / f"absent-{uuid.uuid4().hex}"
@@ -226,10 +243,9 @@ class BoardRefusals(unittest.TestCase):
 
     def test_serve_startup_failure_surfaces_stderr(self):
         # No embedding rows: serve refuses to start, and its own error reaches the caller.
-        d = SCRATCH / f"test-noembed-{os.getpid()}-{uuid.uuid4().hex[:6]}"
-        d.mkdir(parents=True)
+        d = scratch_dir("noembed")
         try:
-            shutil.copy(TEMPLATE, d / "settings.db")
+            settings_set(d, "providers.fixture", EMBED_ROWS["providers.fixture"])
             r = board(d, "list")
             self.assertEqual(r.returncode, 1, r.stdout)
             self.assertIn("hylla serve exited", r.stderr)
@@ -258,8 +274,7 @@ for line in sys.stdin:
 
 class ToolErrorResult(unittest.TestCase):
     def test_an_is_error_result_fails_the_command(self):
-        d = SCRATCH / f"test-iserror-{os.getpid()}-{uuid.uuid4().hex[:6]}"
-        d.mkdir(parents=True)
+        d = scratch_dir("iserror")
         try:
             stub = d / "stub-serve"
             stub.write_text(f"#!{sys.executable}\n{TOOL_ERROR_SERVER}", encoding="utf-8")
@@ -268,6 +283,43 @@ class ToolErrorResult(unittest.TestCase):
             self.assertEqual(r.returncode, 1, f"stdout={r.stdout}\nstderr={r.stderr}")
             self.assertIn("tool said no", r.stderr)
             self.assertIn("tool said no", json.loads(r.stdout)["error"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+# A server that writes each tool call's arguments to a file and answers with an
+# empty board, so a test can read exactly what board.py sent.
+RECORDING_SERVER = '''\
+import json, os, sys
+log = os.path.join(os.environ["HYLLA_DATA_DIR"], "calls.jsonl")
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg["method"] == "tools/call":
+        with open(log, "a") as f:
+            f.write(json.dumps(msg["params"]) + "\\n")
+        result = {"structuredContent": {"cards": [], "truncated": False}, "content": []}
+    else:
+        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "stub"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+'''
+
+
+class ArchivedFlag(unittest.TestCase):
+    def test_include_archived_is_sent_only_with_archived(self):
+        d = scratch_dir("archflag")
+        try:
+            stub = d / "stub-serve"
+            stub.write_text(f"#!{sys.executable}\n{RECORDING_SERVER}", encoding="utf-8")
+            stub.chmod(0o755)
+            for argv in (["list"], ["search", "x"], ["list", "--archived"], ["search", "x", "--archived"]):
+                ok(self, board(d, *argv, hylla=str(stub)))
+            calls = [json.loads(x) for x in (d / "calls.jsonl").read_text().splitlines()]
+            self.assertEqual(
+                [c["arguments"] for c in calls],
+                [{}, {}, {"include_archived": True}, {"include_archived": True}],
+            )
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

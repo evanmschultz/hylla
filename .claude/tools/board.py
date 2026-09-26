@@ -207,7 +207,8 @@ class Board:
         return [t for t in listed.get("tools", []) if t["name"].startswith(BOARD_PREFIXES)]
 
     def board(self, include_archived: bool = False) -> dict:
-        return self.call("hylla_board_get", {"include_archived": include_archived})
+        # Sent only when asked for: a serve older than archive refuses the field.
+        return self.call("hylla_board_get", {"include_archived": True} if include_archived else {})
 
 
 def card_line(c: dict) -> str:
