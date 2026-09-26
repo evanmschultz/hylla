@@ -1311,6 +1311,12 @@ pub struct IngestReport {
     /// without the transform did.
     #[serde(default)]
     pub content_splits: ContentSplitReport,
+    /// Summary vectors written for summaries this ingest carried forward. Not
+    /// part of [`Self::embedding`], which partitions CONTENT inputs; without
+    /// it a reader cannot tell a carried summary was re-embedded. Older wire
+    /// reports deserialize as zero, which is what they wrote.
+    #[serde(default)]
+    pub carried_summary_vectors: u64,
 }
 
 #[cfg(test)]
@@ -1808,6 +1814,7 @@ mod tests {
                     chars: 7000,
                 }],
             },
+            carried_summary_vectors: 2,
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();

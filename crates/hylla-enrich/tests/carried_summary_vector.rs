@@ -8,6 +8,7 @@
 //! `count(*)`, which the external planner misreads on this table (DL-192).
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
@@ -18,6 +19,10 @@ use hylla_enrich::{
     DeclaredEligibilityPolicy, Eligibility, EligibilityPolicy, EnrichmentStore, SubmitOutcome,
     SummaryEmbeddingRuntime, SummarySubmission, submit_summaries,
 };
+use hylla_ingest::embedding::EmbeddingLowerError;
+use hylla_ingest::pipeline::EmbeddingExecutionError;
+use hylla_ingest::{CodeOnlyDocLoadError, IngestError, IngestReport};
+use hylla_llm::FallbackPolicy;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Edge, EdgeQuery, Enrichment, EnrichmentStatus, Node,
     NodeId, NodeQuery, Scope, Snapshot,
@@ -71,8 +76,10 @@ impl EnrichmentSubmitStore for RealStore {
     }
 }
 
+/// Text-dependent on both routes, so a row can be matched to the text it
+/// embeds rather than merely counted.
 fn embedder() -> SummaryEmbeddingRuntime {
-    let content = hylla_ingest::testing::content_embedding_runtime();
+    let content = hylla_ingest::testing::text_embedding_runtime();
     SummaryEmbeddingRuntime::new(
         content.bounded(),
         *content.guard(),
@@ -134,22 +141,32 @@ impl World {
         std::fs::write(self.repo.path().join(file), body).expect("setup: write fixture file");
     }
 
-    async fn ingest(&self, snapshot: i64) {
+    async fn ingest(&self, snapshot: i64) -> IngestReport {
+        self.try_ingest(
+            snapshot,
+            Some(hylla_ingest::testing::text_embedding_runtime()),
+        )
+        .await
+        .expect("the ingest succeeds")
+    }
+
+    async fn try_ingest(
+        &self,
+        snapshot: i64,
+        runtime: Option<hylla_ingest::embedding::ContentEmbeddingRuntime>,
+    ) -> Result<IngestReport, Box<IngestError<CodeOnlyDocLoadError>>> {
         let root = Utf8PathBuf::from_path_buf(self.repo.path().to_path_buf())
             .expect("setup: utf8 repo root");
         let shared: Arc<dyn Storage> = Arc::new(self.storage.clone());
-        hylla_ingest::code_only_pipeline(
-            shared,
-            Some(hylla_ingest::testing::content_embedding_runtime()),
-        )
-        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
-        .ingest(
-            &root,
-            self.artifact.clone(),
-            Snapshot::committed(snapshot).expect("setup: committed snapshot"),
-        )
-        .await
-        .expect("the ingest succeeds");
+        hylla_ingest::code_only_pipeline(shared, runtime)
+            .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
+            .ingest(
+                &root,
+                self.artifact.clone(),
+                Snapshot::committed(snapshot).expect("setup: committed snapshot"),
+            )
+            .await
+            .map_err(Box::new)
     }
 
     async fn head(&self) -> Vec<Node> {
@@ -192,6 +209,11 @@ impl World {
     /// Enriches every summarizable node, children before parents, until no
     /// submit is accepted.
     async fn enrich_everything(&self) {
+        self.enrich_everything_with(|id| format!("summary of {id}"))
+            .await;
+    }
+
+    async fn enrich_everything_with(&self, text: impl Fn(&NodeId) -> String) {
         let policy = shipped_policy().await;
         let store = RealStore(self.storage.clone());
         loop {
@@ -219,7 +241,7 @@ impl World {
                             last_reviewed_at: None,
                             review_pass: 0,
                             status: EnrichmentStatus::Enriched,
-                            summary: format!("summary of {id}"),
+                            summary: text(&id),
                         },
                     }],
                 )
@@ -256,6 +278,42 @@ impl World {
         }
         out
     }
+
+    /// Components of every OPEN summary-facet row of `node`, enumerated.
+    async fn open_summary_components(&self, node: &NodeId) -> Vec<Vec<f32>> {
+        let conn = libsql::Builder::new_local(self.db.as_str())
+            .build()
+            .await
+            .expect("setup: open corpus file")
+            .connect()
+            .expect("setup: connect corpus");
+        let mut rows = conn
+            .query(
+                "SELECT embedding FROM node_embeddings
+                 WHERE node_id = ?1 AND facet = 'summary' AND version_end IS NULL",
+                [node.as_str()],
+            )
+            .await
+            .expect("setup: read summary vector blobs");
+        let width = hylla_ingest::testing::DIMENSION as usize;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("setup: summary row") {
+            let blob = row.get::<Vec<u8>>(0).expect("setup: embedding blob");
+            assert_eq!(
+                blob.len(),
+                width * 4,
+                "setup: an f32 blob of the declared width"
+            );
+            out.push(
+                blob.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b))
+                    .collect(),
+            );
+        }
+        out
+    }
 }
 
 fn summary(node: &Node) -> Option<&str> {
@@ -280,6 +338,15 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         vec![alpha.version.version_start.value()],
         "precondition: `alpha` holds one open summary vector"
     );
+    let alpha_summary = summary(&alpha)
+        .expect("precondition: summarised")
+        .to_owned();
+    let summary_vector = hylla_ingest::testing::text_vector(&alpha_summary);
+    assert_eq!(
+        world.open_summary_components(&alpha.core.id).await,
+        vec![summary_vector.clone()],
+        "precondition: enrichment embedded the summary text itself"
+    );
     let beta_file = world.file_node("beta.rs").await;
     assert!(
         summary(&beta_file).is_some(),
@@ -287,7 +354,7 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
     );
 
     world.write("beta.rs", "pub fn beta() -> u32 {\n    3\n}\n");
-    world.ingest(2).await;
+    let report = world.ingest(2).await;
 
     let carried = world.node_named("alpha").await;
     assert_eq!(
@@ -303,6 +370,26 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         world.open_summary_vectors(&carried.core.id).await,
         vec![carried.version.version_start.value()],
         "the carried summary must keep exactly one open summary vector, on its live generation"
+    );
+    assert_eq!(
+        world.open_summary_components(&carried.core.id).await,
+        vec![summary_vector],
+        "the carried vector is the embedding of the carried summary, identical to the one \
+         enrichment wrote"
+    );
+    let carried_count = u64::try_from(
+        world
+            .head()
+            .await
+            .iter()
+            .filter(|n| n.enrichment.is_some())
+            .count(),
+    )
+    .expect("count fits u64");
+    assert!(carried_count > 0, "precondition: summaries were carried");
+    assert_eq!(
+        report.carried_summary_vectors, carried_count,
+        "the report counts one vector per carried summary"
     );
 
     let beta = world.node_named("beta").await;
@@ -323,5 +410,83 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
             .await
             .is_empty(),
         "the dependant's old summary vector does not outlive its summary"
+    );
+}
+
+/// A carried summary the declared model can no longer take refuses the ingest
+/// before any provider call, so the content batch it would discard is never
+/// paid for, and the event names the policy the user declared.
+#[tokio::test]
+async fn an_over_cap_carried_summary_refuses_before_any_content_is_embedded() {
+    let world = World::new().await;
+    world.write("alpha.rs", "pub fn alpha() -> u32 {\n    1\n}\n");
+    world.ingest(1).await;
+    world.enrich_everything_with(|_| "word ".repeat(200)).await;
+    let alpha = world.node_named("alpha").await;
+    assert!(summary(&alpha).is_some(), "precondition: summarised");
+
+    let (runtime, calls) =
+        hylla_ingest::testing::counting_text_embedding_runtime(64, FallbackPolicy::Split);
+    let error = world
+        .try_ingest(2, Some(runtime))
+        .await
+        .expect_err("a summary over the declared cap is never published vectorless");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "no provider call is spent on a batch the refusal discards: {error:?}"
+    );
+    let IngestError::EmbeddingAfterReconcile { source, .. } = error.as_ref() else {
+        panic!("expected an embedding-stage refusal: {error:?}");
+    };
+    let EmbeddingExecutionError::Preflight(stage) = source else {
+        panic!("expected the provider-free preflight to refuse: {error:?}");
+    };
+    let EmbeddingLowerError::CarriedSummaryOverCap { events } = stage.as_ref() else {
+        panic!("expected a carried-summary capacity refusal: {error:?}");
+    };
+    assert!(
+        events
+            .iter()
+            .any(|e| e.node == alpha.core.id.to_string() && e.policy == "split"),
+        "the event names the node and the DECLARED policy: {events:?}"
+    );
+}
+
+/// A tree with no embeddable content still carries summaries, and each owes a
+/// vector: without a declaration the re-ingest refuses rather than publish a
+/// summary nothing can find.
+#[tokio::test]
+async fn carried_summaries_without_an_embedding_declaration_refuse_the_ingest() {
+    const TREE: (&str, &str) = ("lib.rs", "");
+    let control = World::new().await;
+    control.write(TREE.0, TREE.1);
+    control
+        .try_ingest(1, None)
+        .await
+        .expect("precondition: the tree alone owes no vector, so no declaration is needed");
+
+    let world = World::new().await;
+    world.write(TREE.0, TREE.1);
+    world.ingest(1).await;
+    world.enrich_everything().await;
+    let summarised = world
+        .head()
+        .await
+        .into_iter()
+        .filter(|n| summary(n).is_some())
+        .count();
+    assert!(summarised > 0, "precondition: something was summarised");
+
+    let error = world
+        .try_ingest(2, None)
+        .await
+        .expect_err("a carried summary with no declaration is never published vectorless");
+    assert!(
+        matches!(
+            *error,
+            IngestError::MissingEmbeddingDeclaration { eligible_nodes } if eligible_nodes == summarised
+        ),
+        "{error:?}"
     );
 }
