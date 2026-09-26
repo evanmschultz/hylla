@@ -14836,3 +14836,16 @@ released upstream while Hylla main still pins the old tag.
 Broken if: a summary agent that can read beyond its prompt or write beyond its node, on either
 route; a saved opt-in applied with no warning; a lockfile of those three formats skipped silently;
 an env value stored for a name off the allow-list.
+
+## DL-388 · "READER" NAMES A DECLARED FORMAT PARSER; THE SPLITTER NEVER BREAKS A GRAPHEME (dev-ruled 2026-09-26)
+
+1. **The word is "reader".** A reader is a declared command that reads a file format Hylla does not
+   parse itself and returns byte ranges (RM49). Hylla's own plain-text splitter is the first
+   reader. The words "plugin" and "mod" stay unused.
+2. **The plain-text splitter never cuts inside a user-perceived character** (a grapheme: a
+   multi-part emoji, a flag, a combining accent). The developer approves a Unicode segmentation
+   dependency for this, subject to the DL-382 written justification (licence, advisories, yank
+   history, maintenance) recorded when it is added.
+
+Broken if: a splitter chunk that begins or ends inside a grapheme cluster; the dependency added
+without its written justification.
