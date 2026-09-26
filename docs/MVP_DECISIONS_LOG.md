@@ -15018,3 +15018,18 @@ returns short without saying so; a DiskANN knob a user cannot declare.
    docs. "Kanban" is not a product word.
 
 Broken if: a Hylla surface opening in its own window; a user-facing "Kanban" label.
+
+## DL-398 · RE-EXPORTS AND `implements` ARE DEPENDENCIES (dev-ruled 2026-09-26)
+
+Extends DL-348 items 2-3 ("a summary's context is its immediate children and dependencies").
+
+1. **A re-export is a dependency.** A file that re-exports a name (Rust `pub use`, Python
+   `from .x import y`, TS `export … from`) gets a dependency edge, resolved by the language server,
+   to where that name is defined. Its summary waits for, and includes, what it exposes.
+2. **`implements` is a dependency.** A type's summary waits for, and includes, the summary of the
+   trait or interface it implements.
+3. Both follow each language's DECLARED rules, never a compiled per-language case, and a change to
+   the depended-on node re-summarises the dependant (DL-348 item 3).
+
+Broken if: a barrel or `__init__` file summarised before what it re-exports; a type summarised
+before the trait or interface it implements.
