@@ -3,7 +3,8 @@ export type PaneId = number;
 export type SplitDir = "row" | "col";
 
 export type PaneNode =
-  | { kind: "leaf"; id: PaneId; cwd?: string }
+  /** `pty`: the shell a restored leaf held before a reload, until it is claimed. */
+  | { kind: "leaf"; id: PaneId; cwd?: string; pty?: number }
   | {
       kind: "split";
       id: PaneId;

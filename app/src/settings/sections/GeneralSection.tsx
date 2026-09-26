@@ -51,6 +51,8 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { useEffect, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { ReplayRingSetting } from "./ReplayRingSetting";
+import { UpdatesSettings } from "./UpdatesSettings";
 
 const APPEARANCE: {
   id: ThemePref;
@@ -440,6 +442,8 @@ export function GeneralSection() {
             </SelectContent>
           </Select>
         </SettingRow>
+        {/* Only the desktop reloads a page over running shells. */}
+        {!phone && <ReplayRingSetting />}
       </div>
 
       <div className="flex flex-col gap-2">
@@ -480,6 +484,9 @@ export function GeneralSection() {
           </div>
         </div>
       )}
+
+      {/* The desktop process is what updates; the phone follows it. */}
+      {!phone && <UpdatesSettings />}
     </div>
   );
 }

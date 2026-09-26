@@ -1,8 +1,15 @@
 import { native } from "@/modules/ai/lib/native";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { Tab } from "@/modules/tabs";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
+import {
+  claimLiveShells,
+  liveAtBoot,
+  reapUnclaimed,
+} from "@/modules/terminal/lib/reattach";
+import { claimRestoredPty } from "@/modules/terminal/lib/useTerminalSession";
 import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import { useEffect, useRef } from "react";
 import { activeSpaceEnv, freshTabCwd } from "./activeSpace";
@@ -57,6 +64,9 @@ export function useSpacesBoot({
     done.current = true;
 
     void (async () => {
+      // Shells a restored leaf takes over; every other desktop shell left by a
+      // reload is ended once the restore settles, whether or not it succeeded.
+      let keep: Iterable<number> = [];
       try {
         const { spaces, activeId, states } = await loadAll();
 
@@ -84,14 +94,20 @@ export function useSpacesBoot({
           return;
         }
 
-        const restored: Tab[] = [];
+        const hydrated: Tab[] = [];
         for (const space of spaces) {
           const st = states.get(space.id);
           if (!st) continue;
-          restored.push(
+          hydrated.push(
             ...hydrateTabs(st.tabs, space.id, allocId, reattachDesktopSession),
           );
         }
+        const { tabs: restored, claims } = claimLiveShells(
+          hydrated,
+          liveAtBoot(),
+        );
+        for (const [leafId, ptyId] of claims) claimRestoredPty(leafId, ptyId);
+        keep = claims.values();
 
         const active =
           activeId && spaces.some((s) => s.id === activeId)
@@ -126,6 +142,12 @@ export function useSpacesBoot({
       } catch (e) {
         console.error("[hylla] spaces boot failed:", e);
       } finally {
+        // The phone holds no desktop shells, and may not end them.
+        if (!isPhoneBuild()) {
+          await reapUnclaimed(keep).catch((e: unknown) =>
+            console.error("[hylla] closing unclaimed shells failed:", e),
+          );
+        }
         markBooted();
       }
     })();

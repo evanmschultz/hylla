@@ -102,11 +102,52 @@ pub enum Delivery {
     Resync(Replay),
 }
 
-struct Ring {
+/// The most recent output up to a byte bound. Not synchronised: every holder
+/// wraps it in the lock that orders its publishes against its snapshots.
+pub struct ReplayRing {
     chunks: VecDeque<Arc<[u8]>>,
     bytes: usize,
     cap: usize,
     truncated: bool,
+}
+
+impl ReplayRing {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            bytes: 0,
+            cap,
+            truncated: false,
+        }
+    }
+
+    pub fn push(&mut self, chunk: Arc<[u8]>) {
+        self.bytes += chunk.len();
+        self.chunks.push_back(chunk);
+        // Whole-chunk eviction: slicing a chunk could split an escape sequence.
+        while self.bytes > self.cap {
+            let Some(old) = self.chunks.pop_front() else {
+                break;
+            };
+            self.bytes -= old.len();
+            self.truncated = true;
+        }
+    }
+
+    pub fn snapshot(&self) -> Replay {
+        let mut bytes = Vec::with_capacity(self.bytes);
+        for chunk in &self.chunks {
+            bytes.extend_from_slice(chunk);
+        }
+        Replay {
+            bytes,
+            truncated: self.truncated,
+        }
+    }
+}
+
+struct Ring {
+    replay: ReplayRing,
     tx: broadcast::Sender<Arc<[u8]>>,
 }
 
@@ -114,15 +155,7 @@ impl Ring {
     // Snapshot and subscribe under the caller's lock: a concurrent publish
     // lands wholly in the snapshot or wholly in the receiver.
     fn attach(&self) -> (Replay, broadcast::Receiver<Arc<[u8]>>) {
-        let mut bytes = Vec::with_capacity(self.bytes);
-        for chunk in &self.chunks {
-            bytes.extend_from_slice(chunk);
-        }
-        let replay = Replay {
-            bytes,
-            truncated: self.truncated,
-        };
-        (replay, self.tx.subscribe())
+        (self.replay.snapshot(), self.tx.subscribe())
     }
 }
 
@@ -141,10 +174,7 @@ impl Fanout {
         let (tx, _) = broadcast::channel(limits.broadcast_chunks);
         Self {
             ring: Arc::new(Mutex::new(Ring {
-                chunks: VecDeque::new(),
-                bytes: 0,
-                cap: limits.ring_bytes,
-                truncated: false,
+                replay: ReplayRing::new(limits.ring_bytes),
                 tx,
             })),
         }
@@ -158,16 +188,7 @@ impl Fanout {
         }
         let chunk: Arc<[u8]> = Arc::from(chunk);
         let mut ring = lock(&self.ring);
-        ring.bytes += chunk.len();
-        ring.chunks.push_back(chunk.clone());
-        // Whole-chunk eviction: slicing a chunk could split an escape sequence.
-        while ring.bytes > ring.cap {
-            let Some(old) = ring.chunks.pop_front() else {
-                break;
-            };
-            ring.bytes -= old.len();
-            ring.truncated = true;
-        }
+        ring.replay.push(chunk.clone());
         // Err only means nobody is attached; the ring already holds the bytes.
         let _ = ring.tx.send(chunk);
     }

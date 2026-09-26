@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use super::agent_detect::{AgentDetector, AgentSignal};
 use super::da_filter::DaFilter;
-use super::fanout::{Fanout, FanoutLimits};
+use super::fanout::{Fanout, FanoutLimits, ReplayRing};
 use super::shell_init;
 use super::Owner;
 use crate::modules::workspace::WorkspaceEnv;
@@ -22,6 +22,9 @@ const AGENT_EVENT: &str = "terax:agent-signal";
 const FLUSH_COALESCE: Duration = Duration::from_millis(4);
 const FLUSH_MAX_IDLE: Duration = Duration::from_millis(50);
 const READ_BUF: usize = 16 * 1024;
+/// A ring evicts whole chunks; one smaller than a read can empty itself and
+/// still report output as trimmed.
+pub(crate) const MIN_RELOAD_RING_BYTES: usize = READ_BUF;
 // Cap on buffered-but-not-yet-flushed bytes. On overflow we discard the
 // entire pending buffer and emit an SGR-reset + notice in its place.
 // Dropping a partial prefix would slice a CSI sequence in half and corrupt
@@ -57,6 +60,54 @@ pub struct Session {
     /// `None` when no fanout bound is declared.
     pub fanout: Option<Arc<Fanout>>,
     pub(super) owner: Owner,
+    /// The page this session's output goes to. Every delivery holds the lock
+    /// across publish and send, so a reattach's replay and its first live
+    /// chunk can neither overlap nor leave a gap.
+    pub(super) sink: Arc<Mutex<Sink>>,
+}
+
+/// A page's two channels, plus what a reloaded page gets back. The channels
+/// are `None` while no page holds the session: a reloaded page's channel ids
+/// mean nothing to its successor, and a send into them queues payload for a
+/// fetch nobody will make.
+#[derive(Default)]
+pub(crate) struct Sink {
+    pub data: Option<Channel<Response>>,
+    pub exit: Option<Channel<i32>>,
+    /// The terminal's own replay, apart from the phone link's fanout, so a
+    /// reload restores the screen whether or not a phone was ever paired.
+    pub reload: Option<ReplayRing>,
+}
+
+impl Sink {
+    pub(super) fn bind(&mut self, data: Channel<Response>, exit: Channel<i32>) {
+        self.data = Some(data);
+        self.exit = Some(exit);
+    }
+
+    /// Keeps the replay: it is what the next page gets back.
+    pub(super) fn detach(&mut self) {
+        self.data = None;
+        self.exit = None;
+    }
+
+    /// A refused send detaches the page instead of stopping the flusher: the
+    /// session keeps running, and the ring keeps its output for a reattach.
+    fn send(&mut self, chunk: Vec<u8>) {
+        if let Some(reload) = &mut self.reload {
+            reload.push(Arc::from(chunk.as_slice()));
+        }
+        let Some(data) = &self.data else { return };
+        if let Err(e) = data.send(Response::new(chunk)) {
+            log::debug!("pty sink detached, channel refused: {e}");
+            self.data = None;
+        }
+    }
+}
+
+pub(super) fn lock_sink(sink: &Mutex<Sink>) -> std::sync::MutexGuard<'_, Sink> {
+    sink.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Drop for Session {
@@ -129,13 +180,8 @@ fn deliver(fanout: Option<&Fanout>, chunk: Vec<u8>, sink: impl FnOnce(Vec<u8>) -
     sink(chunk)
 }
 
-/// Returns once `done` is set with nothing pending, or when `sink` refuses.
-fn run_flusher(
-    pending: &Pending,
-    done: &AtomicBool,
-    fanout: Option<&Fanout>,
-    mut sink: impl FnMut(Vec<u8>) -> bool,
-) {
+/// Returns once `done` is set with nothing pending, or when `emit` refuses.
+fn run_flusher(pending: &Pending, done: &AtomicBool, mut emit: impl FnMut(Vec<u8>) -> bool) {
     let (lock, cv) = pending;
     loop {
         {
@@ -154,7 +200,7 @@ fn run_flusher(
         if chunk.is_empty() {
             continue;
         }
-        if !deliver(fanout, chunk, &mut sink) {
+        if !emit(chunk) {
             return;
         }
     }
@@ -171,6 +217,7 @@ pub fn spawn<R: Runtime>(
     workspace: WorkspaceEnv,
     blocks: bool,
     shell: Option<String>,
+    reload_ring_bytes: Option<usize>,
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
@@ -206,6 +253,7 @@ pub fn spawn<R: Runtime>(
             pixel_height: 0,
         },
         host,
+        reload_ring_bytes,
         on_data,
         on_exit,
     )
@@ -219,11 +267,18 @@ pub(super) fn spawn_command(
     owner: Owner,
     size: PtySize,
     host: SessionHost,
+    reload_ring_bytes: Option<usize>,
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
     // Before the child exists, so a malformed declaration spawns nothing.
     let fanout = declared_fanout(cascade)?;
+    if let Some(n) = reload_ring_bytes.filter(|&n| n < MIN_RELOAD_RING_BYTES) {
+        return Err(format!(
+            "{} = {n} is too small; it must be at least {MIN_RELOAD_RING_BYTES}",
+            super::RELOAD_RING_KEY
+        ));
+    }
 
     #[cfg(windows)]
     let _spawn_guard = CONPTY_LIFECYCLE_LOCK.lock().unwrap();
@@ -259,6 +314,11 @@ pub(super) fn spawn_command(
     };
 
     let exited = Arc::new(AtomicBool::new(false));
+    let sink = Arc::new(Mutex::new(Sink {
+        data: Some(on_data),
+        exit: Some(on_exit),
+        reload: reload_ring_bytes.map(ReplayRing::new),
+    }));
 
     let session = Arc::new(Session {
         #[cfg(windows)]
@@ -270,6 +330,7 @@ pub(super) fn spawn_command(
         exited: exited.clone(),
         fanout: fanout.clone(),
         owner,
+        sink: sink.clone(),
     });
 
     let pending: Arc<Pending> =
@@ -339,29 +400,24 @@ pub(super) fn spawn_command(
         })
         .expect("spawn pty reader thread");
 
-    let on_data_flush = on_data.clone();
+    let sink_f = sink.clone();
     let pending_f = pending.clone();
     let done_f = done.clone();
     let fanout_f = fanout.clone();
     thread::Builder::new()
         .name("terax-pty-flusher".into())
         .spawn(move || {
-            run_flusher(
-                &pending_f,
-                &done_f,
-                fanout_f.as_deref(),
-                |chunk| match on_data_flush.send(Response::new(chunk)) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        log::debug!("pty flusher exiting, channel closed: {e}");
-                        false
-                    }
-                },
-            );
+            run_flusher(&pending_f, &done_f, |chunk| {
+                let mut sink = lock_sink(&sink_f);
+                deliver(fanout_f.as_deref(), chunk, |chunk| {
+                    sink.send(chunk);
+                    true
+                })
+            });
         })
         .expect("spawn pty flusher thread");
 
-    let on_data_exit = on_data;
+    let sink_e = sink;
     let pending_e = pending;
     let done_e = done;
     let fanout_e = fanout;
@@ -391,22 +447,22 @@ pub(super) fn spawn_command(
                 log::error!("pty reader thread panicked: {e:?}");
             }
             let (lock, cv) = &*pending_e;
-            let tail = std::mem::take(&mut *lock.lock().unwrap());
-            if !tail.is_empty() {
-                deliver(fanout_e.as_deref(), tail, |tail| {
-                    match on_data_exit.send(Response::new(tail)) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            log::debug!("pty final-data send failed (channel closed): {e}");
-                            false
-                        }
+            {
+                let mut sink = lock_sink(&sink_e);
+                let tail = std::mem::take(&mut *lock.lock().unwrap());
+                if !tail.is_empty() {
+                    deliver(fanout_e.as_deref(), tail, |tail| {
+                        sink.send(tail);
+                        true
+                    });
+                }
+                done_e.store(true, Ordering::Release);
+                cv.notify_all();
+                if let Some(exit) = &sink.exit {
+                    if let Err(e) = exit.send(code) {
+                        log::debug!("pty exit send failed (channel closed): {e}");
                     }
-                });
-            }
-            done_e.store(true, Ordering::Release);
-            cv.notify_all();
-            if let Err(e) = on_exit.send(code) {
-                log::debug!("pty exit send failed (channel closed): {e}");
+                }
             }
             on_reaped();
         })
@@ -449,6 +505,7 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             fanout: None,
             owner: Owner::Desktop,
+            sink: Default::default(),
         });
 
         assert!(
@@ -500,6 +557,7 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             fanout: None,
             owner: Owner::Desktop,
+            sink: Default::default(),
         });
 
         drop_session(session);
@@ -545,6 +603,7 @@ mod tests {
                 pixel_height: 0,
             },
             host,
+            None,
             on_data,
             on_exit,
         )
@@ -672,9 +731,11 @@ mod tests {
         let (sink_f, fanout_f, pending_f, done_f) =
             (sink.clone(), fanout.clone(), pending.clone(), done.clone());
         let flusher = thread::spawn(move || {
-            run_flusher(&pending_f, &done_f, Some(&fanout_f), |chunk| {
-                sink_f.lock().unwrap().extend_from_slice(&chunk);
-                true
+            run_flusher(&pending_f, &done_f, |chunk| {
+                deliver(Some(&fanout_f), chunk, |chunk| {
+                    sink_f.lock().unwrap().extend_from_slice(&chunk);
+                    true
+                })
             });
         });
 
