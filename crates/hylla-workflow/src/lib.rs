@@ -76,8 +76,9 @@ pub use def::{
     executable_node_kinds, input_hash,
 };
 pub use defaults::{
-    SeedError, SeedReport, ShippedPrompt, seed_shipped_defaults, shipped_default_definitions,
-    shipped_delivered_prompts, shipped_prompts, shipped_rendered_prompts,
+    SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt, seed_shipped_defaults,
+    shipped_default_definitions, shipped_delivered_prompts, shipped_prompt_seeds, shipped_prompts,
+    shipped_rendered_prompts,
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,

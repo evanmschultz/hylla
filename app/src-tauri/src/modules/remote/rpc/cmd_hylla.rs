@@ -172,7 +172,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_prompt_upsert("promptGroup", "nodeType", "action", "template"),
         settings_cmds::hylla_prompt_get("promptGroup", "nodeType", "action"),
         settings_cmds::hylla_prompt_delete("promptGroup", "nodeType", "action"),
-        settings_groups::hylla_group_create("name"),
+        settings_groups::hylla_group_create("name", "description"),
         settings_groups::hylla_group_get("name"),
         settings_groups::hylla_group_list(),
         settings_groups::hylla_group_delete("name"),
@@ -591,9 +591,15 @@ mod tests {
 
         // Prompt groups: the typed refusal reaches the phone as its JSON.
         let r = p
-            .call("hylla_group_create", json!({"name": "rust-project"}))
+            .call(
+                "hylla_group_create",
+                json!({"name": "rust-project", "description": "Rust prompts."}),
+            )
             .await;
-        let d = seen_typed(settings_groups::hylla_group_create(st(), "math-books".into()).await);
+        let d = seen_typed(
+            settings_groups::hylla_group_create(st(), "math-books".into(), "Math prompts.".into())
+                .await,
+        );
         pairs.push(("hylla_group_create", r, d));
         let r = p.call("hylla_group_list", json!({})).await;
         let d = seen_typed(settings_groups::hylla_group_list(st()).await);

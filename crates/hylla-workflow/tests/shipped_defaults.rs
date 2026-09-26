@@ -220,6 +220,42 @@ async fn reseeding_keeps_a_users_edits() {
     );
 }
 
+/// Shipped prompt rows seed ONCE PER NAME: a deleted body stays deleted on
+/// every later open. Before this, an insert-if-absent seed resurrected it. The
+/// shipped profile lands naming its described component.
+#[tokio::test]
+async fn a_deleted_shipped_prompt_stays_deleted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = fresh_db(&dir).await;
+    let first = seed_shipped_defaults(&db).await.expect("seed");
+    assert!(first.components_inserted >= 2, "{first:?}");
+    assert_eq!(first.profiles_inserted, 1, "{first:?}");
+
+    let group = ProfileName::parse("workflow").expect("group");
+    assert!(
+        db.prompt_delete(&group, "plan", "draft")
+            .await
+            .expect("delete a shipped body")
+    );
+    let again = seed_shipped_defaults(&db).await.expect("re-seed");
+    assert_eq!(again.prompts_inserted, 0, "{again:?}");
+    assert!(
+        db.prompt_get(&group, "plan", "draft").await.is_err(),
+        "a deleted shipped body came back"
+    );
+
+    let default = ProfileName::parse("default").expect("name");
+    let profile = db.profile_get(&default).await.expect("shipped profile");
+    assert_eq!(profile.components, vec![default.clone()]);
+    for component in ["default", "workflow"] {
+        let row = db
+            .group_get(&ProfileName::parse(component).expect("name"))
+            .await
+            .expect("shipped component");
+        assert!(row.description.is_some(), "{component} ships undescribed");
+    }
+}
+
 #[tokio::test]
 async fn a_deleted_default_is_reseeded_but_nothing_else_moves() {
     let dir = tempfile::tempdir().expect("tempdir");
