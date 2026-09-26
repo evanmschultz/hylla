@@ -63,6 +63,26 @@ other value silently leaves it on.
 
 **Ask:** make it a documented setting, and fail loudly on a value it doesn't understand.
 
+## 6. Agents and MCP servers can't be properly limited — which is the whole reason lagom exists
+
+**What happens:** a harness can hide or refuse a tool by name, but it can't narrow what a tool may
+touch. For example, it can't say "this agent may write this ONE graph node", or "read this branch,
+not that one". MCP servers mostly expose all-or-nothing tools too.
+
+**So we built lagom:** a small proxy that sits between an agent and its MCP servers. It shows the
+agent only the tools its job needs, and pins their arguments so an agent can't reach past its scope.
+
+**Lagom should not need to exist.** It is a stopgap, and it is a message to harness and MCP
+builders: make agents and tools limitable by design. If harnesses and MCP servers could be
+properly limited, most of lagom would be unnecessary.
+
+One use would likely remain: a user limiting a third-party MCP server whose authors didn't build in
+that flexibility. Even that shrinks as MCP designs change; a stateless server, for example, makes
+per-call limits much easier.
+
+**Ask:** let a harness declare, per agent, exactly which tools and which argument scopes it may use.
+Let MCP servers expose limits a client can set, rather than all-or-nothing tools.
+
 ## What these gaps cost us
 
 To stay safe and predictable despite them, Hylla:
