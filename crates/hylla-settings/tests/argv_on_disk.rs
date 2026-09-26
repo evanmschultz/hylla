@@ -129,6 +129,7 @@ async fn argv_sentinel_round_trips_and_reaches_disk_verbatim() {
         name: "argv-boundary".into(),
         argv: argv.clone(),
         env: BTreeMap::new(),
+        env_names: Vec::new(),
         cwd: None,
         config_dir: Utf8PathBuf::from("cfg"),
         mcp_seed: None,

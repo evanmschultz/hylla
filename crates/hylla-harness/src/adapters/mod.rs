@@ -17,10 +17,9 @@
 //! the claude adapter stats the seeded agent protocol, because a spawn that
 //! would carry none must be refused rather than reported `Ok`.
 //!
-//! The default profiles (unit H7, [`crate::defaults`]) carry the harness-fixed
-//! flags in `headless_cmd` (`-p --output-format stream-json --verbose` for
-//! claude, `exec --json --skip-git-repo-check` for codex, `-p` for omp — the last
-//! two moved from test-only workarounds in unit W9-B). The adapter appends ONLY the flags it
+//! The shipped profiles (hylla-settings `seed/harness_profiles.json`) carry the
+//! harness-fixed flags (`-p --output-format=stream-json --verbose` for claude,
+//! `exec --json --skip-git-repo-check` for codex, `-p` for omp). The adapter appends ONLY the flags it
 //! must generate at spawn time — the ones that need a per-run [`SeededRunDir`]
 //! path or an isolation env var the default cannot know.
 //!
@@ -247,6 +246,10 @@ pub enum AdapterError {
         /// The colliding key.
         key: String,
     },
+    /// The floor's `[settings.env]` carries a value for a name off the fixed
+    /// switch list, or a switch set to anything but `"1"` (DL-387 item 4).
+    #[error(transparent)]
+    FloorEnv(#[from] crate::deny::FloorEnvError),
     /// A declared token is dash-prefixed but names no flag (`--`, `-`, `--=`). A bare `--` ends
     /// option parsing in every harness we spawn, so everything the adapter appends after it —
     /// the whole generated isolation tail — arrives as an OPERAND and applies nothing, while the

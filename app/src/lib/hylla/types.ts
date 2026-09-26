@@ -332,6 +332,31 @@ export interface IngestSummary {
    * language was served.
    */
   unserved_languages: UnservedLanguage[];
+  /** The skip list applied and every file it kept out of the walk. */
+  skip_list: SkipListReport;
+}
+
+/** One declared skip list and the layer that set it — `hylla_ingest::skiplist::DeclaredList`. */
+export interface DeclaredSkipList {
+  literals: string[];
+  /** `built-in default`, or `settings:ingest.skip` when a row changed it. */
+  provenance: string;
+}
+
+/** One file the skip list dropped — `hylla_ingest::skiplist::SkipListed`. */
+export interface SkipListed {
+  path: string;
+  rule: { list: "filename" | "dir" | "extension"; literal: string };
+}
+
+/** `hylla_ingest::skiplist::SkipListReport`; `declared` is null only on an old report. */
+export interface SkipListReport {
+  declared: {
+    filenames: DeclaredSkipList;
+    dirs: DeclaredSkipList;
+    extensions: DeclaredSkipList;
+  } | null;
+  skipped: SkipListed[];
 }
 
 /** One walked code language no server reached — `hylla_fe_api::UnservedLanguage`. */
@@ -389,6 +414,12 @@ export interface HarnessProfile {
   argv: string[];
   /** Environment overrides (default `{}`). */
   env: Record<string, string>;
+  /**
+   * Variable NAMES the spawn passes from its environment, never values.
+   * Required on every write: the upsert replaces the row, so leaving it out
+   * would clear the pass-through (`PATH`, `HOME`) and break the next spawn.
+   */
+  env_names: string[];
   /** Working directory; `null` = per-run tmp dir (SPEC §14.1 isolation). */
   cwd: string | null;
   /** Config dir seeded with a clean MCP profile (defeats parent inherit). */

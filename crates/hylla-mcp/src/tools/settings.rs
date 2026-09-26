@@ -534,7 +534,7 @@ mod tests {
 
     fn valid_dto() -> ModelSettingDto {
         ModelSettingDto {
-            model: "openai/gpt-5-mini".into(),
+            model: "openrouter/z-ai/glm-5.3-flash".into(),
             reasoning_effort: Some("high".into()),
             max_input_tokens: Some(8000),
             max_batch_tokens: Some(300_000),

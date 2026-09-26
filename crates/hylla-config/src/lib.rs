@@ -19,6 +19,7 @@
 pub mod batch_budget;
 pub mod board_channel;
 pub mod cascade;
+pub mod components;
 pub mod data_dir;
 pub mod git_identity;
 pub mod ingest;
@@ -31,6 +32,7 @@ pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod skip_list;
 pub mod split_size;
 pub mod storage_write;
 pub mod thresholds;
@@ -41,10 +43,16 @@ pub mod workflow_run;
 
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use board_channel::{
-    BOARD_CHANNEL_AUTHOR_KEY, BOARD_CHANNEL_ENABLED_KEY, BOARD_CHANNEL_POLL_INTERVAL_MS_KEY,
-    BoardChannelDeclaration, resolve_board_channel,
+    BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, RETIRED_BOARD_CHANNEL_KEYS,
+    refuse_retired_board_channel_keys, resolve_board_channel_interval,
+    validate_board_channel_author,
 };
 pub use cascade::Cascade;
+pub use components::{
+    BoardChannelRow, COMPONENTS, Component, ComponentOwner, NOTIFY_ROW, NOTIFY_SHIPPED_JSON,
+    NotifyRow, ResolvedField, component, component_layer, merge_row, resolve_components,
+    resolve_keys,
+};
 pub use data_dir::{
     DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
     TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_policy_root,
@@ -73,6 +81,10 @@ pub use providers::{
     EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
     ProviderSetting, ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
     resolve_secret_from_env, split_provider_model,
+};
+pub use skip_list::{
+    SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
+    SKIP_LIST_SHIPPED_JSON, SkipListDeclaration, SkipListRow, resolve_skip_list,
 };
 // Keys stay module-scoped: `workflow_run`'s backoff keys already own the
 // crate-root names.
@@ -219,6 +231,25 @@ pub enum ConfigError {
     )]
     EmptyInventory { key: String },
 
+    /// A literal list holds a blank entry, which as a path-name literal would
+    /// match nothing a user meant and hides the typo that produced it.
+    #[error("config key `{key}` holds a blank entry; remove it or name what it matches")]
+    BlankListEntry { key: String },
+
+    /// A literal list holds an entry the matcher can never equal, so the typo
+    /// would skip nothing and say nothing.
+    #[error("config key `{key}` holds {entry:?}, which can never match: {reason}")]
+    UnmatchableListEntry {
+        key: String,
+        entry: String,
+        reason: &'static str,
+    },
+
+    /// The `settings.db` skip-list row carries an unknown field, a wrongly
+    /// typed value, or is not an object. `detail` is serde's own message.
+    #[error("settings row `{key}` is not a valid skip list: {detail}")]
+    InvalidSkipListRow { key: String, detail: String },
+
     /// A weighted-graph tuning parameter (blend weight, UCB coefficient, or
     /// activation decay half-life/floor) resolved to a value outside its
     /// valid domain — e.g. a negative half-life, a floor outside
@@ -261,17 +292,23 @@ pub enum ConfigError {
         reason: String,
     },
 
-    /// A board-channel setting was declared while the channel is not turned
-    /// on. Nothing would read it.
-    #[error(
-        "config key `{key}` tunes the board channel, but `board.channel.enabled` is not \
-         true; nothing would read it"
-    )]
-    BoardChannelParameterWithoutEnabled { key: String },
+    /// A `settings.db` component row carries an unknown field, a wrongly typed
+    /// value, or is not an object. `detail` is serde's own message, which names
+    /// the field.
+    #[error("settings row `{key}` is not a valid declaration: {detail}")]
+    InvalidSettingsRow { key: String, detail: String },
 
     /// A board-channel author that is blank or padded names no one who can ask.
     #[error("board channel author {value:?} must be non-blank and unpadded")]
     InvalidBoardChannelAuthor { value: String },
+
+    /// A board-channel key serve no longer reads. Refused, never ignored: an
+    /// ignored `enabled = true` is a channel the operator believes is on.
+    #[error(
+        "`{key}` is declared ({provenance}) but no longer read: turn the board channel on with \
+         `hylla serve --board-channel <author>` and remove this declaration"
+    )]
+    RetiredBoardChannelKey { key: String, provenance: String },
 
     /// The git commit identity was PARTIALLY configured — exactly one of
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature

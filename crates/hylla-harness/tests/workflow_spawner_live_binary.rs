@@ -69,6 +69,10 @@ use hylla_workflow::{
     AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
 };
 
+mod support {
+    pub mod shipped;
+}
+
 /// Parent-config leak sentinel — must never surface in the child's audited action
 /// stream (shares the value with `isolation_live.rs` for grep-parity across the
 /// live tier).
@@ -157,7 +161,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
             config_dir: Utf8PathBuf::from("/placeholder"),
             mcp_seed: json!({ "mcpServers": {} }),
         },
-        ..hylla_harness::default_claude()
+        ..support::shipped::shipped("claude", &support::shipped::seeded_model("enrichment"))
     };
 
     AgentRoute {
@@ -182,6 +186,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         // Read-only researcher route: no GDD write identity is bound.
         bind_gdd_identity: false,
         card_id: None,
+        node: None,
         credentials: SpawnCredentials::None,
         // The agent protocol every production claude route seeds; the adapter refuses a run tree
         // without one.
@@ -238,6 +243,7 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
         },
         prompt: None,
         inputs: json!({}),
+        for_each: None,
     };
 
     // A real auth/lagom/exec failure surfaces as a typed AgentSpawnError with the

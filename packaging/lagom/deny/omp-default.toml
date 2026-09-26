@@ -37,11 +37,12 @@ deny = [
 # THE LIST COVERS THE PROGRAM AND ITS PREFIX TOO. `prefix` is argv the harness
 # runs BEFORE the command, so a word there can replace the program outright.
 #
-# A FLAG'S VALUE ATTACHES WITH `=` — `--model=z-ai/glm-5.2` — and is covered by
+# A FLAG'S VALUE ATTACHES WITH `=` — `--model=z-ai/glm-5.3-flash@together` — and is covered by
 # vouching the flag; a BARE word is vouched on its own, because telling a value
 # from a subcommand needs an arity no adapter holds.
 #
-# These are what `default_omp` launches with:
+# These are what the shipped `omp` profile (hylla-settings
+# `seed/harness_profiles.json`) launches with:
 #   omp       the program. Name a wrapper or an absolute path here if your route
 #             launches one; nothing else may run.
 #   -p        print mode.

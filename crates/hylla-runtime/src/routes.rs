@@ -144,6 +144,9 @@ pub enum DenySetLoadError {
     /// misspelled key is a refusal rather than a document parsing to an EMPTY deny set.
     #[error("parse failed: {0}")]
     Parse(#[from] toml::de::Error),
+    /// `[settings.env]` sets a value for a name off the fixed switch list (DL-387 item 4).
+    #[error(transparent)]
+    Env(#[from] hylla_harness::FloorEnvError),
 }
 
 /// Loads a DECLARED builtin-tool deny set from the asset a route's `deny_set_ref` names.
@@ -169,7 +172,9 @@ pub fn load_deny_set(path: impl AsRef<Path>) -> Result<BuiltinDenySet, RuntimeEr
     };
     let bytes = std::fs::read_to_string(path).map_err(|e| named(e.into()))?;
     let doc: DenySetDocument = toml::from_str(&bytes).map_err(|e| named(e.into()))?;
-    Ok(doc.into())
+    let floor = BuiltinDenySet::from(doc);
+    floor.check_env().map_err(|e| named(e.into()))?;
+    Ok(floor)
 }
 
 /// The spawn-scoped half of an [`AgentRoute`] — everything the `agent_routes` row deliberately
@@ -249,6 +254,7 @@ pub struct DeclaredRoute {
     base_policy: Policy,
     deny_tools: BuiltinDenySet,
     upstream: UpstreamCommand,
+    passed_env: Vec<String>,
 }
 
 impl DeclaredRoute {
@@ -256,6 +262,17 @@ impl DeclaredRoute {
     /// auth mode and key variable NAME.
     pub fn profile(&self) -> &HarnessProfile {
         &self.profile
+    }
+
+    /// The variable NAMES the profile passes from the spawning environment. The harness tuple
+    /// carries only spawn-time values, so the names ride here until the spawn reads them.
+    pub fn passed_env(&self) -> &[String] {
+        &self.passed_env
+    }
+
+    /// The sealed ceiling this route's agents run under.
+    pub fn base_policy(&self) -> &Policy {
+        &self.base_policy
     }
 
     /// The adapter this route's declared `kind` resolved to — read by the spawner to pick the
@@ -279,6 +296,8 @@ impl DeclaredRoute {
             bind_gdd_identity: spawn.bind_gdd_identity,
             // A card belongs to a workflow step, which only the step spawner knows.
             card_id: None,
+            // A node belongs to a one-node dispatch, which only the step spawner drives.
+            node: None,
             credentials: spawn.credentials,
             extra_seed_files: spawn.extra_seed_files,
         }
@@ -288,8 +307,12 @@ impl DeclaredRoute {
 /// Lowers the row-derived half of a persisted route. See [`to_agent_route`] for why
 /// `upstream_env_names` is not lowered and why nothing is defaulted.
 ///
+/// The route's model is written into the profile's argv at its [`MODEL_PLACEHOLDER`], so the model
+/// the audit records is the model the harness is told to run.
+///
 /// # Errors
-/// As [`to_agent_route`].
+/// As [`to_agent_route`], plus [`RuntimeError::BlankModel`] and
+/// [`RuntimeError::ModelHasNoPlace`].
 pub async fn lower_route(
     db: &SettingsDb,
     row: &AgentRouteRow,
@@ -303,7 +326,9 @@ pub async fn lower_route(
                 agent_type: row.agent_type.clone(),
                 profile_name: row.profile_name.clone(),
             })?;
-    let profile = to_harness_profile(&declared)?;
+    let mut profile = to_harness_profile(&declared)?;
+    output_mode_agrees(kind, &declared, row)?;
+    place_model(&mut profile, row)?;
     let base_policy = load_base_policy(policy_root.join(&row.base_policy_ref))?;
     // ABSENCE is refused, never filled in: a compiled fallback is the DL-304 item 1 violation, and
     // an empty fallback is a full shell. `Some("")` is a route declaring the empty-NAMED asset and
@@ -327,7 +352,96 @@ pub async fn lower_route(
             args: row.upstream_args.clone(),
             env: Vec::new(),
         },
+        passed_env: declared.env_names,
     })
+}
+
+/// Refuses a claude profile whose declared `output_mode` and argv disagree.
+///
+/// `json` selects the stream-json parser, and claude writes that stream only when asked for
+/// `stream-json` output, which under `-p` it refuses without `--verbose`; a `text` profile asking
+/// for `stream-json` would hand the text parser a JSON stream as the result. Checked at lowering,
+/// before any spawn, so the refusal costs no tokens. The flag spellings are claude's own CLI, the
+/// same surface the parser is written against; other kinds declare their own framing.
+///
+/// # Errors
+/// [`RuntimeError::OutputModeDisagreesWithArgv`] naming what the argv lacks or carries.
+fn output_mode_agrees(
+    kind: HarnessKind,
+    declared: &DeclaredProfile,
+    row: &AgentRouteRow,
+) -> Result<(), RuntimeError> {
+    if kind != HarnessKind::Claude {
+        return Ok(());
+    }
+    let argv = &declared.argv;
+    let asks_stream_json = argv.iter().any(|a| a == "--output-format=stream-json")
+        || argv
+            .windows(2)
+            .any(|w| w[0] == "--output-format" && w[1] == "stream-json");
+    let problem = match declared.output_mode {
+        DeclaredOutputMode::Json if !asks_stream_json => {
+            Some("does not ask for --output-format=stream-json")
+        }
+        DeclaredOutputMode::Json if !argv.iter().any(|a| a == "--verbose") => {
+            Some("lacks --verbose, without which claude -p refuses stream-json")
+        }
+        DeclaredOutputMode::Text if asks_stream_json => {
+            Some("asks for --output-format=stream-json, which the text parser would misread")
+        }
+        _ => None,
+    };
+    match problem {
+        None => Ok(()),
+        Some(problem) => Err(RuntimeError::OutputModeDisagreesWithArgv {
+            agent_type: row.agent_type.clone(),
+            profile_name: row.profile_name.clone(),
+            output_mode: declared.output_mode.as_str(),
+            kind: row.kind.clone(),
+            problem,
+        }),
+    }
+}
+
+pub use hylla_settings::MODEL_PLACEHOLDER;
+
+/// Substitutes the route's declared model for every [`MODEL_PLACEHOLDER`] in the lowered argv.
+///
+/// The audit row records `row.model`; filling the argv from the SAME value is what makes the
+/// audited model and the running model one fact. A profile with no placeholder is refused rather
+/// than spawned, because the harness would then run its own default under an audit naming another.
+///
+/// # Errors
+/// [`RuntimeError::BlankModel`] for a blank model; [`RuntimeError::ModelHasNoPlace`] when no argv
+/// element carries the placeholder.
+fn place_model(profile: &mut HarnessProfile, row: &AgentRouteRow) -> Result<(), RuntimeError> {
+    if row.model.trim().is_empty() {
+        return Err(RuntimeError::BlankModel {
+            agent_type: row.agent_type.clone(),
+        });
+    }
+    let mut placed = false;
+    let elements = profile
+        .prefix
+        .iter_mut()
+        .chain(std::iter::once(&mut profile.cmd))
+        .chain(profile.headless_cmd.iter_mut())
+        .chain(profile.args.iter_mut());
+    for element in elements {
+        if element.contains(MODEL_PLACEHOLDER) {
+            *element = element.replace(MODEL_PLACEHOLDER, &row.model);
+            placed = true;
+        }
+    }
+    if placed {
+        Ok(())
+    } else {
+        Err(RuntimeError::ModelHasNoPlace {
+            agent_type: row.agent_type.clone(),
+            profile_name: row.profile_name.clone(),
+            placeholder: MODEL_PLACEHOLDER,
+        })
+    }
 }
 
 /// The half of a route's spawn inputs that is the SAME for every step instance of that route:
@@ -342,6 +456,19 @@ pub struct RouteInputs {
     pub bind_gdd_identity: bool,
     /// Extra opaque files seeded into every run tree of this route.
     pub extra_seed_files: Vec<ExtraSeedFile>,
+    /// The route's declared upstream as HYLLA opens it for itself, to drive a one-node dispatch.
+    /// `None` refuses such a step rather than letting an agent read the feed in Hylla's place.
+    pub driver: Option<RouteDriver>,
+}
+
+/// A route's declared upstream, env values resolved for this run, plus the bound on every call
+/// Hylla makes to it. Spawn-scoped: never persisted.
+#[derive(Debug, Clone)]
+pub struct RouteDriver {
+    /// The declared upstream, carrying the values of exactly its declared variable names.
+    pub upstream: hylla_harness::UpstreamCommand,
+    /// The ceiling on each call.
+    pub ceiling: std::time::Duration,
 }
 
 /// Resolves EVERY persisted `agent_routes` row into the spawn table a workflow run keys by
@@ -437,6 +564,7 @@ mod tests {
                 "two words".to_string(),
             ],
             env: BTreeMap::new(),
+            env_names: Vec::new(),
             cwd: None,
             config_dir: RunDir::new("/tmp/hylla-runtime-routes", "cfg").workspace(),
             mcp_seed: None,
@@ -599,7 +727,7 @@ mod tests {
     /// `Presence` is not nameable in this crate (only `Policy` crosses via `hylla-harness`), so
     /// the two presences are taken from the constructors that define them.
     #[test]
-    fn sealed_base_policy_loads_drop_and_keeps_the_five_declared_tools() {
+    fn sealed_base_policy_loads_drop_and_keeps_the_three_declared_tools() {
         let drop = Policy::sealed().default_presence;
         let keep = Policy::passthrough().default_presence;
         // Positive control: the two presences are distinct, so the assertions below cannot pass
@@ -609,21 +737,61 @@ mod tests {
         let policy = load_base_policy(enrichment_toml()).expect("shipped projection loads");
 
         assert_eq!(policy.default_presence, drop);
-        // The ceiling SET, not a subset: a sixth keep tool added to the shipped projection is a
+        // The ceiling SET, not a subset: a fourth keep tool added to the shipped projection is a
         // WIDENING of the shipped authority boundary, and the per-key lookups below cannot see it.
-        assert_eq!(policy.tools.len(), 5, "shipped ceiling changed size");
+        assert_eq!(policy.tools.len(), 3, "shipped ceiling changed size");
         for tool in [
             "hylla_enrichment_context",
             "hylla_submit_summary",
             "hylla_enrichment_ready",
-            "hylla_search",
-            "hylla_node_full",
         ] {
             let declared_tool = policy
                 .tools
                 .get(tool)
                 .unwrap_or_else(|| panic!("{tool} missing from the loaded ceiling"));
             assert_eq!(declared_tool.presence, Some(keep), "{tool}");
+        }
+    }
+
+    /// The shipped summary ceiling serves no search and no free node read, judged by lagom's own
+    /// projection over an upstream that advertises both: a ceiling keeping them widens past the
+    /// shipped one and is refused naming them. Control: the shipped ceiling against itself.
+    #[test]
+    fn the_summary_ceiling_serves_no_search_and_no_free_node_read() {
+        let upstream: Vec<ToolDef> = [
+            "hylla_enrichment_context",
+            "hylla_submit_summary",
+            "hylla_enrichment_ready",
+            "hylla_search",
+            "hylla_node_full",
+        ]
+        .into_iter()
+        .map(|name| {
+            serde_json::from_value(serde_json::json!({
+                "name": name,
+                "inputSchema": { "type": "object", "properties": {} }
+            }))
+            .expect("tool def")
+        })
+        .collect();
+        let shipped = load_base_policy(enrichment_toml()).expect("shipped projection loads");
+        hylla_harness::verify_narrows(&upstream, &shipped, &shipped).expect("control");
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let widened = dir.path().join("widened.toml");
+        let mut body = std::fs::read_to_string(enrichment_toml()).expect("read shipped");
+        body.push_str(
+            "\n[tools.hylla_search]\npresence = \"keep\"\n\
+             \n[tools.hylla_node_full]\npresence = \"keep\"\n",
+        );
+        std::fs::write(&widened, body).expect("write widened");
+        let widened = load_base_policy(&widened).expect("widened loads");
+
+        match hylla_harness::verify_narrows(&upstream, &shipped, &widened) {
+            Err(hylla_harness::GateError::ProjectionWidens(extra)) => {
+                assert_eq!(extra, "hylla_search, hylla_node_full");
+            }
+            other => panic!("the shipped ceiling must exclude both: {other:?}"),
         }
     }
 
@@ -730,6 +898,15 @@ mod tests {
         }
     }
 
+    /// A one-program argv that places the route's model, as every lowerable profile must.
+    fn placed_argv(program: &str) -> Vec<String> {
+        vec![
+            program.to_string(),
+            "--model".to_string(),
+            MODEL_PLACEHOLDER.to_string(),
+        ]
+    }
+
     /// The declared route. EVERY row-derived field carries a value no default could produce:
     /// `codex` is not the seeded default kind, `researcher.toml` is not the enrichment ceiling
     /// the sibling tests load, and the model/upstream strings appear nowhere else in the crate.
@@ -804,6 +981,8 @@ mod tests {
                 "lowering-program".to_string(),
                 "--declared".to_string(),
                 "two words".to_string(),
+                "--model".to_string(),
+                MODEL_PLACEHOLDER.to_string(),
             ],
             &declared_route,
         )
@@ -817,9 +996,18 @@ mod tests {
         assert_eq!(route.model, declared_route.model);
         assert_eq!(route.upstream.command, declared_route.upstream_command);
         assert_eq!(route.upstream.args, declared_route.upstream_args);
-        // The referent's OWN argv reached the tuple: `cmd` + `args`, embedded space intact.
+        // The referent's OWN argv reached the tuple: `cmd` + `args`, embedded space intact, and
+        // the route's model filled in where the profile placed it.
         assert_eq!(route.profile.cmd, "lowering-program");
-        assert_eq!(route.profile.args, vec!["--declared", "two words"]);
+        assert_eq!(
+            route.profile.args,
+            vec![
+                "--declared",
+                "two words",
+                "--model",
+                "declared-lowering-model"
+            ]
+        );
 
         let expected = load_base_policy(policy_root().join(&declared_route.base_policy_ref))
             .expect("the declared asset loads");
@@ -852,12 +1040,7 @@ mod tests {
         unsafe { std::env::set_var(ENV_NAME, ENV_VALUE) };
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = on_disk(&tmp).await;
-        let read = seeded(
-            &db,
-            vec!["lowering-program".to_string()],
-            &route_row("enricher"),
-        )
-        .await;
+        let read = seeded(&db, placed_argv("lowering-program"), &route_row("enricher")).await;
         assert_eq!(
             read.upstream_env_names,
             vec![ENV_NAME.to_string()],
@@ -924,7 +1107,7 @@ mod tests {
         let db = on_disk(&tmp).await;
         let mut declared_route = route_row("enricher");
         declared_route.base_policy_ref = "packaging/lagom/no-such.toml".to_owned();
-        let read = seeded(&db, vec!["lowering-program".to_string()], &declared_route).await;
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
 
         let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
             .await
@@ -947,7 +1130,7 @@ mod tests {
         let db = on_disk(&tmp).await;
         let mut declared_route = route_row("enricher");
         declared_route.kind = "claude-code".to_owned();
-        let read = seeded(&db, vec!["lowering-program".to_string()], &declared_route).await;
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
 
         let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
             .await
@@ -999,22 +1182,24 @@ mod tests {
     async fn seeded_pair(db: &hylla_settings::SettingsDb) {
         db.harness_upsert(&profile_row(
             PROFILE,
-            vec!["first-program".to_string(), "two words".to_string()],
+            vec![
+                "first-program".to_string(),
+                "two words".to_string(),
+                format!("--model={MODEL_PLACEHOLDER}"),
+            ],
         ))
         .await
         .expect("persist the first referent");
-        db.harness_upsert(&profile_row(
-            SECOND_PROFILE,
-            vec!["second-program".to_string()],
-        ))
-        .await
-        .expect("persist the second referent");
+        db.harness_upsert(&profile_row(SECOND_PROFILE, placed_argv("second-program")))
+            .await
+            .expect("persist the second referent");
 
         db.routes_set(&route_row("enricher"))
             .await
             .expect("persist the first route");
         let mut second = route_row("mapper");
         second.profile_name = SECOND_PROFILE.to_owned();
+        second.model = "mapper-declared-model".to_owned();
         db.routes_set(&second)
             .await
             .expect("persist the second route");
@@ -1054,17 +1239,154 @@ mod tests {
 
         let enricher = table.get("enricher").expect("enricher route");
         assert_eq!(enricher.profile.cmd, "first-program");
-        assert_eq!(enricher.profile.args, vec!["two words"]);
+        assert_eq!(
+            enricher.profile.args,
+            vec!["two words", "--model=declared-lowering-model"]
+        );
         assert_eq!(enricher.agent_id, "agent-for-enricher");
 
         let mapper = table.get("mapper").expect("mapper route");
         assert_eq!(mapper.profile.cmd, "second-program");
-        assert!(mapper.profile.args.is_empty());
+        // Each row's OWN model reaches its OWN argv.
+        assert_eq!(
+            mapper.profile.args,
+            vec!["--model", "mapper-declared-model"]
+        );
         assert_eq!(mapper.agent_id, "agent-for-mapper");
 
         // Row-derived values reached both entries, so the table is not half-lowered.
         assert_eq!(enricher.kind, HarnessKind::Codex);
-        assert_eq!(mapper.model, route_row("mapper").model);
+        assert_eq!(mapper.model, "mapper-declared-model");
+    }
+
+    /// THE ORACLE: a profile whose argv has no [`MODEL_PLACEHOLDER`] cannot run the route's model,
+    /// so the route is refused BY NAME rather than spawned under an audit naming a model the
+    /// harness was never told to run. The control arm is the same route over a placed argv.
+    #[tokio::test]
+    async fn a_profile_with_no_place_for_the_model_refuses_the_route() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let read = seeded(
+            &db,
+            vec!["lowering-program".to_string(), "--model".to_string()],
+            &route_row("enricher"),
+        )
+        .await;
+
+        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect_err("an unplaceable model must refuse");
+        let rendered = format!("{err}");
+        assert!(
+            rendered.contains(MODEL_PLACEHOLDER) && rendered.contains(PROFILE),
+            "refusal must name the placeholder and the profile: {rendered}"
+        );
+        match err {
+            RuntimeError::ModelHasNoPlace {
+                agent_type,
+                profile_name,
+                placeholder,
+            } => {
+                assert_eq!(agent_type, "enricher");
+                assert_eq!(profile_name, PROFILE);
+                assert_eq!(placeholder, MODEL_PLACEHOLDER);
+            }
+            other => panic!("expected ModelHasNoPlace, got {other:?}"),
+        }
+
+        db.harness_upsert(&profile_row(PROFILE, placed_argv("lowering-program")))
+            .await
+            .expect("re-declare the profile with a place");
+        let route = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect("control: a placed argv lowers");
+        assert_eq!(
+            route.profile.args,
+            vec!["--model", "declared-lowering-model"]
+        );
+    }
+
+    /// THE ORACLE: a claude profile whose `json` output mode its argv never asks for is refused at
+    /// lowering, naming what is missing, before any spawn spends a token. Each arm removes ONE
+    /// flag from an argv that lowers, and a `text` profile asking for stream-json is refused too.
+    #[tokio::test]
+    async fn a_claude_output_mode_its_argv_disagrees_with_refuses_at_lowering() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut claude = route_row("enricher");
+        claude.kind = "claude".to_owned();
+        let full = |drop: &str| -> Vec<String> {
+            ["claude", "-p", "--output-format=stream-json", "--verbose"]
+                .into_iter()
+                .filter(|a| *a != drop)
+                .map(str::to_owned)
+                .chain(placed_argv("x").into_iter().skip(1))
+                .collect()
+        };
+        let read = seeded(&db, full(""), &claude).await;
+        to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect("control: json with stream-json and --verbose lowers");
+
+        let refused = |mode: DeclaredOutputMode, argv: Vec<String>| {
+            let db = &db;
+            let read = &read;
+            async move {
+                let mut profile = profile_row(PROFILE, argv);
+                profile.output_mode = mode;
+                db.harness_upsert(&profile).await.expect("declare");
+                match to_agent_route(db, read, &policy_root(), spawn_inputs()).await {
+                    Err(RuntimeError::OutputModeDisagreesWithArgv {
+                        profile_name,
+                        problem,
+                        ..
+                    }) => {
+                        assert_eq!(profile_name, PROFILE);
+                        problem
+                    }
+                    other => panic!("expected OutputModeDisagreesWithArgv, got {other:?}"),
+                }
+            }
+        };
+        let problem = refused(
+            DeclaredOutputMode::Json,
+            full("--output-format=stream-json"),
+        )
+        .await;
+        assert!(problem.contains("stream-json"), "{problem}");
+        let problem = refused(DeclaredOutputMode::Json, full("--verbose")).await;
+        assert!(problem.contains("--verbose"), "{problem}");
+        let problem = refused(DeclaredOutputMode::Text, full("")).await;
+        assert!(problem.contains("text parser"), "{problem}");
+
+        let mut codex = route_row("enricher");
+        codex.kind = "codex".to_owned();
+        db.routes_set(&codex).await.expect("re-declare as codex");
+        db.harness_upsert(&profile_row(PROFILE, full("--verbose")))
+            .await
+            .expect("declare");
+        to_agent_route(&db, &codex, &policy_root(), spawn_inputs())
+            .await
+            .expect("control: the claude flag check binds claude routes only");
+    }
+
+    /// GUARD: a blank model is refused, never substituted as an empty argument the harness would
+    /// read as its own default while the audit records nothing.
+    #[tokio::test]
+    async fn a_blank_model_refuses_the_route() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut declared_route = route_row("enricher");
+        declared_route.model = " ".to_owned();
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
+
+        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect_err("a blank model must refuse");
+        match err {
+            RuntimeError::BlankModel { agent_type } => assert_eq!(agent_type, "enricher"),
+            other => panic!("expected BlankModel, got {other:?}"),
+        }
     }
 
     /// THE ORACLE: a persisted row the caller supplied no [`SpawnInputs`] for is a typed refusal

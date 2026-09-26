@@ -171,6 +171,154 @@ fn exchange(
     serde_json::from_value(advertised).map_err(UpstreamProbeFault::Decode)
 }
 
+/// Why one call on an open [`UpstreamSession`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum UpstreamCallFault {
+    /// The session could not be opened or died mid-exchange.
+    #[error(transparent)]
+    Session(#[from] UpstreamProbeFault),
+    /// The upstream answered the call with a JSON-RPC error.
+    #[error("tool `{tool}` refused: {message}")]
+    Refused {
+        /// The tool called.
+        tool: String,
+        /// The upstream's own refusal text.
+        message: String,
+    },
+    /// The answer carried neither structured content nor a JSON text block.
+    #[error("tool `{tool}` answered with no JSON result")]
+    NoResult {
+        /// The tool called.
+        tool: String,
+    },
+}
+
+/// A live MCP session with a DECLARED upstream, for Hylla itself to call tools on.
+///
+/// Hylla drives a one-node dispatch through this: the ready feed and each node's context are
+/// read by Hylla, not by the agent, so the agent's own session can keep nothing but its write.
+/// Every wait is bounded by the caller's ceiling, and the child is killed and reaped on drop, so
+/// a session leaves no orphan on any path.
+pub struct UpstreamSession {
+    child: std::process::Child,
+    stdin: Option<ChildStdin>,
+    responses: Receiver<Value>,
+    reader: Option<JoinHandle<()>>,
+    ceiling: Duration,
+    next_id: i64,
+}
+
+impl UpstreamSession {
+    /// Spawns `upstream` with exactly its declared environment and runs the MCP handshake.
+    ///
+    /// # Errors
+    /// [`UpstreamProbeFault`] naming the stage that broke.
+    pub fn open(upstream: &UpstreamCommand, ceiling: Duration) -> Result<Self, UpstreamProbeFault> {
+        let mut child = Command::new(&upstream.command)
+            .args(&upstream.args)
+            .env_clear()
+            .envs(upstream.env.iter().map(|(key, value)| (key, value)))
+            .stderr(Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(UpstreamProbeFault::Spawn)?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(UpstreamProbeFault::NoStdio);
+        };
+        let (responses, reader) = drain(stdout);
+        let mut session = Self {
+            child,
+            stdin: Some(stdin),
+            responses,
+            reader: Some(reader),
+            ceiling,
+            next_id: TOOLS_LIST_ID + 1,
+        };
+        session.send(&json!({
+            "jsonrpc": "2.0",
+            "id": INITIALIZE_ID,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROBE_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "hylla-runtime-driver", "version": "0.1.0"},
+            },
+        }))?;
+        if recv(&session.responses, ceiling)?.get("result").is_none() {
+            return Err(UpstreamProbeFault::Handshake);
+        }
+        session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        Ok(session)
+    }
+
+    fn send(&mut self, message: &Value) -> Result<(), UpstreamProbeFault> {
+        let stdin = self.stdin.as_mut().ok_or(UpstreamProbeFault::NoStdio)?;
+        send(stdin, message)
+    }
+
+    /// Calls `tool` with `arguments` and returns its JSON result.
+    ///
+    /// # Errors
+    /// [`UpstreamCallFault`]: a dead session, the upstream's own refusal, or an answer with no
+    /// JSON result.
+    pub fn call_tool(&mut self, tool: &str, arguments: Value) -> Result<Value, UpstreamCallFault> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }))?;
+        let answer = recv(&self.responses, self.ceiling)?;
+        let refused = |message: String| UpstreamCallFault::Refused {
+            tool: tool.to_owned(),
+            message,
+        };
+        if let Some(error) = answer.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("no message")
+                .to_owned();
+            return Err(refused(message));
+        }
+        let result = answer.get("result").cloned().unwrap_or(Value::Null);
+        let text = result
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|blocks| blocks.first())
+            .and_then(|block| block.get("text"))
+            .and_then(Value::as_str);
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(refused(text.unwrap_or("no message").to_owned()));
+        }
+        if let Some(structured) = result.get("structuredContent") {
+            return Ok(structured.clone());
+        }
+        text.and_then(|t| serde_json::from_str(t).ok())
+            .ok_or_else(|| UpstreamCallFault::NoResult {
+                tool: tool.to_owned(),
+            })
+    }
+}
+
+impl Drop for UpstreamSession {
+    fn drop(&mut self) {
+        // EOF first, so a well-behaved server may exit on its own; the kill bounds one that
+        // does not, and it precedes the join because the reader blocks on the child's stdout.
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
 /// Write one newline-delimited JSON-RPC message.
 fn send(stdin: &mut ChildStdin, message: &Value) -> Result<(), UpstreamProbeFault> {
     writeln!(stdin, "{message}").map_err(UpstreamProbeFault::Write)?;

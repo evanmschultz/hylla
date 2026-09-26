@@ -62,9 +62,9 @@ use hylla_workflow::{
 use crate::adapters::{AdapterError, HarnessKind, SeedFile, adapter_for};
 use crate::deny::BuiltinDenySet;
 use crate::gate::{
-    CapabilityGap, CardScope, GateError, Policy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
-    compile_authority_overlay, load_mint, materialize_authority_upstream, mint_and_seed,
-    verify_authority_pins, verify_upstream_authority,
+    CapabilityGap, CardScope, GateError, NodeScope, Policy, SnapshotPin, SpawnScope, ToolDef,
+    UpstreamCommand, compile_authority_overlay, load_mint, materialize_authority_upstream,
+    mint_and_seed, verify_authority_pins, verify_upstream_authority,
 };
 use crate::outcome::{OutcomeStatus, RunOutcome};
 use crate::parse::parser_for_mode;
@@ -135,6 +135,10 @@ pub struct AgentRoute {
     /// the author, on every kept card tool AND on the serve argv; `None` binds no card,
     /// and a ceiling keeping a card tool then refuses ([`GateError::UnboundCardTool`]).
     pub card_id: Option<String>,
+    /// The ONE node this spawn may write. `Some` pins it, with its claim holder, on
+    /// every kept tool declaring them, and a ceiling keeping no `node_id` tool then
+    /// refuses ([`GateError::UnpinnableNodeScope`]); `None` binds no node.
+    pub node: Option<NodeScope>,
     /// Spawn-time auth (NON-serialized; redacted Debug) reconciled by the adapter.
     pub credentials: SpawnCredentials,
     /// Extra OPAQUE files seeded into the run tree BEFORE spawn (DL-88 usage-skills wiring,
@@ -347,6 +351,7 @@ async fn spawn_one(
             card_id,
             agent_id: route.agent_id.clone(),
         }),
+        node: route.node.clone(),
     };
     let compiled = compile_authority_overlay(&scope, &route.base_policy, &route.pin_tools)
         .map_err(as_spawn)?;

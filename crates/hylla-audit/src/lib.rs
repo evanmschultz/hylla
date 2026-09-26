@@ -105,8 +105,11 @@ impl AuditDb {
             .await
             .seal()?;
         // Migrate on a throwaway connection; the durable schema is shared by every
-        // per-operation connection opened later against the same file.
+        // per-operation connection opened later against the same file. It waits on
+        // a rival process's file lock like every other connection: several
+        // processes open this file at once whenever agents start together.
         let conn = db.connect().seal()?;
+        conn.busy_timeout(BUSY_TIMEOUT).seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
             db: Arc::new(Db::File(Arc::new(db))),
@@ -1504,6 +1507,33 @@ fn opt_int(n: Option<i64>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An open that meets another process's write lock WAITS for it, rather than failing
+    /// `database is locked` — measured when concurrent agents each started a `hylla serve`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn open_waits_out_a_held_write_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        AuditDb::open(&path).await.expect("create");
+
+        let holder = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("second handle");
+        let conn = holder.connect().expect("connect");
+        conn.execute("BEGIN EXCLUSIVE", ())
+            .await
+            .expect("take the lock");
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            conn.execute("COMMIT", ()).await.expect("release the lock");
+        });
+
+        AuditDb::open(&path)
+            .await
+            .expect("an open behind a held lock waits for it");
+        release.await.expect("the holder released");
+    }
 
     fn run(id: &str, workflow: Option<&str>, agent: &str, started_ms: i64) -> RunMeta {
         RunMeta {

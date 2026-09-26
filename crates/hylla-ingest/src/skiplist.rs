@@ -1,87 +1,158 @@
-//! Literal-only ingest skip-list (SPEC §6.6.5).
+//! The declared ingest skip list (SPEC §6.6.5).
 //!
-//! Hylla's ingest scope is **all-minus-binary-skip-list**, not an allow-list:
-//! everything is ingested by default except a hardcoded, literal (no
-//! regex/globs) set of filenames/dir-components/extensions that are never
-//! worth structurally parsing — lockfiles, vendored deps, build output,
-//! tool caches, VCS metadata, and binaries/archives bage can't parse and
-//! Hylla has no doc-loader for. Dependency **manifests** (`Cargo.toml`,
-//! `package.json`, `go.mod`, ...) are deliberately absent from every list
-//! below — Hylla ingests those, only their derived lockfiles are skipped.
+//! Ingest scope is all-minus-skip-list, never an allow-list. What is skipped
+//! is the user's declaration — the shipped definition
+//! ([`hylla_config::SKIP_LIST_SHIPPED_JSON`]) under the `settings.db` row
+//! [`hylla_config::SKIP_LIST_ROW`] — and every file it drops is named in the
+//! ingest report beside the list that dropped it: a skip nobody can see is a
+//! silent cap.
+//!
+//! Literal matching only — an exact file name, a directory name at any depth,
+//! an extension ignoring ASCII case — so what a declaration matches is
+//! readable off the declaration itself.
 
 use camino::Utf8Path;
+use hylla_config::{ConfigError, Provenance, Resolved, SkipListDeclaration, resolve_skip_list};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
-/// Lockfiles and OS-generated noise: derived/machine-generated content
-/// that's already redundant with the manifest it locks (or carries zero
-/// ingest value), skipped by exact filename match.
-const SKIPPED_FILENAMES: &[&str] = &[
-    "Cargo.lock",
-    "package-lock.json",
-    "yarn.lock",
-    "pnpm-lock.yaml",
-    "go.sum",
-    "poetry.lock",
-    ".DS_Store",
-    "Thumbs.db",
-];
+/// Which literal in which list matched a skipped path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "list", content = "literal", rename_all = "snake_case")]
+pub enum SkipRule {
+    /// An exact file name.
+    Filename(String),
+    /// A directory name present as a path component.
+    Dir(String),
+    /// A file extension.
+    Extension(String),
+}
 
-/// Directory-name components skipped wherever they occur in a path —
-/// vendored third-party sources, build output, tool caches, VCS metadata,
-/// and Hylla's own generated-artifact/tool-state directories (`graphify-out`
-/// is the Go-era graph-render output, `.hylla` is this tool's own runtime
-/// state) that would otherwise flood ingest with content Hylla doesn't own
-/// or can't usefully attribute — verified bake-off bug: an un-skipped
-/// `graphify-out/*.json` blob dominated `hylla_god_nodes`'s ranking (see
-/// `hylla_search::analytics::god_nodes`'s own doc comment for the paired
-/// kind-filter fix).
-const SKIPPED_DIRS: &[&str] = &[
-    "node_modules",
-    "vendor",
-    "target",
-    "dist",
-    "build",
-    ".git",
-    ".cache",
-    "__pycache__",
-    "graphify-out",
-    ".hylla",
-];
+/// One declared list and the config layer that set it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredList {
+    /// The literals, as declared.
+    pub literals: Vec<String>,
+    /// Which layer supplied them, e.g. `built-in default` or `file:<path>`.
+    pub provenance: String,
+}
 
-/// File-extension suffixes for binaries/archives/compiled images: bage
-/// cannot parse these as source, and Hylla's byte-addressability router
-/// (`crate::router`) has no doc-loader path for them either.
-const SKIPPED_EXTENSIONS: &[&str] = &[
-    "exe", "dll", "so", "dylib", "a", "o", "class", "pyc", "zip", "tar", "gz", "7z", "rar", "png",
-    "jpg", "jpeg", "gif", "ico", "bmp",
-];
-
-/// Reports whether `path` matches the ingest skip-list.
-///
-/// Checked as three independent literal-only passes (exact filename, any
-/// path-component directory name, extension suffix) — never a regex or
-/// glob, per §6.6.5's "5-predicate literal-only grammar" (per-list
-/// exact-match here plus the caller's own gitignore pass in
-/// [`crate::walker`] make up the full predicate set).
-pub fn is_skipped(path: &Utf8Path) -> bool {
-    if let Some(name) = path.file_name()
-        && SKIPPED_FILENAMES.contains(&name)
-    {
-        return true;
+impl DeclaredList {
+    fn from_resolved(resolved: Resolved<Vec<String>>) -> Self {
+        Self {
+            literals: resolved.value,
+            provenance: resolved.provenance.to_string(),
+        }
     }
-    if path
-        .components()
-        .any(|component| SKIPPED_DIRS.iter().any(|skip| *skip == component.as_str()))
-    {
-        return true;
+
+    fn shipped(literals: &[&str]) -> Self {
+        Self {
+            literals: literals.iter().map(|l| (*l).to_owned()).collect(),
+            provenance: Provenance::Default.to_string(),
+        }
     }
-    if let Some(ext) = path.extension()
-        && SKIPPED_EXTENSIONS
-            .iter()
-            .any(|skip| skip.eq_ignore_ascii_case(ext))
-    {
-        return true;
+}
+
+/// The skip list one ingest applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkipList {
+    /// Exact file names.
+    pub filenames: DeclaredList,
+    /// Directory names, matched at any depth.
+    pub dirs: DeclaredList,
+    /// Extensions, matched ignoring ASCII case.
+    pub extensions: DeclaredList,
+}
+
+impl SkipList {
+    /// The list a resolved declaration states.
+    #[must_use]
+    pub fn from_declaration(declaration: SkipListDeclaration) -> Self {
+        Self {
+            filenames: DeclaredList::from_resolved(declaration.filenames),
+            dirs: DeclaredList::from_resolved(declaration.dirs),
+            extensions: DeclaredList::from_resolved(declaration.extensions),
+        }
     }
-    false
+
+    /// The list `row` declares over the shipped definition; `None` is a host
+    /// holding no row.
+    ///
+    /// # Errors
+    /// As [`resolve_skip_list`]: a malformed row, or a literal that can never
+    /// match.
+    pub fn from_row(row: Option<&Json>) -> Result<Self, ConfigError> {
+        resolve_skip_list(row).map(Self::from_declaration)
+    }
+
+    /// The shipped definition alone, for a host that holds no `settings.db`.
+    ///
+    /// # Panics
+    /// Never on a released build: the definition's validity is asserted by test.
+    #[must_use]
+    pub fn shipped() -> Self {
+        Self::from_row(None).expect("shipped skip list is valid")
+    }
+
+    /// A list built from literals, reported as a built-in default.
+    #[must_use]
+    pub fn from_literals(filenames: &[&str], dirs: &[&str], extensions: &[&str]) -> Self {
+        Self {
+            filenames: DeclaredList::shipped(filenames),
+            dirs: DeclaredList::shipped(dirs),
+            extensions: DeclaredList::shipped(extensions),
+        }
+    }
+
+    /// The first literal that skips root-relative `path`, if any.
+    #[must_use]
+    pub fn matching_rule(&self, path: &Utf8Path) -> Option<SkipRule> {
+        if let Some(name) = path.file_name()
+            && let Some(hit) = self.filenames.literals.iter().find(|l| *l == name)
+        {
+            return Some(SkipRule::Filename(hit.clone()));
+        }
+        // Components above the file: a FILE named like a skipped directory is
+        // not inside one.
+        if let Some(parent) = path.parent()
+            && let Some(hit) = parent
+                .components()
+                .find_map(|component| self.dirs.literals.iter().find(|l| *l == component.as_str()))
+        {
+            return Some(SkipRule::Dir(hit.clone()));
+        }
+        if let Some(ext) = path.extension()
+            && let Some(hit) = self
+                .extensions
+                .literals
+                .iter()
+                .find(|l| l.eq_ignore_ascii_case(ext))
+        {
+            return Some(SkipRule::Extension(hit.clone()));
+        }
+        None
+    }
+}
+
+/// One file the declared skip list kept out of the walk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkipListed {
+    /// Root-relative path.
+    pub path: camino::Utf8PathBuf,
+    /// The literal that matched it.
+    pub rule: SkipRule,
+}
+
+/// The skip list an ingest applied and every file it dropped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkipListReport {
+    /// The list as declared; `None` on a report written before it was. Boxed
+    /// because every CLI report variant carries this inline.
+    #[serde(default)]
+    pub declared: Option<Box<SkipList>>,
+    /// Every skipped file, in walk order.
+    #[serde(default)]
+    pub skipped: Vec<SkipListed>,
 }
 
 #[cfg(test)]
@@ -92,54 +163,76 @@ mod tests {
 
     use super::*;
 
-    /// Build-time fail-loud check (§6.6.5): no literal may appear twice
-    /// across the three skip-list categories — a duplicate is dead weight
-    /// that silently hides a copy/paste mistake and would never be caught
-    /// by `is_skipped` itself (it's a set-membership check, not a count).
+    fn rule(path: &str) -> Option<SkipRule> {
+        SkipList::shipped().matching_rule(&Utf8PathBuf::from(path))
+    }
+
     #[test]
-    fn test_skip_list_no_duplicates() {
+    fn shipped_seed_has_no_duplicate_literal() {
+        let list = SkipList::shipped();
         let mut seen = HashSet::new();
-        for literal in SKIPPED_FILENAMES
+        for literal in list
+            .filenames
+            .literals
             .iter()
-            .chain(SKIPPED_DIRS)
-            .chain(SKIPPED_EXTENSIONS)
+            .chain(&list.dirs.literals)
+            .chain(&list.extensions.literals)
         {
-            assert!(
-                seen.insert(*literal),
-                "duplicate skip-list entry: {literal}"
-            );
+            assert!(seen.insert(literal), "duplicate skip-list entry: {literal}");
         }
     }
 
     #[test]
-    fn skips_lockfiles_vendored_dirs_and_binaries() {
-        assert!(is_skipped(&Utf8PathBuf::from("Cargo.lock")));
-        assert!(is_skipped(&Utf8PathBuf::from(
-            "frontend/node_modules/lib/index.js"
-        )));
-        assert!(is_skipped(&Utf8PathBuf::from("repo/.git/HEAD")));
-        assert!(is_skipped(&Utf8PathBuf::from("assets/logo.PNG")));
+    fn seed_skips_vendored_dirs_tool_state_and_binaries_naming_the_rule() {
+        assert_eq!(
+            rule("frontend/node_modules/lib/index.js"),
+            Some(SkipRule::Dir("node_modules".into()))
+        );
+        assert_eq!(rule("repo/.git/HEAD"), Some(SkipRule::Dir(".git".into())));
+        assert_eq!(
+            rule("assets/logo.PNG"),
+            Some(SkipRule::Extension("png".into()))
+        );
+        assert_eq!(
+            rule("graphify-out/full-graph.json"),
+            Some(SkipRule::Dir("graphify-out".into()))
+        );
+        assert_eq!(
+            rule(".hylla/dogfood.db"),
+            Some(SkipRule::Dir(".hylla".into()))
+        );
     }
 
-    /// The verified bake-off bug this unit fixes: `graphify-out/*.json`
-    /// (Go-era graphify render output) and `.hylla/` (this tool's own
-    /// runtime state) are generated artifacts, never source, and must be
-    /// skipped the same way `target/`/`node_modules/` already are.
+    /// Lockfiles are dependency data: nothing in the seed skips them.
     #[test]
-    fn skips_generated_artifact_dirs() {
-        assert!(is_skipped(&Utf8PathBuf::from(
-            "graphify-out/full-graph.json"
-        )));
-        assert!(is_skipped(&Utf8PathBuf::from(
-            "repo/graphify-out/nested/blob.json"
-        )));
-        assert!(is_skipped(&Utf8PathBuf::from(".hylla/dogfood.db")));
+    fn seed_skips_no_lockfile_and_no_manifest() {
+        for path in [
+            "Cargo.lock",
+            "yarn.lock",
+            "go.sum",
+            "poetry.lock",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "Cargo.toml",
+            "package.json",
+            "go.mod",
+        ] {
+            assert_eq!(rule(path), None, "{path}");
+        }
     }
 
     #[test]
-    fn manifests_are_not_skipped() {
-        assert!(!is_skipped(&Utf8PathBuf::from("Cargo.toml")));
-        assert!(!is_skipped(&Utf8PathBuf::from("package.json")));
-        assert!(!is_skipped(&Utf8PathBuf::from("go.mod")));
+    fn a_file_named_like_a_skipped_dir_is_not_inside_one() {
+        assert_eq!(rule("scripts/build"), None);
+    }
+
+    #[test]
+    fn a_declared_list_replaces_the_seed() {
+        let list = SkipList::from_literals(&["notes.txt"], &[], &[]);
+        assert_eq!(
+            list.matching_rule(Utf8Path::new("a/notes.txt")),
+            Some(SkipRule::Filename("notes.txt".into()))
+        );
+        assert_eq!(list.matching_rule(Utf8Path::new("node_modules/x.js")), None);
     }
 }

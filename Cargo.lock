@@ -2497,6 +2497,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-chat-client"
+version = "0.0.1"
+dependencies = [
+ "hylla-config",
+ "hylla-llm",
+ "hylla-test-support",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
 name = "hylla-checks"
 version = "0.0.1"
 dependencies = [
@@ -2873,6 +2885,7 @@ dependencies = [
  "hylla-agent-skill",
  "hylla-audit",
  "hylla-blob-fs",
+ "hylla-chat-client",
  "hylla-checks",
  "hylla-concept",
  "hylla-config",

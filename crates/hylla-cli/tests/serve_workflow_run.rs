@@ -104,6 +104,7 @@ fn definition() -> WorkflowDefinition {
         prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
         inputs,
         gate,
+        for_each: None,
     };
     let mut after_inputs = Inputs::new();
     after_inputs.insert(
@@ -195,7 +196,10 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
         .expect("read shipped profile")
         .expect("the claude default ships");
     profile.name = "serve-run-stub".to_owned();
-    profile.argv = vec![harness.to_str().expect("utf8").to_owned()];
+    profile.argv = vec![
+        harness.to_str().expect("utf8").to_owned(),
+        format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+    ];
     profile.output_mode = OutputMode::Text;
     profile.mcp_seed = Some(json!({"mcpServers": {}}));
     profile.api_auth_mode = ApiAuthMode::Subscription;

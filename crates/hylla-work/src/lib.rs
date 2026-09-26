@@ -96,16 +96,19 @@ pub enum WorkEdgeKind {
     OnBranch,
     /// any -> any: context a writer pointed at, never a dependency.
     RefersTo,
+    /// card -> card: the card this one's work belongs to.
+    ChildOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
         Self::CausedBy,
         Self::OnBranch,
         Self::RefersTo,
+        Self::ChildOf,
     ];
 
     /// Storage `relation_kind` token.
@@ -118,6 +121,7 @@ impl WorkEdgeKind {
             Self::CausedBy => "caused_by",
             Self::OnBranch => "on_branch",
             Self::RefersTo => "refers_to",
+            Self::ChildOf => "child_of",
         }
     }
 
@@ -134,6 +138,7 @@ impl WorkEdgeKind {
             Self::Answers => from == K::Answer && to == K::Question,
             Self::CausedBy | Self::RefersTo => true,
             Self::OnBranch => from == K::Card && to == K::Branch,
+            Self::ChildOf => from == K::Card && to == K::Card,
         }
     }
 }
@@ -195,6 +200,9 @@ pub struct WorkNode {
     /// Corpus nodes the writer pointed at. They live in another file, so they
     /// ride the payload; refs to work nodes are `refers_to` edges instead.
     pub refs: Vec<CorpusRef>,
+    /// A board card hidden from the default board read. Its versions and
+    /// everything hanging on it stay stored and readable.
+    pub archived: bool,
 }
 
 /// A pointer from a work node to one corpus node.
@@ -549,6 +557,12 @@ pub enum WorkError {
         /// The missing id.
         id: NodeId,
     },
+    /// A parent card named no work node.
+    #[error("parent card {id} does not exist")]
+    UnknownParent {
+        /// The missing id.
+        id: NodeId,
+    },
     /// The same ref was listed twice.
     #[error("ref listed twice: {what}")]
     DuplicateRef {
@@ -658,6 +672,8 @@ struct Payload {
     branch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     refs: Vec<CorpusRef>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
 }
 
 impl Payload {
@@ -670,6 +686,7 @@ impl Payload {
             column: node.column.clone(),
             branch: node.branch.clone(),
             refs: node.refs.clone(),
+            archived: node.archived,
         }
     }
 }
@@ -755,6 +772,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         column: payload.column,
         branch: payload.branch,
         refs: payload.refs,
+        archived: payload.archived,
     })
 }
 
@@ -886,6 +904,7 @@ impl WorkGraph {
             column: None,
             branch: None,
             refs: Vec::new(),
+            archived: false,
         };
         self.insert(fresh, &new.key, links).await
     }
@@ -904,17 +923,20 @@ impl WorkGraph {
             return Err(WorkError::EmptyTitle);
         }
         one_plain_line(&new.title)?;
-        self.insert_card(new, columns, Vec::new(), &[]).await
+        self.insert_card(new, columns, Vec::new(), &[], None).await
     }
 
     /// [`create_card`](Self::create_card) under declared size limits, with a
     /// non-empty body, pointing at corpus nodes (`refs`) and at work nodes
-    /// (`related`, as `refers_to` edges) in the same write.
+    /// (`related`, as `refers_to` edges), and under `parent` (a `child_of`
+    /// edge), all in the same write.
     ///
     /// # Errors
     /// As [`create_card`](Self::create_card), plus [`WorkError::BadTitle`],
     /// [`WorkError::EmptyBody`], [`WorkError::TooLong`],
-    /// [`WorkError::DuplicateRef`] and [`WorkError::UnknownRef`].
+    /// [`WorkError::DuplicateRef`], [`WorkError::UnknownRef`], and for a
+    /// `parent` that is not a board card [`WorkError::UnknownParent`],
+    /// [`WorkError::WrongKind`] or [`WorkError::NotABoardCard`].
     pub async fn create_card_referencing(
         &self,
         new: NewCard,
@@ -922,10 +944,11 @@ impl WorkGraph {
         limits: &WorkLimits,
         refs: Vec<CorpusRef>,
         related: &[NodeId],
+        parent: Option<&NodeId>,
     ) -> Result<WorkNode, WorkError> {
         limits.check_title(&new.title)?;
         limits.check_body("body", &new.body)?;
-        self.insert_card(new, columns, refs, related).await
+        self.insert_card(new, columns, refs, related, parent).await
     }
 
     async fn insert_card(
@@ -934,11 +957,28 @@ impl WorkGraph {
         columns: &DeclaredColumns,
         refs: Vec<CorpusRef>,
         related: &[NodeId],
+        parent: Option<&NodeId>,
     ) -> Result<WorkNode, WorkError> {
         columns.admit(&new.column)?;
         refuse_duplicate_refs(&refs)?;
         let mut links = Vec::new();
         self.push_related(&mut links, related).await?;
+        if let Some(parent) = parent {
+            let read = match self.storage.get_node(&self.scope, parent).await {
+                Ok(row) => decode(&row)?,
+                Err(StorageError::NodeNotFound { .. }) => {
+                    return Err(WorkError::UnknownParent { id: parent.clone() });
+                }
+                Err(other) => return Err(other.into()),
+            };
+            expect_kind(&read, WorkNodeKind::Card)?;
+            // A run's card belongs to its run; parenting under one would give
+            // a card two owners that disagree.
+            if read.column.is_none() {
+                return Err(WorkError::NotABoardCard { id: parent.clone() });
+            }
+            links.push((WorkEdgeKind::ChildOf, parent.clone()));
+        }
         let fresh = WorkNode {
             id: self.id_for(WorkNodeKind::Card, &new.key)?,
             uuid: Uuid::new_v4(),
@@ -949,8 +989,36 @@ impl WorkGraph {
             column: Some(new.column),
             branch: None,
             refs,
+            archived: false,
         };
         self.insert(fresh, &new.key, &links).await
+    }
+
+    /// The card `card` was created under, if any.
+    ///
+    /// # Errors
+    /// Malformed edge row or storage failure.
+    pub async fn parent_of(&self, card: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        Ok(self
+            .edges_from(card)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::ChildOf)
+            .map(|e| e.to))
+    }
+
+    /// The caller-stable key `id` was created from.
+    ///
+    /// # Errors
+    /// Missing node or storage failure.
+    pub async fn key_of(&self, id: &NodeId) -> Result<String, WorkError> {
+        Ok(self
+            .storage
+            .get_node(&self.scope, id)
+            .await?
+            .core
+            .name
+            .to_string())
     }
 
     /// Raises a titled question on the board card `card`, pointing at corpus
@@ -1040,6 +1108,7 @@ impl WorkGraph {
             column: None,
             branch: None,
             refs: new.refs,
+            archived: false,
         };
         self.insert(fresh, &new.key, &links).await
     }
@@ -1324,6 +1393,59 @@ impl WorkGraph {
         .await
     }
 
+    /// Hides a board card from the default board read as one guarded versioned
+    /// write, the same contract as [`move_card`](Self::move_card). Nothing is
+    /// deleted: every version and everything hanging on the card stays
+    /// readable. Archiving an archived card writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`], or as
+    /// [`revise`](Self::revise).
+    pub async fn archive_card(
+        &self,
+        expected: &WorkNode,
+        author: Author,
+    ) -> Result<WorkNode, WorkError> {
+        self.set_archived(expected, author, true).await
+    }
+
+    /// Returns an archived card to the default board read; the inverse of
+    /// [`archive_card`](Self::archive_card), with the same contract.
+    ///
+    /// # Errors
+    /// As [`archive_card`](Self::archive_card).
+    pub async fn unarchive_card(
+        &self,
+        expected: &WorkNode,
+        author: Author,
+    ) -> Result<WorkNode, WorkError> {
+        self.set_archived(expected, author, false).await
+    }
+
+    async fn set_archived(
+        &self,
+        expected: &WorkNode,
+        author: Author,
+        archived: bool,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(expected, WorkNodeKind::Card)?;
+        // A run's card is the run's own projection; hiding it would hide a
+        // step the run still reports.
+        if expected.column.is_none() {
+            return Err(WorkError::NotABoardCard {
+                id: expected.id.clone(),
+            });
+        }
+        if expected.archived == archived {
+            return self.current(expected).await;
+        }
+        self.advance(expected, &[], |next| {
+            next.author = author;
+            next.archived = archived;
+        })
+        .await
+    }
+
     /// Puts a card's work on `branch`: the card's new version, its `on_branch`
     /// edge, and the branch node itself on first use all ride ONE guarded
     /// write, so of several writers racing one card version to different
@@ -1373,6 +1495,7 @@ impl WorkGraph {
                     column: None,
                     branch: None,
                     refs: Vec::new(),
+                    archived: false,
                 },
                 key,
             }),
@@ -1640,6 +1763,9 @@ mod tests {
         assert!(WorkEdgeKind::OnBranch.admits(K::Card, K::Branch));
         assert!(!WorkEdgeKind::OnBranch.admits(K::Run, K::Branch));
         assert!(!WorkEdgeKind::OnBranch.admits(K::Card, K::Run));
+        assert!(WorkEdgeKind::ChildOf.admits(K::Card, K::Card));
+        assert!(!WorkEdgeKind::ChildOf.admits(K::Card, K::Run));
+        assert!(!WorkEdgeKind::ChildOf.admits(K::Comment, K::Card));
     }
 
     #[test]

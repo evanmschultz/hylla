@@ -18,18 +18,19 @@ use std::time::Duration;
 use hylla_agent_skill::{SkillHarness, SkillTool, render_agent_protocol_skill};
 use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
 use hylla_harness::{
-    AuthMode, ExtraSeedFile, HarnessKind, HarnessProfile, SpawnCredentials, ToolDef,
-    WorkflowAgentSpawner, WorkflowSpawnError,
+    AuthMode, ExtraSeedFile, HarnessKind, HarnessProfile, NODE_PIN_ARG, SpawnCredentials, ToolDef,
+    WorkflowAgentSpawner, WorkflowSpawnError, kept_tools,
 };
 use hylla_settings::{AgentRouteRow, ProfileName, ProfileNameError, SettingsDb};
 use hylla_workflow::{
-    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Graph, Node,
-    PromptKey, WorkflowDefinition,
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, ForEach, Graph,
+    Node, PromptKey, WorkflowDefinition,
 };
 
 use crate::RuntimeError;
 use crate::generation_prompt::{GenerationPromptError, GenerationPromptKey, resolve_task_text};
-use crate::routes::{DeclaredRoute, RouteInputs, SpawnInputs};
+use crate::node_dispatch::{Drive, run_for_each};
+use crate::routes::{DeclaredRoute, RouteDriver, RouteInputs, SpawnInputs};
 use crate::run::with_resolved_api_key;
 use crate::upstream::{UpstreamCommand, probe_upstream_tools};
 use crate::work_projection::card_key;
@@ -146,18 +147,26 @@ pub async fn render_step_prompts(
 
 /// The profile a spawn runs under and the credential it presents, read from the environment NOW.
 ///
-/// An api-key profile gets its declared variable's value on a spawn-scoped clone
+/// The spawn clears the child's environment, so exactly the variables the profile passes
+/// ([`DeclaredRoute::passed_env`]) are copied onto a spawn-scoped clone, each read now; anything
+/// undeclared stays out. An api-key profile then gets its declared variable's value
 /// ([`with_resolved_api_key`]) and presents [`SpawnCredentials::ApiKey`]; every other declared
 /// mode presents none and authenticates the way its harness does. Values are never stored here
 /// and never rendered by any error, which carries the variable NAME only.
 ///
 /// # Errors
-/// Whatever [`with_resolved_api_key`] refuses — a refused NAME, or a variable the environment
-/// does not hold, named.
+/// [`RuntimeError::Config`] naming a passed variable that is refused as a name or that the
+/// environment does not hold, and whatever [`with_resolved_api_key`] refuses.
 pub fn resolve_step_credentials(
-    profile: &HarnessProfile,
+    route: &DeclaredRoute,
 ) -> Result<(HarnessProfile, SpawnCredentials), RuntimeError> {
-    let resolved = with_resolved_api_key(profile)?;
+    let mut passed = route.profile().clone();
+    for name in route.passed_env() {
+        let var = EnvVarName::parse(PROFILE_DECLARED_BY, name.clone())?;
+        let value = resolve_secret_from_env(&var)?;
+        passed.env.insert(var.as_str().to_owned(), value);
+    }
+    let resolved = with_resolved_api_key(&passed)?;
     let credentials = match resolved.api.auth_mode {
         AuthMode::ApiKey => SpawnCredentials::ApiKey,
         AuthMode::Subscription | AuthMode::None => SpawnCredentials::None,
@@ -168,6 +177,9 @@ pub fn resolve_step_credentials(
 /// Declaration-site label for an upstream variable NAME read off an `agent_routes` row. Rendered
 /// only in a refusal, and held to the canonical config-key domain by [`EnvVarName::parse`].
 const ROUTE_DECLARED_BY: &str = "agent_route";
+
+/// Declaration-site label for a passed variable NAME read off a `harness_profiles` row.
+const PROFILE_DECLARED_BY: &str = "harness_profile";
 
 /// The persisted route of every agent kind the definition's steps name, keyed by kind.
 ///
@@ -257,6 +269,7 @@ pub async fn probe_route_inputs(
                 pin_tools,
                 bind_gdd_identity: false,
                 extra_seed_files: Vec::new(),
+                driver: Some(RouteDriver { upstream, ceiling }),
             },
         );
     }
@@ -303,20 +316,46 @@ pub struct StepSpawner {
     inner: WorkflowAgentSpawner,
     routes: BTreeMap<String, (DeclaredRoute, RouteInputs)>,
     texts: RenderedPrompts,
+    claim_units: u32,
 }
 
 impl StepSpawner {
-    /// Built by `run::resolve_spawner`, which resolves everything this holds.
+    /// Built by `run::resolve_spawner`, which resolves everything this holds. `claim_units` is
+    /// the declared spawn bound, which a one-node dispatch claims at a time.
     pub(crate) fn new(
         inner: WorkflowAgentSpawner,
         routes: BTreeMap<String, (DeclaredRoute, RouteInputs)>,
         texts: RenderedPrompts,
+        claim_units: u32,
     ) -> Self {
         Self {
             inner,
             routes,
             texts,
+            claim_units,
         }
+    }
+
+    /// The drive a step's declared fan-out runs, or the refusal naming what is missing.
+    fn drive(&self, req: &AgentSpawnRequest, for_each: ForEach) -> Result<Drive, String> {
+        pinnable_bind(&req.step_key, &for_each)?;
+        let driver = self
+            .routes
+            .get(&req.agent_type)
+            .and_then(|(_, inputs)| inputs.driver.clone())
+            .ok_or_else(|| {
+                format!(
+                    "step {:?} fans out over `{}`, but route `{}` carries no upstream for Hylla \
+                     to read it through",
+                    req.step_key, for_each.feed_tool, req.agent_type
+                )
+            })?;
+        Ok(Drive {
+            driver,
+            for_each,
+            claim_units: self.claim_units,
+            caller_id: card_key(&req.run_id, &req.step_key),
+        })
     }
 
     /// The per-instance route for `req`, or the refusal naming what is missing.
@@ -337,12 +376,18 @@ impl StepSpawner {
             )
         })?;
         let (profile, credentials) =
-            resolve_step_credentials(declared.profile()).map_err(|err| err.to_string())?;
+            resolve_step_credentials(declared).map_err(|err| err.to_string())?;
         let mut extra_seed_files = route_inputs.extra_seed_files.clone();
-        extra_seed_files.push(agent_protocol_seed(
-            declared.kind(),
-            &route_inputs.pin_tools,
-        ));
+        // The protocol names only what the ceiling keeps: a tool it names and the agent cannot
+        // call is context spent sending the agent looking for it.
+        let kept = kept_tools(&route_inputs.pin_tools, declared.base_policy());
+        let callable: Vec<ToolDef> = route_inputs
+            .pin_tools
+            .iter()
+            .filter(|tool| kept.contains(&tool.name))
+            .cloned()
+            .collect();
+        extra_seed_files.push(agent_protocol_seed(declared.kind(), &callable));
         let mut route = declared.clone().with_spawn(SpawnInputs {
             task_text,
             agent_id: uuid::Uuid::new_v4().to_string(),
@@ -357,6 +402,20 @@ impl StepSpawner {
     }
 }
 
+/// Refuses a declared binding the mint cannot pin: an unpinned item would leave each agent free
+/// to write any item.
+fn pinnable_bind(step_key: &str, for_each: &ForEach) -> Result<(), String> {
+    if for_each.bind == NODE_PIN_ARG {
+        Ok(())
+    } else {
+        Err(format!(
+            "step {step_key:?} binds each item as `{}`, but a spawn can be pinned to one item \
+             only through `{NODE_PIN_ARG}`",
+            for_each.bind
+        ))
+    }
+}
+
 impl AgentSpawner for StepSpawner {
     fn spawn(
         &self,
@@ -364,10 +423,38 @@ impl AgentSpawner for StepSpawner {
         cancel: CancelToken,
     ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
         let route = self.instance(&req);
+        let drive = req.for_each.clone().map(|f| self.drive(&req, f));
         let inner = self.inner.clone();
         async move {
             let route = route.map_err(AgentSpawnError::Spawn)?;
-            inner.spawn_route(route, req, cancel).await
+            match drive {
+                None => inner.spawn_route(route, req, cancel).await,
+                Some(drive) => {
+                    let drive = drive.map_err(AgentSpawnError::Spawn)?;
+                    run_for_each(inner, route, drive, req, cancel).await
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pinnable_argument_may_bind_an_item() {
+        let mut for_each = ForEach {
+            feed_tool: "feed".into(),
+            context_tool: "ctx".into(),
+            bind: NODE_PIN_ARG.into(),
+        };
+        assert_eq!(pinnable_bind("s", &for_each), Ok(()));
+        for_each.bind = "item_id".into();
+        let refusal = pinnable_bind("s", &for_each).unwrap_err();
+        assert!(
+            refusal.contains("`item_id`") && refusal.contains(NODE_PIN_ARG),
+            "{refusal}"
+        );
     }
 }

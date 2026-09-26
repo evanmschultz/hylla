@@ -155,6 +155,7 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
                     prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 })
                 .collect(),
             edges: vec![],
@@ -202,7 +203,10 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
         .expect("read shipped profile")
         .expect("the claude default ships");
     profile.name = "spawn-card-pin-stub".to_owned();
-    profile.argv = vec![harness.to_str().expect("utf8").to_owned()];
+    profile.argv = vec![
+        harness.to_str().expect("utf8").to_owned(),
+        format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+    ];
     profile.output_mode = OutputMode::Text;
     profile.mcp_seed = Some(json!({"mcpServers": {}}));
     profile.api_auth_mode = ApiAuthMode::Subscription;

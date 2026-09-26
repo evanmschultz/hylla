@@ -14866,3 +14866,45 @@ never compiled product policy: users still declare their own.
 
 Broken if: a local dev, live-tier or e2e declaration naming a different chat model with no
 recorded reason; a chat request in those tiers without the Together pin.
+
+## DL-390 · EVERY SETTING IN settings.db, NOTHING IN FILES: DEFAULTS, DENY SETS, SKILLS, ENV (dev-ruled 2026-09-26)
+
+**Reaffirms DL-361 item 2 and settles `docs/evidence/NO_TOML_PLAN_2026-09-22.md` O1-O7.** His words:
+"ALL settings live in hylla settings db (sqlite!) NO fucking toml file!" and "everything in fucking
+settings db!" No TOML, no `.hylla/` config files, no per-host config file of any kind.
+
+1. **Settings live in settings.db, on stock SQLite (DL-363).** Every host — CLI, MCP server, desktop,
+   devserver, phone — reads its settings from rows. A setting is changed through the app or the
+   orchestrator MCP, never by editing a file.
+2. **Defaults ship as definitions inside Hylla; a user's change is a row** (O6 option b). Reading
+   creates nothing; a new release's defaults reach existing installs; the app shows each value as
+   "default" or "changed", with Reset.
+3. **Deny sets move into settings.db** (O4), shipped as defaults, editable in the app.
+4. **Skills are JSON in settings.db** (O5): built-ins ship as JSON definitions, user skills are rows.
+5. **The environment carries only what cannot live in the database** (O3 option b): where the data
+   folder is (`HYLLA_DATA_DIR` or the platform default, `-dev` for debug builds), secret VALUES read at
+   call time, the log level, and test switches. Ordinary settings are not overridable from env.
+6. **The phone has its own settings.db, using the same settings crate** (O7 option a, DL-362).
+7. **Open-question owners:** O1 bootstrap and O2 secrets follow the plan's recommendations
+   (orchestrator-ruled); O8 child-app settings stays open.
+
+Broken if: any Hylla host reading a setting from a TOML or other config file; a `.hylla/` config
+file any host needs; an ordinary setting overridable from env; a default copied into a row on read.
+
+## DL-391 · WE TALK THROUGH THE BOARD; THE ORCHESTRATOR RUNS IN TMUX IN A HYLLA TAB; SELF-HOSTED PUSH (dev-ruled 2026-09-26)
+
+1. **The board is how the developer and the orchestrator talk, and it comes first.** Questions,
+   decisions and findings are board nodes (work.db), asked through MCP and answered in the desktop
+   app or the phone. A node can be archived or deleted in one clear, consistent way, so nothing is
+   lost the way prose notes get lost. Decisions found in old chat are NOT treated as rulings until
+   they are raised as board questions and answered.
+2. **The orchestrator runs in tmux inside a Hylla (stable) terminal tab.** The developer reaches it
+   from the Mac, and from the phone through its terminal mirror. An app restart or update must not
+   end the session; Hylla re-attaches to tmux. rmux, zellij and herdr are researched later as
+   options. Supersedes the 2026-09-25 "Ghostty only, no tmux" working rule and amends DL-347's
+   "rmux-style" wording to this.
+3. **Phone push is ntfy SELF-HOSTED on the developer's Mac, reached over Tailscale** (ruled
+   2026-09-25), never the public ntfy.sh. The notify target is a setting in settings.db.
+
+Broken if: a decision recorded only in prose with no board node; an app update that kills the
+orchestrator's session; a push sent through a public ntfy server.

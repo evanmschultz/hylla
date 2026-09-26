@@ -172,6 +172,9 @@ pub struct ServeArgs {
     /// the run. Omitted serves no prompt at all — never a guessed profile.
     #[arg(long)]
     pub prompt_profile: Option<String>,
+    /// Watch this author's questions and push answers to the Claude Code session.
+    #[arg(long)]
+    pub board_channel: Option<String>,
 }
 
 /// Converts the two loose CLI identity axes into the exact domain identity.
@@ -249,6 +252,11 @@ async fn build_server(
     let scope = ScopeBinding::unrestricted().with_authority(authority);
     let card_pin = CardPin::from_optional_parts(args.card_id.clone(), args.agent_id.clone())
         .context("bind the per-spawn card pin")?;
+    if let Some(author) = &args.board_channel {
+        hylla_config::validate_board_channel_author(author).context("bind --board-channel")?;
+    }
+    hylla_config::refuse_retired_board_channel_keys(&common::build_cascade(config_path)?)
+        .context("check for board-channel keys serve no longer reads")?;
 
     // ONE cascade for BOTH the corpus width and the embedding declaration
     // resolved against it: a second cascade could answer differently after a
@@ -287,8 +295,8 @@ async fn build_server(
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
     let settings = common::open_settings_db(config_path).await?;
-    // Insert-if-absent: a fresh install gets our default process as editable rows, and a row a
-    // user edited is never reverted.
+    // A fresh install gets our default process as editable rows. The seed never reverts a user's
+    // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
@@ -323,7 +331,7 @@ async fn build_server(
     let work = open_work_graph(config_path, &cascade).await?;
     let work_limits =
         hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
-    let board_channel = board_channel(&cascade, card_pin.as_ref())?;
+    let board_channel = board_channel(&cascade, card_pin.as_ref(), args.board_channel.as_deref())?;
     // Resolved before serving so a broken sink declaration refuses startup
     // rather than surfacing on the first question.
     let notify =
@@ -400,37 +408,34 @@ async fn build_server(
     Ok(server)
 }
 
-/// Whose questions a declared board channel watches. A pinned serve watches its
-/// own card and agent; an unpinned one watches the declared author. A serve
-/// with neither, or with a declared author its pin contradicts, refuses to
-/// start rather than watch someone it was not told to.
+/// Whose questions the board channel watches: the `--board-channel` author,
+/// on that author's card when the serve is pinned. A pin naming a different
+/// agent refuses to start rather than watch someone it was not told to.
 fn board_channel(
     cascade: &hylla_config::Cascade,
     pin: Option<&CardPin>,
+    flag: Option<&str>,
 ) -> anyhow::Result<Option<hylla_mcp::board_channel::BoardChannel>> {
-    let hylla_config::BoardChannelDeclaration::On {
-        poll_interval,
-        author,
-    } = hylla_config::resolve_board_channel(cascade)
-        .context("resolve the board.channel declaration")?
-    else {
+    let Some(author) = flag else {
         return Ok(None);
     };
-    let (author, card) = match (pin, author) {
-        (Some(pin), Some(declared)) if declared != pin.agent_id() => anyhow::bail!(
-            "`{}` = {declared:?} contradicts this serve's pinned agent {:?}; \
+    let (author, card) = match pin {
+        Some(pin) if author != pin.agent_id() => anyhow::bail!(
+            "--board-channel {author:?} contradicts this serve's pinned agent {:?}; \
              a pinned serve watches its own questions",
-            hylla_config::BOARD_CHANNEL_AUTHOR_KEY,
             pin.agent_id()
         ),
-        (Some(pin), _) => (pin.agent_id().to_owned(), Some(pin.card_id().to_owned())),
-        (None, Some(declared)) => (declared, None),
-        (None, None) => anyhow::bail!(
-            "the board channel is on but names no author: declare `{}`, \
-             or pin the serve with --card-id and --agent-id",
-            hylla_config::BOARD_CHANNEL_AUTHOR_KEY
-        ),
+        Some(pin) => (author.to_owned(), Some(pin.card_id().to_owned())),
+        None => (author.to_owned(), None),
     };
+    let poll_interval =
+        hylla_config::resolve_board_channel_interval(cascade).with_context(|| {
+            format!(
+                "--board-channel needs the `{row}` row: run `hylla settings set {row} \
+             '{{\"poll_interval_ms\":2000}}'`",
+                row = hylla_config::BOARD_CHANNEL_ROW
+            )
+        })?;
     Ok(Some(hylla_mcp::board_channel::BoardChannel::new(
         poll_interval,
         hylla_work::Author::new(author).context("name the board channel's author")?,
@@ -497,14 +502,11 @@ mod tests {
         args: ServeArgs,
     }
 
-    fn channel_cascade(author: Option<&str>) -> hylla_config::Cascade {
-        let author = author.map_or(String::new(), |a| format!("author = {a:?}\n"));
+    fn channel_cascade() -> hylla_config::Cascade {
         let mut cascade = hylla_config::Cascade::new();
         cascade.push(
-            hylla_config::Layer::defaults(&format!(
-                "[board.channel]\nenabled = true\npoll_interval_ms = 10\n{author}"
-            ))
-            .expect("valid toml"),
+            hylla_config::Layer::defaults("[board.channel]\npoll_interval_ms = 10\n")
+                .expect("valid toml"),
         );
         cascade
     }
@@ -516,8 +518,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_serve_watches_its_pin_and_refuses_a_contradicting_author() {
-        let channel = board_channel(&channel_cascade(None), Some(&pin("builder")))
+    fn a_pinned_serve_watches_its_card_and_refuses_a_contradicting_author() {
+        let channel = board_channel(&channel_cascade(), Some(&pin("builder")), Some("builder"))
             .expect("resolves")
             .expect("on");
         assert!(
@@ -525,20 +527,37 @@ mod tests {
             "{channel:?}"
         );
         assert!(format!("{channel:?}").contains("\"card-1\""), "{channel:?}");
-        board_channel(&channel_cascade(Some("builder")), Some(&pin("builder")))
-            .expect("an agreeing author is fine");
         let err = board_channel(
-            &channel_cascade(Some("orchestrator")),
+            &channel_cascade(),
             Some(&pin("builder")),
+            Some("orchestrator"),
         )
         .expect_err("a contradicting author refuses");
         assert!(err.to_string().contains("contradicts"), "{err}");
     }
 
     #[test]
-    fn a_channel_that_is_off_builds_no_watch() {
-        let cascade = hylla_config::Cascade::new();
-        assert!(board_channel(&cascade, None).expect("resolves").is_none());
+    fn no_flag_builds_no_watch_even_with_a_row() {
+        assert!(
+            board_channel(&channel_cascade(), Some(&pin("builder")), None)
+                .expect("resolves")
+                .is_none()
+        );
+        assert!(
+            board_channel(&hylla_config::Cascade::new(), None, None)
+                .expect("resolves")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_flag_without_a_row_names_the_command() {
+        let err = board_channel(&hylla_config::Cascade::new(), None, Some("orchestrator"))
+            .expect_err("no interval refuses");
+        assert!(
+            format!("{err:#}").contains("hylla settings set board.channel"),
+            "{err:#}"
+        );
     }
 
     /// AC5: a PARTIAL authority tuple (`--artifact-id` without `--branch`/
@@ -558,6 +577,7 @@ mod tests {
             card_id: None,
             agent_id: None,
             prompt_profile: None,
+            board_channel: None,
         };
         let err = run(None, &args).await.expect_err("partial tuple rejected");
         let mcp = err
@@ -655,6 +675,7 @@ mod tests {
             card_id: None,
             agent_id: None,
             prompt_profile: None,
+            board_channel: None,
         }
     }
 
@@ -669,6 +690,7 @@ mod tests {
             card_id: None,
             agent_id: None,
             prompt_profile: None,
+            board_channel: None,
         }
     }
 

@@ -96,8 +96,11 @@ fn pin_tools() -> Vec<ToolDef> {
 /// else, so a probe running its own binary declares its own floor.
 fn stub_floor(base: &str) -> String {
     let path = format!("{base}/claude-stub-floor.toml");
-    std::fs::write(&path, "deny = [\"Bash\"]\nargv_allow = [\"/bin/echo\"]\n")
-        .expect("write the stub floor");
+    std::fs::write(
+        &path,
+        "deny = [\"Bash\"]\nargv_allow = [\"/bin/echo\", \"--model\"]\n",
+    )
+    .expect("write the stub floor");
     path
 }
 
@@ -115,8 +118,12 @@ async fn declared_settings(base: &str) -> SettingsDb {
     settings
         .harness_upsert(&DeclaredProfile {
             name: PROFILE.to_string(),
-            argv: vec!["/bin/echo".to_string()],
+            argv: vec![
+                "/bin/echo".to_string(),
+                format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+            ],
             env: BTreeMap::new(),
+            env_names: Vec::new(),
             cwd: None,
             config_dir: RunDir::new(base, "cfg").workspace(),
             mcp_seed: Some(json!({ "mcpServers": {} })),
@@ -167,6 +174,7 @@ fn definition_over(steps: &[&str]) -> WorkflowDefinition {
                     prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 })
                 .collect(),
             edges: steps
@@ -227,6 +235,7 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     let spawner = resolve_spawner(
@@ -390,6 +399,7 @@ async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     let spawner = resolve_spawner(
