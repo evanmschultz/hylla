@@ -498,6 +498,56 @@ mod ring_tests {
         assert!(MIN_RELOAD_RING_BYTES - got.bytes.len() < line.len());
     }
 
+    #[test]
+    fn reload_ring_replays_match_the_model_after_every_send() {
+        use super::super::fanout::model;
+        let mut rng = model::Seeded::new(0x5EED_0002);
+        for cap in [MIN_RELOAD_RING_BYTES, 32 * 1024, 1024 * 1024] {
+            for lf in model::LF_DENSITIES {
+                let mut sink = Sink {
+                    reload: Some(ReplayRing::new(cap)),
+                    ..Sink::default()
+                };
+                let mut written = Vec::new();
+                let pushes = if cap >= 1024 * 1024 { 6 } else { 14 };
+                for step in 0..pushes {
+                    let len = rng.chunk_len(cap);
+                    let chunk = rng.bytes(len, lf);
+                    written.extend_from_slice(&chunk);
+                    sink.send(chunk);
+                    let at = format!("cap {cap} lf 1/{lf} step {step}");
+                    let got = sink.reload.as_ref().expect("ring").snapshot();
+                    model::assert_bounds(&got, &written, cap, &at);
+                    assert_eq!(got, model::replay(&written, cap), "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reload_ring_at_the_default_size_looks_for_a_line_start_in_the_first_kib() {
+        use super::super::fanout::model;
+        let cap = 1024 * 1024;
+        for lf in [1023, 1024] {
+            let mut sink = Sink {
+                reload: Some(ReplayRing::new(cap)),
+                ..Sink::default()
+            };
+            let mut burst = vec![b'x'; cap];
+            burst[lf] = b'\n';
+            sink.send(b"older".to_vec());
+            sink.send(burst.clone());
+            let got = sink.reload.as_ref().expect("ring").snapshot();
+            let want = if lf == 1023 {
+                &burst[1024..]
+            } else {
+                &burst[..]
+            };
+            assert_eq!(got.bytes, want, "lf at {lf}");
+            assert_eq!(got, model::replay(&[&b"older"[..], &burst].concat(), cap));
+        }
+    }
+
     /// The settings page refuses what the desktop would refuse at spawn only
     /// while both sides agree on the floor.
     #[test]

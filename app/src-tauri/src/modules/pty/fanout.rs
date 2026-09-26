@@ -261,10 +261,232 @@ impl Subscriber {
     }
 }
 
+/// The replay the doc comments promise, derived from every byte written and
+/// never from the ring's state or constants, so a drifted constant disagrees.
+#[cfg(test)]
+pub(crate) mod model {
+    use super::Replay;
+
+    pub(crate) fn replay(written: &[u8], cap: usize) -> Replay {
+        let kept = &written[written.len().saturating_sub(cap)..];
+        if written.len() <= cap {
+            return Replay {
+                bytes: kept.to_vec(),
+                truncated: false,
+            };
+        }
+        let line_window = std::cmp::min(1024, kept.len() / 16);
+        let start = match (0..line_window).find(|&i| kept[i] == b'\n') {
+            Some(lf) => lf + 1,
+            None => (0..4)
+                .take_while(|&i| i < kept.len())
+                .find(|&i| !(0x80..=0xBF).contains(&kept[i]))
+                .unwrap_or(0),
+        };
+        Replay {
+            bytes: kept[start..].to_vec(),
+            truncated: true,
+        }
+    }
+
+    /// Stated bounds any replay must meet, independent of the exact start.
+    pub(crate) fn assert_bounds(got: &Replay, written: &[u8], cap: usize, at: &str) {
+        let kept = written.len().min(cap);
+        assert!(got.bytes.len() <= cap, "{at}: over cap");
+        assert_eq!(got.bytes.is_empty(), written.is_empty(), "{at}: emptiness");
+        assert!(written.ends_with(&got.bytes), "{at}: not a suffix");
+        let dropped = kept - got.bytes.len();
+        let allowed = (kept / 16).clamp(3, 1024);
+        assert!(dropped <= allowed, "{at}: dropped {dropped} > {allowed}");
+    }
+
+    /// SplitMix64: fixed seed, identical sequence on every run.
+    pub(crate) struct Seeded(u64);
+
+    impl Seeded {
+        pub(crate) fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        pub(crate) fn below(&mut self, bound: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % bound as u64) as usize
+        }
+
+        /// Chunk lengths that sit on the ring's edges as often as between them.
+        pub(crate) fn chunk_len(&mut self, cap: usize) -> usize {
+            match self.below(8) {
+                0 => 0,
+                1 => 1,
+                2 => cap - 1,
+                3 => cap,
+                4 => cap + 1,
+                _ => self.below(3 * cap + 1),
+            }
+        }
+
+        /// Bytes weighted toward what moves the start: line feeds (one in
+        /// `lf_one_in`, none when 0), UTF-8 lead and continuation bytes, ESC.
+        pub(crate) fn bytes(&mut self, len: usize, lf_one_in: usize) -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    if lf_one_in != 0 && self.below(lf_one_in) == 0 {
+                        return b'\n';
+                    }
+                    match self.below(5) {
+                        0 => 0x80 + self.below(0x40) as u8,
+                        1 => 0xC2 + self.below(0x33) as u8,
+                        2 => 0x1B,
+                        _ => b'a' + self.below(26) as u8,
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// Line-feed densities from dense text to one line longer than the window.
+    pub(crate) const LF_DENSITIES: [usize; 5] = [0, 8, 64, 1500, 6000];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hylla_config::Layer;
+
+    const MIB: usize = 1024 * 1024;
+
+    /// Every ring size class: tiny, the `len / 16` range, the 16 KiB floor
+    /// where both terms meet, the 1 KiB range above 32 KiB, and the default.
+    const MODEL_CAPS: [usize; 20] = [
+        1,
+        2,
+        3,
+        4,
+        5,
+        15,
+        16,
+        17,
+        31,
+        32,
+        33,
+        64,
+        1023,
+        1024,
+        16 * 1024,
+        16 * 1024 + 1,
+        17 * 1024,
+        32 * 1024,
+        64 * 1024,
+        MIB,
+    ];
+
+    fn pushes_for(cap: usize) -> usize {
+        match cap {
+            c if c >= MIB => 6,
+            c if c >= 16 * 1024 => 14,
+            _ => 40,
+        }
+    }
+
+    #[test]
+    fn ring_and_fanout_replays_match_the_model_after_every_push() {
+        let rt = runtime();
+        let mut rng = model::Seeded::new(0x5EED_0001);
+        for cap in MODEL_CAPS {
+            for lf in model::LF_DENSITIES {
+                let mut ring = ReplayRing::new(cap);
+                // One slot: two publishes lag the subscriber into a resync.
+                let fanout = Fanout::new(limits(cap, 1));
+                let (_, mut sub) = fanout.attach();
+                let mut unread = 0;
+                let mut written = Vec::new();
+                for step in 0..pushes_for(cap) {
+                    let len = rng.chunk_len(cap);
+                    let chunk = rng.bytes(len, lf);
+                    ring.push(&chunk);
+                    fanout.publish(&chunk);
+                    unread += usize::from(!chunk.is_empty());
+                    written.extend_from_slice(&chunk);
+                    let at = format!("cap {cap} lf 1/{lf} step {step}");
+                    let want = model::replay(&written, cap);
+                    let got = ring.snapshot();
+                    model::assert_bounds(&got, &written, cap, &at);
+                    assert_eq!(got, want, "ring {at}");
+                    assert_eq!(fanout.attach().0, want, "fanout attach {at}");
+                    if unread >= 2 {
+                        let resync = rt.block_on(sub.recv());
+                        assert_eq!(resync, Some(Delivery::Resync(want)), "lag {at}");
+                        unread = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    fn both_replays(cap: usize, written: &[u8]) -> (Replay, Replay) {
+        let mut ring = ReplayRing::new(cap);
+        ring.push(written);
+        let fanout = Fanout::new(limits(cap, 8));
+        fanout.publish(written);
+        (ring.snapshot(), fanout.attach().0)
+    }
+
+    /// `written` overflows `cap` by a few bytes so the kept tail is `body`.
+    fn tail_with_lf_at(cap: usize, lf: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut body = vec![b'x'; cap];
+        body[lf] = b'\n';
+        ([&b"older"[..], &body].concat(), body)
+    }
+
+    #[test]
+    fn large_rings_look_for_a_line_start_in_the_first_kib_only() {
+        for cap in [32 * 1024, 64 * 1024, MIB] {
+            let (written, body) = tail_with_lf_at(cap, 1023);
+            let taken = model::replay(&written, cap);
+            assert_eq!(taken.bytes, body[1024..], "cap {cap}: lf at 1023 taken");
+            assert_eq!(both_replays(cap, &written), (taken.clone(), taken));
+
+            let (written, body) = tail_with_lf_at(cap, 1024);
+            let ignored = model::replay(&written, cap);
+            assert_eq!(ignored.bytes, body, "cap {cap}: lf at 1024 ignored");
+            assert_eq!(both_replays(cap, &written), (ignored.clone(), ignored));
+        }
+    }
+
+    #[test]
+    fn small_rings_look_for_a_line_start_in_the_first_sixteenth_only() {
+        for cap in [64, 320, 4096] {
+            let edge = cap / 16;
+            let (written, body) = tail_with_lf_at(cap, edge - 1);
+            let taken = model::replay(&written, cap);
+            assert_eq!(taken.bytes, body[edge..], "cap {cap}: lf at {}", edge - 1);
+            assert_eq!(both_replays(cap, &written), (taken.clone(), taken));
+
+            let (written, body) = tail_with_lf_at(cap, edge);
+            let ignored = model::replay(&written, cap);
+            assert_eq!(ignored.bytes, body, "cap {cap}: lf at {edge}");
+            assert_eq!(both_replays(cap, &written), (ignored.clone(), ignored));
+        }
+    }
+
+    #[test]
+    fn a_four_byte_character_cut_at_every_offset_replays_valid_utf8() {
+        let caps = (16..=80).chain((0..4).map(|k| 32 * 1024 + k));
+        for cap in caps {
+            let written = "\u{1F600}".repeat(cap / 4 + 2).into_bytes();
+            let (ring, fanout) = both_replays(cap, &written);
+            assert!(
+                std::str::from_utf8(&ring.bytes).is_ok(),
+                "cap {cap}: split character"
+            );
+            model::assert_bounds(&ring, &written, cap, &format!("cap {cap}"));
+            assert_eq!(ring, model::replay(&written, cap), "cap {cap}");
+            assert_eq!(fanout, ring, "cap {cap}");
+        }
+    }
 
     fn limits(ring_bytes: usize, broadcast_chunks: usize) -> FanoutLimits {
         FanoutLimits {
