@@ -53,7 +53,7 @@ pub use components::{
     resolve_keys,
 };
 pub use data_dir::{
-    DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
+    DATA_DIR_VAR, DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
     TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_policy_root,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};

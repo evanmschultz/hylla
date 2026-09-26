@@ -231,6 +231,14 @@ pub enum AdapterError {
         /// The first unsupported field, by its asset key.
         field: &'static str,
     },
+    /// The route declares a reasoning effort for a harness this adapter cannot pass one to.
+    #[error(
+        "harness {kind:?} has no effort surface; the route's declared effort cannot be honoured"
+    )]
+    EffortUnsupported {
+        /// The harness the declaration targeted.
+        kind: HarnessKind,
+    },
     /// A declared configuration key collides with one the adapter generates — a floor's
     /// generated-settings key for claude, a `-c key=value` config override for codex. Refused
     /// rather than resolved by precedence, so neither side silently overrides the other.
@@ -688,6 +696,22 @@ pub trait HarnessAdapter {
         prompt: &str,
         deny: &BuiltinDenySet,
         credentials: &SpawnCredentials,
+    ) -> Result<PreparedSpawn, AdapterError> {
+        self.prepare_spawn(profile, run, prompt, deny, credentials, None)
+    }
+
+    /// [`prepare_with_credentials`](Self::prepare_with_credentials) plus the route's DECLARED
+    /// reasoning `effort`, passed to the harness verbatim in its own vocabulary. An adapter
+    /// with no effort surface refuses a declared one ([`AdapterError::EffortUnsupported`])
+    /// rather than spawn at a level nobody declared.
+    fn prepare_spawn(
+        &self,
+        profile: &HarnessProfile,
+        run: &SeededRunDir,
+        prompt: &str,
+        deny: &BuiltinDenySet,
+        credentials: &SpawnCredentials,
+        effort: Option<&str>,
     ) -> Result<PreparedSpawn, AdapterError>;
 }
 

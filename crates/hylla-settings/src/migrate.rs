@@ -58,7 +58,8 @@
 //! `tuning.settings_recheck_ms` into a `phone_link` row that predates it, then
 //! [`UUID_MINT_TOTAL_STEP`] makes every stored uuid mint total, then
 //! [`PROFILE_ENV_NAMES_STEP`] `harness_profiles.env_names`, the variable NAMES
-//! a profile passes from the spawning environment). Each
+//! a profile passes from the spawning environment, then [`ROUTE_EFFORT_STEP`]
+//! `agent_routes.effort`, the reasoning effort a route declares). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -73,10 +74,13 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = PROFILE_ENV_NAMES_STEP;
+pub const SCHEMA_VERSION: i64 = ROUTE_EFFORT_STEP;
 
 /// The version the `harness_profiles.env_names` step stamps.
 pub(crate) const PROFILE_ENV_NAMES_STEP: i64 = 36;
+
+/// The version the `agent_routes.effort` step stamps.
+pub(crate) const ROUTE_EFFORT_STEP: i64 = 37;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -1080,6 +1084,13 @@ ALTER TABLE harness_profiles ADD COLUMN env_names TEXT NOT NULL DEFAULT '[]'
     CHECK (json_valid(env_names));
 "#;
 
+/// The [`ROUTE_EFFORT_STEP`] column: `agent_routes.effort`, the reasoning effort a
+/// route's harness is launched at. Nullable: NULL is a route declaring none, so the
+/// harness runs its own default. FROZEN once shipped.
+const DDL_ROUTE_EFFORT: &str = r#"
+ALTER TABLE agent_routes ADD COLUMN effort TEXT;
+"#;
+
 /// The [`UUID_MINT_TOTAL_STEP`] step: every stored uuid mint — the column
 /// `DEFAULT`s from v18 on and the v31 mint triggers — draws its variant nibble
 /// from `random() & 3` instead of `abs(random()) % 4`.
@@ -1962,6 +1973,14 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 && !column_exists(tx, "harness_profiles", "env_names").await?
             {
                 tx.execute_batch(DDL_PROFILE_ENV_NAMES).await.seal()?;
+            }
+        }
+        from if from == ROUTE_EFFORT_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent.
+            if table_exists(tx, "agent_routes").await?
+                && !column_exists(tx, "agent_routes", "effort").await?
+            {
+                tx.execute_batch(DDL_ROUTE_EFFORT).await.seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -3633,10 +3652,10 @@ mod tests {
 
     /// Every ruled `agent_routes` column, in `table_info` order: the nine
     /// DL-188's follow-up ruling fixed, then the deny-set reference DL-304
-    /// rules PER ROUTE.
+    /// rules PER ROUTE, then the route's declared effort.
     const ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
                                  upstream_command,upstream_args,upstream_env_names,updated_at,\
-                                 deny_set_ref,uuid";
+                                 deny_set_ref,uuid,effort";
 
     /// Comma-joined column names of `table`, in `PRAGMA table_info` order.
     async fn table_column_list(conn: &Connection, table: &str) -> String {
@@ -3738,6 +3757,7 @@ mod tests {
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: None,
+            effort: None,
         };
         db.routes_set(&declared).await.expect("write route");
         drop(db);
@@ -5676,13 +5696,57 @@ mod tests {
         drop(early);
 
         let db = crate::SettingsDb::open(&path).await.expect("migrate");
-        assert_eq!(user_version(db.conn()).await.expect("uv"), 36);
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         assert!(
             column_exists(db.conn(), "harness_profiles", "env_names")
                 .await
                 .expect("probe"),
             "upgrading a 35 file must add env_names"
         );
+    }
+
+    /// A file a released build left at the env-names step gains `agent_routes.effort`, and a
+    /// route it already held reads back declaring no effort.
+    #[tokio::test]
+    async fn route_effort_step_upgrades_a_shipped_file_to_no_declared_effort() {
+        assert_eq!(
+            PROFILE_ENV_NAMES_STEP, 36,
+            "a shipped step number never moves"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..PROFILE_ENV_NAMES_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert!(
+            !column_exists(&early, "agent_routes", "effort")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 36 carries no effort column"
+        );
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(
+            user_version(db.conn()).await.expect("uv"),
+            ROUTE_EFFORT_STEP
+        );
+        db.seed_default_agent_routes().await.expect("seed");
+        let route = db
+            .routes_get("enrichment")
+            .await
+            .expect("get")
+            .expect("shipped route");
+        assert_eq!(route.effort, None);
     }
 
     /// Every schema object's stored SQL, in name order.

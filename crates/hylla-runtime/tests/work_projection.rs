@@ -148,6 +148,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
             upstream_env_names: Vec::new(),
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some(stub_floor(base)),
+            effort: None,
         })
         .await
         .expect("route row");
@@ -248,6 +249,7 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
+            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
         },
     )
     .await
@@ -412,6 +414,7 @@ async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
+            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
         },
     )
     .await

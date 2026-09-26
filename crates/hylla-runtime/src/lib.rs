@@ -45,6 +45,10 @@ pub mod upstream;
 /// exist, nothing maps between them. Unknown kind = fail loud, never a default route.
 pub mod routes;
 
+/// Serve binding: what the RUN hands every `hylla serve` it starts — its own resolved state root
+/// and the prompt profile its artifact was ingested under. Never a route's to declare.
+pub mod serve_binding;
+
 /// Step spawning: one declared step instance → one fully-formed harness spawn.
 ///
 /// Owns the join of a route's row-derived half with each step instance's own task text, identity
@@ -333,6 +337,9 @@ pub mod run {
         /// because the two bound different resources; folding them into one constant would compile
         /// in a coupling the user never declared.
         pub spawn_concurrency: usize,
+        /// What every agent's server is bound to: this run's own state root and its artifact's
+        /// recorded prompt profile. The SAME binding [`crate::step::probe_route_inputs`] took.
+        pub serve: crate::serve_binding::RunServe,
     }
 
     /// Resolve every route the admitted definition's steps name, check every declared credential
@@ -379,6 +386,7 @@ pub mod run {
             SpawnEngine::new(composition.spawn_concurrency),
             composition.audit,
             composition.run_root,
+            composition.serve.server_env(),
         );
         let claim_units = u32::try_from(composition.spawn_concurrency).map_err(|_| {
             RuntimeError::SpawnBoundTooLarge {
@@ -390,6 +398,7 @@ pub mod run {
             routes,
             composition.prompts,
             claim_units,
+            composition.serve,
         ))
     }
 
@@ -843,10 +852,18 @@ pub mod run {
         // route.
         let prompts =
             crate::step::render_step_prompts(&host.settings, admitted.definition()).await?;
+        let serve = crate::serve_binding::RunServe::resolve(
+            &host.settings,
+            &host.dirs,
+            &admitted.record().artifact_id,
+            &admitted.record().branch,
+        )
+        .await?;
         let route_inputs = crate::step::probe_route_inputs(
             &host.settings,
             admitted.definition(),
             std::time::Duration::from_millis(bounds.upstream_probe_ms.value),
+            &serve,
         )
         .await?;
         let spawner = resolve_spawner(
@@ -859,6 +876,7 @@ pub mod run {
                 run_root: host.dirs.agent_runs().path.into_string(),
                 route_inputs,
                 spawn_concurrency: bound(bounds.spawn_concurrency.value, "spawn_concurrency")?,
+                serve,
             },
         )
         .await?;
@@ -1569,6 +1587,24 @@ pub enum RuntimeError {
     BlankModel {
         /// `agent_routes` primary key of the offending declaration.
         agent_type: String,
+    },
+    /// A route's declared effort is blank or holds whitespace: it would reach the harness as a
+    /// level nobody named.
+    #[error("route {agent_type:?}: declared effort is blank or holds whitespace")]
+    MalformedEffort {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+    },
+    /// A route's upstream argv names a flag the RUN binds for every server it starts. Refused
+    /// rather than let the route's value and the run's race on argv order.
+    #[error(
+        "route {agent_type:?}: upstream_args names `{flag}`, which the run binds itself; remove it"
+    )]
+    UpstreamRunBinding {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The flag the run binds.
+        flag: &'static str,
     },
     /// A profile's declared `output_mode` and its argv disagree: the parser the mode selects
     /// would read output the argv never asks the harness to write, so every run would fail

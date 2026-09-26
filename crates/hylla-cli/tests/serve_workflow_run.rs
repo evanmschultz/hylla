@@ -222,6 +222,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
             upstream_env_names: Vec::new(),
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default.toml".to_owned()),
+            effort: None,
         })
         .await
         .expect("declare the route");

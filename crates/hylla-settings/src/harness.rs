@@ -1129,6 +1129,7 @@ mod tests {
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: None,
+            effort: None,
         };
         db.routes_set(&route("enricher", "claude"))
             .await

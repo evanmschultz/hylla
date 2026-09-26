@@ -32,6 +32,7 @@ use crate::generation_prompt::{GenerationPromptError, GenerationPromptKey, resol
 use crate::node_dispatch::{Drive, run_for_each};
 use crate::routes::{DeclaredRoute, RouteDriver, RouteInputs, SpawnInputs};
 use crate::run::with_resolved_api_key;
+use crate::serve_binding::RunServe;
 use crate::upstream::{UpstreamCommand, probe_upstream_tools};
 use crate::work_projection::card_key;
 
@@ -211,12 +212,17 @@ pub async fn declared_routes(
 }
 
 /// The upstream a route declares, carrying the values of exactly the variable NAMES it declares,
-/// read from the environment now. Spawn-scoped: the result is never persisted.
+/// read from the environment now, plus the run's own [`RunServe`] binding. Spawn-scoped: the
+/// result is never persisted.
 ///
 /// # Errors
-/// [`RuntimeError::Config`] naming a refused NAME or a variable the environment does not hold.
-fn declared_upstream(row: &AgentRouteRow) -> Result<UpstreamCommand, RuntimeError> {
-    let env = row
+/// [`RuntimeError::Config`] naming a refused NAME or a variable the environment does not hold;
+/// [`RuntimeError::UpstreamRunBinding`] for a route naming a flag the run binds.
+fn declared_upstream(
+    row: &AgentRouteRow,
+    serve: &RunServe,
+) -> Result<UpstreamCommand, RuntimeError> {
+    let mut env = row
         .upstream_env_names
         .iter()
         .map(|name| {
@@ -225,9 +231,13 @@ fn declared_upstream(row: &AgentRouteRow) -> Result<UpstreamCommand, RuntimeErro
             Ok((var.as_str().to_owned(), value))
         })
         .collect::<Result<Vec<_>, RuntimeError>>()?;
+    // A declared NAME can never be one of these: the reserved prefix is refused above.
+    env.extend(serve.server_env());
+    let mut args = row.upstream_args.clone();
+    serve.bind_args(&row.agent_type, &mut args)?;
     Ok(UpstreamCommand {
         command: row.upstream_command.clone(),
-        args: row.upstream_args.clone(),
+        args,
         env,
     })
 }
@@ -254,11 +264,12 @@ pub async fn probe_route_inputs(
     db: &SettingsDb,
     definition: &WorkflowDefinition,
     ceiling: Duration,
+    serve: &RunServe,
 ) -> Result<HashMap<String, RouteInputs>, RuntimeError> {
     let upstreams = declared_routes(db, definition)
         .await?
         .into_iter()
-        .map(|(kind, row)| Ok((kind, declared_upstream(&row)?)))
+        .map(|(kind, row)| Ok((kind, declared_upstream(&row, serve)?)))
         .collect::<Result<Vec<_>, RuntimeError>>()?;
     let mut inputs = HashMap::new();
     for (kind, upstream) in upstreams {
@@ -317,22 +328,26 @@ pub struct StepSpawner {
     routes: BTreeMap<String, (DeclaredRoute, RouteInputs)>,
     texts: RenderedPrompts,
     claim_units: u32,
+    serve: RunServe,
 }
 
 impl StepSpawner {
     /// Built by `run::resolve_spawner`, which resolves everything this holds. `claim_units` is
-    /// the declared spawn bound, which a one-node dispatch claims at a time.
+    /// the declared spawn bound, which a one-node dispatch claims at a time; `serve` is bound on
+    /// every agent's server.
     pub(crate) fn new(
         inner: WorkflowAgentSpawner,
         routes: BTreeMap<String, (DeclaredRoute, RouteInputs)>,
         texts: RenderedPrompts,
         claim_units: u32,
+        serve: RunServe,
     ) -> Self {
         Self {
             inner,
             routes,
             texts,
             claim_units,
+            serve,
         }
     }
 
@@ -398,6 +413,9 @@ impl StepSpawner {
         });
         route.profile = profile;
         route.card_id = Some(card_key(&req.run_id, &req.step_key));
+        self.serve
+            .bind_args(&req.agent_type, &mut route.upstream.args)
+            .map_err(|err| err.to_string())?;
         Ok(route)
     }
 }
@@ -441,6 +459,38 @@ impl AgentSpawner for StepSpawner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The probe and the drive start the route's upstream themselves; each gets the run's root
+    /// in its environment and the run's profile on its argv, like every agent's server.
+    #[test]
+    fn the_hylla_side_upstream_carries_the_run_binding() {
+        let row = AgentRouteRow {
+            agent_type: "enrichment".into(),
+            kind: "claude".into(),
+            profile_name: "claude".into(),
+            model: "m".into(),
+            base_policy_ref: "summary.toml".into(),
+            upstream_command: "hylla".into(),
+            upstream_args: vec!["serve".into()],
+            upstream_env_names: Vec::new(),
+            updated_at: time::OffsetDateTime::UNIX_EPOCH,
+            deny_set_ref: None,
+            effort: None,
+        };
+        let serve = RunServe::new(
+            "/scratch/root",
+            Some(ProfileName::parse("math-books").expect("profile")),
+        );
+        let upstream = declared_upstream(&row, &serve).expect("bound");
+        assert_eq!(
+            upstream.env,
+            [(
+                hylla_config::DATA_DIR_VAR.to_owned(),
+                "/scratch/root".to_owned()
+            )]
+        );
+        assert_eq!(upstream.args, ["serve", "--prompt-profile", "math-books"]);
+    }
 
     #[test]
     fn only_the_pinnable_argument_may_bind_an_item() {

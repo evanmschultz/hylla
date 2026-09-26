@@ -640,6 +640,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
                 model: "sonnet".to_owned(),
                 base_policy_ref: ceiling.to_owned(),
                 deny_set_ref: Some(floor.to_owned()),
+                effort: None,
                 upstream_command: String::new(),
                 upstream_args: Vec::new(),
                 upstream_env_names: vec!["PATH".to_owned(), "HOME".to_owned()],

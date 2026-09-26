@@ -255,6 +255,7 @@ pub struct DeclaredRoute {
     deny_tools: BuiltinDenySet,
     upstream: UpstreamCommand,
     passed_env: Vec<String>,
+    effort: Option<String>,
 }
 
 impl DeclaredRoute {
@@ -298,6 +299,7 @@ impl DeclaredRoute {
             card_id: None,
             // A node belongs to a one-node dispatch, which only the step spawner drives.
             node: None,
+            effort: self.effort,
             credentials: spawn.credentials,
             extra_seed_files: spawn.extra_seed_files,
         }
@@ -311,8 +313,9 @@ impl DeclaredRoute {
 /// the audit records is the model the harness is told to run.
 ///
 /// # Errors
-/// As [`to_agent_route`], plus [`RuntimeError::BlankModel`] and
-/// [`RuntimeError::ModelHasNoPlace`].
+/// As [`to_agent_route`], plus [`RuntimeError::BlankModel`],
+/// [`RuntimeError::ModelHasNoPlace`], [`RuntimeError::MalformedEffort`] and
+/// [`RuntimeError::UpstreamRunBinding`].
 pub async fn lower_route(
     db: &SettingsDb,
     row: &AgentRouteRow,
@@ -340,6 +343,14 @@ pub async fn lower_route(
             agent_type: row.agent_type.clone(),
         })?;
     let deny_tools = load_deny_set(policy_root.join(deny_ref))?;
+    crate::serve_binding::refuse_run_bindings(&row.agent_type, &row.upstream_args)?;
+    if let Some(effort) = &row.effort
+        && (effort.is_empty() || effort.chars().any(char::is_whitespace))
+    {
+        return Err(RuntimeError::MalformedEffort {
+            agent_type: row.agent_type.clone(),
+        });
+    }
 
     Ok(DeclaredRoute {
         kind,
@@ -353,6 +364,7 @@ pub async fn lower_route(
             env: Vec::new(),
         },
         passed_env: declared.env_names,
+        effort: row.effort.clone(),
     })
 }
 
@@ -922,6 +934,7 @@ mod tests {
             upstream_env_names: vec![ENV_NAME.to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some("packaging/lagom/deny/codex-default.toml".to_owned()),
+            effort: None,
         }
     }
 
@@ -1387,6 +1400,43 @@ mod tests {
             RuntimeError::BlankModel { agent_type } => assert_eq!(agent_type, "enricher"),
             other => panic!("expected BlankModel, got {other:?}"),
         }
+    }
+
+    /// A declared effort reaches the spawnable route verbatim; a blank or padded one, or an
+    /// upstream naming the flag the run binds, is refused before any spawn.
+    #[tokio::test]
+    async fn effort_lowers_verbatim_and_malformed_declarations_refuse() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut declared_route = route_row("enricher");
+        declared_route.effort = Some("low".to_owned());
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
+        let route = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect("a declared effort lowers");
+        assert_eq!(route.effort.as_deref(), Some("low"));
+
+        for bad in ["", " ", "lo w"] {
+            let mut row = read.clone();
+            row.effort = Some(bad.to_owned());
+            let err = to_agent_route(&db, &row, &policy_root(), spawn_inputs())
+                .await
+                .expect_err("a malformed effort must refuse");
+            assert!(
+                matches!(err, RuntimeError::MalformedEffort { .. }),
+                "{bad:?}: {err:?}"
+            );
+        }
+
+        let mut bound = read.clone();
+        bound.upstream_args = vec!["serve".to_owned(), "--prompt-profile=x".to_owned()];
+        let err = to_agent_route(&db, &bound, &policy_root(), spawn_inputs())
+            .await
+            .expect_err("a route may not bind the run's own flag");
+        assert!(
+            matches!(err, RuntimeError::UpstreamRunBinding { .. }),
+            "{err:?}"
+        );
     }
 
     /// THE ORACLE: a persisted row the caller supplied no [`SpawnInputs`] for is a typed refusal
