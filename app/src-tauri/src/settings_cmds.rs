@@ -876,12 +876,16 @@ pub struct AgentRouteWire {
     pub upstream_command: String,
     /// Upstream arguments, stored as declared. Crosses IPC as a JSON array and
     /// is never joined/shell-split — a round trip would tear any element
-    /// containing a space.
-    #[serde(default)]
+    /// containing a space. Required, as every declared column below: the write
+    /// replaces the row, so a default would silently strip what is stored.
     pub upstream_args: Vec<String>,
-    /// NAMES of the environment variables the upstream command needs. Required:
-    /// the write replaces the row, so a default would silently strip them.
+    /// NAMES of the environment variables the upstream command needs.
     pub upstream_env_names: Vec<String>,
+    /// Reference to the builtin-tool deny-set asset. Required key, nullable
+    /// value: `null` is no declaration, `""` names the empty-named asset, and
+    /// an omitted key is refused rather than read as either.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub deny_set_ref: Option<String>,
     /// Last-write time (Unix seconds), OUTPUT-only (restamped on write).
     #[serde(default)]
     pub updated_at: i64,
@@ -898,6 +902,7 @@ fn to_wire_route(r: AgentRouteRow) -> AgentRouteWire {
         upstream_command: r.upstream_command,
         upstream_args: r.upstream_args,
         upstream_env_names: r.upstream_env_names,
+        deny_set_ref: r.deny_set_ref,
         updated_at: r.updated_at.unix_timestamp(),
     }
 }
@@ -916,9 +921,7 @@ fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRo
         upstream_args: wire.upstream_args,
         upstream_env_names: wire.upstream_env_names,
         updated_at: donor.updated_at,
-        // The wire carries no deny-set field yet, so there is nothing to declare
-        // here and ABSENT is the only honest value.
-        deny_set_ref: None,
+        deny_set_ref: wire.deny_set_ref,
     }
 }
 
@@ -1909,6 +1912,7 @@ mod tests {
             // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
             // credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".into()],
+            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".into()),
             updated_at: 0,
         }
     }
@@ -1937,6 +1941,10 @@ mod tests {
         assert_eq!(
             got.upstream_env_names,
             vec!["SYNTHETIC_TOKEN_NAME".to_owned()]
+        );
+        assert_eq!(
+            got.deny_set_ref.as_deref(),
+            Some("packaging/lagom/deny/researcher.toml")
         );
         assert!(
             got.updated_at > 0,
@@ -1974,20 +1982,47 @@ mod tests {
         );
     }
 
-    /// An IPC route payload omitting `upstream_env_names` is refused at
+    /// An IPC route payload omitting any declared column is refused at
     /// deserialization, never read as "none": the set replaces the row, so a
-    /// default would silently strip the stored pass-through.
+    /// default would silently strip what is stored.
     #[test]
-    fn a_route_wire_without_upstream_env_names_is_refused() {
-        let mut value = serde_json::to_value(route_wire("omit")).expect("to json");
+    fn a_route_wire_omitting_a_declared_column_is_refused() {
+        let value = serde_json::to_value(route_wire("omit")).expect("to json");
         serde_json::from_value::<AgentRouteWire>(value.clone()).expect("control parses");
-        value
-            .as_object_mut()
-            .expect("object")
-            .remove("upstream_env_names")
-            .expect("wire carries upstream_env_names");
-        let err = serde_json::from_value::<AgentRouteWire>(value)
-            .expect_err("an omitted upstream_env_names must refuse");
-        assert!(err.to_string().contains("upstream_env_names"), "{err}");
+        for field in ["upstream_args", "upstream_env_names", "deny_set_ref"] {
+            let mut omitted = value.clone();
+            omitted
+                .as_object_mut()
+                .expect("object")
+                .remove(field)
+                .unwrap_or_else(|| panic!("wire carries {field}"));
+            let err = serde_json::from_value::<AgentRouteWire>(omitted)
+                .expect_err("an omitted declared column must refuse");
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
+        let mut null_deny = value;
+        null_deny["deny_set_ref"] = serde_json::Value::Null;
+        let parsed =
+            serde_json::from_value::<AgentRouteWire>(null_deny).expect("null is a declaration");
+        assert_eq!(parsed.deny_set_ref, None);
+    }
+
+    /// Re-sending a listed route keeps every declared column: an edit must
+    /// never wipe one the wire failed to carry.
+    #[tokio::test]
+    async fn re_sending_a_listed_route_keeps_every_declared_column() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        routes_set_impl(&db, &donor, route_wire("enricher"))
+            .await
+            .expect("seed");
+        let before = db.routes_get("enricher").await.expect("get").expect("row");
+        let listed = routes_list_impl(&db).await.expect("list").remove(0);
+        routes_set_impl(&db, &donor, listed).await.expect("re-send");
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.upstream_args, before.upstream_args);
+        assert_eq!(after.upstream_env_names, before.upstream_env_names);
+        assert_eq!(after.deny_set_ref, before.deny_set_ref);
+        assert!(before.deny_set_ref.is_some(), "precondition: declared");
     }
 }

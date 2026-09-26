@@ -567,7 +567,7 @@ mod tests {
                 "agent_type": agent, "kind": "claude-code", "profile_name": "phone-h",
                 "model": "claude-opus-5", "base_policy_ref": "default",
                 "upstream_command": "claude", "upstream_args": ["-p"],
-                "upstream_env_names": ["ANTHROPIC_API_KEY"]
+                "upstream_env_names": ["ANTHROPIC_API_KEY"], "deny_set_ref": null
             })
         };
         let r = p
