@@ -87,9 +87,10 @@ jobs:
                   cache-on-failure: true
 
             - name: Install cargo-nextest + cargo-llvm-cov
-              uses: taiki-e/install-action@4076c08d76dba979c11a7285295b0716c1d67908 # v2.87.15
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
               with:
-                  tool: cargo-nextest@0.9.145,cargo-llvm-cov@0.9.1
+                  tool: cargo-nextest@0.9.146,cargo-llvm-cov@0.9.1
+                  fallback: none
 
             # BEFORE the entry point: the workspace suite includes tests that
             # spawn the declared language servers. Same pins as ci.yml.

@@ -19,7 +19,7 @@ use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
 
-use crate::ci_job::{CI_WORKFLOW, Host, JOBS, Job};
+use crate::ci_job::{Host, JOBS, Job};
 
 /// What hosted runners are, and therefore the only architecture a local run can claim parity with.
 pub const HOSTED_ARCH: &str = "linux/amd64";
@@ -285,10 +285,10 @@ pub fn select_runner(standalone: bool, gh_extension: bool) -> Option<Runner> {
     }
 }
 
-/// The per-push jobs that run on a Linux hosted runner.
+/// The per-push jobs that run on a Linux hosted runner, whichever workflow declares them.
 pub fn linux_jobs() -> Vec<&'static Job> {
     JOBS.iter()
-        .filter(|j| j.per_push && j.workflow == CI_WORKFLOW && j.host == Host::Any)
+        .filter(|j| j.per_push && j.host == Host::Any)
         .collect()
 }
 
@@ -349,8 +349,10 @@ pub fn preflight() -> Result<Runner> {
     )
 }
 
+/// The job carries its own workflow path: a name looked up against one hardcoded file silently
+/// runs nothing when the job lives elsewhere.
 pub fn act_args(
-    job: &str,
+    job: &Job,
     arch: &str,
     container_options: Option<&str>,
     build_jobs: Option<u64>,
@@ -358,9 +360,9 @@ pub fn act_args(
     let mut a: Vec<String> = [
         "push",
         "-j",
-        job,
+        job.name,
         "-W",
-        CI_WORKFLOW,
+        job.workflow,
         "--container-architecture",
         arch,
         "-P",
@@ -780,7 +782,7 @@ pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
     let mut results: Vec<(&str, JobVerdict)> = Vec::new();
     for j in jobs {
         let args = act_args(
-            j.name,
+            j,
             &arch,
             bridge.as_ref().map(GitBridge::options),
             build_jobs,
@@ -844,6 +846,12 @@ mod tests {
         f.iter().map(|s| s.to_string()).collect()
     }
 
+    use crate::ci_job::CI_WORKFLOW;
+
+    fn j(name: &str) -> &'static Job {
+        crate::ci_job::job(name).expect("declared job")
+    }
+
     /// A moved or renamed sweep tool would turn teardown into a printed warning nobody reads.
     #[test]
     fn the_act_teardown_tool_exists_at_the_path_run_jobs_calls() {
@@ -855,9 +863,18 @@ mod tests {
     }
 
     #[test]
-    fn the_linux_jobs_are_lint_the_frontend_tiers_and_test() {
+    fn every_per_push_linux_job_is_run_in_act() {
         let names: Vec<_> = linux_jobs().iter().map(|j| j.name).collect();
-        assert_eq!(names, ["lint", "frontend-static", "frontend-unit", "test"]);
+        assert_eq!(
+            names,
+            [
+                "lint",
+                "frontend-static",
+                "frontend-unit",
+                "deps-security",
+                "test"
+            ]
+        );
         assert!(crate::ci_job::job("tauri-suites").is_some_and(|j| j.host == Host::MacOs));
     }
 
@@ -948,7 +965,7 @@ mod tests {
 
     #[test]
     fn both_runners_pass_act_the_identical_arguments() {
-        let args = act_args("lint", "linux/amd64", None, Some(3));
+        let args = act_args(j("lint"), "linux/amd64", None, Some(3));
         let argv = |r: Runner| {
             let c = r.command(&args);
             let a: Vec<String> = c
@@ -967,13 +984,27 @@ mod tests {
 
     #[test]
     fn act_runs_the_named_job_as_a_host_architecture_ubuntu_container() {
-        let a = act_args("lint", "linux/arm64", None, None);
+        let a = act_args(j("lint"), "linux/arm64", None, None);
         let at = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
         assert_eq!(at("-j"), "lint");
         assert_eq!(at("-W"), CI_WORKFLOW);
         assert_eq!(at("--container-architecture"), "linux/arm64");
         assert!(at("-P").starts_with("ubuntu-latest="));
         assert_eq!(at("--container-options"), CONTAINER_INIT);
+    }
+
+    #[test]
+    fn each_linux_job_is_run_from_the_workflow_that_declares_it() {
+        for job in linux_jobs() {
+            let a = act_args(job, "linux/arm64", None, None);
+            let at = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+            assert_eq!(at("-j"), job.name);
+            assert_eq!(at("-W"), job.workflow, "{}", job.name);
+        }
+        assert!(
+            linux_jobs().iter().any(|job| job.workflow != CI_WORKFLOW),
+            "a job outside ci.yml must reach act, or the tier it guards runs nowhere"
+        );
     }
 
     /// Hosted runners are a non-root user under a real init. A root container with no reaper
@@ -993,7 +1024,7 @@ mod tests {
         );
         assert!(!UBUNTU_IMAGE.contains(":runner-latest"), "{UBUNTU_IMAGE}");
         for opts in [None, Some("-v /a:/b")] {
-            let a = act_args("lint", "linux/arm64", opts, None);
+            let a = act_args(j("lint"), "linux/arm64", opts, None);
             let i = a.iter().position(|x| x == "--container-options").unwrap();
             assert_eq!(
                 a[i + 1].split_whitespace().next(),
@@ -1014,7 +1045,7 @@ mod tests {
     #[test]
     fn a_failed_run_does_not_leave_its_container_behind() {
         for opts in [None, Some("-v /a:/b")] {
-            let a = act_args("lint", "linux/arm64", opts, None);
+            let a = act_args(j("lint"), "linux/arm64", opts, None);
             assert!(a.iter().any(|x| x == "--rm"), "{a:?}");
             assert!(!a.iter().any(|x| x == "-r" || x == "--reuse"), "{a:?}");
         }
@@ -1056,7 +1087,7 @@ mod tests {
     /// The bridge reaches act as ONE argument; act splits it itself.
     #[test]
     fn container_options_are_passed_through_as_a_single_argument() {
-        let a = act_args("lint", "linux/arm64", Some("-v /a:/b -v /c:/d:ro"), None);
+        let a = act_args(j("lint"), "linux/arm64", Some("-v /a:/b -v /c:/d:ro"), None);
         let i = a.iter().position(|x| x == "--container-options").unwrap();
         assert_eq!(a[i + 1], format!("{CONTAINER_INIT} -v /a:/b -v /c:/d:ro"));
     }
@@ -1082,9 +1113,9 @@ mod tests {
                 .map(|w| w[1].clone())
                 .collect()
         };
-        let with = envs(&act_args("test", "linux/arm64", None, Some(3)));
+        let with = envs(&act_args(j("test"), "linux/arm64", None, Some(3)));
         assert!(with.contains(&"CARGO_BUILD_JOBS=3".to_owned()), "{with:?}");
-        let without = envs(&act_args("test", "linux/arm64", None, None));
+        let without = envs(&act_args(j("test"), "linux/arm64", None, None));
         assert!(
             !without.iter().any(|e| e.starts_with("CARGO_BUILD_JOBS")),
             "{without:?}"
@@ -1096,7 +1127,7 @@ mod tests {
     #[test]
     fn every_job_pins_the_pnpm_store_to_the_hosted_runner_default() {
         for jobs in [None, Some(2)] {
-            let a = act_args("frontend-static", "linux/arm64", None, jobs);
+            let a = act_args(j("frontend-static"), "linux/arm64", None, jobs);
             let i = a.iter().position(|x| x == PNPM_STORE_ENV).unwrap();
             assert_eq!(a[i - 1], "--env", "{a:?}");
         }

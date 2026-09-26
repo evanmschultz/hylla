@@ -21,12 +21,28 @@
 # read it. Each is the newest release older than 72h (release dates below).
 # The Rust version is rust-toolchain.toml's, installed by name; each installed
 # tool carries `@version`. `cargo xtask ci-job lint` (action pins) fails on a
-# tag ref, a floating tool, or a toolchain that disagrees with the file.
+# tag ref, a floating tool, an undeclared fallback, or a toolchain that
+# disagrees with the file.
 #   actions/checkout v7.0.1 (2026-07-20) · actions/setup-node v7.0.0
-#   (2026-07-14) · pnpm/action-setup v6.1.0 (2026-09-05) · Swatinem/rust-cache
-#   v2.9.2 (2026-08-06) · taiki-e/install-action v2.87.15 (2026-09-18) ·
-#   dtolnay/rust-toolchain: publishes no releases; master at 2026-09-12 ·
-#   cargo-nextest 0.9.145 (2026-09-16).
+#   (2026-07-14) · actions/setup-go v7.0.0 (2026-07-16) · pnpm/action-setup
+#   v6.1.0 (2026-09-05) · Swatinem/rust-cache v2.9.2 (2026-08-06) ·
+#   astral-sh/setup-uv v10.2.0 (2026-09-21) · taiki-e/install-action v2.87.18
+#   (2026-09-22) · dtolnay/rust-toolchain: publishes no releases; master at
+#   2026-09-12 · cargo-nextest 0.9.146 (2026-09-21).
+#
+# `fallback: none` on every install-action step here: without it a tool the
+# action has no manifest for is installed by cargo-binstall instead (the
+# action's own default), which defeats the pin and is handed the job token.
+# None means a manifest miss fails the job and says so.
+#
+# WHY the install-action pin and the cargo-nextest pin move together: the
+# action bundles a manifest per tag, so a tool version newer than the tag is
+# a manifest miss that `fallback: none` turns into a red job. v2.87.18 is the
+# first eligible tag whose cargo-nextest manifest carries 0.9.146.
+#
+# NOTHING MACHINE-CHECKS THIRD-PARTY FRESHNESS. `cargo xtask owned-pins`
+# covers lagom and bage only, so the dates above are re-verified by hand or
+# they rot silently.
 
 name: ci
 
@@ -188,9 +204,10 @@ jobs:
                   cache-on-failure: true
 
             - name: Install cargo-nextest
-              uses: taiki-e/install-action@4076c08d76dba979c11a7285295b0716c1d67908 # v2.87.15
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
               with:
-                  tool: cargo-nextest@0.9.145
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
 
             # BEFORE the entry point: a test that needs a server must run where
             # the server is installed. Pins live in the action, shared with
@@ -218,7 +235,7 @@ jobs:
     # success to a required check, so the condition runs the job unless the
     # selector said an explicit 'false' — a failed selector never skips it.
     tauri-suites:
-        name: tauri suites (mobile/src-tauri · app/src-tauri nextest)
+        name: tauri suites (mobile/src-tauri · app/src-tauri clippy + nextest)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.tauri_suites != 'false' }}
         runs-on: macos-latest
@@ -235,6 +252,10 @@ jobs:
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
                   toolchain: 1.98.1
+                  # The default profile is minimal; `lint` is `--workspace` and
+                  # cannot reach either excluded manifest, so this job's clippy
+                  # is the only one they get.
+                  components: clippy
 
             # Each excluded crate is its own workspace root with its own target/.
             - name: Cache cargo build artifacts
@@ -247,9 +268,10 @@ jobs:
                   cache-on-failure: true
 
             - name: Install cargo-nextest
-              uses: taiki-e/install-action@4076c08d76dba979c11a7285295b0716c1d67908 # v2.87.15
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
               with:
-                  tool: cargo-nextest@0.9.145
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
 
             - name: Checks
               run: cargo xtask ci-job tauri-suites

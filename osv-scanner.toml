@@ -4,7 +4,8 @@
 # An ignore is a dated decision, never a silence: `reason` names why it cannot be fixed here, and
 # `ignoreUntil` is when it must be re-decided. Only advisories with NO fixed version belong here;
 # a finding a version bump fixes is fixed, not ignored. deny.toml carries the same ids for
-# cargo-deny.
+# cargo-deny, which has no expiry field of its own, so the dates here govern both — `cargo xtask
+# ci-job lint` holds the two in parity and refuses a lapsed one.
 
 # unic-* 0.9: unmaintained, no fixed release. Reached only through tauri-utils -> urlpattern 0.3,
 # in app/src-tauri and mobile/src-tauri; leaves when Tauri drops urlpattern 0.3.
@@ -39,3 +40,39 @@ reason = "unic-ucd-ident: unmaintained, no fix; held by tauri-utils via urlpatte
 id = "RUSTSEC-2024-0370"
 ignoreUntil = 2026-10-22
 reason = "proc-macro-error: unmaintained, no fix, build-time proc macro; held by glib-macros 0.18 (Tauri's Linux gtk stack)"
+
+# paste 1.0.15: unmaintained, no fixed release, build-time proc macro. Reached through rav1e 0.8.1
+# under ravif in both graphs, and pulp 0.22.3 under exr in the Tauri one — the `image` AVIF/EXR
+# decoders.
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+ignoreUntil = 2026-10-22
+reason = "paste: unmaintained, no fix, build-time proc macro; held by rav1e 0.8.1 via ravif, and by pulp 0.22.3 via exr in the Tauri graph"
+
+# glib 0.18.5: the fix is 0.20.0, and nothing below Tauri can take it — gtk 0.18 pins the whole
+# atk/cairo-rs/gdk family wry uses for the Linux webview.
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0429"
+ignoreUntil = 2026-10-22
+reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri off gtk 0.18 (Linux webview only)"
+
+# quick-xml 0.39.4: both advisories are denial of service on hostile XML. The holder is
+# wayland-scanner 0.31.10, a Linux build-time proc macro that reads the wayland protocol XML shipped
+# beside it, so the input is ours; the fixed 0.41.0 is already resolved in the same lock for the
+# code that reads real documents.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0194"
+ignoreUntil = 2026-10-22
+reason = "quick-xml 0.39.4 held by wayland-scanner 0.31.10, a Linux build-time proc macro reading the protocol XML we ship; our own graph already resolves the fixed 0.41.0"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0195"
+ignoreUntil = 2026-10-22
+reason = "quick-xml 0.39.4 held by wayland-scanner 0.31.10, a Linux build-time proc macro reading the protocol XML we ship; our own graph already resolves the fixed 0.41.0"
+
+# rkyv 0.7.46: a lock entry with no build behind it. rust_decimal 1.42.1 declares rkyv as an
+# optional feature nobody enables, and a lockfile scanner cannot see a feature gate.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0235"
+ignoreUntil = 2026-10-22
+reason = "rkyv 0.7.46 is a lock entry behind rust_decimal 1.42.1's optional rkyv feature, which nothing enables; `cargo tree --target all -e all --all-features -i rkyv@0.7.46` finds no path where the same command does find the Linux-only glib and quick-xml"

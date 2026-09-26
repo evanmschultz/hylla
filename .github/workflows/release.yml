@@ -15,7 +15,7 @@
 # header for the shared ones. Here also: actions/upload-artifact v7.0.1
 # (2026-04-10) · actions/download-artifact v8.0.1 (2026-03-11) ·
 # softprops/action-gh-release v3.0.3 (2026-08-30) · tauri-apps/tauri-action
-# action-v1.0.0 (2026-06-29) · cargo-dist 0.33.0 (2026-09-11).
+# action-v1.0.0 (2026-06-29) · cargo-dist 0.32.0 (the newest on crates.io).
 # This workflow writes a release, so it keeps `contents: write`; its checkouts
 # still persist no credentials, because only the release actions need the token.
 
@@ -76,10 +76,19 @@ jobs:
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
+            # WHY the fallback, alone among our install-action steps: install-action ships no
+            # cargo-dist manifest at any version, so `fallback: none` refuses outright. All three
+            # fallbacks resolve the version through crates.io, where cargo-dist stops at 0.32.0 —
+            # the 0.33.0 GitHub release is unreachable by every one of them, cargo-binstall
+            # included, so 0.32.0 is the newest pin any of them can deliver.
+            # UNVERIFIED: this workflow is dispatch-only and has never run, and no
+            # [workspace.metadata.dist] exists yet, so `dist build` below fails today whatever
+            # this step installs.
             - name: Install cargo-dist
-              uses: taiki-e/install-action@4076c08d76dba979c11a7285295b0716c1d67908 # v2.87.15
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
               with:
-                  tool: cargo-dist@0.33.0
+                  tool: cargo-dist@0.32.0
+                  fallback: cargo-binstall
 
             # pdfium: place the per-platform native lib before building so the
             # CLI links/bundles it. See the pdfium NOTE at the top of this file.
