@@ -11,8 +11,11 @@ Everything below is something we measured. Nothing is guessed.
 
 ## 1. A message to the orchestrator leaks into the workers
 
-**What happens:** while a Claude Code workflow is starting agents, a message the user sends to the
-main session is passed to each newly started agent — and it outranks the agent's own task.
+**What happens:** when the orchestrator launches a workflow, the harness copies the user message that
+started the orchestrator's current turn into every agent it starts. The copy is labelled as "the only
+user voice" that "wins" over the script's task. That message is usually a chat message to the
+orchestrator, not an instruction to the workers. Workflows launched in turns that began with no user
+message (a background notification) received no copied text.
 
 **Measured (2026-09-26):** three workflow launches in a row, each briefed to fix one screen. Twice,
 both the builder and the reviewer dropped their task and answered the user's unrelated question
