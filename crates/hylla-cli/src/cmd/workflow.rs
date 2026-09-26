@@ -211,6 +211,9 @@ pub async fn run(
     hylla_workflow::seed_shipped_defaults(&db)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
+    db.seed_default_agent_routes()
+        .await
+        .context("seed the shipped default harness profiles and agent routes")?;
     let composites = CompositeLibrary::shipped().context("load the shipped composite assets")?;
     let definition = WorkflowDefinition::load_declared(&db, &id, &composites)
         .await
@@ -370,21 +373,70 @@ mod tests {
         settings: &SettingsDb,
         marker: Option<&std::path::Path>,
     ) {
-        use std::os::unix::fs::PermissionsExt;
-        let script = |name: &str, body: String| {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write stub");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("make stub executable");
-            path.to_str().expect("utf8 tempdir").to_owned()
-        };
         let record = marker.map_or_else(String::new, |path| {
             format!(
                 "printf 'spawned\\n' > {:?}\n",
                 path.to_str().expect("utf8 marker path")
             )
         });
-        let harness = script("harness.sh", format!("{record}printf 'done\\n'\n"));
+        let harness = stub_script(dir, "harness.sh", format!("{record}printf 'done\\n'\n"));
+        let upstream = stub_upstream_and_policies(dir);
+
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed the shipped profiles");
+        let mut profile = settings
+            .harness_get("claude")
+            .await
+            .expect("read a shipped profile")
+            .expect("the claude default ships");
+        profile.name = "wf-admit-stub".to_owned();
+        profile.argv = vec![
+            harness,
+            "--model".to_owned(),
+            hylla_settings::MODEL_PLACEHOLDER.to_owned(),
+        ];
+        profile.output_mode = hylla_settings::OutputMode::Text;
+        profile.mcp_seed = Some(serde_json::json!({"mcpServers": {}}));
+        profile.api_auth_mode = hylla_settings::ApiAuthMode::Subscription;
+        profile.api_key_env_var = None;
+        profile.api_base_url = None;
+        settings
+            .harness_upsert(&profile)
+            .await
+            .expect("declare the stub profile");
+        settings
+            .routes_set(&hylla_settings::AgentRouteRow {
+                agent_type: "enrichment".to_owned(),
+                kind: "claude".to_owned(),
+                profile_name: profile.name.clone(),
+                model: "declared-model".to_owned(),
+                base_policy_ref: "enrichment.toml".to_owned(),
+                upstream_command: upstream,
+                upstream_args: Vec::new(),
+                upstream_env_names: Vec::new(),
+                updated_at: profile.updated_at,
+                deny_set_ref: Some("deny/claude-default.toml".to_owned()),
+            })
+            .await
+            .expect("declare the route");
+    }
+
+    /// Writes an executable `/bin/sh` stub under `dir` and returns its path.
+    fn stub_script(dir: &std::path::Path, name: &str, body: String) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("make stub executable");
+        path.to_str().expect("utf8 tempdir").to_owned()
+    }
+
+    /// An upstream stub answering the probe with the sealed enrichment ceiling's tools, plus the
+    /// shipped `packaging/lagom` assets copied under `dir/policies` in their shipped layout, so a
+    /// route's refs resolve against the declared policy root. Returns the upstream's path.
+    fn stub_upstream_and_policies(dir: &std::path::Path) -> String {
         let tools: Vec<serde_json::Value> = [
             "hylla_enrichment_context",
             "hylla_submit_summary",
@@ -412,7 +464,8 @@ mod tests {
             "protocolVersion": "2025-11-25", "capabilities": {},
             "serverInfo": {"name": "stub", "version": "0.0.0"}}});
         let listing = serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
-        let upstream = script(
+        let upstream = stub_script(
+            dir,
             "upstream.sh",
             format!(
                 "while IFS= read -r line; do\n\
@@ -423,56 +476,15 @@ mod tests {
                  done\n"
             ),
         );
+        let packaging =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom");
         let policies = dir.join("policies");
-        std::fs::create_dir_all(&policies).expect("create the policy root");
-        std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packaging/lagom/enrichment.toml"),
-            policies.join("enrichment.toml"),
-        )
-        .expect("copy the sealed ceiling");
-        std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packaging/lagom/deny/claude-default.toml"),
-            policies.join("claude-default.toml"),
-        )
-        .expect("copy the declared deny set");
-
-        settings
-            .seed_default_harness_profiles()
-            .await
-            .expect("seed the shipped profiles");
-        let mut profile = settings
-            .harness_get("claude")
-            .await
-            .expect("read a shipped profile")
-            .expect("the claude default ships");
-        profile.name = "wf-admit-stub".to_owned();
-        profile.argv = vec![harness];
-        profile.output_mode = hylla_settings::OutputMode::Text;
-        profile.mcp_seed = Some(serde_json::json!({"mcpServers": {}}));
-        profile.api_auth_mode = hylla_settings::ApiAuthMode::Subscription;
-        profile.api_key_env_var = None;
-        profile.api_base_url = None;
-        settings
-            .harness_upsert(&profile)
-            .await
-            .expect("declare the stub profile");
-        settings
-            .routes_set(&hylla_settings::AgentRouteRow {
-                agent_type: "enrichment".to_owned(),
-                kind: "claude".to_owned(),
-                profile_name: profile.name.clone(),
-                model: "declared-model".to_owned(),
-                base_policy_ref: "enrichment.toml".to_owned(),
-                upstream_command: upstream,
-                upstream_args: Vec::new(),
-                upstream_env_names: Vec::new(),
-                updated_at: profile.updated_at,
-                deny_set_ref: Some("claude-default.toml".to_owned()),
-            })
-            .await
-            .expect("declare the route");
+        std::fs::create_dir_all(policies.join("deny")).expect("create the policy root");
+        for asset in ["enrichment.toml", "deny/claude-default.toml"] {
+            std::fs::copy(packaging.join(asset), policies.join(asset))
+                .unwrap_or_else(|e| panic!("copy the shipped {asset}: {e}"));
+        }
+        upstream
     }
 
     use super::*;
@@ -769,8 +781,8 @@ mod tests {
     /// authority overlay at the admitted scope, and SPAWNS the declared agent.
     ///
     /// Nothing here persists a definition or a prompt — that is the whole
-    /// property. The only declaration is the ROUTE, which is the user's BYO
-    /// harness and is correctly not shipped.
+    /// property. The only declaration is a user ROUTE over a stub harness, which
+    /// the shipped route must never overwrite.
     ///
     /// THE MARKER IS THE DISCRIMINATOR. A report naming a status is satisfied by
     /// a run that resolved a declaration and spawned nothing; the marker exists
@@ -834,6 +846,234 @@ mod tests {
         assert!(
             marker.exists(),
             "no agent was spawned — the entry point resolved a declaration and stopped short"
+        );
+    }
+
+    /// THE ORACLE FOR THE SHIPPED ROUTE: on a fresh install nobody declares a
+    /// route, and `hylla workflow run enrich` still spawns — through the SEEDED
+    /// `enrichment` route and the SEEDED `claude` profile — with the route's
+    /// declared model in the harness argv, and the audit row names that same
+    /// model.
+    ///
+    /// Only the two PROGRAM PATHS are edited, as a user pointing the defaults at
+    /// their own binaries would: the profile's `argv[0]` becomes a recorder that
+    /// writes every argument it receives, and the route's upstream becomes a
+    /// probe stub. The route's model, policy refs and the profile's placed
+    /// `--model {model}` stay exactly as shipped.
+    ///
+    /// Red without the change: no seeded route means `UnroutedStep`; a profile
+    /// argv the model never reaches means the recorded argv lacks it.
+    #[tokio::test]
+    async fn a_fresh_install_runs_enrich_through_the_seeded_route_with_its_model_in_argv() {
+        const ENRICH_ID: &str = "enrich";
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let argv_log = dir.path().join("argv.log");
+        let recorder = stub_script(
+            dir.path(),
+            "claude-recorder.sh",
+            format!(
+                "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > {:?}\n\
+                 printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}'\n",
+                argv_log.to_str().expect("utf8 log path")
+            ),
+        );
+        let upstream = stub_upstream_and_policies(dir.path());
+
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("open the real settings.db");
+        assert!(
+            settings
+                .routes_get("enrichment")
+                .await
+                .expect("read")
+                .is_none(),
+            "a fresh install declares no route before the defaults are seeded"
+        );
+        settings
+            .seed_default_agent_routes()
+            .await
+            .expect("seed the shipped routes");
+        let shipped = settings
+            .routes_get("enrichment")
+            .await
+            .expect("read")
+            .expect("the enrichment route ships");
+        let mut profile = settings
+            .harness_get(&shipped.profile_name)
+            .await
+            .expect("read")
+            .expect("the route's profile ships");
+        assert!(
+            profile
+                .argv
+                .iter()
+                .any(|a| a.contains(hylla_settings::MODEL_PLACEHOLDER)),
+            "the shipped profile must place the model: {:?}",
+            profile.argv
+        );
+        profile.argv[0] = recorder;
+        settings
+            .harness_upsert(&profile)
+            .await
+            .expect("repoint argv[0]");
+        let mut route = shipped.clone();
+        route.upstream_command = upstream;
+        route.upstream_args = Vec::new();
+        settings
+            .routes_set(&route)
+            .await
+            .expect("repoint the upstream");
+        drop(settings);
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("open the real audit.db");
+        let minted =
+            mint_and_record_root(&audit, ENRICH_ID, ENRICH_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+                .await
+                .expect("mint the grant this run is admitted under");
+        drop(audit);
+
+        let report = run(
+            Some(&config),
+            WorkflowArgs {
+                workflow_id: ENRICH_ID.to_owned(),
+                ..args(&minted.token)
+            },
+        )
+        .await
+        .expect("the shipped route resolves and drives");
+        assert_eq!(
+            report.status,
+            RunStatus::Completed,
+            "the enrichment run did not complete: {:?}",
+            report.error
+        );
+
+        let recorded = std::fs::read_to_string(&argv_log).expect("the harness recorded its argv");
+        let recorded: Vec<&str> = recorded.lines().collect();
+        let at = recorded
+            .iter()
+            .position(|a| *a == "--model")
+            .unwrap_or_else(|| panic!("no --model in the spawned argv: {recorded:?}"));
+        assert_eq!(
+            recorded.get(at + 1).copied(),
+            Some(shipped.model.as_str()),
+            "the route's model must follow --model: {recorded:?}"
+        );
+        assert!(
+            !recorded
+                .iter()
+                .any(|a| a.contains(hylla_settings::MODEL_PLACEHOLDER)),
+            "an unsubstituted placeholder reached the harness: {recorded:?}"
+        );
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("reopen audit.db");
+        // Audit rows key on the workflow DEFINITION id.
+        let runs = audit
+            .runs_by_workflow(ENRICH_ID, None)
+            .await
+            .expect("read audit runs")
+            .items;
+        assert_eq!(runs.len(), 1, "exactly one agent run is audited: {runs:?}");
+        assert_eq!(
+            runs[0].model, shipped.model,
+            "the audit row must name the model the harness ran"
+        );
+    }
+
+    /// LIVE TIER, opt-in: the seeded route and profile, unedited except for
+    /// `argv[0]` (an absolute `claude`, because the spawn clears `PATH`) and the
+    /// probe upstream, drive a REAL `claude` on its subscription login. Opt in
+    /// with `HYLLA_TEST_HARNESS=1` and `ANTHROPIC_API_KEY` UNSET — a set key
+    /// would bill the API rather than prove the subscription default. Not opted
+    /// in is a named SKIP printed to stderr, never a pass.
+    #[tokio::test]
+    #[ignore = "spawns real `claude` on subscription auth; set HYLLA_TEST_HARNESS=1, unset ANTHROPIC_API_KEY, run with --run-ignored"]
+    async fn live_seeded_enrichment_route_runs_real_claude_on_subscription() {
+        const ENRICH_ID: &str = "enrich";
+        if std::env::var("HYLLA_TEST_HARNESS").as_deref() != Ok("1") {
+            eprintln!("SKIP live_seeded_enrichment_route: HYLLA_TEST_HARNESS!=1");
+            return;
+        }
+        assert!(
+            std::env::var_os("ANTHROPIC_API_KEY").is_none(),
+            "unset ANTHROPIC_API_KEY: this tier proves the subscription default"
+        );
+        let claude = std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .map(|p| p.join("claude"))
+                    .find(|p| p.is_file())
+            })
+            .expect("HYLLA_TEST_HARNESS=1 but no `claude` on PATH");
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let upstream = stub_upstream_and_policies(dir.path());
+
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+        let settings = SettingsDb::open(&settings_path).await.expect("open");
+        settings.seed_default_agent_routes().await.expect("seed");
+        let shipped = settings
+            .routes_get("enrichment")
+            .await
+            .expect("read")
+            .expect("the enrichment route ships");
+        let mut profile = settings
+            .harness_get(&shipped.profile_name)
+            .await
+            .expect("read")
+            .expect("the route's profile ships");
+        profile.argv[0] = claude.to_str().expect("utf8 claude path").to_owned();
+        settings
+            .harness_upsert(&profile)
+            .await
+            .expect("repoint argv[0]");
+        let mut route = shipped.clone();
+        route.upstream_command = upstream;
+        route.upstream_args = Vec::new();
+        settings
+            .routes_set(&route)
+            .await
+            .expect("repoint the upstream");
+        drop(settings);
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("open audit.db");
+        let minted =
+            mint_and_record_root(&audit, ENRICH_ID, ENRICH_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+                .await
+                .expect("mint");
+        drop(audit);
+
+        let report = run(
+            Some(&config),
+            WorkflowArgs {
+                workflow_id: ENRICH_ID.to_owned(),
+                ..args(&minted.token)
+            },
+        )
+        .await
+        .expect("the seeded route resolves and drives a real claude");
+        assert_eq!(
+            report.status,
+            RunStatus::Completed,
+            "real claude run did not complete: {:?}",
+            report.error
         );
     }
 

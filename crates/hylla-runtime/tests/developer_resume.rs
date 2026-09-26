@@ -218,7 +218,11 @@ impl Fixture {
             .expect("read shipped profile")
             .expect("the claude default ships");
         profile.name = "dev-resume-stub".to_owned();
-        profile.argv = vec![harness.to_str().expect("utf8").to_owned()];
+        profile.argv = vec![
+            harness.to_str().expect("utf8").to_owned(),
+            "--model".to_owned(),
+            hylla_settings::MODEL_PLACEHOLDER.to_owned(),
+        ];
         profile.output_mode = OutputMode::Text;
         profile.mcp_seed = Some(json!({"mcpServers": {}}));
         profile.api_auth_mode = ApiAuthMode::Subscription;

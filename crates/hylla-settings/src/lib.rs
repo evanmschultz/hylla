@@ -63,7 +63,7 @@ pub use error::{BackendError, SettingsError};
 pub use event_log::EventRow;
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
-pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
+pub use harness::{ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode};
 pub use lsp::{InvalidLspDeclaration, LspCandidate, LspDeclaration, LspServer};
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,

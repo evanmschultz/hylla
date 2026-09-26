@@ -111,7 +111,11 @@ fn pin_tools() -> Vec<ToolDef> {
 fn declared_profile(base: &str) -> DeclaredProfile {
     DeclaredProfile {
         name: PROFILE.to_string(),
-        argv: vec!["/bin/echo".to_string()],
+        argv: vec![
+            "/bin/echo".to_string(),
+            "--model".to_string(),
+            hylla_settings::MODEL_PLACEHOLDER.to_string(),
+        ],
         env: BTreeMap::new(),
         cwd: None,
         config_dir: RunDir::new(base, "cfg").workspace(),

@@ -728,9 +728,14 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
     })
 }
 
-/// The three provisional default profiles (INV-204). Values are PROVISIONAL
-/// — flags/model choices firm up as the harness runner lands; `updated_at` is
-/// overwritten at seed time.
+/// The token a profile's `argv` writes where a route's model belongs. Hylla knows no harness's
+/// model flag: the user writes `--model {model}`, `-m {model}` or `--model={model}` as their
+/// harness spells it, and the route resolver fills the token from the route's declared model, so
+/// the model a route names is the model its harness runs.
+pub const MODEL_PLACEHOLDER: &str = "{model}";
+
+/// The three provisional default profiles (INV-204). Each places the route's model with the
+/// harness's own model flag; `updated_at` is overwritten at seed time.
 fn default_profiles() -> Vec<HarnessProfile> {
     let epoch = OffsetDateTime::UNIX_EPOCH;
     vec![
@@ -753,7 +758,12 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // NOT `--setting-sources`: its empty-string form is undocumented.
         HarnessProfile {
             name: "claude".into(),
-            argv: vec!["claude".into(), "-p".into()],
+            argv: vec![
+                "claude".into(),
+                "-p".into(),
+                "--model".into(),
+                MODEL_PLACEHOLDER.into(),
+            ],
             env: BTreeMap::new(),
             cwd: None,
             config_dir: Utf8PathBuf::from("claude"),
@@ -769,7 +779,13 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // (#15451 workaround handled by the runner's parser).
         HarnessProfile {
             name: "codex".into(),
-            argv: vec!["codex".into(), "exec".into(), "--json".into()],
+            argv: vec![
+                "codex".into(),
+                "exec".into(),
+                "--json".into(),
+                "--model".into(),
+                MODEL_PLACEHOLDER.into(),
+            ],
             env: BTreeMap::new(),
             cwd: None,
             config_dir: Utf8PathBuf::from("codex"),
@@ -785,7 +801,12 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // NAMED env var at spawn time; the profile persists that NAME only.
         HarnessProfile {
             name: "omp".into(),
-            argv: vec!["omp".into(), "-p".into()],
+            argv: vec![
+                "omp".into(),
+                "-p".into(),
+                "--model".into(),
+                MODEL_PLACEHOLDER.into(),
+            ],
             env: BTreeMap::new(),
             cwd: None,
             config_dir: Utf8PathBuf::from("omp"),

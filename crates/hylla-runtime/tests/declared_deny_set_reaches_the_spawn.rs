@@ -67,7 +67,11 @@ async fn on_disk(dir: &tempfile::TempDir) -> SettingsDb {
 fn profile_row() -> DeclaredProfile {
     DeclaredProfile {
         name: PROFILE.to_owned(),
-        argv: vec!["deny-set-program".to_owned()],
+        argv: vec![
+            "deny-set-program".to_owned(),
+            "--model".to_owned(),
+            hylla_settings::MODEL_PLACEHOLDER.to_owned(),
+        ],
         env: std::collections::BTreeMap::new(),
         cwd: None,
         config_dir: RunDir::new("/tmp/hylla-runtime-deny-set", "cfg").workspace(),

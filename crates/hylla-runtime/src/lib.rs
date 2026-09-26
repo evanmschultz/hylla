@@ -1358,6 +1358,29 @@ pub enum RuntimeError {
         /// The `harness_profiles` key that resolved to nothing — a row key, not user content.
         profile_name: String,
     },
+    /// A route declares a model its profile's `argv` has no place for. Refused rather than
+    /// spawned: the audit row records the route's model, so an argv that never carries it runs
+    /// whatever the harness defaults to while the audit names a model that never ran.
+    #[error(
+        "route {agent_type:?}: harness profile {profile_name:?} has no {placeholder} in its argv, \
+         so the declared model cannot reach the harness; add it where the harness takes a model \
+         (e.g. `--model {placeholder}`)"
+    )]
+    ModelHasNoPlace {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The `harness_profiles` key whose argv lacks the placeholder.
+        profile_name: String,
+        /// The placeholder token the argv must carry.
+        placeholder: &'static str,
+    },
+    /// A route's declared model is blank. Substituting it would hand the harness an empty model
+    /// argument, and the audit would record a model nobody named.
+    #[error("route {agent_type:?}: declared model is blank")]
+    BlankModel {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+    },
     /// A persisted route has no caller-supplied [`crate::routes::SpawnInputs`]. The six spawn-scoped
     /// fields are deliberately absent from the row, so a route resolved without them could only be
     /// completed by synthesizing prompt text, identity and credentials — compiled-in policy §1

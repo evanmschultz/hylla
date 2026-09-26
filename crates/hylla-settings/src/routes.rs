@@ -16,8 +16,32 @@ use serde_json::Value as Json;
 use time::OffsetDateTime;
 
 use crate::{
-    SealDriverError, SettingsDb, SettingsError, retry::execute_with_lock_retry, util, util::Listing,
+    SealDriverError, SettingsDb, SettingsError,
+    retry::execute_with_lock_retry,
+    seed::{SeedRow, seed_set},
+    util,
+    util::Listing,
 };
+
+/// The shipped default routes: ordinary rows the user edits or removes like any other. A default
+/// ships so a fresh install can run its own summaries; nothing reads this file after seeding.
+const SEED_AGENT_ROUTES: &str = include_str!("../seed/agent_routes.json");
+
+/// One shipped route as written in [`SEED_AGENT_ROUTES`]. `deny_unknown_fields`, so a misspelled
+/// key refuses the seed rather than shipping a route missing a declaration.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedRoute {
+    agent_type: String,
+    kind: String,
+    profile_name: String,
+    model: String,
+    base_policy_ref: String,
+    deny_set_ref: String,
+    upstream_command: String,
+    upstream_args: Vec<String>,
+    upstream_env_names: Vec<String>,
+}
 
 /// One declared route, keyed by [`AgentRouteRow::agent_type`].
 ///
@@ -174,6 +198,42 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
+    /// Writes every shipped route never seeded before, after the shipped harness profiles they
+    /// name. A route the user edited or removed stays as the user left it; a key a newer release
+    /// adds still lands. Returns the count of routes inserted.
+    ///
+    /// # Errors
+    /// A malformed shipped seed ([`SettingsError::Json`]), a seeded route failing the same key and
+    /// env-NAME screens as [`SettingsDb::routes_set`], timestamp, or driver failures.
+    pub async fn seed_default_agent_routes(&self) -> Result<usize, SettingsError> {
+        self.seed_default_harness_profiles().await?;
+        let seeds: Vec<SeedRoute> = serde_json::from_str(SEED_AGENT_ROUTES)?;
+        let now = util::now_rfc3339()?;
+        let rows = seeds
+            .into_iter()
+            .map(|s| {
+                check_route_key(&s.agent_type)?;
+                reject_non_name_env_names(&s.upstream_env_names)?;
+                Ok(SeedRow {
+                    params: vec![
+                        Value::Text(s.agent_type.clone()),
+                        Value::Text(s.kind),
+                        Value::Text(s.profile_name),
+                        Value::Text(s.model),
+                        Value::Text(s.base_policy_ref),
+                        Value::Text(s.upstream_command),
+                        Value::Text(serde_json::to_string(&s.upstream_args)?),
+                        Value::Text(serde_json::to_string(&s.upstream_env_names)?),
+                        Value::Text(now.clone()),
+                        Value::Text(s.deny_set_ref),
+                    ],
+                    key: s.agent_type,
+                })
+            })
+            .collect::<Result<Vec<_>, SettingsError>>()?;
+        seed_set(self.conn(), "agent_routes", ROUTE_SEED_SQL, rows, &now).await
+    }
+
     /// Lists routes ordered by `agent_type` (drain / reported-truncation per
     /// SPEC §1.1.22).
     ///
@@ -263,6 +323,14 @@ const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
         upstream_env_names = excluded.upstream_env_names,
         updated_at = excluded.updated_at,
         deny_set_ref = excluded.deny_set_ref";
+
+/// Insert-if-absent, so a row present before its seed record existed is kept as the user left it.
+const ROUTE_SEED_SQL: &str = "INSERT INTO agent_routes (
+        agent_type, kind, profile_name, model, base_policy_ref,
+        upstream_command, upstream_args, upstream_env_names, updated_at,
+        deny_set_ref
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+     ON CONFLICT(agent_type) DO NOTHING";
 
 /// Reconstructs an [`AgentRouteRow`] from a [`ROUTE_COLUMNS`]-shaped row.
 fn row_to_route(row: &Row) -> Result<AgentRouteRow, SettingsError> {
@@ -518,6 +586,69 @@ mod tests {
             1,
             "a real referent persists"
         );
+    }
+
+    /// A fresh database gets the shipped enrichment route, over a shipped profile whose argv
+    /// places the model — the pair a fresh install needs to spawn with the declared model.
+    #[tokio::test]
+    async fn seeding_ships_an_enrichment_route_whose_profile_places_the_model() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(db.routes_list(None).await.expect("list").items.is_empty());
+
+        assert_eq!(db.seed_default_agent_routes().await.expect("seed"), 1);
+
+        let route = db
+            .routes_get("enrichment")
+            .await
+            .expect("get")
+            .expect("the enrichment route ships");
+        assert!(
+            !route.model.trim().is_empty(),
+            "a shipped route names a model"
+        );
+        assert!(
+            route.deny_set_ref.is_some(),
+            "a shipped route declares its deny set"
+        );
+        let profile = db
+            .harness_get(&route.profile_name)
+            .await
+            .expect("get")
+            .expect("the route's profile ships with it");
+        assert!(
+            profile.argv.iter().any(|a| a == crate::MODEL_PLACEHOLDER),
+            "the shipped profile must place the model: {:?}",
+            profile.argv
+        );
+    }
+
+    /// A user's edit to the shipped route survives a re-seed, and a route the user deleted is
+    /// never brought back.
+    #[tokio::test]
+    async fn reseeding_keeps_a_user_edit_and_never_restores_a_deleted_route() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_agent_routes().await.expect("seed");
+        let mut edited = db
+            .routes_get("enrichment")
+            .await
+            .expect("get")
+            .expect("shipped");
+        edited.model = "user-chosen-model".to_owned();
+        db.routes_set(&edited).await.expect("edit");
+
+        assert_eq!(db.seed_default_agent_routes().await.expect("re-seed"), 0);
+        assert_eq!(
+            db.routes_get("enrichment")
+                .await
+                .expect("get")
+                .expect("kept")
+                .model,
+            "user-chosen-model"
+        );
+
+        assert!(db.routes_delete("enrichment").await.expect("delete"));
+        assert_eq!(db.seed_default_agent_routes().await.expect("re-seed"), 0);
+        assert_eq!(db.routes_get("enrichment").await.expect("get"), None);
     }
 
     /// A miss is `None`, never a substituted default route (DL-188 fail-loud).

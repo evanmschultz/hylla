@@ -288,8 +288,12 @@ impl DeclaredRoute {
 /// Lowers the row-derived half of a persisted route. See [`to_agent_route`] for why
 /// `upstream_env_names` is not lowered and why nothing is defaulted.
 ///
+/// The route's model is written into the profile's argv at its [`MODEL_PLACEHOLDER`], so the model
+/// the audit records is the model the harness is told to run.
+///
 /// # Errors
-/// As [`to_agent_route`].
+/// As [`to_agent_route`], plus [`RuntimeError::BlankModel`] and
+/// [`RuntimeError::ModelHasNoPlace`].
 pub async fn lower_route(
     db: &SettingsDb,
     row: &AgentRouteRow,
@@ -303,7 +307,8 @@ pub async fn lower_route(
                 agent_type: row.agent_type.clone(),
                 profile_name: row.profile_name.clone(),
             })?;
-    let profile = to_harness_profile(&declared)?;
+    let mut profile = to_harness_profile(&declared)?;
+    place_model(&mut profile, row)?;
     let base_policy = load_base_policy(policy_root.join(&row.base_policy_ref))?;
     // ABSENCE is refused, never filled in: a compiled fallback is the DL-304 item 1 violation, and
     // an empty fallback is a full shell. `Some("")` is a route declaring the empty-NAMED asset and
@@ -328,6 +333,47 @@ pub async fn lower_route(
             env: Vec::new(),
         },
     })
+}
+
+pub use hylla_settings::MODEL_PLACEHOLDER;
+
+/// Substitutes the route's declared model for every [`MODEL_PLACEHOLDER`] in the lowered argv.
+///
+/// The audit row records `row.model`; filling the argv from the SAME value is what makes the
+/// audited model and the running model one fact. A profile with no placeholder is refused rather
+/// than spawned, because the harness would then run its own default under an audit naming another.
+///
+/// # Errors
+/// [`RuntimeError::BlankModel`] for a blank model; [`RuntimeError::ModelHasNoPlace`] when no argv
+/// element carries the placeholder.
+fn place_model(profile: &mut HarnessProfile, row: &AgentRouteRow) -> Result<(), RuntimeError> {
+    if row.model.trim().is_empty() {
+        return Err(RuntimeError::BlankModel {
+            agent_type: row.agent_type.clone(),
+        });
+    }
+    let mut placed = false;
+    let elements = profile
+        .prefix
+        .iter_mut()
+        .chain(std::iter::once(&mut profile.cmd))
+        .chain(profile.headless_cmd.iter_mut())
+        .chain(profile.args.iter_mut());
+    for element in elements {
+        if element.contains(MODEL_PLACEHOLDER) {
+            *element = element.replace(MODEL_PLACEHOLDER, &row.model);
+            placed = true;
+        }
+    }
+    if placed {
+        Ok(())
+    } else {
+        Err(RuntimeError::ModelHasNoPlace {
+            agent_type: row.agent_type.clone(),
+            profile_name: row.profile_name.clone(),
+            placeholder: MODEL_PLACEHOLDER,
+        })
+    }
 }
 
 /// The half of a route's spawn inputs that is the SAME for every step instance of that route:
@@ -730,6 +776,15 @@ mod tests {
         }
     }
 
+    /// A one-program argv that places the route's model, as every lowerable profile must.
+    fn placed_argv(program: &str) -> Vec<String> {
+        vec![
+            program.to_string(),
+            "--model".to_string(),
+            MODEL_PLACEHOLDER.to_string(),
+        ]
+    }
+
     /// The declared route. EVERY row-derived field carries a value no default could produce:
     /// `codex` is not the seeded default kind, `researcher.toml` is not the enrichment ceiling
     /// the sibling tests load, and the model/upstream strings appear nowhere else in the crate.
@@ -804,6 +859,8 @@ mod tests {
                 "lowering-program".to_string(),
                 "--declared".to_string(),
                 "two words".to_string(),
+                "--model".to_string(),
+                MODEL_PLACEHOLDER.to_string(),
             ],
             &declared_route,
         )
@@ -817,9 +874,18 @@ mod tests {
         assert_eq!(route.model, declared_route.model);
         assert_eq!(route.upstream.command, declared_route.upstream_command);
         assert_eq!(route.upstream.args, declared_route.upstream_args);
-        // The referent's OWN argv reached the tuple: `cmd` + `args`, embedded space intact.
+        // The referent's OWN argv reached the tuple: `cmd` + `args`, embedded space intact, and
+        // the route's model filled in where the profile placed it.
         assert_eq!(route.profile.cmd, "lowering-program");
-        assert_eq!(route.profile.args, vec!["--declared", "two words"]);
+        assert_eq!(
+            route.profile.args,
+            vec![
+                "--declared",
+                "two words",
+                "--model",
+                "declared-lowering-model"
+            ]
+        );
 
         let expected = load_base_policy(policy_root().join(&declared_route.base_policy_ref))
             .expect("the declared asset loads");
@@ -852,12 +918,7 @@ mod tests {
         unsafe { std::env::set_var(ENV_NAME, ENV_VALUE) };
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = on_disk(&tmp).await;
-        let read = seeded(
-            &db,
-            vec!["lowering-program".to_string()],
-            &route_row("enricher"),
-        )
-        .await;
+        let read = seeded(&db, placed_argv("lowering-program"), &route_row("enricher")).await;
         assert_eq!(
             read.upstream_env_names,
             vec![ENV_NAME.to_string()],
@@ -924,7 +985,7 @@ mod tests {
         let db = on_disk(&tmp).await;
         let mut declared_route = route_row("enricher");
         declared_route.base_policy_ref = "packaging/lagom/no-such.toml".to_owned();
-        let read = seeded(&db, vec!["lowering-program".to_string()], &declared_route).await;
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
 
         let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
             .await
@@ -947,7 +1008,7 @@ mod tests {
         let db = on_disk(&tmp).await;
         let mut declared_route = route_row("enricher");
         declared_route.kind = "claude-code".to_owned();
-        let read = seeded(&db, vec!["lowering-program".to_string()], &declared_route).await;
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
 
         let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
             .await
@@ -999,22 +1060,24 @@ mod tests {
     async fn seeded_pair(db: &hylla_settings::SettingsDb) {
         db.harness_upsert(&profile_row(
             PROFILE,
-            vec!["first-program".to_string(), "two words".to_string()],
+            vec![
+                "first-program".to_string(),
+                "two words".to_string(),
+                format!("--model={MODEL_PLACEHOLDER}"),
+            ],
         ))
         .await
         .expect("persist the first referent");
-        db.harness_upsert(&profile_row(
-            SECOND_PROFILE,
-            vec!["second-program".to_string()],
-        ))
-        .await
-        .expect("persist the second referent");
+        db.harness_upsert(&profile_row(SECOND_PROFILE, placed_argv("second-program")))
+            .await
+            .expect("persist the second referent");
 
         db.routes_set(&route_row("enricher"))
             .await
             .expect("persist the first route");
         let mut second = route_row("mapper");
         second.profile_name = SECOND_PROFILE.to_owned();
+        second.model = "mapper-declared-model".to_owned();
         db.routes_set(&second)
             .await
             .expect("persist the second route");
@@ -1054,17 +1117,90 @@ mod tests {
 
         let enricher = table.get("enricher").expect("enricher route");
         assert_eq!(enricher.profile.cmd, "first-program");
-        assert_eq!(enricher.profile.args, vec!["two words"]);
+        assert_eq!(
+            enricher.profile.args,
+            vec!["two words", "--model=declared-lowering-model"]
+        );
         assert_eq!(enricher.agent_id, "agent-for-enricher");
 
         let mapper = table.get("mapper").expect("mapper route");
         assert_eq!(mapper.profile.cmd, "second-program");
-        assert!(mapper.profile.args.is_empty());
+        // Each row's OWN model reaches its OWN argv.
+        assert_eq!(
+            mapper.profile.args,
+            vec!["--model", "mapper-declared-model"]
+        );
         assert_eq!(mapper.agent_id, "agent-for-mapper");
 
         // Row-derived values reached both entries, so the table is not half-lowered.
         assert_eq!(enricher.kind, HarnessKind::Codex);
-        assert_eq!(mapper.model, route_row("mapper").model);
+        assert_eq!(mapper.model, "mapper-declared-model");
+    }
+
+    /// THE ORACLE: a profile whose argv has no [`MODEL_PLACEHOLDER`] cannot run the route's model,
+    /// so the route is refused BY NAME rather than spawned under an audit naming a model the
+    /// harness was never told to run. The control arm is the same route over a placed argv.
+    #[tokio::test]
+    async fn a_profile_with_no_place_for_the_model_refuses_the_route() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let read = seeded(
+            &db,
+            vec!["lowering-program".to_string(), "--model".to_string()],
+            &route_row("enricher"),
+        )
+        .await;
+
+        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect_err("an unplaceable model must refuse");
+        let rendered = format!("{err}");
+        assert!(
+            rendered.contains(MODEL_PLACEHOLDER) && rendered.contains(PROFILE),
+            "refusal must name the placeholder and the profile: {rendered}"
+        );
+        match err {
+            RuntimeError::ModelHasNoPlace {
+                agent_type,
+                profile_name,
+                placeholder,
+            } => {
+                assert_eq!(agent_type, "enricher");
+                assert_eq!(profile_name, PROFILE);
+                assert_eq!(placeholder, MODEL_PLACEHOLDER);
+            }
+            other => panic!("expected ModelHasNoPlace, got {other:?}"),
+        }
+
+        db.harness_upsert(&profile_row(PROFILE, placed_argv("lowering-program")))
+            .await
+            .expect("re-declare the profile with a place");
+        let route = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect("control: a placed argv lowers");
+        assert_eq!(
+            route.profile.args,
+            vec!["--model", "declared-lowering-model"]
+        );
+    }
+
+    /// GUARD: a blank model is refused, never substituted as an empty argument the harness would
+    /// read as its own default while the audit records nothing.
+    #[tokio::test]
+    async fn a_blank_model_refuses_the_route() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut declared_route = route_row("enricher");
+        declared_route.model = " ".to_owned();
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
+
+        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect_err("a blank model must refuse");
+        match err {
+            RuntimeError::BlankModel { agent_type } => assert_eq!(agent_type, "enricher"),
+            other => panic!("expected BlankModel, got {other:?}"),
+        }
     }
 
     /// THE ORACLE: a persisted row the caller supplied no [`SpawnInputs`] for is a typed refusal
