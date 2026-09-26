@@ -1,7 +1,8 @@
 //! An OpenAI-compatible client built from ONE `[providers.<key>]` declaration.
 //!
-//! Every model route builds its client here, so a declared field reaches the
-//! wire the same way on each.
+//! The declared chat and concept routes build their client here, so a declared
+//! field reaches the wire the same way on each. Ingest's content embedder is
+//! built elsewhere and sends none of the chat-only fields.
 
 use std::time::Duration;
 
@@ -130,7 +131,7 @@ mod tests {
     }
 
     /// The declared `providers.<key>.request_extra` — OpenRouter's provider pin —
-    /// rides the wire through the SAME builder every model route uses.
+    /// rides the wire through the SAME builder the chat and concept routes use.
     #[tokio::test]
     async fn a_declared_request_extra_reaches_the_bytes_the_built_client_posts() {
         let (base_url, seen) = spawn_recording_fixture_server(200, OK_REPLY.to_vec());
@@ -166,6 +167,28 @@ mod tests {
             "an undeclared pin must not appear: {}",
             posted[1].json()
         );
+    }
+
+    /// The request bound must be `timeout_ms`, not `connect_timeout_ms`. A
+    /// loopback connect succeeds at once, so only the request bound can end a
+    /// silent peer: swapped, the 60 s connect value bounds the request and the
+    /// hang guard fires first.
+    #[tokio::test]
+    async fn the_declared_request_timeout_ends_a_silent_peer_not_the_connect_timeout() {
+        let silent = hylla_test_support::fixture_server::spawn_silent_server();
+        let providers = cascade(&format!(
+            "[providers.silent]\nbase_url = \"{silent}\"\nauth_mode = \"none\"\n\
+             timeout_ms = 200\nconnect_timeout_ms = 60000\n"
+        ));
+        let client = declared_client(&providers, "silent".to_owned(), "m".to_owned(), None)
+            .expect("the provider builds a client");
+
+        let err = tokio::time::timeout(Duration::from_secs(10), client.generate("Say OK"))
+            .await
+            .expect("the declared 200 ms request bound must fire before the 10 s guard")
+            .expect_err("a silent peer must time out");
+
+        assert!(matches!(err, LlmError::Timeout { .. }), "got {err:?}");
     }
 
     /// Unusable declarations are refused as their distinct typed causes, and
