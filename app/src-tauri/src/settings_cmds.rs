@@ -1771,6 +1771,77 @@ mod tests {
         assert_eq!(listed[0].name, "name-of-wf-good");
     }
 
+    /// A declaration referencing the shipped `judge` composite, as MCP stores it
+    /// verbatim: an agent step feeding a composite reference.
+    fn composite_declaration(id: &str, composite: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": format!("name-of-{id}"),
+            "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            "graph": {
+                "nodes": [
+                    { "kind": "agent", "id": "draft", "agent_type": "enrichment",
+                      "prompt": { "group": "g", "node_type": "enrichment", "action": "summarize" },
+                      "inputs": {} },
+                    { "kind": "composite", "id": "judge", "composite": composite,
+                      "inputs": { "candidates": { "step": "draft", "field": null } } }
+                ],
+                "edges": [ { "from": "draft", "to": "judge" } ]
+            }
+        })
+    }
+
+    /// A stored declaration naming the seeded `judge` reads back through the
+    /// command as the resolved graph a run would execute, and one naming an
+    /// undeclared composite is refused naming it — the negative arm keeps a read
+    /// path that accepted anything from passing.
+    #[tokio::test]
+    async fn a_stored_judge_declaration_reads_back_resolved() {
+        let db = db().await;
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("seed as the host does at startup");
+        let schema = hylla_workflow::DEFINITION_SCHEMA_VERSION;
+        db.workflow_upsert(
+            "wf-judge",
+            "name-of-wf-judge",
+            schema,
+            &composite_declaration("wf-judge", "judge"),
+        )
+        .await
+        .expect("verbatim store");
+        db.workflow_upsert(
+            "wf-ghost",
+            "name-of-wf-ghost",
+            schema,
+            &composite_declaration("wf-ghost", "no-such-composite"),
+        )
+        .await
+        .expect("verbatim store");
+
+        let read = workflow_get_impl(&db, "wf-judge")
+            .await
+            .expect("a judge declaration must read back")
+            .expect("present");
+        assert_eq!(read["id"], "wf-judge");
+        let judge = read["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == "judge")
+            .unwrap_or_else(|| panic!("judge step missing: {read}"));
+        assert_eq!(judge["kind"], "parallel", "{read}");
+        assert!(
+            judge.to_string().contains(r#""agent_type":"judge""#),
+            "the judge body must be resolved in: {read}"
+        );
+
+        let refusal = workflow_get_impl(&db, "wf-ghost")
+            .await
+            .expect_err("an undeclared composite must be refused");
+        assert!(refusal.contains("no-such-composite"), "got {refusal:?}");
+    }
+
     /// THE ORACLE for THIS host's composite resolution source: a declaration
     /// naming a composite NOBODY COMPILED reads back through the command as the
     /// resolved graph a run would execute, and DELETING the row turns the same
