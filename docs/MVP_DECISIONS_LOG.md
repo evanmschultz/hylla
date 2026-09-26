@@ -14706,14 +14706,21 @@ Answers to the MVP status audit's blocking questions (audit run wf_41d675a6-941)
    `[remote_terminal]` config leftovers are cleaned out of the code. Dev re-pairs every time until
    pairing is solid. When pairing changes in a breaking way, stable removes the old pairing and
    forces a re-pair the same way.
-10. **Proof-run model tiering (2026-09-26).** For E2E proof runs, the declared routes are:
-    - summaries: Claude Code **Haiku**, over the user's OAuth subscription;
-    - concept mapping: **Sonnet** at low effort, through the lagom-limited MCP;
-    - retrieval: **Opus** searches and tests it, and the orchestrator spot-checks the findings,
-      including against graphify.
-
-    Prompts and unit breakdown must be good enough for a very light summary model. Keep enrichment
-    spend small until it is proven. These are declared routes in settings.db, never compiled.
+10. **Model choice for the FIRST proof run only (2026-09-26). This is NOT a rule going forward and
+    is never hardcoded.**
+    - For tonight's run: summaries use Claude Code **Haiku** over the user's OAuth subscription, and
+      concept mapping uses **Sonnet** at low effort.
+    - **Opus** tests retrieval, and the orchestrator spot-checks the results, including against
+      graphify.
+    - Afterwards the orchestrator brings the developer the results, especially the agent failures in
+      summaries and concepts, and he decides whether to change anything. Keep enrichment spend small
+      until it is proven.
+11. **Lagom limits EVERY agent's MCP (2026-09-26).** This applies to every agent Hylla spawns, not
+    only concept agents. The defaults are user-configurable declarations; users can loosen them.
+    - **Summary agents:** no search, and write access to ONE node, the one they were given.
+    - **Concept agents:** read and write concept nodes and edges only, scoped to one artifact or
+      database.
+    - Cross-database concept indexes are roadmap (RM36).
 4. **GDD copies.** Made with the system `git` program (GDD repos are trusted), unless testing and
    research show gix is simpler and safer — least code that can break wins. Merge back fast-forwards a
    clean checkout and refuses a dirty one by name.
