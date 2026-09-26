@@ -13,6 +13,10 @@ authors.workspace = true
 [dependencies]
 hylla-config = { path = "../hylla-config" }
 hylla-model = { path = "../hylla-model" }
+# The fence rule a prompt body is judged by. Taken directly so the store refuses
+# exactly what the resolver refuses; a second spelling of the rule here is how a
+# row gets accepted that nothing can then serve.
+hylla-llm = { path = "../hylla-llm" }
 libsql = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

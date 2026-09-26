@@ -26,7 +26,6 @@ export const REPLAY_MARKER = {
 export const CLOSE = {
   REJECTED: 4000,
   DEAD_VIEWER: 4001,
-  OPERATOR_BUSY: 4003,
   UNKNOWN_SESSION: 4004,
   /** The desktop is holding every phone off. Enrolment stands. */
   PAUSED: 4006,
@@ -64,7 +63,6 @@ export type ServerFrame =
 export type CloseKind =
   | "rejected"
   | "dead-viewer"
-  | "operator-busy"
   | "unknown-session"
   | "desktop-paused"
   | "session-ended"
@@ -324,8 +322,6 @@ export function decodeClose(code: number, reason: string): CloseInfo {
         return "rejected";
       case CLOSE.DEAD_VIEWER:
         return "dead-viewer";
-      case CLOSE.OPERATOR_BUSY:
-        return "operator-busy";
       case CLOSE.UNKNOWN_SESSION:
         return "unknown-session";
       case CLOSE.PAUSED:

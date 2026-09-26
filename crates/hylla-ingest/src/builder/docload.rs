@@ -37,6 +37,12 @@ use thiserror::Error;
 
 use crate::builder::chunk::{self, ChunkParams};
 
+/// The paged spine's two kinds, named because the prompt taxonomy keys on them
+/// and a guard that re-spells them cannot notice a rename here.
+pub const PAGED_DOC_KIND: &str = "doc.Doc";
+/// One page of a paged document. See [`PAGED_DOC_KIND`].
+pub const PAGED_PAGE_KIND: &str = "doc.Page";
+
 /// Errors building a [`DocLoadOutput`] from a non-byte-addressable document.
 #[derive(Debug, Error)]
 pub enum DocLoadBuildError<E: std::error::Error + Send + Sync + 'static> {
@@ -235,7 +241,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "doc.Doc".into(),
+            kind: PAGED_DOC_KIND.into(),
             name: file_segment.into(),
             locator: None,
             content: None,
@@ -261,7 +267,7 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot, text: 
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "doc.Page".into(),
+            kind: PAGED_PAGE_KIND.into(),
             name: format!("page-{index}").into(),
             locator: None,
             content: (!text.is_empty()).then_some(text),

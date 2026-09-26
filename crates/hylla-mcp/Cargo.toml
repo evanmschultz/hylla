@@ -20,6 +20,9 @@ hylla-checks = { path = "../hylla-checks" }
 hylla-deps = { path = "../hylla-deps" }
 hylla-findings = { path = "../hylla-findings" }
 hylla-enrich = { path = "../hylla-enrich" }
+# The ingest profile rule. BELOW this crate because the CLI and the FE launcher
+# start ingests too, and a rule parked in one host is a rule the other two copy.
+hylla-prompt = { path = "../hylla-prompt" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-doc = { path = "../hylla-doc" }

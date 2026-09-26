@@ -35,6 +35,10 @@ hylla-workflow = { path = "../hylla-workflow" }
 # UNTRUSTED upstream agent inputs into the composed child prompt (W9-E FINDING 1).
 # One-way edge (harness → llm); hylla-llm has ZERO hylla deps, so no cycle.
 hylla-llm = { path = "../hylla-llm" }
+# WHERE the agent-protocol seed lands, so the claude adapter can DELIVER it by
+# flag rather than restate its path and rot. A leaf with zero deps; the content
+# stays opaque here, only the dest is read.
+hylla-agent-skill = { path = "../hylla-agent-skill" }
 # child audit run id = UUIDv7 (RunMeta pk). Reuses the workspace uuid pin; v7
 # feature added here (workspace enables v4+serde — features union additively).
 uuid = { workspace = true, features = ["v7"] }
@@ -42,6 +46,10 @@ uuid = { workspace = true, features = ["v7"] }
 xxhash-rust = { workspace = true }
 
 [dev-dependencies]
+# Adapter tests read the SHIPPED floor asset rather than restating it, so a
+# widened vouch list cannot leave every negative arm green. Workspace pin,
+# already loaded by hylla-runtime for the same assets.
+toml = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 insta = { workspace = true }

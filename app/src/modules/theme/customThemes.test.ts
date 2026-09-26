@@ -299,6 +299,30 @@ describe("theme authority custom-theme client", () => {
     });
   });
 
+  it("accepts a declared destructive label and refuses an unknown colour", () => {
+    const colors = { destructive: "#e7000b", destructiveForeground: "#ffffff" };
+    const declared = validateTheme({
+      id: "red-label",
+      name: "Red label",
+      variants: { dark: { colors } },
+    });
+    const unknown = validateTheme({
+      id: "red-label",
+      name: "Red label",
+      variants: { dark: { colors: { destructiveBackground: "#ffffff" } } },
+    });
+
+    expect(declared).toMatchObject({
+      ok: true,
+      theme: { variants: { dark: { colors } } },
+    });
+    expect(unknown).toEqual({
+      ok: false,
+      error:
+        "variants.dark.colors.destructiveBackground is not a recognized color key",
+    });
+  });
+
   it("accepts and preserves a backend-valid FEFF-only snapshot name", async () => {
     const record = theme("feff-name", "\uFEFF");
     nativeHarness.invoke.mockResolvedValueOnce(snapshot(1, [record]));

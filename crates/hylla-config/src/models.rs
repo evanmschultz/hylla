@@ -9,7 +9,7 @@
 //! ```toml
 //! [models.summarization]
 //! model = "openai/gpt-5-mini"      # provider-prefixed identifier (required)
-//! reasoning_effort = "low"          # low|medium|high|xhigh (optional)
+//! reasoning_effort = "low"          # low|medium|high|xhigh|max (optional)
 //! max_input_tokens = 8192           # embedding algos only (optional)
 //! max_batch_tokens = 300000         # embedding algos only (optional)
 //! max_batch_items = 2048            # embedding algos only (optional)
@@ -115,47 +115,81 @@ fn validate_algo_id(algo_id: &str) -> Result<(), ConfigError> {
     }
 }
 
-/// Normalized reasoning-effort tier (SPEC §7.7 domain `low|medium|high|xhigh`).
+/// The reasoning-effort domain, written ONCE.
 ///
-/// Adapter-mapped per provider by the consumer (a provider without effort
-/// support + a non-default value = a typed fail-loud error at map time, NOT
-/// here — this layer only pins membership in the normalized domain).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReasoningEffort {
+/// The variants, the ordered inventory, the parser and the canonical tokens all
+/// come out of the list below, so a tier cannot exist in one of them and not
+/// the others. Hand-keeping them separately compiles: a variant added to the
+/// enum and to a `match` satisfies every compiler question the crate can ask,
+/// while an inventory 15 lines away silently goes one short — and the surfaces
+/// that range over that inventory then report coverage they do not have.
+macro_rules! reasoning_effort_domain {
+    ($( $(#[$doc:meta])* $variant:ident = $token:literal ),+ $(,)?) => {
+        /// Normalized reasoning-effort tier; see [`ReasoningEffort::ALL`].
+        ///
+        /// This layer pins membership in the normalized domain and nothing
+        /// more: which tokens a given model actually accepts is the PROVIDER's,
+        /// and varies by model, so an adapter sends the resolved token and
+        /// surfaces the endpoint's own refusal rather than deciding here.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ReasoningEffort {
+            $( $(#[$doc])* $variant, )+
+        }
+
+        impl ReasoningEffort {
+            /// Every tier, in the order the scale runs.
+            pub const ALL: &'static [Self] = &[ $( Self::$variant ),+ ];
+
+            /// Parse a normalized effort token, case-insensitive; `None` for
+            /// any token outside the domain (the caller turns `None` into a
+            /// typed error naming the algo + offending value, never a silent
+            /// default).
+            #[must_use]
+            pub fn from_normalized(raw: &str) -> Option<Self> {
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    $( $token => Some(Self::$variant), )+
+                    _ => None,
+                }
+            }
+
+            /// The canonical lowercase token, for round-trip + adapter mapping.
+            #[must_use]
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $token, )+
+                }
+            }
+        }
+    };
+}
+
+reasoning_effort_domain! {
     /// Least reasoning (default enrichment-summary tier).
-    Low,
+    Low = "low",
     /// Medium reasoning.
-    Medium,
+    Medium = "medium",
     /// High reasoning (concept mapping tier).
-    High,
-    /// Maximum reasoning (largest corpora / hardest passes).
-    XHigh,
+    High = "high",
+    /// Above high; the usual ceiling for coding and long-horizon agentic work.
+    XHigh = "xhigh",
+    /// Top of the scale — correctness above cost, for the hardest passes.
+    Max = "max",
 }
 
 impl ReasoningEffort {
-    /// Parse a normalized effort token, case-insensitive; `None` for any token
-    /// outside the domain (the caller turns `None` into a typed error naming
-    /// the algo + offending value, never a silent default).
+    /// The domain as a refusal spells it: `low|medium|high|xhigh|max`.
+    ///
+    /// Built from [`ReasoningEffort::ALL`] because the one message whose job is
+    /// to NAME the domain is the worst place for a copy of it — a tier added
+    /// with the literal left alone leaves the operator reading a list that
+    /// excludes what they just typed.
     #[must_use]
-    pub fn from_normalized(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "low" => Some(Self::Low),
-            "medium" => Some(Self::Medium),
-            "high" => Some(Self::High),
-            "xhigh" => Some(Self::XHigh),
-            _ => None,
-        }
-    }
-
-    /// The canonical lowercase token, for round-trip + adapter mapping.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::XHigh => "xhigh",
-        }
+    pub fn domain() -> String {
+        Self::ALL
+            .iter()
+            .map(|tier| tier.as_str())
+            .collect::<Vec<_>>()
+            .join("|")
     }
 }
 
@@ -206,7 +240,7 @@ impl FallbackPolicy {
 pub struct ModelEntry {
     /// Provider-prefixed model identifier (the former scalar's meaning).
     pub model: Resolved<String>,
-    /// Reasoning-effort tier, if configured.
+    /// Reasoning-effort tier, if configured — see [`ReasoningEffort`].
     pub reasoning_effort: Option<Resolved<ReasoningEffort>>,
     /// Embedding input-token cap (`> 0`), embedding algos only, if configured.
     pub max_input_tokens: Option<Resolved<u64>>,
@@ -335,7 +369,7 @@ pub struct AlgoModelSetting {
     /// Provider-prefixed model identifier (required; blank = loud
     /// [`ConfigError::EmptyModelId`], there is no bundled default).
     pub model: String,
-    /// Raw reasoning-effort token (`low|medium|high|xhigh`), validated via
+    /// Raw reasoning-effort token (`low|medium|high|xhigh|max`), validated via
     /// [`ReasoningEffort::from_normalized`]; `None` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -971,8 +1005,55 @@ mod tests {
             ReasoningEffort::from_normalized("medium"),
             Some(ReasoningEffort::Medium)
         );
+        assert_eq!(
+            ReasoningEffort::from_normalized(" MAX "),
+            Some(ReasoningEffort::Max)
+        );
         assert_eq!(ReasoningEffort::from_normalized("x-high"), None);
+        assert_eq!(ReasoningEffort::from_normalized("maximum"), None);
         assert_eq!(ReasoningEffort::XHigh.as_str(), "xhigh");
+        assert_eq!(ReasoningEffort::Max.as_str(), "max");
+    }
+
+    #[test]
+    fn every_effort_token_round_trips_through_the_domain() {
+        for &tier in ReasoningEffort::ALL {
+            assert_eq!(
+                ReasoningEffort::from_normalized(tier.as_str()),
+                Some(tier),
+                "{tier:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_the_whole_domain_it_refused_against() {
+        let refusal = ConfigError::UnsupportedEffort {
+            algo_id: "judge".into(),
+            value: "ultra".into(),
+        }
+        .to_string();
+        for &tier in ReasoningEffort::ALL {
+            assert!(
+                refusal.contains(tier.as_str()),
+                "`{}` is in the domain but absent from the refusal: {refusal}",
+                tier.as_str()
+            );
+        }
+        assert!(
+            !refusal.contains("|ultra"),
+            "the refusal must not offer the token it refused: {refusal}"
+        );
+    }
+
+    #[test]
+    fn max_effort_resolves_from_a_declaration() {
+        let c = cascade_of("[models.judge]\nmodel = \"a/b\"\nreasoning_effort = \"max\"\n");
+        let entry = resolve_algo_model(&c, "judge").expect("max is in the domain");
+        assert_eq!(
+            entry.reasoning_effort.map(|r| r.value),
+            Some(ReasoningEffort::Max)
+        );
     }
 
     #[test]

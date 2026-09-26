@@ -48,6 +48,29 @@ pub enum LlmError {
         body: String,
     },
 
+    /// A DECLARED `response_format` is not JSON at all, so nothing can be sent
+    /// for it. Its OWN variant, not [`LlmError::Decode`]: that one means the
+    /// PROVIDER answered in a shape this adapter could not read, which is a
+    /// remote fault reached after a request was spent. This one is a local
+    /// declaration refused before any request, and a caller that cannot tell
+    /// them apart retries a config error against the network.
+    #[error("declared response_format is not JSON: {reason}")]
+    UnparseableResponseFormat {
+        /// The parser's own reason, positioned in the declared text.
+        reason: String,
+    },
+
+    /// A DECLARED `response_format` parsed but is not a JSON object, so it
+    /// cannot be the value of the wire's `response_format` key. Distinct from
+    /// [`LlmError::UnparseableResponseFormat`] because the remedy differs:
+    /// unparseable means fix the syntax, this means the syntax is fine and the
+    /// SHAPE is wrong.
+    #[error("declared response_format must be a JSON object, got a JSON {found}")]
+    NonObjectResponseFormat {
+        /// The declared value's JSON kind — never the declaration itself.
+        found: &'static str,
+    },
+
     /// The response body could not be deserialized into the expected shape —
     /// distinct from `Transport`/`Status` because the request succeeded but the
     /// provider's response shape didn't match what this adapter expects.

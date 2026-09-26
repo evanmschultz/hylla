@@ -41,7 +41,7 @@ fn typescript_tree() -> Files {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn malformed_tsconfig_neither_fails_the_ingest_nor_reaches_the_caller() {
-    require_server("tsc");
+    require_server("typescript");
     let world = Foundation::with_files(typescript_tree());
     let result = world.ingest().await;
 

@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext (HYLLA.md §12).
 
+mod artifact_profile;
 mod artifact_root;
 mod composite;
 mod enrich_claim;
@@ -38,6 +39,8 @@ mod harness;
 mod lsp;
 mod lsp_session;
 mod migrate;
+mod node_type;
+mod phone_link;
 mod profile_name;
 mod prompt;
 mod prompt_group;
@@ -53,6 +56,7 @@ mod util;
 mod vocab;
 mod workflow;
 
+pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
 pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -70,6 +74,11 @@ pub use lsp_session::{
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 pub use migrate::SCHEMA_VERSION;
+pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
+pub use phone_link::{
+    InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
+    is_unspecified_host, shipped_full_app_commands, shipped_phone_link,
+};
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{PromptGroup, PromptGroupError, ReferencingTemplate};
@@ -239,7 +248,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 31);
+        assert_eq!(v, 32);
 
         for table in [
             "settings",

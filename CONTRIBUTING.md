@@ -103,10 +103,11 @@ command, so a local green is the CI result without spending runner minutes. Run 
   uncommitted files never reach it, so they cannot make a push look green.
 - Linux-only changes also run the Linux jobs (`lint`, `test`, `frontend-static`) in
   [act](https://nektos.github.io/act/) from the hook: any change under `.github/`, any path with a
-  `linux` directory component, and any file containing `target_os = "linux"`. Each job runs as
-  `act push -j <job> -W .github/workflows/ci.yml --container-architecture linux/amd64
-  -P ubuntu-latest=catthehacker/ubuntu:act-latest`; the architecture flag matches the x86_64
-  hosted runners on an Apple silicon Mac. If act or a running Docker daemon is missing, the hook
+  `linux` directory component, and any file containing `target_os = "linux"`. The exact act
+  arguments are `act_args` in `xtask/src/act.rs`: the host's own container architecture
+  (`HYLLA_ACT_ARCH` overrides it), and a container that mirrors a hosted runner — non-root user
+  `runner` with sudo (`catthehacker/ubuntu:runner-latest`) under a real init (`--init`). If act or
+  a running Docker daemon is missing, the hook
   STOPS and says so — it never skips. The hook uses a standalone `act` on PATH, else the GitHub CLI
   extension `gh act` with the same arguments. Install either: `brew install act` (other hosts: the
   act installation page) or `gh extension install nektos/gh-act`.
@@ -132,12 +133,11 @@ the phone's `mobile/src-tauri/src/link_commands.rs`) is a network boundary. SECU
 each property. When you change it:
 
 - **Every bound is a desktop setting.** Record buckets, the keystroke tick, the chaff tail and the
-  paced record size are declared in `remote_terminal.*` and carried to the phone sealed in ADMIT.
-  The phone compiles none. A new bound gets a key, a refusal when it is missing or unusable, a line
-  in `docs/examples/desktop-settings.toml`, and an entry in
-  `the_shipped_declaration_declares_every_remote_terminal_key_but_bind`. That TOML is not only an
-  example: the desktop writes it verbatim into a data directory that has no file yet, so a key
-  missing from it is a fresh install that refuses to start once the link is turned on.
+  paced record size are declared in settings.db's `phone_link` row and carried to the phone sealed
+  in ADMIT. The phone compiles none. A new bound gets a field in `PhoneLinkTuning`
+  (`crates/hylla-settings/src/phone_link.rs`), a value in `crates/hylla-settings/seed/phone_link.json`,
+  its leaf in `app/src-tauri/src/phone_link.rs`, and a refusal in the server when it is unusable.
+  The seed is what a fresh install serves, so a bound missing from it cannot be served at all.
 - **A wire format change updates the hostile corpus.** `tests/corpus/record_plaintext.txt` carries
   hand-built record and ADMIT plaintexts, and `responder_hello_corpus_replays_without_panic` fails
   if any expected refusal stops being reached.

@@ -38,6 +38,12 @@ use thiserror::Error;
 use crate::builder::ids;
 use crate::builder::registry::{self, NodeLookup, SlotResolution};
 
+/// The markdown spine's two kinds, named because the prompt taxonomy keys on
+/// them and a guard that re-spells them cannot notice a rename here.
+pub const MARKDOWN_FILE_KIND: &str = "doc.File";
+/// One heading's containment span. See [`MARKDOWN_FILE_KIND`].
+pub const MARKDOWN_SECTION_KIND: &str = "doc.Section";
+
 /// Errors building a [`DocBuildOutput`] from a Markdown file.
 #[derive(Debug, Error)]
 pub enum DocBuildError<E: std::error::Error + Send + Sync + 'static> {
@@ -344,7 +350,7 @@ fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) 
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "doc.File".into(),
+            kind: MARKDOWN_FILE_KIND.into(),
             name: file_segment.into(),
             locator: None,
             content: None,
@@ -386,7 +392,7 @@ fn section_node(
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "doc.Section".into(),
+            kind: MARKDOWN_SECTION_KIND.into(),
             name: title.into(),
             locator: Some(locator),
             content: None,

@@ -3,6 +3,7 @@ import {
   type TerminalKeyEvent,
   terminalDeleteSequence,
   terminalLineNavigationSequence,
+  terminalShellRewrite,
   terminalWordNavigationSequence,
 } from "./keymap";
 
@@ -136,5 +137,30 @@ describe("terminalDeleteSequence", () => {
         isMac: true,
       }),
     ).toBeNull();
+  });
+});
+
+describe("terminalShellRewrite", () => {
+  const cmdLeft = evt({ metaKey: true, key: "ArrowLeft", code: "ArrowLeft" });
+  const optRight = evt({ altKey: true, key: "ArrowRight", code: "ArrowRight" });
+  const optBackspace = evt({
+    altKey: true,
+    key: "Backspace",
+    code: "Backspace",
+  });
+
+  it("rewrites native keys for a shell prompt", () => {
+    const shell = { isMac: true, altScreen: false };
+    expect(terminalShellRewrite(cmdLeft, shell)).toBe("\x01");
+    expect(terminalShellRewrite(optRight, shell)).toBe("\x1bf");
+    expect(terminalShellRewrite(optBackspace, shell)).toBe("\x17");
+  });
+
+  // vim, less and Claude Code read these keys themselves.
+  it("leaves native keys alone on the alternate screen", () => {
+    const tui = { isMac: true, altScreen: true };
+    expect(terminalShellRewrite(cmdLeft, tui)).toBeNull();
+    expect(terminalShellRewrite(optRight, tui)).toBeNull();
+    expect(terminalShellRewrite(optBackspace, tui)).toBeNull();
   });
 });

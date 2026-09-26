@@ -20,7 +20,8 @@ use clap::Parser;
 use hylla_bench::search::{self, NodeHit, Pool};
 use hylla_bench::{judgments, sha256_hex};
 use hylla_config::{
-    Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, STORAGE_WRITE_DEFAULTS_TOML, VectorSearchDeclaration,
+    Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, SPLIT_DEFAULTS_TOML, STORAGE_WRITE_DEFAULTS_TOML,
+    VectorSearchDeclaration,
 };
 use hylla_model::{ArtifactRef, Scope, VectorSearchMode};
 use hylla_storage::Storage;
@@ -84,13 +85,14 @@ struct QueryHits {
     hits: Vec<NodeHit>,
 }
 
-/// The CLI's cascade minus the layers vector search never reads: the embed-batch and
-/// storage-write defaults, then the file, then `HYLLA_*` env — the same order, so a key
-/// resolves here from the layer it resolves from under `hylla serve`.
+/// The CLI's cascade minus the layers vector search never reads: the embed-batch,
+/// storage-write and content-split defaults, then the file, then `HYLLA_*` env — the same
+/// order, so a key resolves here from the layer it resolves from under `hylla serve`.
 fn cascade(config: &Utf8PathBuf) -> Result<Cascade> {
     let mut c = Cascade::new();
     c.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).context("embed-batch defaults")?);
     c.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).context("storage-write defaults")?);
+    c.push(Layer::defaults(SPLIT_DEFAULTS_TOML).context("content-split defaults")?);
     c.push(Layer::from_file(config).with_context(|| format!("load {config}"))?);
     c.push(Layer::from_env());
     Ok(c)

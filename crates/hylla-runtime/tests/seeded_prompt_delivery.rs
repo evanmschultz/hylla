@@ -81,7 +81,17 @@ fn declared_profile(base: &str) -> DeclaredProfile {
     }
 }
 
-fn declared_route() -> AgentRouteRow {
+/// A floor vouching the stub program this probe runs instead of a real `omp`, named by absolute
+/// path (an absolute `deny_set_ref` replaces the policy root it is joined onto). The SHIPPED asset
+/// vouches `omp` and nothing else, so a probe running its own binary declares its own floor.
+fn stub_floor(base: &str) -> String {
+    let path = format!("{base}/omp-stub-floor.toml");
+    std::fs::write(&path, "deny = [\"bash\"]\nargv_allow = [\"/bin/echo\"]\n")
+        .expect("write the stub floor");
+    path
+}
+
+fn declared_route(base: &str) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: "omp".to_string(),
@@ -92,7 +102,7 @@ fn declared_route() -> AgentRouteRow {
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
-        deny_set_ref: Some("packaging/lagom/deny/omp-default.toml".to_string()),
+        deny_set_ref: Some(stub_floor(base)),
     }
 }
 
@@ -121,7 +131,7 @@ async fn seeded_database(base: &str, settings_path: &str) -> SettingsDb {
     db.harness_upsert(&declared_profile(base))
         .await
         .expect("persist the declared harness row");
-    db.routes_set(&declared_route())
+    db.routes_set(&declared_route(base))
         .await
         .expect("persist the declared route row");
     db

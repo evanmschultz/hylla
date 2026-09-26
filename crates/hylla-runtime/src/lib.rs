@@ -1135,6 +1135,17 @@ pub mod run {
             crate::routes::to_harness_profile(&stored).expect("row lowers")
         }
 
+        /// The SHIPPED omp floor. `BuiltinDenySet::default()` vouches no argv at all, so the
+        /// vouch gate refuses a spawn at its own program name — which is the gate working, and
+        /// not what this oracle is about.
+        fn shipped_omp_floor() -> hylla_harness::BuiltinDenySet {
+            crate::routes::load_deny_set(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../packaging/lagom/deny/omp-default.toml"),
+            )
+            .expect("the shipped omp floor loads")
+        }
+
         async fn seeded_run() -> hylla_harness::SeededRunDir {
             let base = std::env::temp_dir();
             let base = base.to_str().expect("temp dir must be utf8");
@@ -1191,12 +1202,7 @@ pub mod run {
             let resolved =
                 super::with_resolved_api_key(&profile).expect("declared variable resolves");
             let prepared = adapter_for(HarnessKind::Omp)
-                .prepare(
-                    &resolved,
-                    &run,
-                    "task",
-                    &hylla_harness::BuiltinDenySet::default(),
-                )
+                .prepare(&resolved, &run, "task", &shipped_omp_floor())
                 .expect("resolved profile spawns");
 
             assert_eq!(resolved.env.get(VAR).map(String::as_str), Some(VALUE));

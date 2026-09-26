@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +16,8 @@ const harness = join(here, "self-pair.sh");
 
 const roots: string[] = [];
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true });
 });
 
 /**
@@ -29,8 +36,14 @@ function stubbedRoot(): { root: string; bin: string } {
     writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`);
     chmodSync(path, 0o755);
   };
-  stub("pnpm", 'case "$1" in ios:build:sim:dev:signed) exit 2 ;; *) exit 0 ;; esac');
-  stub("cargo", 'mkdir -p "$CARGO_TARGET_DIR/debug" && : > "$CARGO_TARGET_DIR/debug/terax" && chmod +x "$CARGO_TARGET_DIR/debug/terax"');
+  stub(
+    "pnpm",
+    'case "$1" in ios:build:sim:dev:signed) exit 2 ;; *) exit 0 ;; esac',
+  );
+  stub(
+    "cargo",
+    'mkdir -p "$CARGO_TARGET_DIR/debug" && : > "$CARGO_TARGET_DIR/debug/terax" && chmod +x "$CARGO_TARGET_DIR/debug/terax"',
+  );
   return { root, bin };
 }
 

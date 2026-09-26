@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { collectConsoleErrors } from "./console-collectors";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
@@ -68,14 +69,6 @@ async function welcomeIsQuiet(
   // The console half is an assertion, not a log line: a swallowed rejection
   // that never reaches a toast is still the app failing a read it cannot do.
   expect(noisy).toEqual([]);
-}
-
-function collectConsoleErrors(page: import("@playwright/test").Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
-  });
-  return errors;
 }
 
 test.describe("the keychain speaks only when it fails", () => {

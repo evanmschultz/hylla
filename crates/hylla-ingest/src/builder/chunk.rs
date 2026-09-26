@@ -33,6 +33,10 @@ use thiserror::Error;
 
 use crate::builder::ids;
 
+/// The enrichment leaf hung under each page, named because the prompt taxonomy
+/// keys on it and a guard that re-spells it cannot notice a rename here.
+pub const PAGE_CHUNK_KIND: &str = "doc.Chunk";
+
 /// Paragraph-alignment + sizing knobs for [`chunk_text`], sourced from
 /// `hylla-config` `doc.chunk.*` keys by the caller (§6.6.7 / R4).
 ///
@@ -311,7 +315,7 @@ fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: 
         core: NodeCore {
             id: id.clone(),
             scope: scope.clone(),
-            kind: "doc.Chunk".into(),
+            kind: PAGE_CHUNK_KIND.into(),
             name: name.into(),
             locator: None,
             content: Some(content),

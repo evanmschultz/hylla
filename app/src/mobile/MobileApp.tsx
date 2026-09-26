@@ -1,12 +1,12 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { invoke } from "@tauri-apps/api/core";
-import { LazyStore } from "@tauri-apps/plugin-store";
 import * as React from "react";
 import { RPC_PATH } from "./desktopLink";
 import { LockScreen, PrivacyCover } from "./LockScreen";
 import { PairScreen } from "./PairScreen";
 import { PhoneDesktop } from "./PhoneDesktop";
+import { phoneStore } from "./phoneStore";
 
 /**
  * The pinned desktop as the phone's native link reports it (`Paired` in
@@ -20,17 +20,6 @@ const LEGACY_PAIRING_KEY = "pairing";
 
 export const V1_LINK_MESSAGE =
   "This pairing link is from an older Hylla desktop. Update Hylla on the desktop, then copy the new pairing link.";
-
-// Constructed on first use: the store plugin is the only IPC the mobile shell
-// answers, and nothing may reach it before the app mounts.
-let store: LazyStore | null = null;
-function phoneStore(): LazyStore {
-  store ??= new LazyStore("hylla-mobile.json", {
-    defaults: {},
-    autoSave: false,
-  });
-  return store;
-}
 
 /** Saved explicitly: autoSave is off, and a removed secret must not reappear on relaunch. */
 async function dropLegacyPairing(): Promise<void> {

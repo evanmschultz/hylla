@@ -183,7 +183,12 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         bind_gdd_identity: false,
         card_id: None,
         credentials: SpawnCredentials::None,
-        extra_seed_files: Vec::new(),
+        // The agent protocol every production claude route seeds; the adapter refuses a run tree
+        // without one.
+        extra_seed_files: vec![hylla_harness::ExtraSeedFile {
+            dest: hylla_agent_skill::SkillHarness::Claude.rundir_dest().into(),
+            bytes: b"# protocol\n".to_vec(),
+        }],
     }
 }
 

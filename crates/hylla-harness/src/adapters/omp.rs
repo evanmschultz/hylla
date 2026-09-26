@@ -18,6 +18,14 @@
 //! then user `args`, then the prompt as the final positional argument
 //! (`omp -p "<prompt>"`; the H3 engine spawns with a null stdin).
 //!
+//! Those two generated flags come FIRST, and argv is last-wins, so a
+//! declaration repeating either would win: `--config` displaces the deny
+//! overlay below — omp's entire deny surface — and `--profile` puts the run
+//! back on shared state. Both are REFUSED
+//! ([`AdapterError::FloorArgCollision`]), as is a token naming no flag
+//! ([`AdapterError::ArgNamesNoFlag`]), which would end option parsing before
+//! either reached omp.
+//!
 //! ## Default-deny profile (SPEC §1.1.29, DL-61)
 //!
 //! A run-tree-rooted `config.yml` (loaded via the documented `--config` overlay
@@ -38,9 +46,23 @@
 //! config dir — the default ships `config_dir` empty as a caller-fill
 //! placeholder, so an empty value means the caller never finalized the profile
 //! for a run; refusing prevents a fallback to parent state.
+//!
+//! ## The argv property (refuse-unless-vouched, DL-375)
+//!
+//! EVERY DECLARED element of an omp spawn's argv is a token the floor vouches
+//! for — `prefix`, the program, `headless_cmd` and `args`, all four, because a
+//! gate that skips one gates nothing. THE PROMPT IS NOT DECLARED AND NO CHECK
+//! HERE SEES IT.
+//!
+//! **THIS IS NOT THE CAPABILITY BOUNDARY** (DL-375 item 3, DL-197). It governs
+//! what a DECLARATION may carry into a spawn. The boundary stays the lagom seal
+//! plus pinned arguments.
 
-use super::support::{base_argv, mcp_servers, resolve_auth, spawn_request};
-use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
+use super::support::{mcp_servers, resolve_auth, spawn_request};
+use super::{
+    AdapterError, ArgOrigin, ArgvPlan, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile,
+    command_words, vouch_token,
+};
 use crate::deny::BuiltinDenySet;
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
@@ -49,6 +71,11 @@ use crate::seed::SpawnCredentials;
 /// The omp adapter (zero-sized).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OmpAdapter;
+
+/// The floor fields this adapter honours. omp has no allowlist, no launch-flag slot and no
+/// generated settings file of the shape `settings` names, so those refuse by name; `config_allow`
+/// is codex's `-c key=value` surface, which omp does not have.
+const OMP_HONOURS: &[&str] = &["argv_allow"];
 
 impl HarnessAdapter for OmpAdapter {
     fn kind(&self) -> HarnessKind {
@@ -67,6 +94,14 @@ impl HarnessAdapter for OmpAdapter {
         // finalized the profile for a run; omp would auto-inherit parent state.
         if profile.config_seed.config_dir.as_str().is_empty() {
             return Err(AdapterError::OmpUnseeded);
+        }
+        // omp honours the deny list through its approval overlay, plus the argv vouch set every
+        // harness route uses (DL-375 item 1). The rest refuse by name.
+        if let Some(field) = deny.first_unhonoured_field(OMP_HONOURS) {
+            return Err(AdapterError::FloorFieldUnsupported {
+                kind: HarnessKind::Omp,
+                field,
+            });
         }
         // Isolation gate (shared): null MCP seed ⇒ hard fail.
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
@@ -99,14 +134,33 @@ impl HarnessAdapter for OmpAdapter {
         // is applied deterministically regardless of omp's config-search order.
         let deny_config_path = run.omp_profile().join("config.yml");
 
-        let mut argv = base_argv(profile);
-        argv.push("--profile".to_string());
-        argv.push(profile_name.clone());
-        argv.push("--config".to_string());
-        argv.push(deny_config_path.as_str().to_string());
-        argv.extend(profile.args.iter().cloned());
-        // Prompt = final positional argument.
-        argv.push(prompt.to_string());
+        let generated = vec![
+            "--profile".to_string(),
+            profile_name.clone(),
+            "--config".to_string(),
+            deny_config_path.as_str().to_string(),
+        ];
+
+        // A declaration repeating `--config` lands LAST and wins, displacing the
+        // overlay that IS omp's whole deny surface; repeating `--profile` puts
+        // the run back on shared state. argv is last-wins, so accepting either
+        // would drop one side silently (§8).
+        let mut plan = ArgvPlan::for_profile(HarnessKind::Omp, profile);
+        plan.push(ArgOrigin::Generated, generated);
+        plan.push(ArgOrigin::ProfileArgs, profile.args.clone());
+        let argv = plan.finish(prompt)?;
+
+        // THE PROPERTY: a declared omp token reaches the spawn only if the floor vouches for it.
+        // Last, so a token the checks above can name precisely gets that name.
+        for (origin, args) in [
+            (ArgOrigin::Command, command_words(profile)),
+            (ArgOrigin::HeadlessCmd, profile.headless_cmd.clone()),
+            (ArgOrigin::ProfileArgs, profile.args.clone()),
+        ] {
+            for token in &args {
+                vouch_token(token, deny, HarnessKind::Omp, origin)?;
+            }
+        }
 
         let mut env = profile.env.clone();
         env.insert("OMP_PROFILE".to_string(), profile_name);
@@ -187,30 +241,32 @@ mod tests {
 
     const SECRET: &str = "openrouter-secret-value";
 
-    /// The set these tests hand the adapter. Mirrors `packaging/lagom/deny/omp-default.toml` so
-    /// the generated `config.yml` snapshot stays the shipped shape; the adapter itself compiles no
-    /// deny value, and that the ASSET is what a real route resolves is locked in
+    /// The shipped floor, read rather than restated: a hand copy stays green when the asset
+    /// widens, and the asset's vouch list is the whole gate (DL-375).
+    const SHIPPED_ASSET: &str = include_str!("../../../../packaging/lagom/deny/omp-default.toml");
+
+    /// The set these tests hand the adapter: the shipped asset itself, so the generated
+    /// `config.yml` snapshot stays the shipped shape. The adapter compiles no deny value, and
+    /// that the ASSET is what a real route resolves is locked in
     /// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
     fn deny_set() -> BuiltinDenySet {
-        BuiltinDenySet::new(
-            [
-                "bash",
-                "edit",
-                "write",
-                "ast_edit",
-                "memory_edit",
-                "eval",
-                "browser",
-                "task",
-                "generate_image",
-                "github",
-                "debug",
-                "checkpoint",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-        )
+        crate::deny::shipped_floor(SHIPPED_ASSET)
+    }
+
+    /// The shipped floor with `extra` also vouched.
+    fn deny_set_vouching(extra: &[&str]) -> BuiltinDenySet {
+        let shipped = deny_set();
+        let mut argv = shipped.argv_allow().to_vec();
+        argv.extend(extra.iter().map(|s| (*s).to_string()));
+        crate::deny::DenySetDocument {
+            deny: shipped.as_slice().to_vec(),
+            allow: Vec::new(),
+            args: Vec::new(),
+            settings: serde_json::Map::new(),
+            argv_allow: argv,
+            config_allow: Vec::new(),
+        }
+        .into()
     }
 
     fn seeded() -> (tempfile::TempDir, SeededRunDir) {
@@ -232,7 +288,7 @@ mod tests {
             prefix: vec![],
             cmd: "omp".to_string(),
             headless_cmd: vec!["-p".to_string()],
-            args: vec!["--model".to_string(), "z-ai/glm-5.2".to_string()],
+            args: vec!["--model=z-ai/glm-5.2".to_string()],
             env,
             cwd: None,
             config_seed: ConfigSeed {
@@ -246,6 +302,50 @@ mod tests {
                 key_env_var: "OPENROUTER_API_KEY".to_string(),
                 base_url: None,
             },
+        }
+    }
+
+    /// A floor field omp has no surface for is refused BY NAME, never dropped — each field on
+    /// its own, so one refusal cannot mask a missing check on another.
+    #[test]
+    fn a_floor_field_omp_cannot_honour_is_refused_by_name() {
+        let (_tmp, run) = seeded();
+        let mut settings = serde_json::Map::new();
+        settings.insert("autoMemoryEnabled".to_string(), json!(false));
+        let cases = [
+            (
+                "allow",
+                vec!["x".to_string()],
+                Vec::new(),
+                serde_json::Map::new(),
+            ),
+            (
+                "args",
+                Vec::new(),
+                vec!["--x".to_string()],
+                serde_json::Map::new(),
+            ),
+            ("settings", Vec::new(), Vec::new(), settings),
+        ];
+        for (field, allow, args, settings) in cases {
+            let floor: BuiltinDenySet = crate::deny::DenySetDocument {
+                deny: vec!["bash".to_string()],
+                allow,
+                args,
+                settings,
+                argv_allow: Vec::new(),
+                config_allow: Vec::new(),
+            }
+            .into();
+            assert_eq!(
+                OmpAdapter
+                    .prepare(&profile(), &run, "x", &floor)
+                    .unwrap_err(),
+                AdapterError::FloorFieldUnsupported {
+                    kind: HarnessKind::Omp,
+                    field,
+                }
+            );
         }
     }
 
@@ -264,8 +364,7 @@ mod tests {
                 "hylla-run-omp",
                 "--config",
                 run.omp_profile().join("config.yml").as_str(),
-                "--model",
-                "z-ai/glm-5.2",
+                "--model=z-ai/glm-5.2",
                 "run-it",
             ]
         );
@@ -437,6 +536,181 @@ mod tests {
             AdapterError::MissingApiKeyValue {
                 env_var: "OPENROUTER_API_KEY".to_string()
             }
+        );
+    }
+
+    /// A declared `--config` lands LAST and wins, displacing the run-tree deny overlay — which is
+    /// omp's ENTIRE deny surface. Refused by name, like every other argv collision.
+    #[test]
+    fn a_profile_arg_repeating_a_generated_flag_refuses() {
+        let (_tmp, run) = seeded();
+        for flag in ["--config", "--profile"] {
+            let mut p = profile();
+            p.args = vec![flag.to_string(), "/elsewhere.yml".to_string()];
+            assert_eq!(
+                OmpAdapter.prepare(&p, &run, "x", &deny_set()).unwrap_err(),
+                AdapterError::FloorArgCollision {
+                    kind: HarnessKind::Omp,
+                    flag: flag.to_string(),
+                    declared_by: ArgOrigin::ProfileArgs,
+                    collides_with: ArgOrigin::Generated,
+                },
+                "{flag} displaced the generated overlay"
+            );
+        }
+    }
+
+    /// A dash-prefixed token naming no flag ends option parsing, so the deny overlay and the
+    /// isolated profile after it would arrive as operands.
+    #[test]
+    fn a_declared_token_that_names_no_flag_refuses() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec!["--".to_string()];
+        assert_eq!(
+            OmpAdapter.prepare(&p, &run, "x", &deny_set()).unwrap_err(),
+            AdapterError::ArgNamesNoFlag {
+                kind: HarnessKind::Omp,
+                arg: "--".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+    }
+
+    /// A declaration leading with a bare value is refused: the generated segment before it ends on
+    /// the `--config` overlay path, and a value there belongs to the declaration that named it.
+    #[test]
+    fn a_declaration_leading_with_a_bare_value_refuses() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec![
+            "extra.yml".to_string(),
+            "--model".to_string(),
+            "z".to_string(),
+        ];
+        assert_eq!(
+            OmpAdapter.prepare(&p, &run, "x", &deny_set()).unwrap_err(),
+            AdapterError::ArgLeadsWithBareValue {
+                kind: HarnessKind::Omp,
+                arg: "extra.yml".to_string(),
+                declared_by: ArgOrigin::ProfileArgs,
+            }
+        );
+    }
+
+    /// THE PROPERTY (DL-375 item 1): an unvouched declared token is refused by name, from every
+    /// declaration — `prefix` and the program included, because `prefix` runs BEFORE the program
+    /// and can replace it. An EMPTY vouch set refuses even the program (item 4).
+    #[test]
+    fn an_unvouched_token_refuses_from_every_declaration() {
+        let (_tmp, run) = seeded();
+        for (prefix, cmd, headless, args, offender, origin) in [
+            (
+                vec!["env".to_string(), "HOME=/elsewhere".to_string()],
+                "omp",
+                vec!["-p".to_string()],
+                Vec::new(),
+                "env",
+                ArgOrigin::Command,
+            ),
+            (
+                Vec::new(),
+                "sh",
+                vec!["-p".to_string()],
+                Vec::new(),
+                "sh",
+                ArgOrigin::Command,
+            ),
+            (
+                Vec::new(),
+                "omp",
+                vec!["-p".to_string(), "--yolo".to_string()],
+                Vec::new(),
+                "--yolo",
+                ArgOrigin::HeadlessCmd,
+            ),
+            (
+                Vec::new(),
+                "omp",
+                vec!["-p".to_string()],
+                vec!["--dangerously-allow-all=1".to_string()],
+                "--dangerously-allow-all=1",
+                ArgOrigin::ProfileArgs,
+            ),
+        ] {
+            let mut p = profile();
+            p.prefix = prefix;
+            p.cmd = cmd.to_string();
+            p.headless_cmd = headless;
+            p.args = args;
+            assert_eq!(
+                OmpAdapter.prepare(&p, &run, "x", &deny_set()).unwrap_err(),
+                AdapterError::UnvouchedArg {
+                    kind: HarnessKind::Omp,
+                    arg: offender.to_string(),
+                    declared_by: origin,
+                },
+                "{offender} reached the spawn"
+            );
+        }
+        assert_eq!(
+            OmpAdapter
+                .prepare(&profile(), &run, "x", &BuiltinDenySet::default())
+                .unwrap_err(),
+            AdapterError::UnvouchedArg {
+                kind: HarnessKind::Omp,
+                arg: "omp".to_string(),
+                declared_by: ArgOrigin::Command,
+            }
+        );
+    }
+
+    /// THE SHIPPED PAIR, against each other: the asset must vouch every token `default_omp`
+    /// launches with. They are separate declarations, so a flag added to one and not the other
+    /// leaves every omp spawn refusing at runtime with no test in between.
+    ///
+    /// Only the two caller-filled fields come from the fixture — an unseeded profile refuses on a
+    /// different field and would decide this on the wrong one.
+    #[test]
+    fn the_shipped_floor_vouches_the_shipped_profile() {
+        let (_tmp, run) = seeded();
+        let fixture = profile();
+        let p = HarnessProfile {
+            config_seed: fixture.config_seed,
+            env: fixture.env,
+            ..crate::defaults::default_omp()
+        };
+        let prep = OmpAdapter
+            .prepare(&p, &run, "x", &deny_set())
+            .expect("the shipped floor must vouch the shipped profile");
+        assert_eq!(prep.request.argv.first().map(String::as_str), Some("omp"));
+        assert_eq!(prep.request.argv.last().map(String::as_str), Some("x"));
+    }
+
+    /// The other direction: a token the floor DOES vouch for reaches argv.
+    #[test]
+    fn a_vouched_token_reaches_argv() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec!["--effort=high".to_string()];
+        let prep = OmpAdapter
+            .prepare(&p, &run, "x", &deny_set_vouching(&["--effort"]))
+            .unwrap();
+        assert!(prep.request.argv.iter().any(|a| a == "--effort=high"));
+    }
+
+    /// The control: an arg colliding with nothing still reaches argv.
+    #[test]
+    fn a_profile_arg_colliding_with_nothing_still_reaches_argv() {
+        let (_tmp, run) = seeded();
+        let prep = OmpAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
+        assert!(
+            prep.request
+                .argv
+                .iter()
+                .any(|a| a == "--model=z-ai/glm-5.2")
         );
     }
 

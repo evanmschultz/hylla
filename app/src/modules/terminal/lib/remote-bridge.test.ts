@@ -3,6 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import { attachRemote, type RemoteHandlers } from "./remote-bridge";
 import { fakeConnection } from "./remoteFake.test-support";
 
+const invoke = vi.hoisted(() =>
+  vi.fn(async (_cmd: string, _args?: unknown) => null as unknown),
+);
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: unknown) => invoke(cmd, args),
+}));
+
 function handlers(): RemoteHandlers & { order: string[] } {
   const order: string[] = [];
   return {
@@ -45,12 +52,22 @@ describe("attachRemote", () => {
     expect(h.onClose).not.toHaveBeenCalled();
   });
 
-  it("resize sends nothing", async () => {
+  /**
+   * The phone's screen goes to the desktop, which keeps it for the moment this
+   * phone takes control; it is never typed into the terminal.
+   */
+  it("resize tells the desktop this phone's screen and types nothing", async () => {
+    invoke.mockClear();
     const conn = fakeConnection();
     const pty = attachRemote({ connection: conn, sessionId: 1 }, handlers());
-    await pty.resize(200, 50);
-    expect(conn.sendInput).not.toHaveBeenCalled();
-    expect(conn.close).not.toHaveBeenCalled();
+    await pty.resize(43, 28);
+    await pty.close();
+    await pty.resize(50, 30);
+    expect([
+      invoke.mock.calls,
+      conn.sendInput.mock.calls.length,
+      conn.close.mock.calls.length,
+    ]).toEqual([[["pty_resize", { id: 1, cols: 43, rows: 28 }]], 0, 1]);
   });
 
   it("write forwards input and never emits an empty frame", async () => {

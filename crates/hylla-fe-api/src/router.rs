@@ -401,7 +401,7 @@ async fn kanban_board_route(
 }
 
 /// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
-/// that card's gate. Held open until the resumed run stops. A host that runs no workflows says so
+/// that card's gate when the card has one. Held open until the resumed run stops. A host that runs no workflows says so
 /// with a 501 rather than accepting an answer nothing will act on.
 async fn card_answer_route(
     State(state): State<RouterState>,
@@ -515,9 +515,9 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::QuestionNotOnCard { .. } => {
                 SettingsHttpError::NotFound(e.to_string())
             }
-            CardAnswerError::GateNotWaiting { .. } | CardAnswerError::GateExpired { .. } => {
-                SettingsHttpError::Conflict(e.to_string())
-            }
+            CardAnswerError::AlreadyAnswered { .. }
+            | CardAnswerError::GateNotWaiting { .. }
+            | CardAnswerError::GateExpired { .. } => SettingsHttpError::Conflict(e.to_string()),
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
             CardAnswerError::Settings(_)
             | CardAnswerError::Board(_)
@@ -604,7 +604,18 @@ impl IntoResponse for SettingsHttpError {
                     // variant and its ConfigError source render the column, the
                     // position and the rule only — the rejected element may BE
                     // the pasted secret, so `e.to_string()` cannot echo it.
-                    | SettingsError::InvalidRouteEnvName { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidRouteEnvName { .. }
+                    // The caller declared a node type with a blank half, which
+                    // only the caller can correct. The variant carries the raw
+                    // kind the caller itself sent and a `&'static str` naming
+                    // which half, so `e.to_string()` echoes nothing else.
+                    | SettingsError::BlankNodeTypeDeclaration { .. }
+                    // The caller sent a body that instructs nothing, or one
+                    // whose fence does not enclose its content slot — both the
+                    // caller's to correct. Each variant carries the key the
+                    // caller itself sent and never the rejected body.
+                    | SettingsError::BlankPromptTemplate { .. }
+                    | SettingsError::UnservablePromptTemplate { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
@@ -1941,6 +1952,13 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
+                "board question already answered",
+                CardAnswerError::AlreadyAnswered {
+                    question_id: "q".into(),
+                },
+                StatusCode::CONFLICT,
+            ),
+            (
                 "answered",
                 CardAnswerError::GateNotWaiting {
                     run_id: "r".into(),
@@ -2524,6 +2542,7 @@ mod tests {
             key_env_var: Some("OPENROUTER_API_KEY".into()),
             timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
+            response_format: None,
         }
     }
 

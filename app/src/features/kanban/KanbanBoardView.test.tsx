@@ -32,6 +32,7 @@ function board(cardColumns: string[]): KanbanBoard {
       questions: [],
       outcomes: [],
     })),
+    free_cards: [],
   };
 }
 

@@ -640,11 +640,8 @@ mod tests {
     /// Per group, so each lane's guard names only its own gaps.
     #[test]
     fn every_command_in_the_example_allowlist_has_a_dispatch_arm() {
-        let example = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/desktop-settings.toml");
-        let mut declared = Cascade::new();
-        declared.push(Layer::from_file(&example).expect("the example parses"));
-        let allow = Allowlist::declared(&declared).expect("the example list is valid");
+        let allow = Allowlist::declared(&crate::phone_link::full_app_declaration())
+            .expect("the full-app list is valid");
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
 

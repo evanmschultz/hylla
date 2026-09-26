@@ -63,9 +63,10 @@ pub mod validate;
 
 pub use audit_agent::{
     AUDIT_RUN_KIND, AgentContribution, AgentRunView, AuditDiscrepancy, AuditReport,
-    AuditReportError, AuditSuspect, ClaimedCheck, EvidenceVerdict, FailureFinding, FailureMode,
-    FailureModeDecl, FailureTaxonomy, RootCause, SpawnAuditError, TaxonomyError, ToolCallView,
-    audit_report_prompt, audit_workflow, spawn_audit,
+    AuditReportError, AuditSpawn, AuditSuspect, ClaimedCheck, DECLARED_MODES_KEY, EVIDENCE_KEY,
+    EvidenceVerdict, FailureFinding, FailureMode, FailureModeDecl, FailureTaxonomy, RootCause,
+    SpawnAuditError, TaxonomyError, ToolCallView, audit_declared_modes, audit_workflow,
+    spawn_audit,
 };
 pub use board::{Board, Column};
 pub use def::{
