@@ -254,7 +254,9 @@ fn outgoing(
         probe.character,
     )?;
     let mut callees = Vec::new();
+    let mut progress = symbols::QueryProgress::new("calls", language, plan.queries.len());
     for query in &plan.queries {
+        progress.tick();
         let targets = client.prepare_call_hierarchy(
             root.join(&query.path).as_str(),
             text(&query.path),
