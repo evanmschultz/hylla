@@ -80,13 +80,39 @@ function select(testId: string): HTMLSelectElement {
   return screen.getByTestId(testId) as HTMLSelectElement;
 }
 
+async function choose(testId: string, value: string) {
+  await act(async () => {
+    fireEvent.change(select(testId), { target: { value } });
+  });
+}
+
 describe("IngestLauncher", () => {
-  it("prefills the prompt set from the saved type default, visibly", async () => {
+  it("starts with nothing chosen and cannot ingest until both are", async () => {
     const ingestStart = vi.fn(async () => ({ nodes_written: 3 }));
     const { client } = clientWith(ingestStart as never);
     await renderLauncher(client);
 
-    expect(select("ingest-type").value).toBe("code");
+    expect(select("ingest-type").value).toBe("");
+    expect(select("ingest-type").selectedOptions[0].textContent).toBe(
+      "Choose a type",
+    );
+    expect(select("ingest-prompt-set").value).toBe("");
+    expect(select("ingest-type").required).toBe(true);
+    expect(select("ingest-prompt-set").required).toBe(true);
+    fireEvent.change(screen.getByLabelText("Repository path to ingest"), {
+      target: { value: "/work/rust-fixture" },
+    });
+    expect(
+      (screen.getByTestId("ingest-submit") as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("fills the prompt set only from the user's saved choice for the type", async () => {
+    const ingestStart = vi.fn(async () => ({ nodes_written: 3 }));
+    const { client } = clientWith(ingestStart as never);
+    await renderLauncher(client);
+
+    await choose("ingest-type", "code");
     expect(select("ingest-prompt-set").value).toBe("rust-project");
     expect(screen.getByLabelText("Prompt set")).toBe(
       select("ingest-prompt-set"),
@@ -100,25 +126,34 @@ describe("IngestLauncher", () => {
         ignore: [],
       }),
     );
+
+    // Nothing saved for ebook: the field stays empty rather than picking one.
+    await choose("ingest-type", "ebook");
+    expect(select("ingest-prompt-set").value).toBe("");
+    expect(select("ingest-prompt-set").selectedOptions[0].textContent).toBe(
+      "Choose one",
+    );
   });
 
   it("filters prompt sets by the chosen type", async () => {
     const { client } = clientWith(vi.fn() as never);
     await renderLauncher(client);
     const sets = () =>
-      Array.from(select("ingest-prompt-set").options).map((o) => o.value);
-    expect(sets()).toEqual(["default", "rust-project"]);
+      Array.from(select("ingest-prompt-set").options)
+        .filter((o) => !o.disabled)
+        .map((o) => o.value);
+    expect(sets()).toEqual([]);
 
-    await act(async () => {
-      fireEvent.change(select("ingest-type"), { target: { value: "ebook" } });
-    });
+    await choose("ingest-type", "code");
+    expect(sets()).toEqual(["default", "rust-project"]);
+    await choose("ingest-type", "ebook");
     expect(sets()).toEqual(["books", "default"]);
-    expect(select("ingest-prompt-set").value).toBe("books");
   });
 
   it("saves a new choice for the type only when asked", async () => {
     const { client, ingestTypeDefaultSet } = clientWith(vi.fn() as never);
     await renderLauncher(client);
+    await choose("ingest-type", "code");
     expect(screen.queryByTestId("ingest-save-default")).toBeNull();
     await act(async () => {
       fireEvent.change(select("ingest-prompt-set"), {
@@ -138,7 +173,14 @@ describe("IngestLauncher", () => {
     const ingestStart = vi.fn(async () => ({ nodes_written: 1 }));
     const { client } = clientWith(ingestStart as never);
     await renderLauncher(client);
-    fireEvent.change(screen.getByLabelText("Patterns to leave out"), {
+    await choose("ingest-type", "code");
+    const hint = screen.getByLabelText("Patterns to leave out");
+    expect(hint.getAttribute("placeholder")).toBeNull();
+    expect(
+      document.getElementById(hint.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toContain("One pattern per line");
+    fireEvent.change(hint, {
       target: { value: "*.jl\n\n  LICENSE  \n" },
     });
     await ingest("/work/julia");
@@ -147,16 +189,65 @@ describe("IngestLauncher", () => {
     );
   });
 
+  it("names every file the walk left out after an ingest lands", async () => {
+    const ingestStart = vi.fn(async () => ({
+      nodes_written: 1,
+      not_read: {
+        groups: [
+          { reason: "never_ingested", group: ".env", files: [".env"] },
+          {
+            reason: "skip_list",
+            group: "vendor/",
+            files: ["vendor/a.jl", "vendor/b.jl"],
+          },
+        ],
+      },
+    }));
+    const { client } = clientWith(ingestStart as never);
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/julia");
+
+    const notRead = await screen.findByTestId("ingest-not-read");
+    expect(within(notRead).getByText("Not read: 3 files")).toBeTruthy();
+    expect(notRead.textContent).toContain(
+      "Never ingested (may hold secrets): .env",
+    );
+    expect(notRead.textContent).toContain("On the skip list: vendor/ (2)");
+  });
+
+  it("opens the ignore box from the typed refusal, never from its words", async () => {
+    const { client } = clientWith(
+      vi.fn(async () => {
+        throw new HyllaClientError("tauri", UNPARSEABLE);
+      }) as never,
+    );
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/julia");
+    await screen.findByRole("alert");
+    expect(
+      (
+        screen
+          .getByLabelText("Patterns to leave out")
+          .closest("details") as HTMLDetailsElement
+      ).open,
+    ).toBe(false);
+  });
+
   it("renders the refusal as an alert with a short first line", async () => {
     const { client } = clientWith(
       vi.fn(async () => {
+        const body = { error: UNPARSEABLE, unparseable: { formats: [] } };
         throw new HyllaClientError(
           "http",
-          `400 /ingest: ${JSON.stringify({ error: UNPARSEABLE, unparseable: {} })}`,
+          `400 /ingest: ${JSON.stringify(body)}`,
+          { body },
         );
       }) as never,
     );
     await renderLauncher(client);
+    await choose("ingest-type", "code");
     await ingest("/work/julia");
 
     const alert = await screen.findByRole("alert");
@@ -182,6 +273,7 @@ describe("IngestLauncher", () => {
       }) as never,
     );
     await renderLauncher(client);
+    await choose("ingest-type", "code");
     await ingest("/work/rust-fixture");
 
     const alert = await screen.findByRole("alert");

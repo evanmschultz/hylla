@@ -171,10 +171,18 @@ impl IntoResponse for FeError {
             }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
+        (status, Json(self.wire_body())).into_response()
+    }
+}
+
+impl FeError {
+    /// `{"error": "<message>"}`, plus the refusal as data beside the message
+    /// so a client branches on it without parsing prose. One shape for the
+    /// devserver's HTTP body and the desktop's IPC error.
+    #[must_use]
+    pub fn wire_body(&self) -> serde_json::Value {
         let mut body = serde_json::json!({ "error": self.to_string() });
-        // The refusal rides as data beside the message, so a client reads the
-        // install hint without parsing prose.
-        match &self {
+        match self {
             FeError::LanguageServerMissing(missing) => {
                 body["language_server_missing"] =
                     serde_json::to_value(missing).expect("LanguageServerMissing serializes");
@@ -188,7 +196,7 @@ impl IntoResponse for FeError {
             }
             _ => {}
         }
-        (status, Json(body)).into_response()
+        body
     }
 }
 
@@ -370,6 +378,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
             .collect(),
         ignore_patterns: report.ignore_patterns,
         files_ignored_by_call: report.files_ignored_by_call,
+        not_read: report.not_read,
     }
 }
 
@@ -500,9 +509,9 @@ fn prompt_profile_error(err: hylla_prompt::ProfileResolveError) -> FeError {
     }
 }
 
-/// settings.db holds both halves the gate reads — the artifact's pin and the
-/// bodies that profile declares — plus the host's declared config file, the
-/// taxonomy's file layer.
+/// settings.db holds the bodies the request's declared prompt set carries,
+/// which the gate checks; the host's declared config file is the taxonomy's
+/// file layer.
 ///
 /// The taxonomy resolves exactly as the MCP and CLI hosts resolve it: shipped
 /// declaration, then the host's config file, then the environment, then the
@@ -5105,6 +5114,7 @@ mod tests {
                 "unserved_languages",
                 "ignore_patterns",
                 "files_ignored_by_call",
+                "not_read",
             ]
         );
     }

@@ -10,8 +10,8 @@
 //! [`PdfiumDocLoader`] at that path when set; this crate has no `--config`
 //! file of its own to thread through (unlike `hylla-cli`), so the cascade
 //! here is env-only. When the key is unset, `doc_loader` stays `None` and a
-//! PDF/EPUB the walk encounters is reported as a `SkipReason::
-//! NoDocLoaderConfigured` skip rather than failing the whole ingest.
+//! PDF the walk finds refuses the whole ingest before any write, naming the
+//! setting and the ignore fix.
 //!
 //! [`StorageAdapter`] exists because [`hylla_ingest::IngestPipeline`] is
 //! generic over an OWNED `S: Storage` (it stores the value directly, not
@@ -829,6 +829,33 @@ impl From<SkippedFile> for SkippedFileDto {
     }
 }
 
+/// Files under one top-level entry the walk left out for one reason —
+/// mirrors [`hylla_ingest::NotReadGroup`].
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NotReadGroupDto {
+    /// `never_ingested` (`.env`), `build_surface`, `skip_list` or `hidden`.
+    pub reason: &'static str,
+    /// The top-level entry: `vendor/` for a directory, the name for a file.
+    pub group: String,
+    /// Every such file, root-relative, in path order.
+    pub files: Vec<String>,
+}
+
+impl From<hylla_ingest::NotReadGroup> for NotReadGroupDto {
+    fn from(group: hylla_ingest::NotReadGroup) -> Self {
+        Self {
+            reason: match group.reason {
+                hylla_ingest::NotReadReason::NeverIngested => "never_ingested",
+                hylla_ingest::NotReadReason::BuildSurface => "build_surface",
+                hylla_ingest::NotReadReason::SkipList => "skip_list",
+                hylla_ingest::NotReadReason::Hidden => "hidden",
+            },
+            group: group.group,
+            files: group.files.into_iter().map(|f| f.to_string()).collect(),
+        }
+    }
+}
+
 /// The pre-ingest V7 working-band sweep result, wire-shaped — mirrors
 /// [`hylla_storage::ReconcileReport`] field-for-field (that type carries no
 /// `JsonSchema`, so this DTO gives the MCP surface its schema). A non-clean
@@ -1098,6 +1125,9 @@ pub struct IngestOutput {
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.
     pub files_ignored_by_call: u64,
+    /// Files Hylla itself left out before routing, by reason and top-level
+    /// entry; not counted in `files_walked`.
+    pub not_read: Vec<NotReadGroupDto>,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -1151,6 +1181,12 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             carried_summary_vectors: r.carried_summary_vectors,
             ignore_patterns: r.ignore_patterns,
             files_ignored_by_call: r.files_ignored_by_call,
+            not_read: r
+                .not_read
+                .groups
+                .into_iter()
+                .map(NotReadGroupDto::from)
+                .collect(),
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -1236,9 +1272,8 @@ impl HyllaServer {
 
         // Read BEFORE the first corpus read; the gate itself runs inside the
         // pipeline, after the walk and before the first write, on the kinds
-        // THIS ingest will summarize. An omitted declaration keeps the profile
-        // this artifact was last ingested under: the choice belongs to the
-        // corpus, not to one call.
+        // THIS ingest will summarize. The type and prompt set are required on
+        // every call, so no earlier ingest's choice is carried over.
         let language_containers = match &self.settings {
             Some(settings) => settings
                 .unit_language_containers()

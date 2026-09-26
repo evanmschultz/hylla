@@ -5,8 +5,13 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   createHyllaClient,
   type HyllaClient,
+  HyllaClientError,
   type IngestChoices,
+  type NotRead,
+  type NotReadGroup,
+  type NotReadReason,
   type PromptSetChoice,
+  type WireErrorBody,
 } from "@/lib/hylla";
 import * as React from "react";
 import { guardTrust } from "../trust/gate";
@@ -66,26 +71,63 @@ function servingSets(
   return (choices?.prompt_sets ?? []).filter((s) => s.serves.includes(type));
 }
 
-/** The set a type's field starts on: the saved choice, when it still serves. */
+/**
+ * The set a type's field starts on: the user's saved choice when it still
+ * serves the type, otherwise nothing — never a set the app picked.
+ */
 function prefill(choices: IngestChoices | null, type: string): string {
-  const serving = servingSets(choices, type);
   const saved = choices?.artifact_types.find(
     (t) => t.name === type,
   )?.default_prompt_set;
-  if (saved && serving.some((s) => s.name === saved)) return saved;
-  return serving[0]?.name ?? "";
+  if (saved && servingSets(choices, type).some((s) => s.name === saved)) {
+    return saved;
+  }
+  return "";
 }
 
 /** More than this many detail lines fold behind "Show all". */
 const DETAIL_LINES_SHOWN = 3;
 
+const NOT_READ_LABEL: Record<NotReadReason, string> = {
+  never_ingested: "Never ingested (may hold secrets)",
+  build_surface: "Read as a build surface",
+  skip_list: "On the skip list",
+  hidden: "Dot paths",
+};
+
+/** `1 file` / `3 files`. */
+function files(n: number): string {
+  return n === 1 ? "1 file" : `${n} files`;
+}
+
+/** One line per reason: its label, then each group with its count. */
+function notReadLines(notRead: NotRead): string[] {
+  const byReason = new Map<NotReadReason, NotReadGroup[]>();
+  for (const g of notRead.groups) {
+    byReason.set(g.reason, [...(byReason.get(g.reason) ?? []), g]);
+  }
+  return [...byReason].map(
+    ([reason, groups]) =>
+      `${NOT_READ_LABEL[reason]}: ${groups
+        .map((g) =>
+          g.files.length === 1 ? g.files[0] : `${g.group} (${g.files.length})`,
+        )
+        .join(", ")}`,
+  );
+}
+
+/** The typed refusals the ignore list can fix. */
+function ignoreFixes(body: WireErrorBody | undefined): boolean {
+  return Boolean(body?.unparseable || body?.type_does_not_cover);
+}
+
 /**
  * Trust-gated ingest affordance (DL-26 R3; DL-383 item 3). A path, the
- * artifact TYPE and the PROMPT SET — both required, both visible, the set
- * pre-filled from the user's saved choice for that type — and an optional
- * ignore list for this call. The trust check runs BEFORE any ingest call. A
- * refusal renders as a short alert: its first line, then the detail lines,
- * folded when long.
+ * artifact TYPE and the PROMPT SET — both required, both start empty, the set
+ * filled only from the user's saved choice for the chosen type — and an
+ * optional ignore list for this call. The trust check runs BEFORE any ingest
+ * call. A refusal renders as a short alert: its first line, then the detail
+ * lines, folded when long.
  */
 export function IngestLauncher({
   client: injected,
@@ -105,21 +147,20 @@ export function IngestLauncher({
   const [setChosen, setSetChosen] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<string | null>(null);
+  const [notRead, setNotRead] = React.useState<NotRead | null>(null);
   const [busy, setBusy] = React.useState(false);
   const ignoreId = React.useId();
+  const ignoreHintId = React.useId();
 
   const loadChoices = React.useCallback(
     async (keepType?: string) => {
       try {
         const loaded = await client.ingestChoices();
         setChoices(loaded);
-        const names = loaded.artifact_types.map((t) => t.name);
         const next =
-          keepType && names.includes(keepType)
+          keepType && loaded.artifact_types.some((t) => t.name === keepType)
             ? keepType
-            : names.includes("code")
-              ? "code"
-              : (names[0] ?? "");
+            : "";
         setType(next);
         setPromptSet(prefill(loaded, next));
       } catch (err) {
@@ -158,6 +199,7 @@ export function IngestLauncher({
       if (!path || !type || !promptSet) return;
       setError(null);
       setStatus(null);
+      setNotRead(null);
       const patterns = ignore
         .split("\n")
         .map((line) => line.trim())
@@ -179,10 +221,13 @@ export function IngestLauncher({
               ignore: patterns,
             });
             setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
+            setNotRead(summary.not_read);
           } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            if (message.includes("ignore list")) setIgnoreOpen(true);
-            setError(message);
+            const body = err instanceof HyllaClientError ? err.body : undefined;
+            if (ignoreFixes(body)) setIgnoreOpen(true);
+            setError(
+              body?.error ?? (err instanceof Error ? err.message : String(err)),
+            );
           } finally {
             setBusy(false);
           }
@@ -236,7 +281,11 @@ export function IngestLauncher({
               className={selectClass}
               data-testid="ingest-type"
               disabled={busy || !choices}
+              required
             >
+              <option value="" disabled>
+                Choose a type
+              </option>
               {(choices?.artifact_types ?? []).map((t) => (
                 <option key={t.name} value={t.name} title={t.description}>
                   {t.name}
@@ -255,8 +304,15 @@ export function IngestLauncher({
               className={selectClass}
               data-testid="ingest-prompt-set"
               disabled={busy || serving.length === 0}
+              required
             >
-              {serving.length === 0 && <option value="">None serves it</option>}
+              <option value="" disabled>
+                {!type
+                  ? "Type first"
+                  : serving.length === 0
+                    ? "None fits"
+                    : "Choose one"}
+              </option>
               {serving.map((s) => (
                 <option key={s.name} value={s.name}>
                   {s.name}
@@ -286,15 +342,16 @@ export function IngestLauncher({
             Leave files out
           </summary>
           <label htmlFor={ignoreId} className="mt-1 flex flex-col gap-1">
-            <span className="text-muted-foreground">
-              One pattern per line, like <code>*.jl</code>. This ingest only.
+            <span id={ignoreHintId} className="text-muted-foreground">
+              One pattern per line, for example <code>*.jl</code>. This ingest
+              only.
             </span>
             <Textarea
               id={ignoreId}
               value={ignore}
               onChange={(e) => setIgnore(e.target.value)}
-              placeholder="*.jl"
               aria-label="Patterns to leave out"
+              aria-describedby={ignoreHintId}
               data-testid="ingest-ignore"
               className="min-h-12 text-xs"
               disabled={busy}
@@ -303,13 +360,26 @@ export function IngestLauncher({
         </details>
       </form>
       {status && (
-        <p
+        <div
           className="rounded-md bg-muted px-2 py-1 text-xs"
           role="status"
           data-testid="ingest-status"
         >
-          {status}
-        </p>
+          <p>{status}</p>
+          {notRead && notRead.groups.length > 0 && (
+            <details className="mt-1" data-testid="ingest-not-read">
+              <summary className="cursor-pointer">
+                Not read:{" "}
+                {files(notRead.groups.reduce((n, g) => n + g.files.length, 0))}
+              </summary>
+              <ul className="mt-1 list-disc pl-4">
+                {notReadLines(notRead).map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
       )}
       {refusal && (
         <Alert

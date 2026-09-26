@@ -125,6 +125,7 @@ pub(crate) fn assemble_report(
         // The pipeline sets these from the call itself; a receipt holds neither.
         ignore_patterns: Vec::new(),
         files_ignored_by_call: 0,
+        not_read: crate::not_read::NotRead::default(),
     })
 }
 

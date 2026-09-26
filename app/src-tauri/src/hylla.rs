@@ -284,15 +284,17 @@ async fn ingest_start_impl(
 /// Runs a code-only ingest SYNCHRONOUSLY, returning its terminal
 /// [`IngestSummary`] — the call resolves only once the batch `apply` has landed
 /// (U7 killed the fake-async run-handle/`ingest_status` polling seam), so a
-/// failure can never present as a silently-stuck run.
+/// failure can never present as a silently-stuck run. A refusal crosses as
+/// [`FeError::wire_body`], the devserver's shape, so the form reads its data
+/// rather than its prose.
 #[tauri::command]
 pub async fn hylla_ingest_start(
     state: State<'_, HyllaState>,
     request: IngestRequest,
-) -> Result<IngestSummary, String> {
+) -> Result<IngestSummary, serde_json::Value> {
     ingest_start_impl(&state, request)
         .await
-        .map_err(to_wire_err)
+        .map_err(|err| err.wire_body())
 }
 
 async fn ingest_choices_impl(state: &HyllaState) -> Result<IngestChoices, String> {
@@ -1841,6 +1843,7 @@ mod tests {
         std::fs::write(repo_dir.path().join("README.md"), "# Notes\n\nIntro.\n")
             .expect("write markdown");
         std::fs::write(repo_dir.path().join("solver.jl"), "solve(x) = x\n").expect("write jl");
+        std::fs::write(repo_dir.path().join(".env"), "KEY=secret\n").expect("write env");
         let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8");
         let request = |ignore: Vec<String>| IngestRequest {
             repo: repo.clone(),
@@ -1854,8 +1857,15 @@ mod tests {
             .await
             .expect_err("a .jl file has no parse route");
         assert!(matches!(error, FeError::Unparseable(_)), "{error:?}");
-        let wire = to_wire_err(error);
-        for part in ["solver.jl", ".jl", "Not supported", "*.jl"] {
+        // The IPC error the form reads: the refusal as data, `.env` named.
+        let body = error.wire_body();
+        assert_eq!(body["unparseable"]["formats"][0]["format"], "jl", "{body}");
+        assert_eq!(
+            body["unparseable"]["not_read"]["groups"][0]["files"][0], ".env",
+            "{body}"
+        );
+        let wire = body["error"].as_str().expect("message").to_owned();
+        for part in ["solver.jl", ".jl", "Not supported", "*.jl", "`.env`"] {
             assert!(wire.contains(part), "{part:?} unnamed in {wire}");
         }
         assert!(
@@ -1867,6 +1877,12 @@ mod tests {
             .await
             .expect("the same call with the file ignored ingests");
         assert_eq!(summary.files_ignored_by_call, 1);
+        let not_read = serde_json::to_value(&summary.not_read).expect("serializes");
+        assert_eq!(
+            not_read["groups"][0]["reason"], "never_ingested",
+            "{not_read}"
+        );
+        assert_eq!(summary.not_read.total(), 1, "{not_read}");
     }
 
     /// The form's choices come from the same settings.db the ingest checks.

@@ -18,7 +18,6 @@ use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::registry::NodeLookup;
 use crate::parser::{FileParser, ParseFileError};
 use crate::plan::MintedKinds;
-use crate::report::{SkipReason, SkippedFile};
 use crate::router::Route;
 use crate::source::SourceTree;
 use crate::walker::WalkedFile;
@@ -50,6 +49,13 @@ where
     /// [`DocLoadBuilder::build_file`] (PDF/EPUB) failed.
     #[error(transparent)]
     DocLoad(#[from] DocLoadBuildError<LE>),
+    /// A paged document reached the build with no reader bound. The pipeline
+    /// refuses such a walk before any write; a direct caller meets this.
+    #[error("{path} needs a reader and none is set: set `{setting}`, or leave the file out", setting = crate::unparseable::PDF_READER_SETTING)]
+    NoReader {
+        /// The document with no reader.
+        path: Utf8PathBuf,
+    },
 }
 
 /// Errors building one `Route::Bage` file (code decl-tree or markdown
@@ -114,15 +120,12 @@ pub struct FileBuildOutput {
     pub file_raw_hash: Option<HashHex>,
 }
 
-/// One walked file's outcome: built into graph content, or explicitly
-/// skipped with a reported reason — never silently dropped (SPEC §1.1.22 NO
-/// SILENT CAPS).
+/// One walked file's outcome. A file that cannot be built is an error, never
+/// a skip (SPEC INV-218).
 #[derive(Debug)]
 pub enum FileOutcome {
     /// The file was built into graph content.
     Built(FileBuildOutput),
-    /// The file was skipped — see [`SkippedFile::reason`].
-    Skipped(SkippedFile),
 }
 
 /// Routes and builds one walked file.
@@ -132,10 +135,8 @@ pub enum FileOutcome {
 /// builder — see `crate::builder::doc`'s module doc for why (bage's outline
 /// is empty for markdown). Every other `Route::Bage` language goes through
 /// [`FileParser`] + [`CodeBuilder`]. `Route::Doc` goes through
-/// [`DocLoadBuilder`] when `doc_loader` is configured, or is reported as
-/// [`FileOutcome::Skipped`] with [`SkipReason::NoDocLoaderConfigured`] when
-/// it is not — so ingesting a code-only repo never needs the native pdfium
-/// library bound.
+/// [`DocLoadBuilder`] when `doc_loader` is configured, and is
+/// [`RunFileError::NoReader`] when it is not.
 ///
 /// The file's bytes come from `source` (the declared branch's blob, or the
 /// disk file for a non-git root) and are keyed on root-relative
@@ -163,10 +164,9 @@ where
     match builder_for(walked.route) {
         FileBuilder::Page => {
             let Some(loader) = doc_loader else {
-                return Ok(FileOutcome::Skipped(SkippedFile {
+                return Err(RunFileError::NoReader {
                     path: walked.path.clone(),
-                    reason: SkipReason::NoDocLoaderConfigured,
-                }));
+                });
             };
             let bytes = source
                 .read(&walked.path)
@@ -426,9 +426,7 @@ mod tests {
         .await
         .expect("run_file succeeds for a bage code route");
 
-        let FileOutcome::Built(out) = outcome else {
-            panic!("expected FileOutcome::Built for a code file");
-        };
+        let FileOutcome::Built(out) = outcome;
         assert!(
             out.nodes
                 .iter()
@@ -466,9 +464,7 @@ mod tests {
         .await
         .expect("run_file succeeds for a markdown route");
 
-        let FileOutcome::Built(out) = outcome else {
-            panic!("expected FileOutcome::Built for a markdown file");
-        };
+        let FileOutcome::Built(out) = outcome;
         assert!(
             out.nodes
                 .iter()
@@ -480,7 +476,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doc_route_without_a_configured_loader_is_skipped_not_errored() {
+    async fn doc_route_without_a_configured_loader_is_a_typed_error_not_a_skip() {
         let (dir, root) = root();
         std::fs::write(dir.path().join("paper.pdf"), b"%PDF-1.4\n%%EOF").unwrap();
         let path = camino::Utf8PathBuf::from("paper.pdf");
@@ -494,7 +490,7 @@ mod tests {
         };
         assert_eq!(walked.route, Route::Doc);
 
-        let outcome = run_file::<_, UnusedDocLoader, _>(
+        let error = run_file::<_, UnusedDocLoader, _>(
             &parser,
             &reader,
             None,
@@ -505,12 +501,12 @@ mod tests {
             &walked,
         )
         .await
-        .expect("a missing DocLoader is a reported skip, not an error");
+        .expect_err("a document with no reader cannot be built");
 
-        let FileOutcome::Skipped(skip) = outcome else {
-            panic!("expected FileOutcome::Skipped when no DocLoader is configured");
+        let RunFileError::NoReader { path: named } = &error else {
+            panic!("expected RunFileError::NoReader, got {error:?}");
         };
-        assert_eq!(skip.path, path);
-        assert_eq!(skip.reason, SkipReason::NoDocLoaderConfigured);
+        assert_eq!(named, &path);
+        assert!(error.to_string().contains("doc.pdfium_lib_path"), "{error}");
     }
 }

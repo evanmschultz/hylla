@@ -11,6 +11,7 @@ pub mod embedding;
 pub mod evict_inventory;
 pub mod git;
 pub mod ignore_list;
+pub mod not_read;
 pub mod lsp {
     //! Language servers a code ingest builds its edges from.
 
@@ -77,6 +78,7 @@ pub use lsp::session::{
     LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
 };
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
+pub use not_read::{NotRead, NotReadGroup, NotReadReason};
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
 pub use pipeline::{IngestError, IngestPipeline};
 pub use plan::{IngestPlan, KindSource, PlanGate, PlanRefusal, plan_kinds};

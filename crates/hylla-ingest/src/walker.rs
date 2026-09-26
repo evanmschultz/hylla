@@ -1,22 +1,19 @@
 //! Gitignore-aware repo walk (SPEC §6.6.5).
 //!
-//! Ingest scope is *all-minus-binary-skip-list*, not an allow-list, so the
-//! walk itself must be permissive: it uses the `ignore` crate (ripgrep's
-//! walker) purely for `.gitignore`/`.ignore`/global-git-excludes awareness
-//! and deterministic ordering, then layers Hylla's own literal
-//! [`crate::skiplist`] on top — `ignore` knows nothing about lockfiles,
-//! vendored dirs, or binaries, and the skip-list knows nothing about a
-//! repo's own ignore rules, so neither alone is the full predicate set.
-//! Every surviving file is routed via [`crate::router::route`] so callers
-//! get one [`WalkedFile`] shape instead of re-deriving both decisions.
+//! The `ignore` crate (ripgrep's walker) supplies `.gitignore`/`.ignore`/
+//! global-git-excludes awareness and deterministic order; what the user's own
+//! ignore rules leave out is theirs. Every file Hylla itself leaves out — the
+//! skip list, dot paths, build surfaces, `.env` — is counted and named in
+//! [`Walk::not_read`], never dropped silently. Every other file is routed via
+//! [`crate::router::route`].
 
 use camino::{Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
 use thiserror::Error;
 
 use crate::ignore_list::CallIgnore;
+use crate::not_read::{NotRead, NotReadReason};
 use crate::router::{self, Route};
-use crate::skiplist;
 use crate::source::SourceTree;
 
 /// Errors surfaced while walking a repo root.
@@ -68,10 +65,16 @@ pub struct Walk {
     pub unsupported: Vec<Utf8PathBuf>,
     /// Files the call's ignore list removed, which neither list holds.
     pub ignored_by_call: u64,
+    /// Files Hylla left out before routing, which no list above holds.
+    pub not_read: NotRead,
 }
 
 impl Walk {
     fn push(&mut self, path: Utf8PathBuf, ignore: &CallIgnore) {
+        if let Some(reason) = NotReadReason::of(&path) {
+            self.not_read.push(reason, path);
+            return;
+        }
         if ignore.ignores(&path) {
             self.ignored_by_call += 1;
             return;
@@ -91,9 +94,9 @@ pub fn walk(root: &Utf8Path) -> Result<Walk, WalkError> {
     walk_ignoring(root, &CallIgnore::none())
 }
 
-/// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes, Hylla's
-/// own literal [`skiplist::is_skipped`] and the call's `ignore` list, and
-/// routes every surviving file via [`router::route`].
+/// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes and the
+/// call's `ignore` list, records what [`NotReadReason::of`] leaves out, and
+/// routes every other file via [`router::route`].
 ///
 /// Entries are sorted by file name so ingest order is deterministic across
 /// runs on the same tree — downstream builders rely on stable source-order
@@ -112,6 +115,15 @@ pub fn walk_ignoring(root: &Utf8Path, ignore: &CallIgnore) -> Result<Walk, WalkE
     // fixture trees in tests — relaxing this lets `.gitignore` apply
     // uniformly instead of silently going inert outside a git repo.
     builder.require_git(false);
+    // Dot paths are walked so they can be counted, not dropped unseen. The
+    // repository store itself is no file of the artifact, and a git source
+    // never lists it either, so it is not descended.
+    builder.hidden(false);
+    builder.filter_entry(|entry| {
+        !(entry.depth() > 0
+            && entry.file_name() == ".git"
+            && entry.file_type().is_some_and(|t| t.is_dir()))
+    });
 
     let mut found = Walk::default();
     for entry in builder.build() {
@@ -123,21 +135,9 @@ pub fn walk_ignoring(root: &Utf8Path, ignore: &CallIgnore) -> Result<Walk, WalkE
             continue;
         }
         let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
-        let path = root_relative(root, &walked)?;
-        // Tested on the root-relative path: an ancestor of the checkout named
-        // `build` or `target` must not empty the artifact.
-        if skiplist::is_skipped(&path) {
-            continue;
-        }
-        // EXCLUSIVE routing (S4 seal): a Dockerfile / `.github/workflows/*.yml`
-        // is minted by its surface walker ONLY. Skipping it here — via the SAME
-        // matcher the walkers INCLUDE with — is what makes routing exclusive,
-        // so the main walk never mints a bage node that silently clobbers the
-        // surface node at the same `(artifact, path)` id.
-        if crate::surfaces::classify::is_surface_owned(&path) {
-            continue;
-        }
-        found.push(path, ignore);
+        // Root-relative, so an ancestor of the checkout named `build` or
+        // `target` cannot empty the artifact.
+        found.push(root_relative(root, &walked)?, ignore);
     }
     Ok(found)
 }
@@ -154,9 +154,8 @@ pub fn walk_source(source: &SourceTree) -> Result<Walk, WalkError> {
 ///
 /// A git source lists the declared head's tree: tracked files are the branch
 /// whatever `.gitignore` says, and untracked ones never appear. The same
-/// hidden-path, skip-list, surface-ownership and call-ignore filters as
-/// [`walk_ignoring`] apply, so one tree yields one file set whether read from
-/// git or from disk.
+/// not-read and call-ignore rules as [`walk_ignoring`] apply, so one tree
+/// yields one file set whether read from git or from disk.
 ///
 /// # Errors
 /// As [`walk_ignoring`] for a directory source; a git source cannot fail here.
@@ -165,18 +164,13 @@ pub fn walk_source_ignoring(source: &SourceTree, ignore: &CallIgnore) -> Result<
         return walk_ignoring(source.root(), ignore);
     };
     let mut found = Walk::default();
-    for path in tracked.filter(|path| {
-        !is_hidden(path)
-            && !skiplist::is_skipped(path)
-            && !crate::surfaces::classify::is_surface_owned(path)
-    }) {
+    for path in tracked {
         found.push(path.to_owned(), ignore);
     }
     Ok(found)
 }
 
-/// A path with a dot-named component: the set [`walk`]'s `ignore` walker
-/// leaves out by default, applied to tree paths so both sources agree.
+/// A path with a dot-named component.
 pub(crate) fn is_hidden(path: &Utf8Path) -> bool {
     path.components().any(|c| c.as_str().starts_with('.'))
 }
@@ -371,6 +365,74 @@ mod tests {
         );
         assert_eq!(found.unsupported, ["book.epub", "solver.jl"]);
         assert_eq!(found.ignored_by_call, 0);
+    }
+
+    /// Every file Hylla leaves out before routing is named, on a directory
+    /// source and a git source alike: none is dropped silently.
+    #[test]
+    fn files_left_out_before_routing_are_named_not_dropped() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        for (path, body) in [
+            ("lib.rs", "fn f() {}\n"),
+            ("vendor/solver.jl", "f(x) = x\n"),
+            ("dist/app.jl", "g() = 1\n"),
+            (".config/tool.jl", "h() = 2\n"),
+            ("logo.png", ""),
+            ("archive.zip", ""),
+            (".env", "KEY=secret\n"),
+            ("build/notes.md", "# notes\n"),
+            ("Dockerfile", "FROM scratch\n"),
+        ] {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("dir");
+            std::fs::write(full, body).expect("write");
+        }
+
+        let on_disk = walk(&root).expect("walk");
+        assert_eq!(on_disk.files.len(), 1, "{on_disk:?}");
+        assert!(on_disk.unsupported.is_empty(), "{on_disk:?}");
+        let named: Vec<(NotReadReason, &str)> = on_disk
+            .not_read
+            .groups
+            .iter()
+            .flat_map(|g| g.files.iter().map(move |f| (g.reason, f.as_str())))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (NotReadReason::NeverIngested, ".env"),
+                (NotReadReason::BuildSurface, "Dockerfile"),
+                (NotReadReason::SkipList, "archive.zip"),
+                (NotReadReason::SkipList, "build/notes.md"),
+                (NotReadReason::SkipList, "dist/app.jl"),
+                (NotReadReason::SkipList, "logo.png"),
+                (NotReadReason::SkipList, "vendor/solver.jl"),
+                (NotReadReason::Hidden, ".config/tool.jl"),
+            ]
+        );
+
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-f", "."]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "init",
+        ]);
+        let source = SourceTree::open(&root, "main").expect("git source");
+        assert_eq!(walk_source(&source).expect("walk"), on_disk);
     }
 
     /// The call's ignore list removes a file from BOTH lists, on a directory

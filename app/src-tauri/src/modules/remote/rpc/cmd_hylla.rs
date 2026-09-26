@@ -440,7 +440,7 @@ mod tests {
         let r = p
             .call("hylla_ingest_start", json!({"request": ingest(&art_a)}))
             .await;
-        let d = seen(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
+        let d = seen_typed(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
         assert!(
             matches!(&r, Ok(v) if v["nodes_written"].as_u64() > Some(0)),
             "the phone's ingest wrote nothing: {r:?}"

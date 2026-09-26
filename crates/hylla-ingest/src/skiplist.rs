@@ -5,9 +5,11 @@
 //! regex/globs) set of filenames/dir-components/extensions that are never
 //! worth structurally parsing — lockfiles, vendored deps, build output,
 //! tool caches, VCS metadata, and binaries/archives bage can't parse and
-//! Hylla has no doc-loader for. Dependency **manifests** (`Cargo.toml`,
-//! `package.json`, `go.mod`, ...) are deliberately absent from every list
-//! below — Hylla ingests those, only their derived lockfiles are skipped.
+//! Hylla has no doc-loader for. Every file skipped here is named in the ingest
+//! report (`crate::not_read`). Dependency **manifests** (`Cargo.toml`,
+//! `package.json`, `go.mod`, ...) are absent from every list below: a manifest
+//! Hylla parses is ingested, and one it cannot parse (`go.mod`) refuses the
+//! ingest like any other unparseable file, never skipped.
 
 use camino::Utf8Path;
 

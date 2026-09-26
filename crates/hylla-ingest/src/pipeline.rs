@@ -66,7 +66,7 @@ use crate::parser::{FileFacts, FileParser};
 use crate::plan::{PlanGate, PlanRefusal, plan_kinds};
 use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
-    IngestReport, SkippedFile, UnservedLanguage,
+    IngestReport, UnservedLanguage,
 };
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
@@ -993,23 +993,17 @@ where
         S: 'static,
     {
         let mut lease = None;
-        let mut ignored_by_call = 0;
+        let mut left_out = LeftOut::default();
         let outcome = self
-            .ingest_in_sessions(
-                repo,
-                artifact,
-                version,
-                options,
-                &mut lease,
-                &mut ignored_by_call,
-            )
+            .ingest_in_sessions(repo, artifact, version, options, &mut lease, &mut left_out)
             .await;
         if let Some(lease) = lease {
             warn_close_failures(lease.release().await);
         }
         outcome.map(|mut report| {
             report.ignore_patterns = self.call_ignore.patterns().to_vec();
-            report.files_ignored_by_call = ignored_by_call;
+            report.files_ignored_by_call = left_out.ignored_by_call;
+            report.not_read = left_out.not_read;
             report
         })
     }
@@ -1021,7 +1015,7 @@ where
         version: Snapshot,
         options: IngestRunOptions<'_>,
         lease: &mut Option<SessionLease>,
-        ignored_by_call: &mut u64,
+        left_out: &mut LeftOut,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -1238,7 +1232,10 @@ where
                 source,
             }
         })?;
-        *ignored_by_call = walk.ignored_by_call;
+        *left_out = LeftOut {
+            ignored_by_call: walk.ignored_by_call,
+            not_read: walk.not_read.clone(),
+        };
         let walked = walk.files;
         // Parse-or-refuse (SPEC INV-218), FIRST among the walk's refusals: no
         // declaration can make these files parse, so a user fixing a type or a
@@ -1254,7 +1251,7 @@ where
                 .collect()
         };
         if let Some(refusal) = Unparseable::from_files(&walk.unsupported, &need_reader) {
-            return Err(refusal.into());
+            return Err(refusal.with_not_read(walk.not_read).into());
         }
         // Read-only, and ahead of the type check because their files are kinds
         // the declared type must cover too.
@@ -1534,19 +1531,14 @@ where
         let mut evict_file_paths: Vec<Utf8PathBuf> = Vec::new();
         let mut files_ingested = 0u64;
         let mut blobs_stored = 0u64;
-        let mut skipped: Vec<SkippedFile> = Vec::new();
-
         for slot in per_file {
-            match slot.expect("every walked file was processed on a non-cancelled run") {
-                FileWork::Built { path, out } => {
-                    nodes.extend(out.nodes);
-                    edges.extend(out.edges);
-                    blobs_stored += out.blobs_stored;
-                    evict_file_paths.push(path);
-                    files_ingested += 1;
-                }
-                FileWork::Skipped(skip) => skipped.push(skip),
-            }
+            let FileWork::Built { path, out } =
+                slot.expect("every walked file was processed on a non-cancelled run");
+            nodes.extend(out.nodes);
+            edges.extend(out.edges);
+            blobs_stored += out.blobs_stored;
+            evict_file_paths.push(path);
+            files_ingested += 1;
         }
 
         // Cross-file edges come from a language server and from nowhere else
@@ -2049,9 +2041,9 @@ where
             files_walked: u64::try_from(walked.len())
                 .expect("usize file count fits stable u64 wire width"),
             files_ingested,
-            files_skipped: u64::try_from(skipped.len())
-                .expect("usize skip count fits stable u64 wire width"),
-            skipped,
+            // A file that cannot be built refuses the ingest instead.
+            files_skipped: 0,
+            skipped: Vec::new(),
             blobs_stored,
             reconcile,
             unserved_languages,
@@ -2186,6 +2178,13 @@ where
     }
 }
 
+/// What the walk kept out of the build, for the report.
+#[derive(Default)]
+struct LeftOut {
+    ignored_by_call: u64,
+    not_read: crate::not_read::NotRead,
+}
+
 /// One walked file's fully-built outcome, tagged with the path the serial
 /// accumulator needs for the `ChangeSet` eviction list.
 enum FileWork {
@@ -2194,8 +2193,6 @@ enum FileWork {
         path: Utf8PathBuf,
         out: FileBuildOutput,
     },
-    /// Reported skip (only `Route::Doc` with no `DocLoader` today).
-    Skipped(SkippedFile),
 }
 
 impl FileWork {
@@ -2205,7 +2202,6 @@ impl FileWork {
                 path: path.to_owned(),
                 out,
             },
-            FileOutcome::Skipped(skip) => FileWork::Skipped(skip),
         }
     }
 }

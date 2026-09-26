@@ -726,8 +726,8 @@ pub struct IngestSummary {
     pub files_walked: u64,
     /// Files successfully parsed and built into graph content.
     pub files_ingested: u64,
-    /// Files skipped (non-byte-addressable doc route, or a per-file parse
-    /// failure) — never silently dropped, always counted here.
+    /// Walked files not built. Zero from any current ingest: a file that
+    /// cannot be built refuses the ingest instead.
     pub files_skipped: u64,
     /// Nodes written by the batch `apply`.
     pub nodes_written: u64,
@@ -759,6 +759,9 @@ pub struct IngestSummary {
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.
     pub files_ignored_by_call: u64,
+    /// Files Hylla itself left out before routing, each named; not counted
+    /// in `files_walked`.
+    pub not_read: hylla_ingest::NotRead,
 }
 
 /// One walked code language no language server served, and how many files of it

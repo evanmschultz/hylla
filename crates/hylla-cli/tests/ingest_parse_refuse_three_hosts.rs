@@ -411,6 +411,125 @@ async fn the_three_hosts_refuse_an_unsupported_file_with_one_answer_and_write_no
     assert_nothing_written(&w, "github.com/hylla-io/refuse-fe", "fe").await;
 }
 
+/// Files Hylla leaves out before routing: every one lands in the walk's
+/// not-read list, none is parsed, none is silently dropped.
+const LEFT_OUT_REPO: &[(&str, &str)] = &[
+    ("README.md", "# Solver\n\nSolves things.\n"),
+    ("control.jl", "solve(x) = x + 1\n"),
+    ("vendor/solver.jl", "f(x) = x\n"),
+    ("dist/app.jl", "g() = 1\n"),
+    (".config/tool.jl", "h() = 2\n"),
+    ("logo.png", ""),
+    ("archive.zip", ""),
+    (".env", "KEY=secret\n"),
+    ("build/notes.md", "# notes\n"),
+];
+
+fn left_out_oracle() -> hylla_ingest::NotRead {
+    use hylla_ingest::NotReadReason::{Hidden, NeverIngested, SkipList};
+    let mut not_read = hylla_ingest::NotRead::default();
+    for (reason, path) in [
+        (NeverIngested, ".env"),
+        (SkipList, "vendor/solver.jl"),
+        (SkipList, "dist/app.jl"),
+        (SkipList, "logo.png"),
+        (SkipList, "archive.zip"),
+        (SkipList, "build/notes.md"),
+        (Hidden, ".config/tool.jl"),
+    ] {
+        not_read.push(reason, Utf8PathBuf::from(path));
+    }
+    not_read
+}
+
+/// Every file the walk leaves out before routing is named on every host: in
+/// the refusal when the ingest refuses, in the report when it lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_left_out_before_routing_are_named_on_every_host() {
+    let w = world(LEFT_OUT_REPO).await;
+    let oracle = left_out_oracle();
+    let expected = hylla_ingest::Unparseable::from_files(&[Utf8PathBuf::from("control.jl")], &[])
+        .expect("a refusal")
+        .with_not_read(oracle.clone())
+        .to_string();
+    for part in [
+        "Not read: 7 files.",
+        "`.env`",
+        "and 1 more",
+        "`build/notes.md`",
+    ] {
+        assert!(expected.contains(part), "{part:?} unnamed in {expected}");
+    }
+    let groups = serde_json::to_value(&oracle.groups).expect("serializes");
+
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/left-out-cli"));
+    assert!(!ok, "the CLI ingested a .jl file: {stdout}");
+    assert!(stderr.contains(&expected), "cli: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
+    assert_eq!(json["error"]["not_read"]["groups"], groups, "{json}");
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/left-out-mcp"));
+    assert!(
+        mcp_refusal(&response).contains(&expected),
+        "mcp: {response}"
+    );
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/left-out-fe"))
+        .await
+        .expect_err("the FE ingested a .jl file");
+    assert_eq!(
+        error.wire_body()["unparseable"]["not_read"]["groups"],
+        groups
+    );
+
+    let ignore = ["control.jl"];
+    let with = |artifact| Call {
+        ignore: &ignore,
+        ..Call::code(artifact)
+    };
+    let (ok, stdout, stderr) = cli(&w, &with("github.com/hylla-io/left-out-cli"));
+    assert!(ok, "cli: {stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("--json report");
+    let report = report.get("ingest").unwrap_or(&report);
+    assert_eq!(report["not_read"]["groups"], groups, "{report}");
+
+    let response = mcp(&w, &with("github.com/hylla-io/left-out-mcp"));
+    let out = response
+        .pointer("/result/structuredContent")
+        .unwrap_or_else(|| panic!("mcp did not ingest: {response}"));
+    let named: Vec<(&str, &str)> = out["not_read"]
+        .as_array()
+        .expect("not_read list")
+        .iter()
+        .flat_map(|g| {
+            let reason = g["reason"].as_str().expect("reason");
+            g["files"]
+                .as_array()
+                .expect("files")
+                .iter()
+                .map(move |f| (reason, f.as_str().expect("path")))
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("never_ingested", ".env"),
+            ("skip_list", "archive.zip"),
+            ("skip_list", "build/notes.md"),
+            ("skip_list", "dist/app.jl"),
+            ("skip_list", "logo.png"),
+            ("skip_list", "vendor/solver.jl"),
+            ("hidden", ".config/tool.jl"),
+        ],
+        "{out}"
+    );
+
+    let summary = fe(&w, &with("github.com/hylla-io/left-out-fe"))
+        .await
+        .expect("fe ingests with the file ignored");
+    assert_eq!(summary.not_read, oracle);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_per_call_ignore_makes_the_same_call_pass_on_every_host() {
     let w = world(JULIA_REPO).await;

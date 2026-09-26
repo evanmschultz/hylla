@@ -427,9 +427,7 @@ mod file_root_kind_lockstep_tests {
             )
             .await
             .expect("every fixture route builds");
-            let FileOutcome::Built(built) = outcome else {
-                panic!("{} was skipped, so it minted nothing", file.path);
-            };
+            let FileOutcome::Built(built) = outcome;
             for node in built.nodes {
                 minted.push((file.path.clone(), node));
             }

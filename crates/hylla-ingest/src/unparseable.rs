@@ -40,6 +40,8 @@ pub struct UnparseableFormat {
 pub struct Unparseable {
     /// One entry per format, in format order.
     pub formats: Vec<UnparseableFormat>,
+    /// What the walk left out before routing, so the refusal hides nothing.
+    pub not_read: crate::not_read::NotRead,
 }
 
 /// The setting that binds the PDF reader.
@@ -79,7 +81,17 @@ impl Unparseable {
                 }
             })
             .collect();
-        Some(Self { formats })
+        Some(Self {
+            formats,
+            not_read: crate::not_read::NotRead::default(),
+        })
+    }
+
+    /// This refusal, naming what the walk also left out.
+    #[must_use]
+    pub fn with_not_read(mut self, not_read: crate::not_read::NotRead) -> Self {
+        self.not_read = not_read;
+        self
     }
 
     fn file_count(&self) -> usize {
@@ -138,6 +150,9 @@ impl fmt::Display for Unparseable {
                     ignore_pattern(format)
                 )?,
             }
+        }
+        if !self.not_read.is_empty() {
+            write!(f, "\n{}", self.not_read)?;
         }
         Ok(())
     }
@@ -227,6 +242,30 @@ mod tests {
 
     fn paths(raw: &[&str]) -> Vec<Utf8PathBuf> {
         raw.iter().map(Utf8PathBuf::from).collect()
+    }
+
+    #[test]
+    fn the_refusal_names_what_the_walk_left_out() {
+        let mut not_read = crate::not_read::NotRead::default();
+        not_read.push(
+            crate::not_read::NotReadReason::NeverIngested,
+            Utf8PathBuf::from(".env"),
+        );
+        let refusal = Unparseable::from_files(&paths(&["a.jl"]), &[])
+            .expect("refusal")
+            .with_not_read(not_read);
+        let text = refusal.to_string();
+        assert!(
+            text.ends_with(
+                "\nNot read: 1 file.\n- Never ingested (may hold secrets): 1 file: `.env`."
+            ),
+            "{text}"
+        );
+        let json = serde_json::to_value(&refusal).expect("serializes");
+        assert_eq!(
+            json["not_read"]["groups"][0]["reason"], "never_ingested",
+            "{json}"
+        );
     }
 
     #[test]

@@ -169,6 +169,10 @@ impl Report {
                         r.ingest.carried_summary_vectors
                     ));
                 }
+                if !r.ingest.not_read.is_empty() {
+                    line.push('\n');
+                    line.push_str(&r.ingest.not_read.to_string());
+                }
                 line
             }
             Report::Skill(r) => format!(
@@ -900,6 +904,30 @@ mod tests {
         assert!(
             !line.contains("reconcile"),
             "clean sweep stays quiet: {line}"
+        );
+    }
+
+    /// Every file the walk left out is named on the human output too.
+    #[test]
+    fn ingest_human_output_names_files_left_out() {
+        let mut not_read = hylla_ingest::NotRead::default();
+        not_read.push(
+            hylla_ingest::NotReadReason::NeverIngested,
+            camino::Utf8PathBuf::from(".env"),
+        );
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                not_read,
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.ends_with(
+                "\nNot read: 1 file.\n- Never ingested (may hold secrets): 1 file: `.env`."
+            ),
+            "{line}"
         );
     }
 
