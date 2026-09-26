@@ -1594,6 +1594,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         hylla::hylla_graph_stats,
         hylla::hylla_graph_head,
         hylla::hylla_ingest_start,
+        hylla::hylla_ingest_choices,
+        hylla::hylla_ingest_type_default_set,
         hylla::hylla_enrichment_coverage,
         hylla::hylla_card_answer,
         hylla::hylla_workflow_run,

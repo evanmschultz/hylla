@@ -127,6 +127,10 @@ pub(crate) fn assemble_report(
         embedding_rules: seed.embedding_rules,
         content_splits: seed.content_splits,
         carried_summary_vectors: seed.carried_summary_vectors,
+        // The pipeline sets these from the call itself; a receipt holds neither.
+        ignore_patterns: Vec::new(),
+        files_ignored_by_call: 0,
+        not_read: crate::not_read::NotRead::default(),
     })
 }
 

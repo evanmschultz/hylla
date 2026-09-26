@@ -90,9 +90,8 @@ impl Report {
         match self {
             Report::Ingest(r) => {
                 let mut line = format!(
-                    "ingested {} file(s) ({} skipped): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
+                    "ingested {} file(s): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
                     r.ingest.files_ingested,
-                    r.ingest.files_skipped,
                     r.ingest.nodes_written,
                     r.ingest.edges_written,
                     r.ingest.blobs_stored,
@@ -174,6 +173,10 @@ impl Report {
                         "; {} carried summary(ies) re-embedded",
                         r.ingest.carried_summary_vectors
                     ));
+                }
+                if !r.ingest.not_read.is_empty() {
+                    line.push('\n');
+                    line.push_str(&r.ingest.not_read.to_string());
                 }
                 line
             }
@@ -462,24 +465,10 @@ impl Report {
     }
 }
 
-/// The human line's skip-list clause: a count per matching literal, since a
-/// committed `vendor/` would bury the line in paths `--json` already lists, and
-/// which lists a settings row changed. `None` when nothing was skipped and
-/// every list is the shipped one.
+/// The human line's skip-list clause: which lists a settings row changed.
+/// The files the list dropped are named once, under "On the skip list" in the
+/// not-read block. `None` when every list is the shipped one.
 fn skip_list_line(report: &hylla_ingest::skiplist::SkipListReport) -> Option<String> {
-    use hylla_ingest::skiplist::SkipRule;
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for skipped in &report.skipped {
-        let label = match &skipped.rule {
-            SkipRule::Filename(l) => format!("file {l}"),
-            SkipRule::Dir(l) => format!("dir {l}"),
-            SkipRule::Extension(l) => format!("extension {l}"),
-        };
-        match counts.iter_mut().find(|(seen, _)| *seen == label) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((label, 1)),
-        }
-    }
     let default = hylla_config::Provenance::Default.to_string();
     let changed: Vec<String> = report
         .declared
@@ -494,22 +483,7 @@ fn skip_list_line(report: &hylla_ingest::skiplist::SkipListReport) -> Option<Str
         .filter(|(_, list)| list.provenance != default)
         .map(|(name, list)| format!("{name} from {}", list.provenance))
         .collect();
-    if counts.is_empty() && changed.is_empty() {
-        return None;
-    }
-    let mut out = String::new();
-    if !counts.is_empty() {
-        let parts: Vec<String> = counts.iter().map(|(l, n)| format!("{l} ({n})")).collect();
-        out.push_str(&format!(
-            "; skip list kept {} file(s) out: {}",
-            report.skipped.len(),
-            parts.join(", ")
-        ));
-    }
-    if !changed.is_empty() {
-        out.push_str(&format!("; skip list changed: {}", changed.join(", ")));
-    }
-    Some(out)
+    (!changed.is_empty()).then(|| format!("; skip list changed: {}", changed.join(", ")))
 }
 
 #[cfg(test)]
@@ -517,12 +491,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_human_line_counts_skips_per_literal_and_names_a_changed_list() {
-        use hylla_ingest::skiplist::{SkipList, SkipListReport, SkipListed, SkipRule};
+    fn the_human_line_names_a_changed_list_only() {
+        use hylla_ingest::skiplist::{SkipList, SkipListReport};
         assert_eq!(skip_list_line(&SkipListReport::default()), None);
         let shipped = SkipListReport {
             declared: Some(Box::new(SkipList::shipped())),
-            skipped: Vec::new(),
         };
         assert_eq!(skip_list_line(&shipped), None);
 
@@ -530,25 +503,10 @@ mod tests {
         declared.dirs.provenance = "settings:ingest.skip".to_owned();
         let report = SkipListReport {
             declared: Some(Box::new(declared)),
-            skipped: vec![
-                SkipListed {
-                    path: "vendor/a.go".into(),
-                    rule: SkipRule::Dir("vendor".into()),
-                },
-                SkipListed {
-                    path: "vendor/b.go".into(),
-                    rule: SkipRule::Dir("vendor".into()),
-                },
-                SkipListed {
-                    path: "logo.png".into(),
-                    rule: SkipRule::Extension("png".into()),
-                },
-            ],
         };
         assert_eq!(
             skip_list_line(&report).unwrap(),
-            "; skip list kept 3 file(s) out: dir vendor (2), extension png (1); \
-             skip list changed: dirs from settings:ingest.skip"
+            "; skip list changed: dirs from settings:ingest.skip"
         );
     }
 
@@ -993,6 +951,31 @@ mod tests {
         assert!(
             !line.contains("reconcile"),
             "clean sweep stays quiet: {line}"
+        );
+    }
+
+    /// Every file the walk left out is named on the human output too.
+    #[test]
+    fn ingest_human_output_names_files_left_out() {
+        let mut not_read = hylla_ingest::NotRead::default();
+        not_read.push(
+            hylla_ingest::NotReadReason::NeverIngested,
+            camino::Utf8PathBuf::from(".env"),
+        );
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                not_read,
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(!line.contains("skipped"), "no ingest skips a file: {line}");
+        assert!(
+            line.ends_with(
+                "\nNot read: 1 file.\n- Never ingested (may hold secrets): 1 file: `.env`."
+            ),
+            "{line}"
         );
     }
 

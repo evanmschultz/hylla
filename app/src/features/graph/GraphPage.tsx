@@ -1,132 +1,16 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
 import * as React from "react";
-import { guardTrust } from "../trust/gate";
-import { TrustDialog } from "../trust/TrustDialog";
 import ArtifactPane from "./ArtifactPane";
 import { GraphCanvas } from "./GraphCanvas";
+import { IngestLauncher } from "./IngestLauncher";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { useGraphStore } from "./store";
 import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
 import { type SelectedFoldControl, useFold } from "./useFold";
 import { useGraphData } from "./useGraphData";
 
-/** Trailing path segment → artifact id (basename); trailing slashes stripped. */
-function basename(p: string): string {
-  const parts = p.replace(/\/+$/, "").split("/");
-  return parts[parts.length - 1] || p;
-}
-
-/**
- * Trust-gated ingest affordance (DL-26 R3) — a compact repo-path launcher wired
- * through {@link guardTrust} so an `"unknown"` location raises the {@link TrustDialog}
- * BEFORE any `/ingest` call. Fixed-position so it is reachable over every graph
- * lifecycle state (empty AND the live canvas). Errors (deny / trust-check /
- * ingest failure) surface as a `[role="alert"]`/`[data-tone="error"]`, never
- * console-only (HYLLA.md §9). A refusal's own text is the alert body, so a
- * missing language server reaches the user naming the language and its fix.
- */
-export function IngestLauncher({
-  client: injected,
-}: {
-  client?: HyllaClient;
-} = {}): React.ReactElement {
-  // ONE client for the launcher's lifetime (trust + ingest wire). `useGraphData`
-  // owns its own — a second here is harmless (both are stateless transports).
-  const clientRef = React.useRef<HyllaClient | null>(injected ?? null);
-  clientRef.current ??= createHyllaClient();
-  const client = clientRef.current;
-
-  const [repo, setRepo] = React.useState("");
-  const [error, setError] = React.useState<string | null>(null);
-  const [status, setStatus] = React.useState<string | null>(null);
-  const [busy, setBusy] = React.useState(false);
-
-  const submit = React.useCallback(
-    async (e: React.FormEvent) => {
-      e.preventDefault();
-      const path = repo.trim();
-      if (!path) return;
-      setError(null);
-      setStatus(null);
-      await guardTrust({
-        client,
-        path,
-        kind: "repo",
-        warnings: [],
-        // Guarded action — only ever runs once the path is trusted / granted.
-        run: async () => {
-          setBusy(true);
-          try {
-            const summary = await client.ingestStart({
-              repo: path,
-              artifact: { artifact_id: basename(path), branch: "main" },
-              version: "0.0.0",
-            });
-            setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
-          } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-          } finally {
-            setBusy(false);
-          }
-        },
-        onDeny: () =>
-          setError(`Ingest denied — ${path} is not a trusted location.`),
-        onError: (message) => setError(message),
-      });
-    },
-    [client, repo],
-  );
-
-  return (
-    <div className="fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2">
-      <form
-        onSubmit={submit}
-        className="flex gap-2"
-        aria-label="Ingest a repository"
-      >
-        <Input
-          value={repo}
-          onChange={(e) => setRepo(e.target.value)}
-          placeholder="/path/to/repo"
-          aria-label="Repository path to ingest"
-          data-testid="ingest-repo-input"
-          disabled={busy}
-        />
-        <Button
-          type="submit"
-          disabled={busy || repo.trim() === ""}
-          data-testid="ingest-submit"
-        >
-          Ingest
-        </Button>
-      </form>
-      {status && (
-        <p
-          className="rounded-md bg-muted px-2 py-1 text-xs"
-          role="status"
-          data-testid="ingest-status"
-        >
-          {status}
-        </p>
-      )}
-      {error && (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="ingest-error"
-        >
-          <AlertTitle>Ingest blocked</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-      <TrustDialog client={client} onError={setError} />
-    </div>
-  );
-}
+export { IngestLauncher };
 
 /**
  * Graph window body: wires the live backend into the {@link useGraphStore} via

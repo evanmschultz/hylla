@@ -180,6 +180,8 @@ pub fn router(state: RouterState) -> Router {
         .route("/graph_head", get(graph_head))
         .route("/enrichment_coverage", get(enrichment_coverage))
         .route("/ingest", post(ingest_start))
+        .route("/ingest_choices", get(ingest_choices))
+        .route("/ingest_type_default", post(ingest_type_default_set))
         .route("/trust_check", post(trust_check))
         .route("/trust_set", post(trust_set))
         .route("/trust_list", get(trust_list))
@@ -449,6 +451,25 @@ async fn ingest_start(
     // cannot open a second `BEGIN IMMEDIATE` on the shared corpus conn.
     let _write = state.write_lock.lock().await;
     Ok(Json(state.api.ingest_start(req).await?))
+}
+
+/// `GET /ingest_choices`: every artifact type and prompt set an ingest may
+/// declare, with the user's saved prompt set per type.
+async fn ingest_choices(
+    State(state): State<RouterState>,
+) -> Result<Json<crate::dto::IngestChoices>, FeError> {
+    Ok(Json(state.api.ingest_choices().await?))
+}
+
+/// `POST /ingest_type_default`: saves or clears the user's prompt set for one
+/// type.
+async fn ingest_type_default_set(
+    State(state): State<RouterState>,
+    Json(req): Json<crate::dto::IngestTypeDefaultRequest>,
+) -> Result<StatusCode, FeError> {
+    let _write = state.write_lock.lock().await;
+    state.api.ingest_type_default_set(req).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------

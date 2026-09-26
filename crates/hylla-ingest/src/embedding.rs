@@ -1254,7 +1254,7 @@ impl EmbeddingUnits {
 /// locator — it IS the file — so its path is its name, routed exactly as the
 /// walker routed it.
 fn file_holder_language(node: &NodeCore) -> Option<&'static str> {
-    match crate::router::route(camino::Utf8Path::new(node.name.as_str())) {
+    match crate::router::route(camino::Utf8Path::new(node.name.as_str()))? {
         crate::router::Route::Bage(lang) => Some(lang.name()),
         crate::router::Route::Doc => None,
     }
@@ -2060,7 +2060,7 @@ mod tests {
 
     fn text_units_with(line: UnitClass, file: UnitClass) -> EmbeddingUnits {
         EmbeddingUnits::new([UnitRules::new(
-            "text",
+            "toml",
             [
                 ("line".to_string(), line),
                 (SOURCE_FILE_KIND.to_string(), file),
@@ -2076,7 +2076,7 @@ mod tests {
             "code.line",
             name,
             Some(content),
-            Some(locator("notes.txt", bytes, 0, bytes.len() as u64)),
+            Some(locator("notes.toml", bytes, 0, bytes.len() as u64)),
         )
     }
 
@@ -2089,7 +2089,7 @@ mod tests {
 
     #[test]
     fn declared_graph_only_kind_is_omitted_and_reported() {
-        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let file = kinded(SOURCE_FILE_KIND, "notes.toml", Some("a line\n"), None);
         let line = text_line("line", "a line");
         let plan = ready(
             plan_content_embeddings(
@@ -2115,7 +2115,7 @@ mod tests {
     /// same node declared a unit embeds them.
     #[test]
     fn file_holder_follows_its_language_declaration_both_ways() {
-        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let file = kinded(SOURCE_FILE_KIND, "notes.toml", Some("a line\n"), None);
         let as_container = ready(
             plan_content_embeddings(
                 configured(),
@@ -2149,7 +2149,7 @@ mod tests {
     /// guess.
     #[test]
     fn undeclared_file_holder_fails_the_plan() {
-        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let file = kinded(SOURCE_FILE_KIND, "notes.toml", Some("a line\n"), None);
         let err =
             plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&file])
                 .unwrap_err();
@@ -2159,7 +2159,7 @@ mod tests {
                 node_id: file.core.id.clone(),
                 kind: SOURCE_FILE_KIND.into(),
                 source: UnitRuleError::UndeclaredKind {
-                    language: "text".into(),
+                    language: "toml".into(),
                     kind: SOURCE_FILE_KIND.into(),
                 },
             }
@@ -2208,7 +2208,7 @@ mod tests {
                 node_id: line.core.id.clone(),
                 kind: "code.line".into(),
                 source: UnitRuleError::UndeclaredKind {
-                    language: "text".into(),
+                    language: "toml".into(),
                     kind: "line".into(),
                 },
             }

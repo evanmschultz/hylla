@@ -181,8 +181,9 @@ pub enum EvictionRootError {
 ///
 /// `still_seen` is this walk's built plus skipped paths PLUS the input path of
 /// every build surface. A skipped file is on disk, so retiring it is a false
-/// eviction; and [`crate::walker::walk`] drops a file before either bucket
-/// exists whenever [`crate::skiplist::SkipList::matching_rule`] or
+/// eviction; and [`crate::walker::walk`] keeps a file out of both buckets,
+/// naming it in `Walk::not_read` instead, whenever
+/// [`crate::skiplist::SkipList::matching_rule`] or
 /// [`crate::surfaces::classify::is_surface_owned`] claims it, while
 /// [`located_file_paths`] carries those paths back through their producers'
 /// whole-file locators — so a walker-only set evicts live build surfaces.
@@ -578,6 +579,7 @@ mod tests {
         );
         let mut still_seen: Vec<Utf8PathBuf> = crate::walker::walk(&root.join(&alpha))
             .expect("re-walk alpha with the production walker")
+            .files
             .into_iter()
             .map(|walked| alpha.join(walked.path))
             .collect();

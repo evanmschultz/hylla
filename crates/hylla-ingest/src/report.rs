@@ -1139,13 +1139,9 @@ impl EmbeddingRunReport {
 /// `hylla_storage::StorageError`'s own doc comment describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SkipReason {
-    /// The file routed to the non-byte-addressable document pipeline
-    /// ([`crate::router::Route::Doc`]), but this `IngestPipeline` was built
-    /// with no `DocLoader` configured (see [`crate::runner::run_file`]'s
-    /// doc). Skipping — rather than failing the whole ingest — lets a
-    /// caller ingest a purely-code repo without binding the native pdfium
-    /// library; the skip is still reported explicitly here rather than
-    /// silently dropping the file (SPEC §1.1.22 NO SILENT CAPS).
+    /// A paged document with no reader. No ingest writes this now: such a file
+    /// refuses the ingest (`crate::unparseable::Unparseable`). The variant
+    /// stays so a stored report still reads.
     NoDocLoaderConfigured,
 }
 
@@ -1249,9 +1245,8 @@ pub struct IngestReport {
     pub files_walked: u64,
     /// Files actually built into nodes/edges and applied to storage.
     pub files_ingested: u64,
-    /// Files the walk yielded but were NOT built — always
-    /// `skipped.len() as u64`. See [`Self::skipped`] for the reason behind
-    /// each one; never a bare count standing in for silently-dropped detail.
+    /// Always `skipped.len() as u64`, and zero from any current ingest: a
+    /// walked file that cannot be built refuses the ingest instead.
     pub files_skipped: u64,
     /// Every skipped file with its reason.
     pub skipped: Vec<SkippedFile>,
@@ -1296,10 +1291,10 @@ pub struct IngestReport {
     /// dropped (SPEC §1.1.22 NO SILENT CAPS). Empty on a repo with no lockfile.
     #[serde(default)]
     pub lockfile_dependencies: Vec<LockfileDependencyReport>,
-    /// The declared skip list this ingest applied, and every file it kept out
-    /// of the walk. Separate from [`Self::skipped`], which counts walked files
-    /// that were not built; these were never walked. Older wire reports
-    /// deserialize as "no list recorded".
+    /// The declared skip list this ingest applied, each list with its layer.
+    /// The files it kept out are named once, in [`Self::not_read`] under
+    /// "On the skip list". Older wire reports deserialize as "no list
+    /// recorded".
     #[serde(default)]
     pub skip_list: SkipListReport,
     /// Value-only content-embedding result for this ingest call. It never
@@ -1324,6 +1319,20 @@ pub struct IngestReport {
     /// reports deserialize as zero, which is what they wrote.
     #[serde(default)]
     pub carried_summary_vectors: u64,
+    /// The ignore patterns this call declared beyond `.gitignore`. A re-ingest
+    /// without one refuses again on what it named; a file ignored now that an
+    /// earlier ingest built is evicted like any file gone from the walk.
+    #[serde(default)]
+    pub ignore_patterns: Vec<String>,
+    /// Files those patterns removed from this ingest. Not counted in
+    /// [`Self::files_walked`].
+    #[serde(default)]
+    pub files_ignored_by_call: u64,
+    /// Files Hylla itself left out before routing — the skip list, dot
+    /// paths, build surfaces, `.env` — each named. Not counted in
+    /// [`Self::files_walked`].
+    #[serde(default)]
+    pub not_read: crate::not_read::NotRead,
 }
 
 #[cfg(test)]
@@ -1818,10 +1827,6 @@ mod tests {
                     &["vendor"],
                     &["png"],
                 ))),
-                skipped: vec![crate::skiplist::SkipListed {
-                    path: Utf8PathBuf::from("vendor/lib.c"),
-                    rule: crate::skiplist::SkipRule::Dir("vendor".into()),
-                }],
             },
             embedding: completed_embedding_report(),
             content_splits: ContentSplitReport {
@@ -1833,6 +1838,16 @@ mod tests {
                 }],
             },
             carried_summary_vectors: 2,
+            ignore_patterns: vec!["*.jl".to_owned()],
+            files_ignored_by_call: 1,
+            not_read: {
+                let mut not_read = crate::not_read::NotRead::default();
+                not_read.push(
+                    crate::not_read::NotReadReason::SkipList,
+                    Utf8PathBuf::from("vendor/a.jl"),
+                );
+                not_read
+            },
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();

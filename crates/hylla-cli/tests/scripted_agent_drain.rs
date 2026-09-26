@@ -84,6 +84,10 @@ fn ingest_two_level_fixture(dir: &Path, config_path: &Path) {
             ARTIFACT,
             "--branch",
             "main",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ])
         .output()
         .expect("run hylla ingest");

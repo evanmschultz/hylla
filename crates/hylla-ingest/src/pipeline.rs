@@ -42,7 +42,7 @@ use tokio::task::JoinSet;
 
 use crate::Route;
 use crate::builder::registry::NodeLookup;
-use crate::builder::{LanguageContainers, build_containers};
+use crate::builder::{BuildOutput, LanguageContainers, build_containers};
 use crate::cancel::CancelToken;
 use crate::embedding::{
     ContentEmbeddingRuntime, EmbeddingCapability, EmbeddingLowerError, EmbeddingPlan,
@@ -50,6 +50,7 @@ use crate::embedding::{
     lower_content_outcomes, plan_content_embeddings, refuse_over_cap_preflight,
     resolve_embedding_inputs,
 };
+use crate::ignore_list::CallIgnore;
 #[cfg(test)]
 use crate::lsp::calls::LSP_CALLS_PROVENANCE;
 use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
@@ -65,7 +66,7 @@ use crate::parser::{FileFacts, FileParser};
 use crate::plan::{PlanGate, PlanRefusal, plan_kinds};
 use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
-    IngestReport, SkippedFile, UnservedLanguage,
+    IngestReport, UnservedLanguage,
 };
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
@@ -75,6 +76,7 @@ use crate::source::SourceTree;
 use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
+use crate::unparseable::{ArtifactTypeCover, Unparseable};
 use crate::walker::{self, WalkError, WalkedFile};
 
 mod checkpoint_digest;
@@ -154,6 +156,15 @@ where
     /// walk and before the first write, so the store is untouched.
     #[error(transparent)]
     PlanRefused(PlanRefusal),
+    /// The walk found files Hylla cannot parse. Raised before the first write
+    /// and before any other refusal about what the walk found: no rule a user
+    /// declares can make these files parse.
+    #[error(transparent)]
+    Unparseable(#[from] crate::unparseable::Unparseable),
+    /// The walk found kinds the declared artifact type does not cover. Raised
+    /// before the first write.
+    #[error(transparent)]
+    TypeDoesNotCover(#[from] crate::unparseable::TypeDoesNotCover),
     /// Reading the artifact's prior recorded version failed for a reason
     /// other than "no such artifact yet" — that expected first-ingest case
     /// is handled without erroring, see [`IngestPipeline::ingest`].
@@ -549,6 +560,22 @@ struct IngestRunOptions<'a> {
     operation_identity: Option<&'a [u8]>,
 }
 
+/// The kind a lockfile counts as for an artifact type's `covers` list.
+pub const SURFACE_LOCKFILE: &str = "lockfile";
+/// The kind a root `.github/workflows` file counts as.
+pub const SURFACE_WORKFLOW: &str = "github-actions";
+/// The kind a Dockerfile counts as.
+pub const SURFACE_DOCKERFILE: &str = "dockerfile";
+
+/// The build-surface walks one ingest made, before any write.
+struct WalkedSurfaces {
+    lockfile: crate::surfaces::lockfile::LockfileSurface,
+    workflows: BuildOutput,
+    dockerfiles: BuildOutput,
+    /// Each surviving surface FILE and the kind it counts as.
+    kinds: Vec<(Utf8PathBuf, &'static str)>,
+}
+
 /// Adapts any [`Storage`] to [`NodeLookup`] by turning
 /// `StorageError::NodeNotFound` into `Ok(None)` — the same "missing state is
 /// `None`, not an `Err`" contract every store-backed slot-registry caller in
@@ -598,6 +625,8 @@ where
     session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
     plan_gate: Option<Arc<dyn PlanGate>>,
+    call_ignore: CallIgnore,
+    artifact_type: Option<ArtifactTypeCover>,
     skip_list: SkipList,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
@@ -610,9 +639,9 @@ where
     B: BlobStore,
 {
     /// Builds a pipeline over `storage`, an optional `doc_loader` (`None`
-    /// reports `Route::Doc` files as skipped rather than failing — see
-    /// [`crate::runner::run_file`]'s doc), and `blobs` (used by the doc
-    /// pipeline only; harmless to supply even for a code-only ingest).
+    /// refuses an ingest whose walk holds a `Route::Doc` file, naming the
+    /// setting that binds a reader), and `blobs` (used by the doc pipeline
+    /// only; harmless to supply even for a code-only ingest).
     pub fn new(storage: S, doc_loader: Option<L>, blobs: B) -> Self
     where
         S: Sized,
@@ -637,16 +666,33 @@ where
             session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
             plan_gate: None,
+            call_ignore: CallIgnore::none(),
+            artifact_type: None,
             skip_list: SkipList::shipped(),
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
     }
 
+    /// The call's own ignore list, beyond `.gitignore`. It governs every file
+    /// this ingest reads, the build-surface files included.
+    #[must_use]
+    pub fn with_call_ignore(mut self, ignore: CallIgnore) -> Self {
+        self.call_ignore = ignore;
+        self
+    }
+
+    /// The artifact type this ingest declared. Every kind the walk finds must
+    /// be one it covers, or the ingest refuses before any write.
+    #[must_use]
+    pub fn with_artifact_type(mut self, artifact_type: ArtifactTypeCover) -> Self {
+        self.artifact_type = Some(artifact_type);
+        self
+    }
+
     /// The caller's declared skip list (the `ingest.skip` settings row over the
     /// shipped definition). Without this call the shipped definition applies;
-    /// either way the report names the list and
-    /// every file it dropped.
+    /// either way the report names the list and every file it dropped.
     #[must_use]
     pub fn with_skip_list(mut self, skip_list: SkipList) -> Self {
         self.skip_list = skip_list;
@@ -708,6 +754,69 @@ where
     pub fn with_content_embedding(mut self, runtime: ContentEmbeddingRuntime) -> Self {
         self.content_embedding = Some(runtime);
         self
+    }
+
+    /// The three build-surface walks, under the call's ignore list, and the
+    /// kind each surviving surface file counts as for the type check.
+    fn walk_surfaces(
+        &self,
+        repo: &Utf8Path,
+        source: &SourceTree,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+    ) -> Result<WalkedSurfaces, IngestError<L::Error>> {
+        let ignore = &self.call_ignore;
+        let lockfile = LockfileWalker
+            .walk_surface_source_ignoring(source, artifact, version, &self.skip_list, ignore)
+            .map_err(|source| IngestError::LockfileSurface {
+                repo: repo.to_owned(),
+                source: Box::new(source),
+            })?;
+        let mut workflows = GhActionsWalker
+            .walk_source(source, artifact, version)
+            .map_err(|source| IngestError::GhActionsSurface {
+                repo: repo.to_owned(),
+                source,
+            })?;
+        let mut dockerfiles = DockerfileWalker
+            .walk_source(source, artifact, version)
+            .map_err(|source| IngestError::DockerfileSurface {
+                repo: repo.to_owned(),
+                source,
+            })?;
+        // One node per file and no edges on these two, so dropping an ignored
+        // file's node drops the file.
+        let kept = |node: &Node| {
+            node.core
+                .locator
+                .as_ref()
+                .is_none_or(|l| !ignore.ignores(&l.file_path))
+        };
+        workflows.nodes.retain(kept);
+        dockerfiles.nodes.retain(kept);
+
+        let mut kinds = Vec::new();
+        for (nodes, kind) in [
+            (&lockfile.output.nodes, SURFACE_LOCKFILE),
+            (&workflows.nodes, SURFACE_WORKFLOW),
+            (&dockerfiles.nodes, SURFACE_DOCKERFILE),
+        ] {
+            for node in nodes {
+                let is_file = match kind {
+                    SURFACE_LOCKFILE => node.core.kind.starts_with("build.Lockfile."),
+                    _ => true,
+                };
+                if let (true, Some(locator)) = (is_file, node.core.locator.as_ref()) {
+                    kinds.push((locator.file_path.clone(), kind));
+                }
+            }
+        }
+        Ok(WalkedSurfaces {
+            lockfile,
+            workflows,
+            dockerfiles,
+            kinds,
+        })
     }
 
     #[cfg(test)]
@@ -896,13 +1005,19 @@ where
         S: 'static,
     {
         let mut lease = None;
+        let mut left_out = LeftOut::default();
         let outcome = self
-            .ingest_in_sessions(repo, artifact, version, options, &mut lease)
+            .ingest_in_sessions(repo, artifact, version, options, &mut lease, &mut left_out)
             .await;
         if let Some(lease) = lease {
             warn_close_failures(lease.release().await);
         }
-        outcome
+        outcome.map(|mut report| {
+            report.ignore_patterns = self.call_ignore.patterns().to_vec();
+            report.files_ignored_by_call = left_out.ignored_by_call;
+            report.not_read = left_out.not_read;
+            report
+        })
     }
 
     async fn ingest_in_sessions(
@@ -912,6 +1027,7 @@ where
         version: Snapshot,
         options: IngestRunOptions<'_>,
         lease: &mut Option<SessionLease>,
+        left_out: &mut LeftOut,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -1120,34 +1236,51 @@ where
             }
         }
 
-        // Walked ahead of reconcile, which writes: a code language whose declared
-        // server cannot run must refuse with the store untouched.
-        let walker::Walked {
-            files: walked,
-            skip_listed,
-        } = walker::walk_source(&source, &self.skip_list).map_err(|source| IngestError::Walk {
-            repo: repo.to_owned(),
-            source,
-        })?;
-        if !skip_listed.is_empty() {
-            tracing::info!(
-                artifact = %artifact,
-                skipped = skip_listed.len(),
-                "the declared skip list kept files out of this ingest; the report names each"
-            );
+        // Walked ahead of reconcile, which writes: every refusal about what the
+        // walk found must leave the store untouched.
+        let walk = walker::walk_source_declared(&source, &self.skip_list, &self.call_ignore)
+            .map_err(|source| IngestError::Walk {
+                repo: repo.to_owned(),
+                source,
+            })?;
+        *left_out = LeftOut {
+            ignored_by_call: walk.ignored_by_call,
+            not_read: walk.not_read.clone(),
+        };
+        let walked = walk.files;
+        // Parse-or-refuse (SPEC INV-218), FIRST among the walk's refusals: no
+        // declaration can make these files parse, so a user fixing a type or a
+        // prompt set first would only meet this after. A paged document with no
+        // reader is unparseable here, never skipped.
+        let need_reader: Vec<Utf8PathBuf> = if self.doc_loader.is_some() {
+            Vec::new()
+        } else {
+            walked
+                .iter()
+                .filter(|file| file.route == Route::Doc)
+                .map(|file| file.path.clone())
+                .collect()
+        };
+        if let Some(refusal) = Unparseable::from_files(&walk.unsupported, &need_reader) {
+            return Err(refusal.with_not_read(walk.not_read).into());
+        }
+        // Read-only, and ahead of the type check because their files are kinds
+        // the declared type must cover too.
+        let surfaces = self.walk_surfaces(repo, &source, &artifact, version)?;
+        if let Some(cover) = &self.artifact_type {
+            cover.check(
+                walked
+                    .iter()
+                    .map(|file| (&file.path, file.route.kind_name(&file.path)))
+                    .chain(surfaces.kinds.iter().map(|(p, k)| (p, (*k).to_owned()))),
+            )?;
         }
         // Ahead of the server probe too: the plan is a parse, and an ingest it
-        // refuses should buy no process spawn. A paged document with no loader
-        // is skipped and reported, never built, so it plans nothing.
+        // refuses should buy no process spawn.
         if let Some(gate) = &self.plan_gate {
-            let built: Vec<WalkedFile> = walked
-                .iter()
-                .filter(|file| file.route != Route::Doc || self.doc_loader.is_some())
-                .cloned()
-                .collect();
             let plan = plan_kinds(
                 &self.parser,
-                &built,
+                &walked,
                 &|path| source.read(path),
                 &self.embedding_units,
                 &self.language_containers,
@@ -1409,19 +1542,14 @@ where
         let mut evict_file_paths: Vec<Utf8PathBuf> = Vec::new();
         let mut files_ingested = 0u64;
         let mut blobs_stored = 0u64;
-        let mut skipped: Vec<SkippedFile> = Vec::new();
-
         for slot in per_file {
-            match slot.expect("every walked file was processed on a non-cancelled run") {
-                FileWork::Built { path, out } => {
-                    nodes.extend(out.nodes);
-                    edges.extend(out.edges);
-                    blobs_stored += out.blobs_stored;
-                    evict_file_paths.push(path);
-                    files_ingested += 1;
-                }
-                FileWork::Skipped(skip) => skipped.push(skip),
-            }
+            let FileWork::Built { path, out } =
+                slot.expect("every walked file was processed on a non-cancelled run");
+            nodes.extend(out.nodes);
+            edges.extend(out.edges);
+            blobs_stored += out.blobs_stored;
+            evict_file_paths.push(path);
+            files_ingested += 1;
         }
 
         // Cross-file edges come from a language server and from nowhere else
@@ -1451,31 +1579,17 @@ where
         // open windows forward-only just like a code node (no DuplicateNodeId,
         // ids are stable per (artifact, path)). Per-surface unresolved counts
         // fold into the report below (NO SILENT CAPS).
-        let lockfile_surface = LockfileWalker
-            .walk_surface_source(&source, &artifact, version, &self.skip_list)
-            .map_err(|source| IngestError::LockfileSurface {
-                repo: repo.to_owned(),
-                source: Box::new(source),
-            })?;
-        nodes.extend(lockfile_surface.output.nodes);
-        edges.extend(lockfile_surface.output.edges);
-        let lockfile_dependencies = lockfile_surface.dependency_reports;
-
-        let workflows = GhActionsWalker
-            .walk_source(&source, &artifact, version)
-            .map_err(|source| IngestError::GhActionsSurface {
-                repo: repo.to_owned(),
-                source,
-            })?;
+        let WalkedSurfaces {
+            lockfile,
+            workflows,
+            dockerfiles,
+            kinds: _,
+        } = surfaces;
+        nodes.extend(lockfile.output.nodes);
+        edges.extend(lockfile.output.edges);
+        let lockfile_dependencies = lockfile.dependency_reports;
         nodes.extend(workflows.nodes);
         edges.extend(workflows.edges);
-
-        let dockerfiles = DockerfileWalker
-            .walk_source(&source, &artifact, version)
-            .map_err(|source| IngestError::DockerfileSurface {
-                repo: repo.to_owned(),
-                source,
-            })?;
         nodes.extend(dockerfiles.nodes);
         edges.extend(dockerfiles.edges);
 
@@ -1937,16 +2051,15 @@ where
             files_walked: u64::try_from(walked.len())
                 .expect("usize file count fits stable u64 wire width"),
             files_ingested,
-            files_skipped: u64::try_from(skipped.len())
-                .expect("usize skip count fits stable u64 wire width"),
-            skipped,
+            // A file that cannot be built refuses the ingest instead.
+            files_skipped: 0,
+            skipped: Vec::new(),
             blobs_stored,
             reconcile,
             unserved_languages,
             lockfile_dependencies,
             skip_list: SkipListReport {
                 declared: Some(Box::new(self.skip_list.clone())),
-                skipped: skip_listed,
             },
             embedding: embedding_seed,
             content_splits,
@@ -2078,6 +2191,13 @@ where
     }
 }
 
+/// What the walk kept out of the build, for the report.
+#[derive(Default)]
+struct LeftOut {
+    ignored_by_call: u64,
+    not_read: crate::not_read::NotRead,
+}
+
 /// One walked file's fully-built outcome, tagged with the path the serial
 /// accumulator needs for the `ChangeSet` eviction list.
 enum FileWork {
@@ -2086,8 +2206,6 @@ enum FileWork {
         path: Utf8PathBuf,
         out: FileBuildOutput,
     },
-    /// Reported skip (only `Route::Doc` with no `DocLoader` today).
-    Skipped(SkippedFile),
 }
 
 impl FileWork {
@@ -2097,7 +2215,6 @@ impl FileWork {
                 path: path.to_owned(),
                 out,
             },
-            FileOutcome::Skipped(skip) => FileWork::Skipped(skip),
         }
     }
 }
@@ -3134,23 +3251,30 @@ mod tests {
         );
 
         assert_eq!(
-            report.skip_list.skipped,
-            vec![
-                crate::skiplist::SkipListed {
-                    path: "logo.png".into(),
-                    rule: crate::skiplist::SkipRule::Extension("png".into()),
-                },
-                crate::skiplist::SkipListed {
-                    path: "vendor/lib.c".into(),
-                    rule: crate::skiplist::SkipRule::Dir("vendor".into()),
-                },
-            ]
+            not_read_as(&report, crate::not_read::NotReadReason::SkipList),
+            ["logo.png", "vendor/lib.c"]
+        );
+        assert_eq!(
+            not_read_as(&report, crate::not_read::NotReadReason::DependencyData),
+            ["py/poetry.lock", "svc/go.sum", "web/yarn.lock"],
+            "every new lockfile is reported as read another way"
         );
         assert_eq!(
             report.skip_list.declared.as_deref(),
             Some(&SkipList::shipped()),
             "the report names the list that governed"
         );
+    }
+
+    /// The files `report` names as left out for `reason`, in report order.
+    fn not_read_as(report: &IngestReport, reason: crate::not_read::NotReadReason) -> Vec<&str> {
+        report
+            .not_read
+            .groups
+            .iter()
+            .filter(|g| g.reason == reason)
+            .flat_map(|g| g.files.iter().map(|f| f.as_str()))
+            .collect()
     }
 
     /// A declared list replaces the seed: what it names is skipped and
@@ -3175,11 +3299,8 @@ mod tests {
             .expect("ingest");
 
         assert_eq!(
-            report.skip_list.skipped,
-            vec![crate::skiplist::SkipListed {
-                path: "notes.md".into(),
-                rule: crate::skiplist::SkipRule::Filename("notes.md".into()),
-            }]
+            not_read_as(&report, crate::not_read::NotReadReason::SkipList),
+            ["notes.md"]
         );
         assert_eq!(report.skip_list.declared.as_deref(), Some(&declared));
         assert_eq!(report.files_walked, 1, "build/readme.md is walked now");
@@ -3216,14 +3337,16 @@ mod tests {
         // The shipped declarations with go's row REMOVED — a state the seed
         // supports, since re-seeding never rewrites a row a user deleted. Go is
         // then undeclared: nobody has said whether its missing cross-file edges
-        // matter, so the report says them. `text` keeps its shipped row and
-        // stays out, which is the whole point of reading the declaration.
+        // matter, so the report says them. `go.mod` has no parse route, so the
+        // call ignores it.
         let mut requirements =
             hylla_settings::shipped_language_requirements().expect("shipped seed parses");
         requirements.remove("go");
-        let pl = embedding_pipeline(storage, blobs).with_language_servers(
-            LanguageServers::default().with_language_requirements(requirements),
-        );
+        let pl = embedding_pipeline(storage, blobs)
+            .with_language_servers(
+                LanguageServers::default().with_language_requirements(requirements),
+            )
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
         let report = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
@@ -3239,10 +3362,7 @@ mod tests {
         );
 
         // The ingest really built the files whose edges are being asserted absent.
-        assert_eq!(
-            report.files_ingested, 3,
-            "go.mod + both .go files: {report:?}"
-        );
+        assert_eq!(report.files_ingested, 2, "both .go files: {report:?}");
 
         let mut cross: Vec<String> = Vec::new();
         let mut rows = observer.edges(hylla_model::EdgeQuery {
@@ -4708,5 +4828,252 @@ mod tests {
                  {implementors:?}"
             );
         }
+    }
+
+    /// Everything a refused ingest could have written, read back: no node, no
+    /// artifact row, no checkpoint.
+    async fn assert_untouched(storage: &LibsqlStorage, artifact: &ArtifactRef) {
+        let nodes: Vec<_> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .collect()
+            .await;
+        assert!(
+            nodes.is_empty(),
+            "a refused ingest wrote {} nodes",
+            nodes.len()
+        );
+        assert!(matches!(
+            Storage::get_artifact(storage, artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+        assert!(
+            Storage::ingest_checkpoint(storage, artifact)
+                .await
+                .expect("checkpoint read")
+                .is_none()
+        );
+    }
+
+    fn repo_with(files: &[(&str, &str)]) -> TempDir {
+        let dir = TempDir::new().expect("tempdir");
+        for (path, body) in files {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, body).expect("write");
+        }
+        dir
+    }
+
+    async fn node_paths(storage: &LibsqlStorage, artifact: &ArtifactRef) -> BTreeSet<String> {
+        storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .filter_map(|node| async move {
+                node.expect("node")
+                    .core
+                    .locator
+                    .map(|l| l.file_path.to_string())
+            })
+            .collect()
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_unsupported_file_refuses_the_whole_ingest_before_any_write() {
+        let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("solver.jl", "f(x) = x\n")]);
+        let artifact = ArtifactRef::new("github.com/me/julia", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = embedding_pipeline(storage, blobs)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("a .jl file has no parse route");
+        let IngestError::Unparseable(refusal) = &err else {
+            panic!("expected Unparseable, got {err:?}");
+        };
+        assert_eq!(refusal.formats.len(), 1);
+        assert_eq!(refusal.formats[0].files, [Utf8PathBuf::from("solver.jl")]);
+        let text = err.to_string();
+        for part in ["solver.jl", ".jl", "Not supported", "ignore"] {
+            assert!(text.contains(part), "{part:?} missing from {text}");
+        }
+        assert_untouched(&observer, &artifact).await;
+    }
+
+    #[tokio::test]
+    async fn a_per_call_ignore_makes_the_same_ingest_pass() {
+        let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("solver.jl", "f(x) = x\n")]);
+        let artifact = ArtifactRef::new("github.com/me/julia-ignored", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = embedding_pipeline(storage, blobs)
+            .with_call_ignore(CallIgnore::new(&["*.jl"]).expect("pattern"))
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("the ignored file is out of the ingest");
+        assert_eq!(report.files_ignored_by_call, 1);
+        assert_eq!(report.ignore_patterns, ["*.jl"]);
+        let paths = node_paths(&observer, &artifact).await;
+        assert!(paths.contains("lib.rs"), "{paths:?}");
+        assert!(!paths.contains("solver.jl"), "{paths:?}");
+    }
+
+    #[tokio::test]
+    async fn a_pdf_without_a_reader_refuses_before_any_write() {
+        let repo = repo_with(&[
+            ("README.md", "# Doc\n\nBody.\n"),
+            ("paper.pdf", "%PDF-1.4\n"),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/pdf-no-reader", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = embedding_pipeline(storage, blobs)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("no reader for the PDF");
+        let IngestError::Unparseable(refusal) = &err else {
+            panic!("expected Unparseable, got {err:?}");
+        };
+        assert_eq!(
+            refusal.formats[0].reason,
+            crate::unparseable::UnparseableReason::NeedsReader {
+                setting: "doc.pdfium_lib_path".into()
+            }
+        );
+        assert_untouched(&observer, &artifact).await;
+    }
+
+    struct CountingGate(AtomicUsize);
+
+    impl PlanGate for CountingGate {
+        fn check(&self, _plan: &crate::IngestPlan) -> Result<(), PlanRefusal> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    /// No declaration can make an unparseable file parse, so that refusal comes
+    /// before the prompt gate and before any server is probed: the gate never
+    /// runs, and an absent declared server is never reported.
+    #[tokio::test]
+    async fn the_unparseable_refusal_precedes_the_prompt_gate_and_server_probe() {
+        let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("solver.jl", "f(x) = x\n")]);
+        let artifact = ArtifactRef::new("github.com/me/order", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let gate = Arc::new(CountingGate(AtomicUsize::new(0)));
+        let absent = LanguageServers::new([(
+            "rust".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate::new(
+                "hylla-absent-rust-analyzer",
+                Vec::new(),
+            )],
+        )]);
+        let pl = embedding_pipeline(storage, blobs)
+            .with_language_servers(absent)
+            .with_plan_gate(gate.clone());
+        let err = pl
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("refused");
+        assert!(matches!(err, IngestError::Unparseable(_)), "{err:?}");
+        assert_eq!(gate.0.load(Ordering::Relaxed), 0, "the gate ran first");
+
+        let err = pl
+            .with_call_ignore(CallIgnore::new(&["*.jl"]).expect("pattern"))
+            .ingest(&utf8_root(&repo), artifact, Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("the absent server refuses once the file is ignored");
+        assert!(
+            matches!(err, IngestError::LanguageServerMissing(_)),
+            "{err:?}"
+        );
+        assert_eq!(gate.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_surface_file_honours_the_call_ignore() {
+        let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("Dockerfile", "FROM scratch\n")]);
+        let run = |ignore: &[&str], id: &str| {
+            let ignore = CallIgnore::new(ignore).expect("pattern");
+            let artifact = ArtifactRef::new(id, "main").unwrap();
+            let root = utf8_root(&repo);
+            async move {
+                let storage = embedding_store().await;
+                let observer = storage.clone();
+                let (blobs, _bd) = blob_store();
+                embedding_pipeline(storage, blobs)
+                    .with_call_ignore(ignore)
+                    .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                    .await
+                    .expect("ingest");
+                node_paths(&observer, &artifact).await
+            }
+        };
+        assert!(
+            run(&[], "github.com/me/docker-kept")
+                .await
+                .contains("Dockerfile")
+        );
+        assert!(
+            !run(&["Dockerfile"], "github.com/me/docker-ignored")
+                .await
+                .contains("Dockerfile")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_type_that_does_not_cover_a_walked_kind_refuses_naming_files() {
+        let repo = repo_with(&[
+            ("README.md", "# Doc\n\nBody.\n"),
+            ("Dockerfile", "FROM x\n"),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/not-a-paper", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = embedding_pipeline(storage, blobs)
+            .with_artifact_type(ArtifactTypeCover {
+                name: "paper".into(),
+                covers: BTreeSet::from(["pdf".to_owned()]),
+            })
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("a paper type does not cover markdown");
+        let IngestError::TypeDoesNotCover(refusal) = &err else {
+            panic!("expected TypeDoesNotCover, got {err:?}");
+        };
+        let kinds: Vec<&str> = refusal.uncovered.iter().map(|k| k.kind.as_str()).collect();
+        assert_eq!(kinds, [SURFACE_DOCKERFILE, "markdown"]);
+        assert_eq!(refusal.uncovered[1].files, [Utf8PathBuf::from("README.md")]);
+        assert_untouched(&observer, &artifact).await;
     }
 }

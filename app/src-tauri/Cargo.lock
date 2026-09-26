@@ -4027,10 +4027,12 @@ version = "0.0.1"
 dependencies = [
  "camino",
  "hylla-config",
+ "hylla-doc",
  "hylla-ingest",
  "hylla-llm",
  "hylla-model",
  "hylla-settings",
+ "hylla-storage",
  "thiserror 2.0.20",
 ]
 

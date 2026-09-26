@@ -557,7 +557,10 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 9] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 12] = [
+    ("artifact-type-not-found", "name"),
+    ("invalid-covers", "name"),
+    ("prompt-set-not-found", "name"),
     ("card-not-found", "card_id"),
     ("column-undeclared", "column"),
     ("question-not-found", "question_id"),

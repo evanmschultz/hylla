@@ -1,0 +1,370 @@
+//! Files the main walk leaves out, counted and named so none is dropped
+//! silently (DL-383 item 3). Some are read another way (a build surface,
+//! dependency data) and are reported apart from those not read at all.
+//! Grouped by reason, then by top-level entry, so a vendored tree of
+//! thousands of files reads as one line.
+
+use std::fmt;
+
+use camino::{Utf8Path, Utf8PathBuf};
+use serde::{Deserialize, Serialize};
+
+use crate::skiplist::SkipList;
+
+/// Why the main walk left a file out. Order is report order: the reasons
+/// that read nothing first, then the ones read another way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotReadReason {
+    /// `.env`: may hold secrets, so it is never ingested (DL-386 item 4).
+    NeverIngested,
+    /// On the declared skip list (`ingest.skip`, over the shipped definition).
+    SkipList,
+    /// A dot-named file or directory.
+    Hidden,
+    /// Read by its build-surface reader (Dockerfile, CI workflow), not the
+    /// main walk, so the two never mint one node twice.
+    BuildSurface,
+    /// A lockfile, read by the lockfile surface as dependency data
+    /// (DL-386 item 4).
+    DependencyData,
+}
+
+impl NotReadReason {
+    /// The file name DL-386 item 4 bars from every ingest.
+    pub const NEVER_INGESTED_NAME: &'static str = ".env";
+
+    /// Why `path` is left out of the main walk under the declared `skip`
+    /// list, or `None` when the main walk reads it. Most specific reason
+    /// first: `.env` and `.github/workflows` are dot paths too. Each reason
+    /// mirrors what its surface reader does: the Dockerfile and workflow
+    /// readers ignore the skip list, the Dockerfile reader skips dot paths
+    /// and the workflow reader reads `.github/workflows` by name; the lockfile
+    /// reader honours the skip list and skips dot paths, so a lockfile either
+    /// falls to the reason that reads nothing, or is dependency data.
+    #[must_use]
+    pub fn of(path: &Utf8Path, skip: &SkipList) -> Option<Self> {
+        let hidden = crate::walker::is_hidden(path);
+        let name = path.file_name();
+        let lockfile = name.is_some_and(crate::surfaces::lockfile::is_lockfile_name);
+        if name == Some(Self::NEVER_INGESTED_NAME) {
+            Some(Self::NeverIngested)
+        } else if !lockfile
+            && crate::surfaces::classify::is_surface_owned(path)
+            && !(hidden && name.is_some_and(crate::surfaces::dockerfile::is_dockerfile_name))
+        {
+            Some(Self::BuildSurface)
+        } else if skip.matching_rule(path).is_some() {
+            Some(Self::SkipList)
+        } else if hidden {
+            Some(Self::Hidden)
+        } else if lockfile {
+            Some(Self::DependencyData)
+        } else {
+            None
+        }
+    }
+
+    /// `true` when another reader ingests the file.
+    #[must_use]
+    pub fn is_read_another_way(self) -> bool {
+        matches!(self, Self::BuildSurface | Self::DependencyData)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::NeverIngested => "Never ingested (may hold secrets)",
+            Self::SkipList => "On the skip list",
+            Self::Hidden => "Dot paths",
+            Self::BuildSurface => "As a build surface",
+            Self::DependencyData => "As dependency data",
+        }
+    }
+}
+
+/// Files under one top-level entry left out for one reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotReadGroup {
+    /// Why they were left out.
+    pub reason: NotReadReason,
+    /// The top-level entry: `vendor/` for a directory, the name for a file.
+    pub group: String,
+    /// Every such file, root-relative, in path order.
+    pub files: Vec<Utf8PathBuf>,
+}
+
+/// Every file one walk left out of the main walk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotRead {
+    /// By reason, then group.
+    pub groups: Vec<NotReadGroup>,
+}
+
+/// Groups per reason named in the one-line summary before the rest fold.
+const GROUPS_NAMED: usize = 4;
+
+impl NotRead {
+    /// Records `path` as left out for `reason`.
+    pub fn push(&mut self, reason: NotReadReason, path: Utf8PathBuf) {
+        let group = group_of(&path);
+        match self
+            .groups
+            .binary_search_by(|g| (g.reason, g.group.as_str()).cmp(&(reason, group.as_str())))
+        {
+            Ok(at) => {
+                let files = &mut self.groups[at].files;
+                let slot = files.binary_search(&path).unwrap_or_else(|at| at);
+                files.insert(slot, path);
+            }
+            Err(at) => self.groups.insert(
+                at,
+                NotReadGroup {
+                    reason,
+                    group,
+                    files: vec![path],
+                },
+            ),
+        }
+    }
+
+    /// Files left out of the main walk, all reasons.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.groups.iter().map(|g| g.files.len()).sum()
+    }
+
+    /// `true` when the walk left nothing out.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+}
+
+/// `vendor/` for `vendor/a/b.jl`; `logo.png` for `logo.png`.
+fn group_of(path: &Utf8Path) -> String {
+    let mut parts = path.components();
+    let first = parts.next().map_or("", |c| c.as_str());
+    if parts.next().is_some() {
+        format!("{first}/")
+    } else {
+        first.to_owned()
+    }
+}
+
+/// `1 file` / `3 files`.
+fn files(n: usize) -> String {
+    if n == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{n} files")
+    }
+}
+
+/// One headed section: the count, then one line per reason naming each
+/// group, folded after [`GROUPS_NAMED`].
+fn section(f: &mut fmt::Formatter<'_>, heading: &str, groups: &[&NotReadGroup]) -> fmt::Result {
+    let total: usize = groups.iter().map(|g| g.files.len()).sum();
+    write!(f, "{heading}: {}.", files(total))?;
+    let mut rest = groups;
+    while let Some(first) = rest.first() {
+        let end = rest
+            .iter()
+            .position(|g| g.reason != first.reason)
+            .unwrap_or(rest.len());
+        let (same, tail) = rest.split_at(end);
+        rest = tail;
+        let count: usize = same.iter().map(|g| g.files.len()).sum();
+        let named: Vec<String> = same
+            .iter()
+            .take(GROUPS_NAMED)
+            .map(|g| {
+                if g.files.len() == 1 {
+                    format!("`{}`", g.files[0])
+                } else {
+                    format!("`{}` ({})", g.group, g.files.len())
+                }
+            })
+            .collect();
+        write!(
+            f,
+            "\n- {}: {}: {}",
+            first.reason.label(),
+            files(count),
+            named.join(", ")
+        )?;
+        if same.len() > GROUPS_NAMED {
+            write!(f, ", and {} more", same.len() - GROUPS_NAMED)?;
+        }
+        f.write_str(".")?;
+    }
+    Ok(())
+}
+
+/// "Not read", then "Read another way", each only when it has files. Empty
+/// when nothing was left out.
+impl fmt::Display for NotRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (read, unread): (Vec<&NotReadGroup>, Vec<&NotReadGroup>) = self
+            .groups
+            .iter()
+            .partition(|g| g.reason.is_read_another_way());
+        if !unread.is_empty() {
+            section(f, "Not read", &unread)?;
+        }
+        if !read.is_empty() {
+            if !unread.is_empty() {
+                f.write_str("\n")?;
+            }
+            section(f, "Read another way", &read)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasons_are_most_specific_first() {
+        let of = |p: &str| NotReadReason::of(Utf8Path::new(p), &SkipList::shipped());
+        assert_eq!(of(".env"), Some(NotReadReason::NeverIngested));
+        assert_eq!(of("app/.env"), Some(NotReadReason::NeverIngested));
+        assert_eq!(of(".env.example"), Some(NotReadReason::Hidden));
+        assert_eq!(of("Dockerfile"), Some(NotReadReason::BuildSurface));
+        assert_eq!(
+            of(".github/workflows/ci.yml"),
+            Some(NotReadReason::BuildSurface)
+        );
+        assert_eq!(of("vendor/solver.jl"), Some(NotReadReason::SkipList));
+        assert_eq!(of("logo.png"), Some(NotReadReason::SkipList));
+        assert_eq!(of(".config/tool.jl"), Some(NotReadReason::Hidden));
+        assert_eq!(of("src/lib.rs"), None);
+    }
+
+    /// Every lockfile the lockfile surface reads is reported as read; one it
+    /// does not read — under a skip-listed folder, or hidden — says why.
+    #[test]
+    fn surfaced_lockfiles_are_read_as_dependency_data() {
+        let of = |p: &str| NotReadReason::of(Utf8Path::new(p), &SkipList::shipped());
+        for path in [
+            "Cargo.lock",
+            "app/package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "svc/go.sum",
+            "py/poetry.lock",
+        ] {
+            assert_eq!(of(path), Some(NotReadReason::DependencyData), "{path}");
+            assert!(NotReadReason::DependencyData.is_read_another_way());
+        }
+        assert_eq!(
+            of("node_modules/pkg/package-lock.json"),
+            Some(NotReadReason::SkipList)
+        );
+        assert_eq!(of(".config/Cargo.lock"), Some(NotReadReason::Hidden));
+        // A declared filename on the skip list drops the lockfile unread.
+        assert_eq!(
+            NotReadReason::of(
+                Utf8Path::new("yarn.lock"),
+                &SkipList::from_literals(&["yarn.lock"], &[], &[])
+            ),
+            Some(NotReadReason::SkipList)
+        );
+        for reason in [
+            NotReadReason::NeverIngested,
+            NotReadReason::SkipList,
+            NotReadReason::Hidden,
+        ] {
+            assert!(!reason.is_read_another_way(), "{reason:?}");
+        }
+    }
+
+    /// The Dockerfile surface skips dot paths, so a hidden Dockerfile is not
+    /// read; the workflow surface reads `.github/workflows` by name.
+    #[test]
+    fn a_hidden_dockerfile_is_not_read_but_a_workflow_is() {
+        let of = |p: &str| NotReadReason::of(Utf8Path::new(p), &SkipList::shipped());
+        for path in [
+            ".devcontainer/Dockerfile",
+            ".docker/api.Dockerfile",
+            ".github/workflows/Dockerfile",
+        ] {
+            assert_eq!(of(path), Some(NotReadReason::Hidden), "{path}");
+        }
+        assert_eq!(of("vendor/Dockerfile"), Some(NotReadReason::BuildSurface));
+        assert_eq!(
+            of(".github/workflows/ci.yml"),
+            Some(NotReadReason::BuildSurface)
+        );
+    }
+
+    #[test]
+    fn groups_fold_by_reason_and_top_level_entry() {
+        let mut not_read = NotRead::default();
+        for p in [
+            "vendor/b.jl",
+            "vendor/a.jl",
+            "logo.png",
+            ".env",
+            "dist/app.js",
+            "build/x",
+            "archive.zip",
+            "target/debug/y",
+        ] {
+            let path = Utf8PathBuf::from(p);
+            not_read.push(
+                NotReadReason::of(&path, &SkipList::shipped()).expect("left out"),
+                path,
+            );
+        }
+        assert_eq!(not_read.total(), 8);
+        let vendor = not_read
+            .groups
+            .iter()
+            .find(|g| g.group == "vendor/")
+            .expect("vendor group");
+        assert_eq!(vendor.files, ["vendor/a.jl", "vendor/b.jl"]);
+        assert_eq!(
+            not_read.to_string(),
+            "Not read: 8 files.\n\
+             - Never ingested (may hold secrets): 1 file: `.env`.\n\
+             - On the skip list: 7 files: `archive.zip`, `build/x`, `dist/app.js`, \
+             `logo.png`, and 2 more."
+        );
+    }
+
+    /// Files read another way never sit under the "Not read" heading.
+    #[test]
+    fn files_read_another_way_are_headed_apart() {
+        let mut not_read = NotRead::default();
+        for p in ["Cargo.lock", "Dockerfile", ".env", "logo.png"] {
+            let path = Utf8PathBuf::from(p);
+            not_read.push(
+                NotReadReason::of(&path, &SkipList::shipped()).expect("left out"),
+                path,
+            );
+        }
+        assert_eq!(
+            not_read.to_string(),
+            "Not read: 2 files.\n\
+             - Never ingested (may hold secrets): 1 file: `.env`.\n\
+             - On the skip list: 1 file: `logo.png`.\n\
+             Read another way: 2 files.\n\
+             - As a build surface: 1 file: `Dockerfile`.\n\
+             - As dependency data: 1 file: `Cargo.lock`."
+        );
+
+        let mut read_only = NotRead::default();
+        read_only.push(NotReadReason::DependencyData, "Cargo.lock".into());
+        assert_eq!(
+            read_only.to_string(),
+            "Read another way: 1 file.\n- As dependency data: 1 file: `Cargo.lock`."
+        );
+    }
+
+    #[test]
+    fn nothing_left_out_prints_nothing() {
+        assert_eq!(NotRead::default().to_string(), "");
+    }
+}

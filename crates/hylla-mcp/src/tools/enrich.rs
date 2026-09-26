@@ -1746,6 +1746,13 @@ mod tests {
                 .await
                 .expect("seed body");
         }
+        // A seeded install holds the types; a bare one does not, and serving is
+        // then not asked of it.
+        if db.artifact_type_get(&profile("code")).await.is_ok() {
+            db.prompt_group_types_set(group, &[profile("code")])
+                .await
+                .expect("serve code");
+        }
     }
 
     fn profile(raw: &str) -> hylla_settings::ProfileName {
@@ -2339,6 +2346,7 @@ mod tests {
                     "version": "0.0.1",
                     "blob_root": blobs.path().to_str().expect("utf8"),
                     "mode": "embeddings",
+                    "artifact_type": "code",
                     "prompt_profile": "math-books",
                 }))
                 .expect("wire params"),

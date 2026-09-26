@@ -139,10 +139,11 @@ pub(crate) fn eligibility_policy() -> hylla_enrich::DeclaredEligibilityPolicy {
         .expect("one language")
 }
 
-/// A settings.db holding the shipped unit declaration, for a server whose
-/// ingest embeds real parser output. Every language is then declared as NOT
-/// requiring a language server and no server row is seeded, so a fixture
-/// ingest never depends on a server installed on the test host.
+/// A settings.db holding the shipped unit declaration, artifact types and
+/// prompt sets, for a server whose ingest embeds real parser output. Every
+/// language is then declared as NOT requiring a language server and no server
+/// row is seeded, so a fixture ingest never depends on a server installed on
+/// the test host.
 pub(crate) async fn unit_declared_settings() -> hylla_settings::SettingsDb {
     let settings = hylla_settings::SettingsDb::open_in_memory()
         .await
@@ -151,6 +152,13 @@ pub(crate) async fn unit_declared_settings() -> hylla_settings::SettingsDb {
         .seed_default_unit_rules()
         .await
         .expect("shipped unit-rule seed");
+    settings
+        .seed_default_artifact_types()
+        .await
+        .expect("shipped artifact types");
+    hylla_workflow::seed_shipped_defaults(&settings)
+        .await
+        .expect("shipped prompt sets");
     let languages = settings
         .unit_language_requirements()
         .await

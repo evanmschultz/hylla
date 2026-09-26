@@ -47,6 +47,10 @@ fn ingest(data_dir: &Path, repo: &Path, json: bool) -> Output {
         "github.com/hylla-io/skip-row-fixture",
         "--branch",
         "main",
+        "--type",
+        "code",
+        "--prompt-profile",
+        "default",
     ])
     .output()
     .expect("spawn hylla")
@@ -65,7 +69,7 @@ async fn declare(data_dir: &Path, row: serde_json::Value) {
 fn repo(root: &Path) -> std::path::PathBuf {
     let repo = root.join("repo");
     std::fs::create_dir_all(repo.join("node_modules")).expect("repo dirs");
-    std::fs::write(repo.join("keep.txt"), "kept\n").expect("keep");
+    std::fs::write(repo.join("keep.md"), "# kept\n").expect("keep");
     std::fs::write(repo.join("drop.txt"), "dropped\n").expect("drop");
     std::fs::write(repo.join("node_modules/x.txt"), "vendored\n").expect("vendored");
     repo
@@ -96,33 +100,27 @@ async fn a_settings_row_overrides_its_list_and_both_outputs_name_the_skips() {
         skip["declared"]["dirs"]["provenance"], "built-in default",
         "{skip}"
     );
-    let mut skipped: Vec<(String, String)> = skip["skipped"]
+    // Named once: under the not-read skip-list reason, not beside the list.
+    assert!(skip.get("skipped").is_none(), "{skip}");
+    let skipped: Vec<&str> = report["not_read"]["groups"]
         .as_array()
-        .expect("skipped")
+        .expect("not_read groups")
         .iter()
-        .map(|s| {
-            (
-                s["path"].as_str().expect("path").to_owned(),
-                s["rule"]["literal"].as_str().expect("literal").to_owned(),
-            )
-        })
+        .filter(|g| g["reason"] == "skip_list")
+        .flat_map(|g| g["files"].as_array().expect("files").iter())
+        .map(|f| f.as_str().expect("path"))
         .collect();
-    skipped.sort();
-    assert_eq!(
-        skipped,
-        vec![
-            ("drop.txt".to_owned(), "drop.txt".to_owned()),
-            ("node_modules/x.txt".to_owned(), "node_modules".to_owned()),
-        ]
-    );
+    assert_eq!(skipped, ["drop.txt", "node_modules/x.txt"], "{report}");
 
     let human = ingest(&data_dir, &repo, false);
-    assert!(human.status.success());
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
     let line = String::from_utf8_lossy(&human.stdout);
     assert!(
-        line.contains("skip list kept 2 file(s) out: file drop.txt (1), dir node_modules (1)")
-            || line
-                .contains("skip list kept 2 file(s) out: dir node_modules (1), file drop.txt (1)"),
+        line.contains("- On the skip list: 2 files: `drop.txt`, `node_modules/x.txt`."),
         "{line}"
     );
     assert!(

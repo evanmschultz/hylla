@@ -22,6 +22,15 @@ import { join } from "node:path";
  * `fixtures/e2e-seed` crate would capture that default and move the starting
  * scope of every unpinned spec. Two functions in one file cannot.
  */
+/**
+ * The type and prompt set every ingest of a standalone tree declares: a Rust
+ * crate under the shipped prompt set. Both are required on every call.
+ */
+export const CODE_DECLARATION = {
+  artifact_type: "code",
+  prompt_profile: "default",
+} as const;
+
 export interface StandaloneRepo {
   /** Absolute path to pass as an ingest `repo`. */
   readonly path: string;

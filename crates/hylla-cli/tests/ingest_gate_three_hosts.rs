@@ -28,8 +28,8 @@ struct Setup {
     settings: SettingsDb,
 }
 
-/// A Markdown + Rust repository, and a settings.db whose pinned profile holds
-/// the markdown and artifact bodies but no code body.
+/// A Markdown + Rust repository, and a settings.db whose `docs` prompt set
+/// serves `code` and holds the markdown and artifact bodies but no code body.
 async fn setup() -> Setup {
     let root = tempfile::tempdir().expect("tempdir");
     let base = Utf8PathBuf::from_path_buf(root.path().to_path_buf()).expect("utf8 tempdir");
@@ -77,9 +77,9 @@ async fn setup() -> Setup {
             .expect("seed body");
     }
     settings
-        .artifact_prompt_profile_set(ARTIFACT, "main", &docs)
+        .prompt_group_types_set(&docs, &[ProfileName::parse("code").expect("type")])
         .await
-        .expect("pin the artifact");
+        .expect("docs serves code");
 
     Setup {
         blobs: base.join("blobs"),
@@ -95,17 +95,15 @@ async fn oracle(s: &Setup) -> String {
     let taxonomy = hylla_prompt::Taxonomy::resolve(Some(&s.config), Some(&s.settings))
         .await
         .expect("taxonomy");
-    let artifact = ArtifactRef::new(ARTIFACT, "main").expect("ref");
-    let gate = hylla_prompt::resolve_ingest_profile(
+    let declaration = hylla_prompt::resolve_ingest_declaration(
         &taxonomy,
         &s.settings,
-        &artifact,
-        None,
+        "code",
+        "docs",
         hylla_prompt::SUMMARIZE_ACTION,
     )
     .await
-    .expect("resolve")
-    .expect("the pin yields a gate");
+    .expect("resolve");
     let units =
         hylla_ingest::EmbeddingUnits::new(s.settings.unit_rules_all().await.expect("rules"))
             .expect("units");
@@ -114,7 +112,7 @@ async fn oracle(s: &Setup) -> String {
         .unit_language_containers()
         .await
         .expect("containers");
-    let walked = hylla_ingest::walk(&s.repo).expect("walk");
+    let walked = hylla_ingest::walk(&s.repo).expect("walk").files;
     let plan = hylla_ingest::plan_kinds(
         &hylla_ingest::FileParser::new(),
         &walked,
@@ -123,7 +121,9 @@ async fn oracle(s: &Setup) -> String {
         &containers,
     )
     .expect("the walk parses");
-    gate.check_plan(&plan)
+    declaration
+        .gate()
+        .check_plan(&plan)
         .expect_err("the pinned profile holds no code body")
         .to_string()
 }
@@ -140,6 +140,10 @@ fn cli_answer(s: &Setup) -> String {
             ARTIFACT,
             "--mode",
             "structural",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "docs",
         ])
         .output()
         .expect("spawn hylla ingest");
@@ -190,6 +194,8 @@ fn mcp_ingest(s: &Setup) -> Value {
             "version": "0.0.1",
             "mode": "structural",
             "blob_root": s.blobs.as_str(),
+            "artifact_type": "code",
+            "prompt_profile": "docs",
         },
     }});
     writeln!(stdin, "{call}").expect("tools/call");
@@ -229,6 +235,9 @@ async fn fe_answer(s: &Setup) -> String {
         repo: s.repo.clone(),
         artifact: ArtifactRef::new(ARTIFACT, "main").expect("ref"),
         version: "0.0.1".into(),
+        artifact_type: "code".into(),
+        prompt_profile: "docs".into(),
+        ignore: Vec::new(),
     })
     .await
     .expect_err("the FE ingest did not refuse")
@@ -291,11 +300,13 @@ async fn the_mcp_ingest_applies_a_valid_skip_row() {
         json!({"literals": ["lib.rs", "README.md"], "provenance": "settings:ingest.skip"}),
         "{output}"
     );
-    let mut skipped: Vec<&str> = skip["skipped"]
+    let mut skipped: Vec<&str> = output["not_read"]
         .as_array()
-        .expect("skipped list")
+        .expect("not_read list")
         .iter()
-        .map(|entry| entry["path"].as_str().expect("path"))
+        .filter(|group| group["reason"] == "skip_list")
+        .flat_map(|group| group["files"].as_array().expect("files").iter())
+        .map(|path| path.as_str().expect("path"))
         .collect();
     skipped.sort_unstable();
     assert_eq!(skipped, ["README.md", "lib.rs"], "{output}");

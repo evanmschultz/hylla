@@ -3,13 +3,15 @@
 //! Ingest scope is all-minus-skip-list, never an allow-list. What is skipped
 //! is the user's declaration — the shipped definition
 //! ([`hylla_config::SKIP_LIST_SHIPPED_JSON`]) under the `settings.db` row
-//! [`hylla_config::SKIP_LIST_ROW`] — and every file it drops is named in the
-//! ingest report beside the list that dropped it: a skip nobody can see is a
-//! silent cap.
+//! [`hylla_config::SKIP_LIST_ROW`]. The report carries the list as applied
+//! ([`SkipListReport`]) and names every file it dropped once, under "On the
+//! skip list" in `crate::not_read`: a skip nobody can see is a silent cap.
 //!
 //! Literal matching only — an exact file name, a directory name at any depth,
 //! an extension ignoring ASCII case — so what a declaration matches is
-//! readable off the declaration itself.
+//! readable off the declaration itself. Dependency manifests are on no shipped
+//! list: one Hylla parses is ingested, one it cannot (`go.mod`) refuses the
+//! ingest like any other unparseable file.
 
 use camino::Utf8Path;
 use hylla_config::{ConfigError, Provenance, Resolved, SkipListDeclaration, resolve_skip_list};
@@ -134,25 +136,15 @@ impl SkipList {
     }
 }
 
-/// One file the declared skip list kept out of the walk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkipListed {
-    /// Root-relative path.
-    pub path: camino::Utf8PathBuf,
-    /// The literal that matched it.
-    pub rule: SkipRule,
-}
-
-/// The skip list an ingest applied and every file it dropped.
+/// The skip list an ingest applied. The files it dropped are named once, in
+/// the report's `not_read` under "On the skip list"; which literal matched a
+/// file is [`SkipList::matching_rule`] of this list and that path.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkipListReport {
     /// The list as declared; `None` on a report written before it was. Boxed
     /// because every CLI report variant carries this inline.
     #[serde(default)]
     pub declared: Option<Box<SkipList>>,
-    /// Every skipped file, in walk order.
-    #[serde(default)]
-    pub skipped: Vec<SkipListed>,
 }
 
 #[cfg(test)]

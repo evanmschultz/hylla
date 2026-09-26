@@ -29,6 +29,7 @@
 
 mod artifact_profile;
 mod artifact_root;
+mod artifact_type;
 mod composite;
 mod enrich_claim;
 mod error;
@@ -61,6 +62,9 @@ mod vocab;
 mod workflow;
 
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
+pub use artifact_type::{
+    ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
+};
 pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -287,7 +291,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 36);
+        assert_eq!(v, 37);
 
         for table in [
             "settings",
@@ -313,6 +317,9 @@ mod tests {
             "unit_language_rules",
             "enrichment_claims",
             "artifact_roots",
+            "artifact_types",
+            "prompt_group_types",
+            "artifact_type_default_prompt",
         ] {
             let mut rows = db
                 .conn()

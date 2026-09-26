@@ -150,7 +150,7 @@ impl Sandbox {
                 "--branch",
                 BRANCH,
             ])
-            .args(["--prompt-profile", "default"])
+            .args(["--type", "code", "--prompt-profile", "default"])
             .output()
             .expect("run hylla ingest");
         assert!(out.status.success(), "ingest failed: {}", rendered(&out));
