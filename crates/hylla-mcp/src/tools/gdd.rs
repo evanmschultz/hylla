@@ -719,19 +719,19 @@ pub(crate) enum GddToolError {
     /// surfaced. Every failure reaching here left the file's bytes untouched.
     #[error("gdd session error: {0}")]
     Session(String),
-    /// The edit LANDED on disk and bage then failed clearing its WAL intent,
-    /// so the surviving intent will REVERT those bytes at the next recovery.
-    /// Carries its own tag because the recovery is the opposite of a reject's:
-    /// the caller owns a durable mutation to reconcile, not a retry.
-    #[error(
-        "edit landed on {path:?} but its WAL intent could not be cleared \
-         (recovery will revert it): {reason}"
-    )]
+    /// The edit LANDED on disk, bage then failed clearing its WAL intent, and
+    /// the graph was not folded. Carries its own tag because the recovery is
+    /// the opposite of a reject's: the caller owns a durable mutation to
+    /// reconcile, not a retry.
+    #[error("edit landed on {path:?} but the graph was not updated: {reason}")]
     PostEditWalDangling {
         /// The file whose new bytes landed.
         path: String,
-        /// The WAL failure that left the intent behind.
+        /// The coordinator's report, naming the WAL failure and the bytes' fate.
         reason: String,
+        /// `true`: the intent survived and the next recovery reverts the
+        /// bytes. `false`: the intent is gone and the bytes stay.
+        intent_dangles: bool,
     },
     /// Folding the landed `EditResult` back into the node's locator failed.
     #[error(transparent)]
@@ -1153,12 +1153,15 @@ impl From<CoordinatorError> for GddToolError {
             CoordinatorError::Drift { path } => GddToolError::Drift { path },
             CoordinatorError::Exists { path } => GddToolError::Exists { path },
             CoordinatorError::NotFound { path } => GddToolError::NotFound { path },
-            ref e @ CoordinatorError::PostCommitWalClear { ref path, .. } => {
-                GddToolError::PostEditWalDangling {
-                    path: path.clone(),
-                    reason: e.to_string(),
-                }
-            }
+            ref e @ CoordinatorError::PostCommitWalClear {
+                ref path,
+                intent_dangles,
+                ..
+            } => GddToolError::PostEditWalDangling {
+                path: path.clone(),
+                reason: e.to_string(),
+                intent_dangles,
+            },
             other => GddToolError::Session(other.to_string()),
         }
     }
@@ -1292,19 +1295,22 @@ impl From<GddToolError> for rmcp::ErrorData {
             // bare `internal_error`. Stays `internal_error` (a genuine server-side
             // fault, not caller-fault `invalid_params`), but now with a recovery
             // payload. The Display string still names the hash for logs.
-            // The file write LANDED and its WAL intent survived: machine-driven
-            // recovery has to reconcile durable bytes that the next `recover` will
-            // revert, so the wire error carries a stable tag and the path rather
-            // than making a client string-parse it off a generic session error.
-            ref e @ GddToolError::PostEditWalDangling { ref path, .. } => {
-                rmcp::ErrorData::internal_error(
-                    e.to_string(),
-                    Some(serde_json::json!({
-                        "hylla_error": "post_edit_wal_dangling",
-                        "path": path,
-                    })),
-                )
-            }
+            // The file write LANDED with no graph fold: machine-driven recovery
+            // must reconcile durable bytes, and whether the next `recover`
+            // reverts them decides how, so both travel as structured fields
+            // rather than making a client string-parse a generic session error.
+            ref e @ GddToolError::PostEditWalDangling {
+                ref path,
+                intent_dangles,
+                ..
+            } => rmcp::ErrorData::internal_error(
+                e.to_string(),
+                Some(serde_json::json!({
+                    "hylla_error": "post_edit_wal_dangling",
+                    "path": path,
+                    "intent_dangles": intent_dangles,
+                })),
+            ),
             ref e @ GddToolError::PromoteAfterCommit { ref commit, .. } => {
                 rmcp::ErrorData::internal_error(
                     e.to_string(),
@@ -13112,10 +13118,12 @@ mod tests {
         let landed = rmcp::ErrorData::from(GddToolError::PostEditWalDangling {
             path: "/repo/main.go".into(),
             reason: "wal: remove: Permission denied".into(),
+            intent_dangles: true,
         });
         let payload = landed.data.expect("structured recovery payload");
         assert_eq!(payload["hylla_error"], "post_edit_wal_dangling");
         assert_eq!(payload["path"], "/repo/main.go");
+        assert_eq!(payload["intent_dangles"], true);
 
         let clean = rmcp::ErrorData::from(GddToolError::Session("lint rejected".into()));
         assert!(
@@ -13126,6 +13134,59 @@ mod tests {
                 .is_none_or(|tag| tag != "post_edit_wal_dangling"),
             "a reject that touched no bytes must not wear the landed tag"
         );
+    }
+
+    fn post_commit_wal_clear(intent_dangles: bool) -> CoordinatorError {
+        CoordinatorError::PostCommitWalClear {
+            path: "/repo/main.go".into(),
+            source: hylla_gdd::SessionError::Conflict {
+                path: "/repo/main.go".into(),
+                reason: "stand-in source".into(),
+            },
+            intent_dangles,
+        }
+    }
+
+    /// The coordinator's landed-then-failed variant must reach the wire under
+    /// its own tag with the bytes' fate intact; falling through to the
+    /// generic session arm would tell the caller to retry an edit that landed.
+    #[test]
+    fn a_post_commit_wal_clear_maps_to_the_landed_tool_error() {
+        for dangles in [true, false] {
+            let err = GddToolError::from(post_commit_wal_clear(dangles));
+            assert!(
+                matches!(
+                    err,
+                    GddToolError::PostEditWalDangling {
+                        ref path,
+                        intent_dangles,
+                        ..
+                    } if path == "/repo/main.go" && intent_dangles == dangles
+                ),
+                "{err:?}"
+            );
+        }
+    }
+
+    /// The settle keeps the trusted-root pin only when bytes landed, so the
+    /// post-write clear failure must count as landed and a pre-write reject
+    /// must not.
+    #[test]
+    fn a_post_commit_wal_clear_counts_as_a_landed_edit() {
+        assert!(applied_landed_disk(&Err(post_commit_wal_clear(true))));
+        assert!(applied_landed_disk(&Err(post_commit_wal_clear(false))));
+        assert!(!applied_landed_disk(&Err(
+            CoordinatorError::RegionConflict {
+                path: "/repo/main.go".into(),
+                reason: "conflict".into(),
+            }
+        )));
+        assert!(!applied_landed_disk(&Err(CoordinatorError::Session(
+            hylla_gdd::SessionError::Conflict {
+                path: "/repo/main.go".into(),
+                reason: "lint".into(),
+            }
+        ))));
     }
 
     /// F4 (sol BLOCKER): a trust decision REVOKED in the gate->write window must be
