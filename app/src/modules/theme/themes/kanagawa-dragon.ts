@@ -23,6 +23,7 @@ export const kanagawaDragon: Theme = {
         accent: "#393836",
         accentForeground: "#c5c9c5",
         destructive: "#c4746e",
+        destructiveForeground: "#181616",
         border: "rgba(197,201,197,0.08)",
         input: "rgba(197,201,197,0.12)",
         ring: "#8ba4b0",

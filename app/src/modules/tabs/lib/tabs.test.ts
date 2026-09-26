@@ -10,6 +10,14 @@ import {
 } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Transform the graph the specs re-import while collecting, where no test
+// timeout runs. Cold, it costs seconds under load inside the first spec's 5 s,
+// and a spec timed out inside `act` leaves React's act queue open for the next.
+import "./openFeature";
+import "./useTabs";
+import "@/modules/sidebar/DesktopSessions";
+import "@/modules/sidebar/lib/desktopSession";
+import "@/modules/terminal/lib/remote-bridge";
 
 type Raw = { message?: unknown; end?: true; index: number };
 const callbacks = new Map<number, (raw: Raw) => void>();
@@ -31,7 +39,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 const constructed = vi.fn();
-const getByLabel = vi.fn(async (_label: string) => null);
+// Hoisted: the mock's static field reads it when the warm-up imports load.
+const getByLabel = vi.hoisted(() => vi.fn(async (_label: string) => null));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   WebviewWindow: class {
     static getByLabel = getByLabel;

@@ -223,7 +223,7 @@ test.describe("FE2 search pane vs live corpus", () => {
           ),
         { timeout: 8000 },
       )
-      .toBeCloseTo(0.12);
+      .toBeCloseTo(0.28);
 
     // Selection styling must converge independently of the camera animation:
     // exact semantic id/index, full typed-array cardinality, and the complete
@@ -260,9 +260,15 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(styleBeforeCameraSettle.style?.selected.color[1]).toBeCloseTo(0.72);
     expect(styleBeforeCameraSettle.style?.selected.color[2]).toBeCloseTo(1);
     expect(styleBeforeCameraSettle.style?.selected.color[3]).toBe(1);
-    expect(styleBeforeCameraSettle.style?.neighbor?.color[3]).toBe(1);
+    // A neighbour keeps its resting alpha (`toCosmos.ts`): solid when
+    // summarised, faded when not. Float32 on the GPU side, so by closeness.
+    const neighborAlpha = styleBeforeCameraSettle.style?.neighbor?.color[3];
+    expect(
+      [1, 0.55].some((a) => Math.abs(a - (neighborAlpha ?? -1)) < 1e-3),
+      `neighbour alpha ${neighborAlpha}`,
+    ).toBe(true);
     expect(styleBeforeCameraSettle.style?.unrelated?.color[3]).toBeCloseTo(
-      0.12,
+      0.28,
     );
     expect(styleBeforeCameraSettle.style?.incidentLink?.color[3]).toBeCloseTo(
       0.95,

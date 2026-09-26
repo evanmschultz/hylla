@@ -129,7 +129,7 @@ export const TerminalPane = memo(
             />
             <LeafOwnerCursor
               leafId={leafId}
-              onTaken={() => focusLeafInput(leafId)}
+              onTap={() => focusLeafInput(leafId)}
             />
             <BlockWatermark
               leafId={leafId}
@@ -170,7 +170,7 @@ export const TerminalPane = memo(
           </div>
           <TerminalOwnerCursor
             pty={remote.sessionId}
-            onTaken={() => session.focus()}
+            onTap={() => session.focus()}
           />
         </div>
       );
@@ -179,7 +179,7 @@ export const TerminalPane = memo(
     return (
       <div className="relative h-full w-full" style={hideStyle}>
         <div ref={containerRef} className="zoom-exempt h-full w-full" />
-        <LeafOwnerCursor leafId={leafId} onTaken={() => session.focus()} />
+        <LeafOwnerCursor leafId={leafId} onTap={() => session.focus()} />
       </div>
     );
   }),

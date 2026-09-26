@@ -13,12 +13,13 @@ use std::time::Duration;
 
 use hylla_config::{
     Cascade, ConfigError, ModelEntry, Provenance, Resolved, resolve_max_batch_tokens,
-    resolve_provider_model, resolve_secret_from_env,
+    resolve_provider_model, resolve_secret_from_env, resolve_split_max_chars,
 };
 use hylla_llm::{BatchLimits, GuardConfig, LlmError, OpenAiCompat, TokenCounter};
 use thiserror::Error;
 
-use crate::embedding::{ContentEmbeddingRuntime, EmbeddingRuntimeError};
+use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, EmbeddingRuntimeError};
+use crate::split::SplitSizeError;
 
 /// The ONE algo key every surface resolves `models.embed_content.*` under.
 ///
@@ -133,6 +134,17 @@ pub enum ContentRuntimeError {
     /// model id, content-illegal `resummarize`).
     #[error("construct the content embedding runtime")]
     RuntimeInvalid(#[from] EmbeddingRuntimeError),
+    /// Fallback `split` needs a size to split at, and none resolved or it was
+    /// not positive. The typed source names the key.
+    #[error("resolve ingest.split.max_chars, the size fallback `split` splits content at")]
+    SplitSizeUnresolved {
+        /// Underlying keyed config reason.
+        #[source]
+        source: ConfigError,
+    },
+    /// The declared split size is one no piece could ever be embedded at.
+    #[error("ingest.split.max_chars does not fit models.embed_content")]
+    SplitSizeAboveModelCap(#[from] SplitSizeError),
 }
 
 /// Every keypath that may supply the aggregate token budget. Both are named
@@ -352,14 +364,31 @@ pub fn resolve_content_embedding_runtime(
     )
     .map_err(|source| ContentRuntimeError::EmbedderBuildFailed { source })?;
     let (guard, counter, fallback) = resolve_embedding_guard_deps(cascade, entry)?;
-    Ok(ContentEmbeddingRuntime::new(
-        embedder,
-        guard,
-        counter,
-        wire,
-        corpus_dim.value,
-        fallback,
-    )?)
+    let runtime =
+        ContentEmbeddingRuntime::new(embedder, guard, counter, wire, corpus_dim.value, fallback)?;
+    bind_declared_split_size(cascade, runtime)
+}
+
+/// Under `split`, binds the declared split size so an over-size unit becomes
+/// `_N` nodes rather than aborting the ingest. Under `reject` the user asked
+/// for refusal, so nothing is bound and the guard refuses loudly.
+///
+/// # Errors
+/// [`ContentRuntimeError::SplitSizeUnresolved`] when `split` is declared and
+/// no positive size resolves; [`ContentRuntimeError::SplitSizeAboveModelCap`]
+/// when the size cannot fit the model's cap.
+fn bind_declared_split_size(
+    cascade: &Cascade,
+    runtime: ContentEmbeddingRuntime,
+) -> Result<ContentEmbeddingRuntime, ContentRuntimeError> {
+    match runtime.fallback() {
+        ContentFallback::Reject => Ok(runtime),
+        ContentFallback::Split => {
+            let size = resolve_split_max_chars(cascade)
+                .map_err(|source| ContentRuntimeError::SplitSizeUnresolved { source })?;
+            Ok(runtime.with_split_size(size.value)?)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -367,9 +396,12 @@ mod tests {
     use std::error::Error as _;
 
     use camino::Utf8PathBuf;
-    use hylla_config::{Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, resolve_provider_model};
+    use hylla_config::{
+        Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, SPLIT_DEFAULTS_TOML, resolve_provider_model,
+    };
 
     use super::*;
+    use crate::split::SplitSize;
 
     const CAP: &str = "max_input_tokens = 8192";
     const TOK: &str = r#"tokenizer = "cl100k_base""#;
@@ -418,8 +450,77 @@ mod tests {
         assert_hermetic_env_unset();
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).expect("valid definition toml"));
+        cascade.push(Layer::defaults(SPLIT_DEFAULTS_TOML).expect("valid definition toml"));
         cascade.push(Layer::defaults(body).expect("valid fixture toml"));
         cascade
+    }
+
+    fn route(fallback: &str, extra: &str) -> String {
+        format!(
+            "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\n{CAP}\n{TOK}\nfallback_policy = \"{fallback}\"\n\n{OLLAMA}\n{extra}"
+        )
+    }
+
+    fn resolve(cascade: &Cascade) -> Result<ContentEmbeddingRuntime, ContentRuntimeError> {
+        resolve_content_embedding_runtime(cascade, &corpus_width(8, Provenance::Default))
+    }
+
+    /// `split` binds the DECLARED size — the operator's number over the
+    /// shipped one — so every ingest host that resolves a runtime splits.
+    #[test]
+    fn split_binds_the_declared_size_over_the_shipped_definition() {
+        let shipped = resolve(&cascade(&route("split", ""))).expect("shipped size resolves");
+        assert_eq!(shipped.split_size().map(SplitSize::chars), Some(4000));
+        let declared = resolve(&cascade(&route(
+            "split",
+            "[ingest.split]\nmax_chars = 120\n",
+        )))
+        .expect("declared size resolves");
+        assert_eq!(declared.split_size().map(SplitSize::chars), Some(120));
+    }
+
+    /// `reject` is the user asking for refusal; a split there would override it.
+    #[test]
+    fn reject_binds_no_split_size() {
+        let runtime = resolve(&cascade(&route("reject", ""))).expect("reject resolves");
+        assert_eq!(runtime.split_size(), None);
+    }
+
+    /// No layer declaring a size under `split` is loud, never an unlimited unit.
+    #[test]
+    fn split_with_no_declared_size_is_refused_naming_the_key() {
+        assert_hermetic_env_unset();
+        let mut bare = Cascade::new();
+        bare.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).expect("valid definition toml"));
+        bare.push(Layer::defaults(&route("split", "")).expect("valid fixture toml"));
+        let err = resolve(&bare).expect_err("split needs a size");
+        assert!(
+            matches!(&err, ContentRuntimeError::SplitSizeUnresolved { source }
+                if matches!(source, ConfigError::MissingKey(key) if key == "ingest.split.max_chars")),
+            "{err:?}"
+        );
+    }
+
+    /// A size the model cannot take fails at resolution, before any ingest.
+    #[test]
+    fn a_split_size_above_the_model_cap_is_refused_at_resolution() {
+        let err = resolve(&cascade(&route(
+            "split",
+            "[ingest.split]\nmax_chars = 9000\n",
+        )))
+        .expect_err("9000 chars cannot fit an 8192-token cap");
+        assert!(
+            matches!(
+                err,
+                ContentRuntimeError::SplitSizeAboveModelCap(SplitSizeError::AboveModelCap {
+                    chars: 9000,
+                    cap_tokens: 8192
+                })
+            ),
+            "{err:?}"
+        );
+        let chain = format!("{err}: {}", err.source().expect("typed source kept"));
+        assert!(chain.contains("9000") && chain.contains("8192"), "{chain}");
     }
 
     /// The already-opened corpus width the caller passes in, with the provenance

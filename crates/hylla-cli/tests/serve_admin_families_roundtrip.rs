@@ -158,7 +158,10 @@ fn serve_admin_group_round_trip() {
     let mut serve = Serve::start("admin-group-roundtrip");
     let name = json!({"name": "probe-group-7f3a"});
 
-    serve.ok("hylla_admin_group_create", name.clone());
+    serve.ok(
+        "hylla_admin_group_create",
+        json!({"name": "probe-group-7f3a", "description": "Probe prompts."}),
+    );
 
     let got = serve.ok("hylla_admin_group_get", name.clone());
     assert_eq!(
@@ -198,11 +201,19 @@ fn serve_admin_group_round_trip() {
     );
 }
 
+/// Both delete refusals keep their OWN code over the wire: templates keying on
+/// a group is `group-in-use`, a saved profile naming it is
+/// `group-named-by-profiles`. The profile case uses the shipped `default`
+/// profile, which `hylla serve` seeds before it binds and which names the
+/// shipped `default` component.
 #[test]
 fn serve_admin_group_delete_refuses_a_referenced_group() {
     let mut serve = Serve::start("admin-group-inuse");
     let group = "probe-group-inuse";
-    serve.ok("hylla_admin_group_create", json!({"name": group}));
+    serve.ok(
+        "hylla_admin_group_create",
+        json!({"name": group, "description": "Probe prompts."}),
+    );
     serve.ok(
         "hylla_admin_prompt_upsert",
         json!({
@@ -221,6 +232,59 @@ fn serve_admin_group_delete_refuses_a_referenced_group() {
             .and_then(Value::as_array)
             .is_some_and(|rows| !rows.is_empty()),
         "the refusal must name the referencing templates: {err}"
+    );
+
+    let err = serve.refused(
+        "hylla_admin_group_delete",
+        json!({"name": "default"}),
+        "group-named-by-profiles",
+    );
+    assert_eq!(
+        err.pointer("/data/profiles"),
+        Some(&json!(["default"])),
+        "the refusal must name the profiles that name the component: {err}"
+    );
+    serve.ok("hylla_admin_group_get", json!({"name": "default"}));
+}
+
+/// A component is never born without a description: a missing field and a
+/// blank one are both refused, and neither creates the group.
+#[test]
+fn serve_admin_group_create_requires_a_description() {
+    let mut serve = Serve::start("admin-group-description");
+    let group = "probe-group-undescribed";
+
+    let missing = serve.call("hylla_admin_group_create", json!({"name": group}));
+    // rmcp reports a parameter the schema requires as a tool error result.
+    assert_eq!(
+        missing.pointer("/result/isError"),
+        Some(&json!(true)),
+        "a create with no description must be refused: {missing}"
+    );
+    assert!(
+        missing
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.contains("description")),
+        "the refusal must name the missing description: {missing}"
+    );
+    for blank in ["", "   ", "\u{200B}"] {
+        let err = serve.refused(
+            "hylla_admin_group_create",
+            json!({"name": group, "description": blank}),
+            "invalid-description",
+        );
+        assert!(
+            err.pointer("/message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.contains("description")),
+            "the refusal must say a description is needed: {err}"
+        );
+    }
+    serve.refused(
+        "hylla_admin_group_get",
+        json!({"name": group}),
+        "group-not-found",
     );
 }
 

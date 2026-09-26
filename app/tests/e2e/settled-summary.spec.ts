@@ -161,8 +161,11 @@ function isClaimant(disposition: Disposition): disposition is Claimant {
  */
 const LEDGER: Readonly<Record<string, Disposition>> = {
   "README.md": "not-readiness",
+  "a11y.spec.ts": "not-readiness",
   "artifacts.spec.ts": "not-readiness",
+  "backend.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
+  "concept-pane.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
@@ -171,6 +174,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "graph-canvas.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
   "graph-nav-breakpoints.spec.ts": "not-readiness",
+  "graph-reachable.spec.ts": "not-readiness",
   // Seam flag plus parsed word, not a literal the bound can range over.
   // Third entry: a `rendererReady` identifier reaching into the matcher that
   // follows it. Its own bytes are the matcher's; the reaching half asserts nothing.
@@ -181,19 +185,28 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   ]),
   "graph.spec.ts": claimant(1),
   "hover-sweep.ts": "not-readiness",
+  // A manual look script, not a tier spec; its wait still reads readiness.
+  "hud-look.mjs": claimant(1),
+  "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
+  "keyring-toast.spec.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
+  "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
+  "settings-embedding-route.spec.ts": "not-readiness",
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",
   "settings-prompts.spec.ts": "not-readiness",
   "settled-summary.spec.ts": "fixture",
+  "sidebars.spec.ts": "not-readiness",
   "smoke.spec.ts": "not-readiness",
   "standalone-repo.ts": "not-readiness",
+  "tauri-shell-bridge.ts": "not-readiness",
+  "tauri-stub.ts": "not-readiness",
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",

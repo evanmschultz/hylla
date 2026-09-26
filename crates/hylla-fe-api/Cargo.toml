@@ -18,6 +18,10 @@ hylla-storage = { path = "../hylla-storage" }
 hylla-storage-libsql = { path = "../hylla-storage-libsql", optional = true }
 # `router` feature only (D2): trust/settings HTTP shims.
 hylla-settings = { path = "../hylla-settings", optional = true }
+# `work-board` feature only: the ingest profile gate's settings.db implementation.
+# The rule itself is shared with the MCP and CLI ingest hosts — this crate holds
+# the PORT, never a second copy of it.
+hylla-prompt = { path = "../hylla-prompt", optional = true }
 # `router` feature only: the workflow declaration door. `settings.db` stores the DAG as
 # an opaque `Value`, so the validate + schema-version gates live in the typed
 # crate; the HTTP shim must reach them or the browser would accept a definition
@@ -56,7 +60,7 @@ tracing = { workspace = true }
 router = ["card-answer", "dep:hylla-settings", "dep:hylla-workflow"]
 # The kanban board read over work.db + the declared column vocabulary; the
 # desktop shell enables it alone because it serves IPC, not the route table.
-work-board = ["dep:hylla-settings", "dep:hylla-work"]
+work-board = ["dep:hylla-settings", "dep:hylla-work", "dep:hylla-prompt"]
 # Driving a declared run from the host: starting one, and resuming the one a card's question holds.
 run-control = [
     "work-board",

@@ -48,8 +48,10 @@ import {
   poolSlotStats,
   refreshLeafSlot,
   releaseSlot,
+  setLeafOwnsSize,
   setSlotFocused,
 } from "./rendererPool";
+import { ownedByAnother, type Screen, watchOwnership } from "./terminalOwner";
 
 type Callbacks = {
   onSearchReady?: (addon: SearchAddon) => void;
@@ -104,6 +106,14 @@ type Session = {
   remote: RemoteTarget | null;
   // Disposes the bound grid's snap-back to the desktop's size (remote only).
   gridLock: (() => void) | null;
+  // What this phone's screen holds (remote only): the size the desktop gives
+  // the terminal when this phone takes control. Never the grid's own size.
+  screen: { cols: number; rows: number } | null;
+  // Set while ANOTHER device owns this leaf's terminal, so this window may not
+  // size it. `size` is what the PTY is at, null where the session is gone.
+  takenElsewhere: { size: Screen | null } | null;
+  // Stops watching who owns this leaf's session.
+  ownerWatch: (() => void) | null;
 };
 
 const sessions = new Map<number, Session>();
@@ -418,15 +428,20 @@ configureRendererPool({
         else queuePendingInput(s, data);
       },
       resizePty: (cols, rows) => {
-        // The desktop owns a remote session's size; only its Size frames set it.
-        if (s.remote) return;
+        // The desktop owns a remote session's size; only its Size frames set
+        // it. A terminal another device took is theirs on the same terms, and
+        // the desktop would refuse the resize anyway — leaving this grid at a
+        // width the shell is not using.
+        if (s.remote || s.takenElsewhere) return;
         s.cols = cols;
         s.rows = rows;
         s.pty?.resize(cols, rows);
       },
       kickPty: (cols, rows) => {
         const pty = s.pty;
-        if (!pty || s.remote || cols <= 0 || rows <= 0) return;
+        if (!pty || s.remote || s.takenElsewhere || cols <= 0 || rows <= 0) {
+          return;
+        }
         // Linux only emits SIGWINCH when the winsize ioctl actually
         // changes dims, so bump +1 row then restore. The TUI receives
         // (possibly two) SIGWINCHes and repaints from scratch.
@@ -508,6 +523,9 @@ function ensureSession(
     spawnFailed: false,
     remote,
     gridLock: null,
+    screen: null,
+    takenElsewhere: null,
+    ownerWatch: null,
   };
   sessions.set(leafId, session);
 
@@ -517,6 +535,41 @@ function ensureSession(
   })();
 
   return session;
+}
+
+/**
+ * This phone's screen, for a leaf mirroring a desktop terminal. Sent before it
+ * is needed: the desktop resizes to it the instant this phone takes control.
+ */
+export function reportRemoteScreen(
+  leafId: number,
+  cols: number,
+  rows: number,
+): void {
+  const s = sessions.get(leafId);
+  if (!s?.remote || s.disposed || !(cols > 0) || !(rows > 0)) return;
+  if (s.screen?.cols === cols && s.screen.rows === rows) return;
+  s.screen = { cols, rows };
+  sayScreen(leafId, s);
+}
+
+/**
+ * Each attach is a new connection to the desktop, which forgot the screen the
+ * last one said; a replay starts every attach, so the screen goes again there.
+ */
+function sayScreen(leafId: number, s: Session): void {
+  const { pty, screen } = s;
+  if (!pty || !screen) return;
+  pty.resize(screen.cols, screen.rows).catch((e: unknown) => {
+    // A screen the desktop refused leaves this phone's take-over at the
+    // desktop's size, so it is said in the grid rather than swallowed.
+    deliverPtyBytes(
+      leafId,
+      new TextEncoder().encode(
+        `\r\n\x1b[31m[hylla] this phone's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
+      ),
+    );
+  });
 }
 
 function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
@@ -646,7 +699,10 @@ async function openPtyForSession(
     return attachRemote(s.remote, {
       onData: (bytes) => deliverPtyBytes(leafId, bytes),
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
-      onReplayBegin: () => resetForReplay(leafId, s),
+      onReplayBegin: () => {
+        resetForReplay(leafId, s);
+        sayScreen(leafId, s);
+      },
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),
     });
   }
@@ -661,6 +717,7 @@ async function openPtyForSession(
         s.shellExited = true;
         s.pty = null;
         notifyPtyId(leafId);
+        releaseOwnerWatch(s);
         s.pendingInput = "";
         s.commandRunning = false;
         const slot = getSlotForLeaf(leafId);
@@ -725,8 +782,9 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     cols: s.cols,
     rows: s.rows,
     // The desktop owns a mirrored grid: the phone renders it whole and pans,
-    // it never narrows it to fit.
-    ownsSize: s.remote === null,
+    // it never narrows it to fit. A terminal another device took is the same
+    // case: its size is theirs until control comes back.
+    ownsSize: s.remote === null && s.takenElsewhere === null,
     registerOsc: (term) => {
       if (s.blocks) {
         const osc52 = registerOsc52ClipboardHandler(term);
@@ -781,6 +839,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     onSearchReady: (addon) => s.callbacks.onSearchReady?.(addon),
   });
   lockRemoteGrid(leafId, s);
+  snapToOwnerSize(leafId, s);
   s.snapshot = null;
   s.hasSlot = true;
   if (s.blocks) applyBlockMode(leafId, s.blockMode);
@@ -801,9 +860,10 @@ function unbindLeafFromSlot(leafId: number, s: Session): void {
 }
 
 // A local leaf's size follows its grid. A remote leaf's size is the desktop's,
-// set only by Size frames: a grid fitted to the phone must never feed back.
+// set only by Size frames, and a leaf another device took is at THEIR size: a
+// grid this window did not size must never feed back.
 function adoptGridSize(s: Session, cols: number, rows: number): void {
-  if (s.remote) return;
+  if (s.remote || s.takenElsewhere) return;
   if (cols > 0) s.cols = cols;
   if (rows > 0) s.rows = rows;
 }
@@ -836,6 +896,40 @@ function releaseGridLock(s: Session): void {
   s.gridLock = null;
 }
 
+/**
+ * Follows the PTY while ANOTHER device owns this leaf's terminal. One PTY, one
+ * size (DL-361): a window that may not move the PTY may not move its own grid
+ * either, or it draws every line wrapped at a column the shell is not using.
+ * Control coming back hands the size decision to the fit again.
+ */
+function followOwner(leafId: number, s: Session): void {
+  releaseOwnerWatch(s);
+  const pty = s.pty;
+  if (s.remote || !pty) return;
+  s.ownerWatch = watchOwnership(pty.id, (word) => {
+    if (s.disposed || s.pty?.id !== pty.id) return;
+    s.takenElsewhere = ownedByAnother(word)
+      ? { size: word?.size ?? null }
+      : null;
+    setLeafOwnsSize(leafId, s.takenElsewhere === null);
+    snapToOwnerSize(leafId, s);
+  });
+}
+
+function releaseOwnerWatch(s: Session): void {
+  s.ownerWatch?.();
+  s.ownerWatch = null;
+  s.takenElsewhere = null;
+}
+
+// Queued so output produced at the previous size is parsed at that size.
+function snapToOwnerSize(leafId: number, s: Session): void {
+  const size = s.takenElsewhere?.size;
+  if (!size) return;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  term?.write(QUEUE_MARK, () => term.resize(size.cols, size.rows));
+}
+
 function attachSession(
   leafId: number,
   container: HTMLDivElement,
@@ -859,11 +953,15 @@ function attachSession(
         }
         s.pty = pty;
         notifyPtyId(leafId);
+        followOwner(leafId, s);
         if (s.pendingInput) {
           void pty.write(s.pendingInput);
           s.pendingInput = "";
         }
-        if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
+        // A remote leaf's own grid is the desktop's size; what it says is its
+        // screen, and only once it has measured one.
+        if (s.remote) sayScreen(leafId, s);
+        else if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
       })
       .catch((e) => {
         s.ptyOpening = false;
@@ -890,6 +988,7 @@ export async function respawnSession(
   if (!s || s.disposed || s.remote) return;
   s.pty?.close();
   s.pty = null;
+  releaseOwnerWatch(s);
   s.snapshot = null;
   s.dormantRing = new DormantRing();
   s.shellExited = false;
@@ -925,6 +1024,7 @@ export async function respawnSession(
   }
   s.pty = pty;
   notifyPtyId(leafId);
+  followOwner(leafId, s);
   if (s.pendingInput) {
     void pty.write(s.pendingInput);
     s.pendingInput = "";
@@ -958,6 +1058,7 @@ export function disposeSession(leafId: number): void {
   s.disposed = true;
   cancelHiddenRelease(s);
   releaseGridLock(s);
+  releaseOwnerWatch(s);
   disposeLeafSlot(leafId);
   s.hasSlot = false;
   s.snapshot = null;

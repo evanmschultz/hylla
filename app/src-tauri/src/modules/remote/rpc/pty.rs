@@ -1,7 +1,9 @@
 //! PTY commands over RPC. A PTY the phone opens is marked as the phone's, and
 //! only such a PTY takes its input, size and close from here. A desktop PTY is
 //! reached by attaching: its output arrives sanitized, its input goes through
-//! the reply filter and the typing floor, and its size stays the desktop's.
+//! the reply filter and the typing floor, and its size is the screen of
+//! whichever side took it last. An attached phone always says what fits its
+//! screen; the size moves only when that phone takes the terminal.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -127,7 +129,9 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
             if let Some((me, session)) = viewer_of(id, &out) {
                 // Refused only while the other side is mid-burst, and the
                 // refusal names the wait so the caller resends itself.
-                share::claim(id, &me, limits.typing_hold()).map_err(|held| held.to_string())?;
+                if share::is_interaction(&bytes) {
+                    share::claim(id, &me, limits.typing_hold()).map_err(|held| held.to_string())?;
+                }
                 limits
                     .write_input(&session, &bytes)
                     .await
@@ -149,12 +153,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
         async move {
             let args = json("pty_resize", args)?;
             let id = arg("pty_resize", &args, "id")?;
-            let cols = arg("pty_resize", &args, "cols")?;
-            let rows = arg("pty_resize", &args, "rows")?;
-            if viewer_of(id, &out).is_some() {
-                return Err(format!(
-                    "pty_resize: pty {id} is attached; the desktop owns its size"
-                ));
+            let cols = cells("pty_resize", &args, "cols")?;
+            let rows = cells("pty_resize", &args, "rows")?;
+            if let Some((me, _)) = viewer_of(id, &out) {
+                share::phone_size(id, &me, cols, rows);
+                return Ok(Reply::Json(Value::Null));
             }
             blocking(move || {
                 let state = managed::<PtyState, _>(&app)?;
@@ -196,6 +199,16 @@ async fn open<R: Runtime>(app: AppHandle<R>, args: Args, out: &Outbound) -> Resu
     let registry = managed::<WorkspaceRegistry, _>(&app)?;
     let id = desktop::open(app.clone(), &state, &registry, Owner::Remote, request).await?;
     Ok(Reply::Json(Value::from(id)))
+}
+
+/// One side of a grid. Zero is not a size: a pty at zero columns or zero rows
+/// has nowhere to put a character, and the terminal it sizes would be kept
+/// there until someone typed again.
+fn cells(cmd: &str, args: &Map<String, Value>, key: &str) -> Result<u16, String> {
+    match arg::<u16>(cmd, args, key)? {
+        0 => Err(invalid(cmd, key, "must be at least 1 cell")),
+        n => Ok(n),
+    }
 }
 
 /// Shown to whoever is refused while this device types, so it must name one.
@@ -306,8 +319,8 @@ async fn stream(
         };
         match delivery {
             Some(Delivery::Output(chunk)) => {
-                // The desktop owns the size; a change precedes the repaint it
-                // caused, so the phone renders that repaint at it.
+                // Whoever took the terminal sets its size; a change precedes
+                // the repaint it caused, so the phone renders that repaint at it.
                 if let Some(now) = session.size().filter(|now| *now != size) {
                     size = now;
                     send_json(&on_data, &size_of(size))?;

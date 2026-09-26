@@ -14,6 +14,13 @@ export type FakePaired = { host: string; fingerprint: string };
 export type FakeLockState = { locked: boolean; enabled: boolean };
 /** `UnlockError`'s serialized form: `{kind, message}`. */
 export type FakeUnlockError = { kind: string; message: string };
+/** `LinkCommandError`'s serialized form; a refusal also carries the desktop's close. */
+export type FakeLinkError = {
+  kind: string;
+  message: string;
+  code?: number;
+  reason?: string;
+};
 
 export class FakeNativeLink {
   readonly opened: string[] = [];
@@ -35,8 +42,10 @@ export class FakeNativeLink {
   refuseStatus: string | null = null;
   /** Set to make `link_forget` reject, as an unreachable keystore does. */
   refuseForget: string | null = null;
-  /** Set to make the next `link_open` reject with this message. */
-  refuseOpen: string | null = null;
+  /** Set to make the next `link_open` reject with this `LinkCommandError`. */
+  refuseOpen: FakeLinkError | null = null;
+  /** While set, every `link_open` fails as a desktop nobody can reach. */
+  unreachable = false;
   /** Runs on every `link_send`, after it is recorded. */
   onSend: ((frame: Uint8Array) => void) | null = null;
   /**
@@ -60,12 +69,21 @@ export class FakeNativeLink {
       case "link_open": {
         // The native gate refuses before any socket, whatever the webview shows.
         if (this.lock.locked) {
-          throw "the phone is locked; unlock it to reach the desktop";
+          throw {
+            kind: "locked",
+            message: "the phone is locked; unlock it to reach the desktop",
+          } satisfies FakeLinkError;
         }
         if (this.refuseOpen !== null) {
           const why = this.refuseOpen;
           this.refuseOpen = null;
           throw why;
+        }
+        if (this.unreachable) {
+          throw {
+            kind: "unreachable",
+            message: "websocket failed: Connection refused (os error 61)",
+          } satisfies FakeLinkError;
         }
         const a = args as { path: string; channel: { id: number } };
         this.opened.push(a.path);

@@ -38,8 +38,7 @@ use hylla_runtime::step::{probe_route_inputs, render_step_prompts};
 use hylla_runtime::work_projection::WorkProjection;
 use hylla_work::{Author, WorkGraph};
 use hylla_workflow::{
-    CancelToken, CompositeLibrary, EventEmitter, RetryPolicy, RunStatus, SuspendedGate,
-    WorkflowDefinition,
+    CancelToken, EventEmitter, RetryPolicy, RunStatus, SuspendedGate, WorkflowDefinition,
 };
 use serde::Serialize;
 
@@ -139,7 +138,7 @@ pub struct WorkflowRunReport {
 /// root, the run tree and the step-cache root are RESOLVED from the cascade; this
 /// module picks none of them.
 ///
-/// Resolution goes through [`WorkflowDefinition::load_declared`], never the raw
+/// Resolution goes through [`WorkflowDefinition::load_stored`], never the raw
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
 /// UNVERIFIED against the serialized body, so a naive read would hand the caller
 /// a declaration whose envelope and content disagree. Composite references
@@ -206,13 +205,12 @@ pub async fn run(
     })?;
 
     let db = common::open_settings_db(config_path).await?;
-    // After admission, so an ungranted request mints no state. Insert-if-absent: a user's edit
-    // to a shipped default is never reverted.
+    // After admission, so an ungranted request mints no state. The seed never reverts a user's
+    // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&db)
         .await
-        .context("seed the shipped default workflow definitions and prompts")?;
-    let composites = CompositeLibrary::shipped().context("load the shipped composite assets")?;
-    let definition = WorkflowDefinition::load_declared(&db, &id, &composites)
+        .context("seed the shipped default workflow definitions, composites and prompts")?;
+    let definition = WorkflowDefinition::load_stored(&db, &id)
         .await
         .with_context(|| format!("read declared workflow {id} from settings.db"))?
         .with_context(|| {
@@ -431,12 +429,14 @@ mod tests {
             policies.join("enrichment.toml"),
         )
         .expect("copy the sealed ceiling");
-        std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        // The SHIPPED deny set, with `argv_allow` pointed at the stub this probe runs instead of a
+        // real `claude` — everything else stays the policy the product stamps.
+        hylla_test_support::vouching_the_stub(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../packaging/lagom/deny/claude-default.toml"),
-            policies.join("claude-default.toml"),
-        )
-        .expect("copy the declared deny set");
+            &policies.join("claude-default.toml"),
+            &harness,
+        );
 
         settings
             .seed_default_harness_profiles()
@@ -834,6 +834,120 @@ mod tests {
         assert!(
             marker.exists(),
             "no agent was spawned — the entry point resolved a declaration and stopped short"
+        );
+    }
+
+    /// THE ORACLE for THIS host's composite resolution source: `hylla workflow run`
+    /// resolves a declaration's composite reference against the ROWS in
+    /// `settings.db`, so a composite NOBODY COMPILED runs, and DELETING it refuses.
+    ///
+    /// `triage` is not a shipped asset, so the accept arm cannot pass against the
+    /// shipped set; and the marker proves the composite's own step spawned rather
+    /// than the command resolving something and stopping short. The deletion arm
+    /// then rules out a host that resolves anything it is handed.
+    #[tokio::test]
+    async fn workflow_run_resolves_a_composite_from_its_settings_row() {
+        const COMPOSITE: &str = "triage-never-shipped-8f30";
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let marker = dir.path().join("composite-step-ran");
+
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("open the real settings.db");
+        declare_prompt(&settings).await;
+        declare_route_recording(dir.path(), &settings, Some(&marker)).await;
+        settings
+            .composite_upsert(
+                COMPOSITE,
+                &serde_json::json!({
+                    "name": COMPOSITE,
+                    "schema_version": DEFINITION_SCHEMA_VERSION,
+                    "body": {
+                        "nodes": [ { "kind": "agent", "id": "score",
+                                     "agent_type": "enrichment",
+                                     "prompt": { "group": PROMPT_GROUP,
+                                                 "node_type": "enrichment",
+                                                 "action": "summarize" },
+                                     "inputs": {} } ],
+                        "edges": []
+                    }
+                }),
+            )
+            .await
+            .expect("store the composite nobody compiled");
+        settings
+            .workflow_upsert(
+                WF_ID,
+                "Composite Declared",
+                DEFINITION_SCHEMA_VERSION,
+                &serde_json::json!({
+                    "id": WF_ID,
+                    "name": "Composite Declared",
+                    "schema_version": DEFINITION_SCHEMA_VERSION,
+                    "graph": {
+                        "nodes": [ { "kind": "composite", "id": "review",
+                                     "composite": COMPOSITE, "inputs": {} } ],
+                        "edges": []
+                    }
+                }),
+            )
+            .await
+            .expect("store the declaration verbatim");
+        drop(settings);
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("open the real audit.db");
+        let minted = mint_and_record_root(&audit, WF_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+            .await
+            .expect("mint the grant this run is admitted under");
+        drop(audit);
+
+        let report = run(Some(&config), args(&minted.token))
+            .await
+            .expect("a composite stored in settings.db must resolve");
+        assert_eq!(
+            report.status,
+            RunStatus::Completed,
+            "the composite run did not complete: {:?}",
+            report.error
+        );
+        assert!(
+            marker.exists(),
+            "the composite's own step never spawned — resolution stopped short"
+        );
+
+        // The user DELETES the row: the command must refuse, naming the composite,
+        // rather than falling back to any other vocabulary.
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("reopen settings.db");
+        assert!(
+            settings.composite_delete(COMPOSITE).await.expect("delete"),
+            "the row must have existed to be deleted"
+        );
+        drop(settings);
+
+        let err = run(Some(&config), args(&minted.token))
+            .await
+            .expect_err("a deleted composite must refuse the run");
+        let persist = err
+            .downcast_ref::<WorkflowPersistError>()
+            .expect("the typed WorkflowPersistError survives the anyhow context");
+        assert!(
+            matches!(
+                persist,
+                WorkflowPersistError::Composite(
+                    hylla_workflow::CompositeError::UnknownComposite { composite, .. }
+                ) if composite == COMPOSITE
+            ),
+            "the refusal must name the composite: {persist:?}"
         );
     }
 

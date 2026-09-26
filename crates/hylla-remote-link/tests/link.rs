@@ -210,6 +210,31 @@ fn the_url_shape_is_enforced() {
     );
 }
 
+/// The IPv4 wildcard spelled as IPv6 reaches no phone either; only a canonical
+/// check sees it.
+#[test]
+fn every_spelling_of_the_wildcard_is_refused_and_a_mapped_real_host_is_not() {
+    let frag = format!("v=2&k={}&p={SECRET_HEX}&h=5000", k_hex());
+    let spellings = ["[::ffff:0.0.0.0]:4953", "[::]:4953", "0.0.0.0:4953"];
+    let unspecified = |r: Result<PairingLink, LinkFormatError>| {
+        matches!(r, Err(LinkFormatError::UnspecifiedHost))
+    };
+    let parsed: Vec<bool> = spellings
+        .iter()
+        .map(|host| unspecified(PairingLink::parse(&format!("http://{host}/#{frag}"))))
+        .collect();
+    let minted_: Vec<bool> = spellings
+        .iter()
+        .map(|host| unspecified(minted(host.parse().unwrap())))
+        .collect();
+    let mapped_real = minted("[::ffff:192.168.1.20]:4953".parse().unwrap()).is_ok();
+
+    assert_eq!(
+        (parsed, minted_, mapped_real),
+        (vec![true; 3], vec![true; 3], true)
+    );
+}
+
 #[test]
 fn no_error_or_debug_output_carries_the_secret() {
     let parsed =

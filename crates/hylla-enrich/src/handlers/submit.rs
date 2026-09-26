@@ -250,6 +250,9 @@ async fn submit_one<S: EnrichmentSubmitStore>(
             // into the CAS child-anchor set and make a submit fail on an
             // unrelated dependency's concurrent edit.
             dependencies: Vec::new(),
+            // Grounding text is for the agent writing a summary; the write
+            // path reads none of it.
+            own_content: None,
         },
         item,
     )

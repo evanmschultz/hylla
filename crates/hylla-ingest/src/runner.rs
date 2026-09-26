@@ -6,7 +6,7 @@
 //! bage-vs-markdown-vs-doc fork [`crate::router::route`] already decided.
 
 use bage::parser::Lang;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
 use hylla_model::{ArtifactRef, Edge, HashHex, Node, Snapshot};
 use hylla_storage::BlobStore;
@@ -17,6 +17,7 @@ use crate::builder::doc::{DocBuildError, DocBuilder};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::registry::NodeLookup;
 use crate::parser::{FileParser, ParseFileError};
+use crate::plan::MintedKinds;
 use crate::report::{SkipReason, SkippedFile};
 use crate::router::Route;
 use crate::source::SourceTree;
@@ -159,8 +160,8 @@ where
     L: DocLoader,
     B: BlobStore,
 {
-    match walked.route {
-        Route::Doc => {
+    match builder_for(walked.route) {
+        FileBuilder::Page => {
             let Some(loader) = doc_loader else {
                 return Ok(FileOutcome::Skipped(SkippedFile {
                     path: walked.path.clone(),
@@ -185,9 +186,68 @@ where
                 file_raw_hash: None,
             }))
         }
-        Route::Bage(_) => Ok(FileOutcome::Built(
+        FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
             run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
         )),
+    }
+}
+
+/// The builder a route's files go to. The one place that decides it, so the
+/// build and the pre-write plan cannot send a file to two different builders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileBuilder {
+    /// Markdown's section chain: bage's outline is empty for markdown.
+    Section,
+    /// Parsed declarations under the language's unit rules.
+    Code,
+    /// A paged document read through the configured `DocLoader`.
+    Page,
+}
+
+pub(crate) fn builder_for(route: Route) -> FileBuilder {
+    match route {
+        Route::Bage(Lang::Markdown) => FileBuilder::Section,
+        Route::Bage(_) => FileBuilder::Code,
+        Route::Doc => FileBuilder::Page,
+    }
+}
+
+/// Every kind building `walked` would store, read by the same parse the build
+/// runs and with nothing written. The error is the one the build raises for
+/// the same file.
+pub(crate) fn minted_kinds<RE>(
+    parser: &FileParser,
+    read: &dyn Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
+    walked: &WalkedFile,
+) -> Result<MintedKinds, BageBuildError<RE>>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    match builder_for(walked.route) {
+        FileBuilder::Section => {
+            let src = read(&walked.path).map_err(|source| DocBuildError::Read {
+                path: walked.path.clone(),
+                source,
+            })?;
+            Ok(crate::builder::doc::minted_kinds(&walked.path, &src)?)
+        }
+        FileBuilder::Code => {
+            let parse_failed = |source| BageBuildError::Parse {
+                path: walked.path.clone(),
+                source,
+            };
+            let src = read(&walked.path).map_err(|source| {
+                parse_failed(ParseFileError::Read {
+                    path: walked.path.clone(),
+                    source,
+                })
+            })?;
+            let parsed = parser
+                .parse_bytes(&walked.path, &src)
+                .map_err(parse_failed)?;
+            Ok(crate::builder::code::minted_kinds(&parsed))
+        }
+        FileBuilder::Page => Ok(crate::builder::docload::planned_kinds()),
     }
 }
 
@@ -218,8 +278,8 @@ pub async fn run_bage_file<R>(
 where
     R: NodeLookup,
 {
-    match walked.route {
-        Route::Bage(Lang::Markdown) => {
+    match builder_for(walked.route) {
+        FileBuilder::Section => {
             let src = source
                 .read(&walked.path)
                 .map_err(|source| DocBuildError::Read {
@@ -237,7 +297,7 @@ where
                 file_raw_hash: None,
             })
         }
-        Route::Bage(_) => {
+        FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
                 path: walked.path.clone(),
                 source,
@@ -264,7 +324,7 @@ where
                 file_raw_hash,
             })
         }
-        Route::Doc => unreachable!(
+        FileBuilder::Page => unreachable!(
             "run_bage_file only handles Route::Bage; Route::Doc is routed to run_file's serial path"
         ),
     }
