@@ -3,6 +3,7 @@ import { LinkDot } from "@/lib/remote/LinkDot";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
 import { REMOTE_FAULT_EVENT } from "@/lib/remote/PhoneLinkFault";
 import {
+  type PairingStatus,
   type PhoneLinkClient,
   tauriPhoneLinkClient,
   usePhoneLink,
@@ -11,6 +12,8 @@ import { SectionHeader } from "@/settings/components/SectionHeader";
 import {
   type PhoneLinkSettingsClient,
   PhoneLinkSettingsForm,
+  ProblemDetails,
+  problemHeadline,
   tauriPhoneLinkSettingsClient,
 } from "./PhoneLinkSettings";
 import { invoke } from "@tauri-apps/api/core";
@@ -176,6 +179,11 @@ export function PairingPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   /** Keyed by link so a fresh offer starts hidden again: the QR is the secret, readable from across a room. */
   const [revealedLink, setRevealedLink] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  /** Already shown under the switch; repeating it lower down is noise. */
+  const [switchProblem, setSwitchProblem] = useState<string | null>(null);
+  /** `null` until the row is read, so the dot never guesses. */
+  const [pairing, setPairing] = useState<PairingStatus | null>(null);
   // Holding the link is the indicator's; this list only marks who is on it,
   // and reads the hold so a stale reason cannot claim a phone may reconnect.
   const { live, paused } = usePhoneLink(client);
@@ -192,6 +200,8 @@ export function PairingPanel({
     // the recovery minted rather than restoring a stale one.
     const unlisten = client.onFault((fault) => {
       if (!live) return;
+      // A fault or its clearing can start or stop the listener.
+      setRefresh((n) => n + 1);
       if (fault === null) void show();
       else setState({ kind: "error", message: fault });
     });
@@ -234,36 +244,51 @@ export function PairingPanel({
     <div className="flex flex-col gap-5">
       <div className="flex items-start justify-between gap-3">
         <SectionHeader
-          title="Phone link"
+          title="Pairing"
           description="Use this computer's terminals from your phone."
         />
-        <PhoneLinkDot client={client} always />
+        {pairing !== null && (
+          <PhoneLinkDot client={client} always pairing={pairing} />
+        )}
       </div>
       <PhoneLinkSettingsForm
         client={settingsClient}
-        onSaved={() => void reshow()}
+        onSaved={() => {
+          // A saved row supersedes whatever the last action failed on.
+          setActionError(null);
+          void reshow();
+        }}
+        refresh={refresh}
+        onProblem={setSwitchProblem}
+        onStatus={setPairing}
       />
       {state.kind === "loading" && (
         <div role="status" className="text-sm text-muted-foreground">
           Loading pairing code…
         </div>
       )}
-      {state.kind === "error" && (
-        <div
-          role="alert"
-          data-tone="error"
-          className="text-[12px] text-destructive"
-        >
-          {state.message}
+      {state.kind === "error" && state.message !== switchProblem && (
+        <div className="flex flex-col gap-1">
+          <div
+            role="alert"
+            data-tone="error"
+            className="text-[12px] text-destructive"
+          >
+            {problemHeadline(state.message)}
+          </div>
+          <ProblemDetails problem={state.message} />
         </div>
       )}
-      {actionError !== null && (
-        <div
-          role="alert"
-          data-tone="error"
-          className="text-[12px] text-destructive"
-        >
-          {actionError}
+      {actionError !== null && actionError !== switchProblem && (
+        <div className="flex flex-col gap-1">
+          <div
+            role="alert"
+            data-tone="error"
+            className="text-[12px] text-destructive"
+          >
+            {problemHeadline(actionError)}
+          </div>
+          <ProblemDetails problem={actionError} />
         </div>
       )}
       {state.kind === "ready" && state.view.state === "off" && (
@@ -272,7 +297,7 @@ export function PairingPanel({
           data-testid="pairing-off"
           className="text-[12px] text-muted-foreground"
         >
-          Turn the phone link on to get a pairing code.
+          Turn Pairing on to get a pairing code.
         </div>
       )}
       {state.kind === "ready" &&

@@ -95,8 +95,8 @@ describe("compact status bar", () => {
     );
   });
 
-  it("shows a phone link fault and opens the phone link settings from it", async () => {
-    const fault = "Phone link is off: settings could not be read.";
+  it("shows a pairing fault and opens the Pairing settings from it", async () => {
+    const fault = "Pairing is off: settings could not be read.";
     tauri.invoke.mockImplementation(async (cmd: string) =>
       cmd === "remote_link_fault" ? fault : false,
     );
@@ -104,7 +104,7 @@ describe("compact status bar", () => {
       await act(async () => {
         render(<StatusBar {...base} />);
       });
-      fireEvent.click(screen.getByRole("button", { name: "Phone link error" }));
+      fireEvent.click(screen.getByRole("button", { name: "Pairing error" }));
       fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
 
       expect({

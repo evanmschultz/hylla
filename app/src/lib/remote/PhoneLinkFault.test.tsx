@@ -8,7 +8,7 @@ import { PhoneLinkFault, type PhoneLinkFaultClient } from "./PhoneLinkFault";
 afterEach(cleanup);
 
 const FAULT =
-  "Phone link is off: settings row `phone_link` cannot be read. Fix: save it again in Settings > Phone link.";
+  "Pairing is off: settings row `phone_link` cannot be read. Fix: save it again in Settings > Pairing.";
 
 /** Answers `now` on mount; `push` stands in for the backend's event. */
 function client(now: string | null) {
@@ -39,7 +39,7 @@ describe("PhoneLinkFault", () => {
       .getAttribute("data-tone");
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Phone link error" }));
+      fireEvent.click(screen.getByRole("button", { name: "Pairing error" }));
     });
     const detail = screen.getByRole("dialog").textContent;
     await act(async () => {
@@ -72,7 +72,7 @@ describe("PhoneLinkFault", () => {
 
     expect({
       before,
-      label: screen.getByRole("button", { name: "Phone link error" }) !== null,
+      label: screen.getByRole("button", { name: "Pairing error" }) !== null,
     }).toEqual({ before: null, label: true });
   });
 });

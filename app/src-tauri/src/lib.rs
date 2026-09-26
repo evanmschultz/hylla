@@ -170,6 +170,12 @@ struct Slot {
     /// How often the watcher re-reads the row, so an edit made outside this
     /// app (MCP) takes effect promptly whether or not anything is served.
     settings_poll: Option<std::time::Duration>,
+    /// A listener came up for the row now applied, so one that is gone has
+    /// stopped rather than never started.
+    listened: bool,
+    /// Bumped on every row applied or taken down, so the watcher can tell
+    /// every window of a change whether or not a fault came with it.
+    applied_count: u64,
 }
 
 impl Slot {
@@ -183,7 +189,16 @@ impl Slot {
             refused: None,
             poll: None,
             settings_poll: None,
+            listened: false,
+            applied_count: 0,
         }
+    }
+
+    /// A server whose serve task has ended holds its slot but answers nobody.
+    fn listening(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(remote::RemoteServer::is_listening)
     }
 }
 
@@ -237,28 +252,29 @@ impl std::fmt::Display for HostError {
         match self {
             Self::Declaration(refused) => {
                 let lines: Vec<String> = refused.iter().map(ToString::to_string).collect();
-                write!(f, "phone link settings refused: {}", lines.join("; "))
+                write!(f, "Pairing settings refused: {}", lines.join("; "))
             }
             // Only a corrupt row is the user's to fix; a lock or disk fault
             // clears on its own, and saving would not help.
             Self::Settings(e) => match e.as_ref() {
                 hylla_settings::SettingsError::CorruptRow(_) => write!(
                     f,
-                    "Phone link is off: settings row `{}` cannot be read. Fix: save it again in Settings > Phone link. ({e})",
+                    "Pairing is off: settings row `{}` cannot be read. Fix: save it again in Settings > Pairing. ({e})",
                     hylla_settings::PHONE_LINK_KEY
                 ),
                 _ => write!(
                     f,
-                    "Phone link is off: settings could not be read (busy or disk error). It retries on its own."
+                    "Pairing is off: settings could not be read (busy or disk error). It retries on its own."
                 ),
             },
             Self::Unserved(refused) => write!(f, "{refused}"),
-            Self::Config(e) => write!(f, "remote terminal declaration unreadable: {e}"),
+            Self::Config(e) => write!(f, "Pairing settings unreadable: {e}"),
             Self::Link(e) => write!(f, "{e}"),
             Self::Pairing(e) => write!(f, "{e}"),
             Self::Unrotated(e) => write!(
                 f,
-                "key rotation did not land, so the remote terminal stays off until it does: {e}"
+                // First line for the panel; the rest names the file and cause.
+                "The new key did not save. Pairing is off until it does.\n{e}"
             ),
             Self::Remote(e) => write!(f, "{e}"),
         }
@@ -410,6 +426,8 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             slot.poll = None;
             slot.cascade = hylla_config::Cascade::new();
             slot.refused = Some(why.clone());
+            slot.listened = false;
+            slot.applied_count = slot.applied_count.wrapping_add(1);
             if slot.settings_poll.is_none() {
                 slot.settings_poll = shipped_settings_poll();
             }
@@ -443,6 +461,8 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         slot.server = None;
         slot.recheck = None;
         slot.refused = None;
+        slot.listened = false;
+        slot.applied_count = slot.applied_count.wrapping_add(1);
         slot.cascade = hylla_config::Cascade::new();
         let Some(link) = link else {
             slot.poll = None;
@@ -540,6 +560,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             slot.server = remote::start_if_declared(&slot.cascade, link, &self.app)
                 .await
                 .map_err(|e| HostError::Remote(Box::new(e)))?;
+            slot.listened |= slot.server.is_some();
         }
         let Some(server) = slot.server.as_ref() else {
             return Ok(None);
@@ -565,10 +586,14 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         if outcome.map_err(|e| e.to_string())?.is_none() {
             return Ok(PairingView::Off);
         }
+        // A code nobody can dial is worse than none.
+        if !slot.listening() {
+            return Err(self.fault().unwrap_or_else(|| STOPPED_FIX.to_owned()));
+        }
         let server = slot
             .server
             .as_ref()
-            .ok_or("remote terminal is declared but not running")?;
+            .ok_or("Pairing is on but not running")?;
         let pairing = server
             .pairing(std::time::SystemTime::now())
             .map_err(|e| HostError::Pairing(Box::new(e)));
@@ -600,7 +625,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         let server = slot
             .server
             .as_ref()
-            .ok_or("remote terminal is not running, so there is no link to hold")?;
+            .ok_or("Pairing is off, so there are no phones to hold off")?;
         server.set_paused(paused);
         Ok(server.paused())
     }
@@ -619,9 +644,10 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     async fn revoke_device(&self, id: &str) -> Result<PairingView, String> {
         {
             let slot = self.server.lock().await;
-            let server = slot.server.as_ref().ok_or_else(|| {
-                format!("remote terminal is not running, so device {id} cannot be revoked")
-            })?;
+            let server = slot
+                .server
+                .as_ref()
+                .ok_or_else(|| format!("Pairing is off, so device {id} cannot be revoked"))?;
             let outcome = server.revoke(id).map_err(|e| HostError::Link(Box::new(e)));
             self.record(&outcome);
             outcome.map_err(|e| e.to_string())?;
@@ -671,7 +697,14 @@ async fn watch_expiry<R: tauri::Runtime>(
     host: &RemoteHost<R>,
     mut report: impl FnMut(Option<String>),
 ) {
-    let mut shown: Option<String> = None;
+    // What every window was last told: the fault, and which row with what
+    // listener. A change to either is announced, since a save from another
+    // window or MCP can flip the switch with no fault at all.
+    // Starts fault-free: a fault present at launch is announced once more.
+    let mut shown: (Option<String>, u64, bool) = {
+        let slot = host.server.lock().await;
+        (None, slot.applied_count, slot.listening())
+    };
     loop {
         // Registered before the read, so an apply landing between the read
         // and the wait still wakes this loop.
@@ -685,14 +718,19 @@ async fn watch_expiry<R: tauri::Runtime>(
         };
         let fault = outcome.as_ref().err().map(ToString::to_string);
         host.note_fault(fault.clone());
-        if fault != shown {
-            report(fault.clone());
-            shown = fault;
-        }
-        let (recheck, poll, settings_poll) = {
+        let (recheck, poll, settings_poll, now) = {
             let slot = host.server.lock().await;
-            (slot.recheck, slot.poll, slot.settings_poll)
+            (
+                slot.recheck,
+                slot.poll,
+                slot.settings_poll,
+                (fault.clone(), slot.applied_count, slot.listening()),
+            )
         };
+        if now != shown {
+            report(fault.clone());
+            shown = now;
+        }
         let every = recheck.or(poll);
         if every.is_none() && host.settings.is_none() {
             return;
@@ -717,7 +755,9 @@ async fn watch_expiry<R: tauri::Runtime>(
                 () = &mut due => break,
                 () = &mut changed => break,
                 () = sleep_or_never(settings_poll) => {
-                    if host.row_changed().await {
+                    // A listener that died says nothing on its own.
+                    let lost = host.server.lock().await.listening() != shown.2;
+                    if lost || host.row_changed().await {
                         break;
                     }
                 }
@@ -854,14 +894,29 @@ struct PhoneLinkSettingsView {
     /// `shipped`, so a save replaces the bad row rather than the panel being
     /// locked out by it.
     unreadable: Option<String>,
+    /// A listener is up now. `settings.enabled` says only what was asked for;
+    /// the switch shows this, so it never reads on while nothing listens.
+    listening: bool,
+    /// A listener came up for this row and is gone: it stopped, rather than
+    /// never started.
+    stopped: bool,
+    /// Why a link that is on is not listening, in words for the switch's line.
+    problem: Option<String>,
     /// What the shipped row holds, for a panel with no row to start from.
     shipped: hylla_settings::PhoneLink,
     /// Every command the desktop app itself uses: one choice, never applied
     /// unless picked.
     full_app_commands: Vec<String>,
+    /// The port an address choice carries when none is typed yet.
+    suggested_port: u16,
     /// What a paired phone may do whatever `commands` holds.
     always_allowed: Vec<&'static str>,
 }
+
+/// Under the switch when a listener that was up is gone with no fault named.
+const STOPPED_FIX: &str = "Turn Pairing off and on again to restart it.";
+/// Under the switch while a link that is on has not come up yet.
+const NOT_YET: &str = "Pairing is on but not listening yet.";
 
 /// Why a save was refused: one line per problem, nothing written.
 #[derive(Debug, serde::Serialize)]
@@ -881,7 +936,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     fn declared_db(&self) -> Result<&Declared, SaveRefused> {
         self.settings
             .as_ref()
-            .ok_or_else(|| SaveRefused::one("phone link settings are not backed by settings.db"))
+            .ok_or_else(|| SaveRefused::one("Pairing settings are not backed by settings.db"))
     }
 
     async fn settings_view(&self) -> Result<PhoneLinkSettingsView, SaveRefused> {
@@ -893,19 +948,33 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             }
             Err(e) => return Err(SaveRefused::one(e)),
         };
+        let (listening, listened) = {
+            let slot = self.server.lock().await;
+            (slot.listening(), slot.listened)
+        };
+        let asked = settings.as_ref().is_some_and(|s| s.enabled);
+        let stopped = asked && listened && !listening;
+        let problem = (asked && !listening).then(|| {
+            self.fault()
+                .unwrap_or_else(|| if stopped { STOPPED_FIX } else { NOT_YET }.to_owned())
+        });
         Ok(PhoneLinkSettingsView {
             settings,
             unreadable,
+            listening,
+            stopped,
+            problem,
             shipped: hylla_settings::shipped_phone_link().map_err(SaveRefused::one)?,
             full_app_commands: hylla_settings::shipped_full_app_commands()
                 .map_err(SaveRefused::one)?,
+            suggested_port: hylla_settings::shipped_suggested_port().map_err(SaveRefused::one)?,
             always_allowed: phone_link::VIEW_AND_TYPE.to_vec(),
         })
     }
 
     /// Writes the row, then serves it at once. A refused row writes nothing;
-    /// a saved row the link cannot serve stays saved and its fault is what
-    /// the pairing view then shows.
+    /// a saved row the link cannot serve stays saved, and the answer carries
+    /// `listening: false` with the reason.
     async fn save_settings(
         &self,
         link: hylla_settings::PhoneLink,
@@ -921,8 +990,8 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 },
                 other @ hylla_settings::PhoneLinkError::Settings(_) => SaveRefused::one(other),
             })?;
-        // The outcome is recorded and surfaces through the pairing view.
-        let _served = self.apply(Some(&link)).await;
+        let served = self.apply(Some(&link)).await;
+        self.note_fault(served.err().map(|e| e.to_string()));
         self.settings_view().await
     }
 }
@@ -942,6 +1011,16 @@ async fn remote_link_settings_save<R: tauri::Runtime>(
     settings: hylla_settings::PhoneLink,
 ) -> Result<PhoneLinkSettingsView, SaveRefused> {
     host.save_settings(settings).await
+}
+
+/// Addresses the Pairing panel offers as one-click choices. Blocking only for
+/// a routing-table lookup, so it stays off the async runtime's worker.
+#[tauri::command]
+async fn remote_link_addresses() -> Result<Vec<phone_link::AddressChoice>, String> {
+    tauri::async_runtime::spawn_blocking(phone_link::address_choices)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("The Tailscale lookup settings are broken: {e}"))
 }
 
 /// Why the phone link is not working right now, or `null`. The launch's own
@@ -1183,12 +1262,6 @@ pub fn run() {
         Ok(dirs) => dirs.root.path,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
-    if let Some(table) = desktop.remote_terminal_table() {
-        log::warn!(
-            "{} declares [{table}], which Hylla no longer reads: the phone link is set in Settings > Phone link",
-            desktop.path()
-        );
-    }
 
     let builder = tauri::Builder::default();
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
@@ -1424,6 +1497,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_link_rotate,
         remote_link_settings_show,
         remote_link_settings_save,
+        remote_link_addresses,
         remote_link_fault,
         remote_connections,
         terminal_owner,
@@ -2301,7 +2375,6 @@ mod desktop_settings_tests {
     use hylla_config::{Cascade, Layer};
 
     use super::desktop_settings::{DesktopSettings, DesktopSettingsError};
-    use super::*;
 
     fn env(dir: &Path) -> Layer {
         let data_dir = dir.to_str().expect("a utf-8 temp dir");
@@ -2321,39 +2394,6 @@ mod desktop_settings_tests {
         DesktopSettings::load(&locate)
     }
 
-    /// A hand-written `[remote_terminal]` table is named, never read: the
-    /// phone link is declared only in settings.db.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_remote_terminal_table_in_the_file_is_named_and_never_served() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        std::fs::write(
-            file(dir.path()),
-            "[remote_terminal]\nbind = \"127.0.0.1:4960\"\n",
-        )
-        .expect("the file");
-        let desktop = load(dir.path()).expect("the file loads");
-        let db = hylla_settings::SettingsDb::open_in_memory()
-            .await
-            .expect("settings.db");
-        let host = RemoteHost::declared(
-            db,
-            camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).expect("utf-8"),
-            remote::mock_app_handle(),
-        );
-        host.start().await.expect("no row is the link off");
-
-        assert_eq!(
-            (
-                desktop.remote_terminal_table(),
-                serde_json::to_value(host.view().await.expect("a view")).expect("json"),
-            ),
-            (
-                Some("remote_terminal"),
-                serde_json::json!({ "state": "off" })
-            )
-        );
-    }
-
     #[test]
     fn an_invalid_file_refuses_with_the_file_named() {
         let refusal = |contents: Option<&str>| {
@@ -2369,7 +2409,7 @@ mod desktop_settings_tests {
             (text.contains(path.to_str().expect("utf-8")), text)
         };
 
-        let (malformed_named, malformed) = refusal(Some("[remote_terminal\nbind = "));
+        let (malformed_named, malformed) = refusal(Some("[editor\nfont = "));
         let (unreadable_named, unreadable) = refusal(None);
         let (locating_named, locating) = refusal(Some("data_dir = \"/elsewhere\"\n"));
 
@@ -2392,7 +2432,7 @@ mod desktop_settings_tests {
     #[test]
     fn an_existing_file_is_never_rewritten_by_the_seed() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let mine = "[remote_terminal]\ntyping_hold_ms = 999\n";
+        let mine = "[editor]\nfont_size = 999\n";
         std::fs::write(file(dir.path()), mine).expect("the operator's file");
 
         load(dir.path()).expect("the file loads");
@@ -2734,7 +2774,7 @@ mod phone_link_host_tests {
         watcher.abort();
 
         let names = |text: &str| {
-            text.contains(&format!("`{PHONE_LINK_KEY}`")) && text.contains("Settings > Phone link")
+            text.contains(&format!("`{PHONE_LINK_KEY}`")) && text.contains("Settings > Pairing")
         };
         assert_eq!(
             (
@@ -2871,6 +2911,254 @@ mod phone_link_host_tests {
                 true
             )
         );
+    }
+
+    /// The switch reads `settings.enabled` from what the save answers, so the
+    /// answer itself must say on, and a reopened panel must read it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_saves_own_answer_and_a_fresh_read_both_say_on() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), None).await;
+
+        let on = |v: PhoneLinkSettingsView| (v.settings.map(|s| s.enabled), v.listening, v.problem);
+        let answered = host.save_settings(link(true, port, 60)).await.map(on);
+        let reopened = host.settings_view().await.map(on);
+        let bound = becomes(port, true).await;
+
+        assert_eq!(
+            (
+                answered.map_err(|r| r.errors),
+                reopened.map_err(|r| r.errors),
+                bound
+            ),
+            (
+                Ok((Some(true), true, None)),
+                Ok((Some(true), true, None)),
+                true
+            )
+        );
+    }
+
+    /// A mistyped or stale address saves, but nothing listens: the answer must
+    /// say so in words under the switch, never read as on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_address_this_machine_lacks_answers_not_listening_with_the_reason() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), None).await;
+        let mut on = link(true, port, 60);
+        // TEST-NET-1: documentation-only, never assigned to a real interface.
+        on.listen = Some(format!("192.0.2.1:{port}"));
+
+        let answered = host
+            .save_settings(on)
+            .await
+            .map_err(|r| r.errors)
+            .expect("saved");
+        let reopened = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+
+        let want = format!(
+            "Can't listen on 192.0.2.1:{port}. This computer doesn't have that address. Pick one below."
+        );
+        assert_eq!(
+            (
+                answered.settings.map(|s| s.enabled),
+                answered.listening,
+                answered.problem,
+                reopened.listening,
+                reopened.problem,
+            ),
+            (Some(true), false, Some(want.clone()), false, Some(want))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn on_with_no_address_is_refused_with_one_line_and_nothing_written() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, db) = host(dir.path(), None).await;
+
+        let mut bare = link(true, port, 60);
+        bare.listen = None;
+        let refused = host
+            .save_settings(bare)
+            .await
+            .map(drop)
+            .map_err(|r| r.errors);
+
+        assert_eq!(
+            (refused, db.phone_link().await.expect("read")),
+            (
+                Err(vec![
+                    "listen: set an address before turning the link on".to_owned()
+                ]),
+                None
+            )
+        );
+    }
+
+    /// Another window or MCP turning Pairing off raises no fault, yet every
+    /// open panel must hear of it, or its switch and Save still say on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_turn_off_is_announced_though_no_fault_comes_with_it() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, db) = host(dir.path(), Some(&polled(true, port, 100))).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                watch_expiry(&host, move |fault| {
+                    tx.send(fault).expect("the test still listens");
+                })
+                .await
+            })
+        };
+
+        db.phone_link_set(&polled(false, port, 100))
+            .await
+            .expect("the outside write");
+        let reported = tokio::time::timeout(SHIPPED_REREAD_BOUND, rx.recv()).await;
+        let view = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+        watcher.abort();
+
+        assert_eq!(
+            (
+                reported.ok(),
+                view.settings.map(|s| s.enabled),
+                view.listening
+            ),
+            (Some(Some(None)), Some(false), false)
+        );
+    }
+
+    /// A listener that dies changes no row and raises nothing, so the watcher
+    /// must notice it on its own clock, or open panels keep saying on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_that_dies_is_announced_with_no_row_change() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), Some(&polled(true, port, 100))).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                watch_expiry(&host, move |fault| {
+                    tx.send(fault).expect("the test still listens");
+                })
+                .await
+            })
+        };
+        // Several re-reads pass with nothing to announce.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let quiet = rx.try_recv().is_err();
+
+        host.server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .expect("serving")
+            .kill_listener();
+        let reported = tokio::time::timeout(SHIPPED_REREAD_BOUND, rx.recv()).await;
+        watcher.abort();
+
+        assert_eq!((quiet, reported.is_ok_and(|r| r.is_some())), (true, true));
+    }
+
+    /// A server value whose serve task ended answers nobody: the view must
+    /// say it stopped, and no pairing code is handed out for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_whose_task_ended_reads_stopped_not_listening() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
+        let before = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+
+        host.server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .expect("serving")
+            .kill_listener();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while host.server.lock().await.listening() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let after = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+        let code = host.view().await.map(|_| "a code");
+
+        assert_eq!(
+            (
+                (before.listening, before.stopped, before.problem),
+                (after.listening, after.stopped, after.problem),
+                code,
+            ),
+            (
+                (true, false, None),
+                (false, true, Some(STOPPED_FIX.to_owned())),
+                Err(STOPPED_FIX.to_owned()),
+            )
+        );
+    }
+
+    /// Binding a real interface address raises the macOS firewall prompt on
+    /// every rebuild, so it runs only when asked for.
+    const REAL_ADDRESSES_OPT_IN: &str = "HYLLA_TEST_REAL_ADDRESSES";
+
+    /// Machine-dependent, opt-in: an address this machine offers can be served
+    /// on. The default suite proves classification and binding on loopback.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_offered_address_is_one_this_machine_can_serve_on() {
+        if std::env::var_os(REAL_ADDRESSES_OPT_IN).as_deref() != Some("1".as_ref()) {
+            eprintln!("OPTED OUT: real-address bind not tested (set {REAL_ADDRESSES_OPT_IN}=1)");
+            return;
+        }
+        let choice = phone_link::address_choices()
+            .expect("the seed parses")
+            .into_iter()
+            .next()
+            .expect("opted in, so this machine must offer a private or tailnet address");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), None).await;
+        let mut on = link(true, port, 60);
+        on.listen = Some(format!("{}:{port}", choice.ip));
+
+        host.save_settings(on)
+            .await
+            .map_err(|r| r.errors)
+            .expect("saved");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut bound = false;
+        while !bound && tokio::time::Instant::now() < deadline {
+            bound = tokio::net::TcpStream::connect((choice.ip, port))
+                .await
+                .is_ok();
+            if !bound {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        assert!(bound, "{choice:?} was offered but not served");
     }
 
     /// MCP writes the row from another process; the running app must pick it

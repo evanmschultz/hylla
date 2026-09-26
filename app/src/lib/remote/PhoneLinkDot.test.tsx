@@ -108,7 +108,7 @@ describe("the desktop's phone-link indicator", () => {
 
   it("shows a refused hold rather than reporting one that never landed", async () => {
     const fake = client([IPHONE]);
-    fake.refuse("remote terminal is not running, so there is no link to hold");
+    fake.refuse("Pairing is off, so there are no phones to hold off");
     await act(async () => {
       render(<PhoneLinkDot client={fake} />);
     });
@@ -121,7 +121,7 @@ describe("the desktop's phone-link indicator", () => {
       screen.getByRole("dialog").textContent,
       fake.held(),
       screen.queryByRole("button", { name: "Phones paused" }),
-    ]).toEqual([expect.stringContaining("no link to hold"), false, null]);
+    ]).toEqual([expect.stringContaining("no phones to hold off"), false, null]);
   });
 
   // Two dots on one desktop: the status bar's and the pairing panel's. A dot
@@ -190,6 +190,36 @@ describe("the desktop's phone-link indicator", () => {
       screen.getByTestId("shell").isConnected,
       screen.queryByTestId("phone-link"),
     ]).toEqual([true, null]);
+  });
+
+  // A green "No phone connected" over a link that is off or broken says the
+  // opposite of the truth.
+  it("is green only while Pairing listens", async () => {
+    const seen = async (pairing: "on" | "off" | "failed") => {
+      const view = render(
+        <PhoneLinkDot client={client()} always pairing={pairing} />,
+      );
+      await act(async () => {});
+      const button = within(view.container).getByRole("button");
+      const shown = {
+        name: button.getAttribute("aria-label"),
+        tone: within(view.container)
+          .getByTestId("link-dot")
+          .getAttribute("data-tone"),
+      };
+      view.unmount();
+      return shown;
+    };
+
+    expect({
+      off: await seen("off"),
+      failed: await seen("failed"),
+      on: await seen("on"),
+    }).toEqual({
+      off: { name: "Pairing off", tone: "off" },
+      failed: { name: "Pairing error", tone: "fault" },
+      on: { name: "No phone connected", tone: "live" },
+    });
   });
 
   it("revokes the one connected phone from the dot when the host offers it", async () => {

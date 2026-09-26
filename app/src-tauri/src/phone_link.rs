@@ -1,12 +1,11 @@
 //! The phone link's settings.db row, as the cascade the remote server reads.
 //!
-//! The row is the only source: no file and no environment variable declares a
-//! `remote_terminal` key. Only where the data directory lives comes from the
-//! environment, because settings.db is inside it.
+//! The row is the only source. Only where the data directory lives comes from
+//! the environment, because settings.db is inside it.
 
 use camino::Utf8Path;
 use hylla_config::{Cascade, Layer, PinnedLeaf};
-use hylla_settings::{InvalidPhoneLink, PhoneLink};
+use hylla_settings::{InvalidPhoneLink, PhoneLink, TailscaleLookup};
 
 /// What a paired phone may always do, whatever `commands` holds: list the
 /// desktop's own terminals, watch them, and type into them. None of these
@@ -23,6 +22,134 @@ pub const VIEW_AND_TYPE: [&str; 8] = [
     "plugin:event|listen",
     "plugin:event|unlisten",
 ];
+
+/// What is known about an offered address, which is what the panel names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AddressKind {
+    /// Tailscale itself lists it for this machine.
+    Tailscale,
+    /// A private home or office network address.
+    Lan,
+    /// Shared space (100.64.0.0/10) that Tailscale does not claim: an ISP's
+    /// carrier NAT uses the same range, so it is named by address alone.
+    Other,
+}
+
+/// One address this machine holds, offered as a choice and never applied
+/// unless picked.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AddressChoice {
+    pub kind: AddressKind,
+    pub ip: std::net::Ipv4Addr,
+}
+
+/// Only an address a phone can be told to dial: never a wildcard, loopback,
+/// or public address, so a choice can never open the link to the internet.
+/// `tailnet` is what Tailscale lists for this machine; the range alone never
+/// makes an address Tailscale.
+#[must_use]
+pub fn address_kind(ip: std::net::Ipv4Addr, tailnet: &[std::net::Ipv4Addr]) -> Option<AddressKind> {
+    let [a, b, ..] = ip.octets();
+    let shared = a == 100 && (64..128).contains(&b);
+    if !shared && !ip.is_private() {
+        None
+    } else if tailnet.contains(&ip) {
+        Some(AddressKind::Tailscale)
+    } else if ip.is_private() {
+        Some(AddressKind::Lan)
+    } else {
+        Some(AddressKind::Other)
+    }
+}
+
+/// This machine's tailnet addresses as Tailscale itself reports them. Empty
+/// when Tailscale is absent, stopped, or too slow to answer.
+fn tailnet_ips(lookup: &TailscaleLookup) -> Vec<std::net::Ipv4Addr> {
+    lookup
+        .clis
+        .iter()
+        .find_map(|cli| tailscale_ip4(cli, lookup))
+        .unwrap_or_default()
+}
+
+fn tailscale_ip4(cli: &str, lookup: &TailscaleLookup) -> Option<Vec<std::net::Ipv4Addr>> {
+    use std::io::Read as _;
+    let mut child = std::process::Command::new(cli)
+        .args(["ip", "-4"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(lookup.wait_ms.get());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(lookup.poll_ms.get()));
+            }
+            Ok(None) | Err(_) => {
+                // Best effort: a child that will not die is reaped by the OS
+                // when this process exits; the lookup has already given up.
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    status
+        .success()
+        .then(|| out.lines().filter_map(|l| l.trim().parse().ok()).collect())
+}
+
+/// The source address the OS would use to reach `probe`. A UDP connect only
+/// consults the routing table; no packet leaves the machine.
+fn route_source(probe: std::net::SocketAddrV4) -> Option<std::net::Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect(probe).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) => Some(ip),
+        std::net::IpAddr::V6(_) => None,
+    }
+}
+
+/// This machine's offerable addresses, Tailscale first. Empty when no network
+/// is up.
+///
+/// # Errors
+/// The shipped Tailscale lookup does not parse.
+pub fn address_choices() -> Result<Vec<AddressChoice>, hylla_settings::SettingsError> {
+    let lookup = hylla_settings::shipped_tailscale_lookup()?;
+    Ok(address_choices_with(&lookup))
+}
+
+fn address_choices_with(lookup: &TailscaleLookup) -> Vec<AddressChoice> {
+    let tailnet = tailnet_ips(lookup);
+    let routed = lookup.route_probes.iter().copied().filter_map(route_source);
+    choices_from(tailnet.iter().copied().chain(routed), &tailnet)
+}
+
+/// Classified, deduplicated and Tailscale first.
+fn choices_from(
+    found: impl IntoIterator<Item = std::net::Ipv4Addr>,
+    tailnet: &[std::net::Ipv4Addr],
+) -> Vec<AddressChoice> {
+    let mut choices: Vec<AddressChoice> = Vec::new();
+    for ip in found {
+        let Some(kind) = address_kind(ip, tailnet) else {
+            continue;
+        };
+        if !choices.iter().any(|c| c.ip == ip) {
+            choices.push(AddressChoice { kind, ip });
+        }
+    }
+    choices.sort_by_key(|c| c.kind != AddressKind::Tailscale);
+    choices
+}
 
 /// The declaration's cascade. `data_root` is the resolved data directory,
 /// where the link keeps its key and paired phones.
@@ -216,6 +343,7 @@ mod tests {
             "remote_link_rotate",
             "remote_link_settings_show",
             "remote_link_settings_save",
+            "remote_link_addresses",
             "remote_set_paused",
             "remote_paused",
             "remote_connections",
@@ -252,6 +380,192 @@ mod tests {
                 after.broadcast_chunks
             ),
             (None, 262_144, 256)
+        );
+    }
+
+    fn ip(s: &str) -> std::net::Ipv4Addr {
+        s.parse().expect("ipv4")
+    }
+
+    #[test]
+    fn only_tailnet_and_private_addresses_are_ever_offered() {
+        let tailnet = [ip("100.64.0.1")];
+        let kind = |s: &str| address_kind(ip(s), &tailnet);
+        assert_eq!(
+            [
+                "100.64.0.1",
+                "100.127.255.254",
+                "100.63.0.1",
+                "100.128.0.1",
+                "192.168.1.20",
+                "10.0.0.5",
+                "172.16.4.4",
+                "0.0.0.0",
+                "127.0.0.1",
+                "8.8.8.8",
+                "169.254.1.1",
+            ]
+            .map(kind),
+            [
+                Some(AddressKind::Tailscale),
+                Some(AddressKind::Other),
+                None,
+                None,
+                Some(AddressKind::Lan),
+                Some(AddressKind::Lan),
+                Some(AddressKind::Lan),
+                None,
+                None,
+                None,
+                None,
+            ]
+        );
+    }
+
+    /// An ISP's carrier NAT hands out the same range, so the range alone is
+    /// never called Tailscale.
+    #[test]
+    fn a_shared_range_address_is_tailscale_only_when_tailscale_lists_it() {
+        let cgnat = ip("100.72.3.4");
+        assert_eq!(
+            (
+                address_kind(cgnat, &[]),
+                address_kind(cgnat, &[cgnat]),
+                choices_from([ip("192.168.1.20"), cgnat, cgnat], &[cgnat]),
+            ),
+            (
+                Some(AddressKind::Other),
+                Some(AddressKind::Tailscale),
+                vec![
+                    AddressChoice {
+                        kind: AddressKind::Tailscale,
+                        ip: cgnat
+                    },
+                    AddressChoice {
+                        kind: AddressKind::Lan,
+                        ip: ip("192.168.1.20")
+                    },
+                ],
+            )
+        );
+    }
+
+    /// For a fake CLI that answers: a fresh script's first exec can be held
+    /// by the OS's scan for seconds under load, and an answer ends the wait.
+    const PATIENT_MS: u64 = 30_000;
+
+    /// A fake `tailscale` in a temp dir running `body`; the dir must outlive use.
+    fn fake_cli(body: &str) -> (tempfile::TempDir, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let cli = dir.path().join("tailscale");
+        std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).expect("the script");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let path = cli.to_str().expect("utf-8").to_owned();
+        (dir, path)
+    }
+
+    /// The declared wait, and nothing else, bounds a CLI that never answers:
+    /// two different waits must each be honoured, which no single compiled
+    /// value can do.
+    #[test]
+    fn a_tailscale_cli_that_hangs_is_given_up_on_at_the_declared_wait() {
+        let (_dir, cli) = fake_cli("exec sleep 30");
+        let give_up_after = |wait_ms: u64| {
+            let lookup = TailscaleLookup {
+                wait_ms: std::num::NonZeroU64::new(wait_ms).expect("non-zero"),
+                poll_ms: std::num::NonZeroU64::new(10).expect("non-zero"),
+                clis: vec![cli.clone()],
+                route_probes: vec![],
+            };
+            let started = std::time::Instant::now();
+            let found = tailnet_ips(&lookup);
+            (found, started.elapsed())
+        };
+        let ms = std::time::Duration::from_millis;
+
+        let (short_found, short) = give_up_after(150);
+        let (long_found, long) = give_up_after(1_200);
+
+        assert!(
+            short_found.is_empty()
+                && long_found.is_empty()
+                && (ms(150)..ms(1_200)).contains(&short)
+                && long >= ms(1_200),
+            "150ms wait took {short:?}, 1200ms wait took {long:?}"
+        );
+    }
+
+    /// Where to look is declared: with no CLI and no route probe, nothing is
+    /// found, however many networks this machine has.
+    #[test]
+    fn an_empty_lookup_probes_nothing() {
+        let lookup = TailscaleLookup {
+            clis: vec![],
+            route_probes: vec![],
+            ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
+        };
+        assert_eq!(address_choices_with(&lookup), vec![]);
+    }
+
+    #[test]
+    fn a_tailscale_cli_that_answers_is_read() {
+        let (_dir, cli) = fake_cli("echo 100.64.0.9");
+        let lookup = TailscaleLookup {
+            clis: vec!["/nonexistent/tailscale".to_owned(), cli],
+            wait_ms: std::num::NonZeroU64::new(PATIENT_MS).expect("non-zero"),
+            ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
+        };
+
+        assert_eq!(tailnet_ips(&lookup), vec![ip("100.64.0.9")]);
+    }
+
+    /// A fake CLI, so the suite never runs this machine's real Tailscale; the
+    /// shipped route probes still read this machine's routes, which only
+    /// consults the routing table.
+    #[test]
+    fn every_detected_choice_is_classified_unique_and_tailscale_first() {
+        let (_dir, cli) = fake_cli("echo 100.64.0.9");
+        let lookup = TailscaleLookup {
+            clis: vec![cli],
+            wait_ms: std::num::NonZeroU64::new(PATIENT_MS).expect("non-zero"),
+            ..hylla_settings::shipped_tailscale_lookup().expect("the seed parses")
+        };
+        let tailnet = tailnet_ips(&lookup);
+        assert_eq!(tailnet, vec![ip("100.64.0.9")]);
+        let choices = address_choices_with(&lookup);
+        assert_eq!(
+            choices.first(),
+            Some(&AddressChoice {
+                kind: AddressKind::Tailscale,
+                ip: ip("100.64.0.9")
+            })
+        );
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            choices
+                .iter()
+                .all(|c| address_kind(c.ip, &tailnet) == Some(c.kind) && seen.insert(c.ip)),
+            "{choices:?}"
+        );
+        assert!(
+            choices
+                .windows(2)
+                .all(|w| w[0].kind == AddressKind::Tailscale || w[1].kind != AddressKind::Tailscale),
+            "{choices:?}"
+        );
+    }
+
+    #[test]
+    fn a_choice_reaches_the_panel_as_kind_and_dotted_ip() {
+        let json = serde_json::to_value(AddressChoice {
+            kind: AddressKind::Tailscale,
+            ip: std::net::Ipv4Addr::new(100, 64, 0, 1),
+        })
+        .expect("json");
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "tailscale", "ip": "100.64.0.1"})
         );
     }
 

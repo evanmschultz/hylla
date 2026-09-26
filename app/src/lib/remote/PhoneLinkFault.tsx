@@ -68,7 +68,7 @@ export function PhoneLinkFault({
       </span>
       <LinkDot
         tone="fault"
-        label="Phone link error"
+        label="Pairing error"
         detail={[fault]}
         actions={[{ label: "Open settings", onClick: onOpenSettings }]}
       />

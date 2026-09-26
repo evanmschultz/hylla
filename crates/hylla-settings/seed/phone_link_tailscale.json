@@ -1,0 +1,9 @@
+{
+  "wait_ms": 2000,
+  "poll_ms": 20,
+  "clis": [
+    "tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  ],
+  "route_probes": ["100.100.100.100:53", "192.0.2.1:9"]
+}

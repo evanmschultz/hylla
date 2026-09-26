@@ -100,8 +100,8 @@ shown=$(invoke remote_link_settings_show)
 settings=$(jq -c --arg listen "127.0.0.1:$link_port" \
   '(.value.view.settings // .value.view.shipped) + {enabled: true, listen: $listen}' <<<"$shown")
 saved=$(invoke remote_link_settings_save "{\"settings\":$settings}")
-jq -e '.value.view.settings.enabled == true' <<<"$saved" >/dev/null ||
-  { echo "self-pair: the phone link was not saved on: $saved" >&2; exit 1; }
+jq -e '.value.view.listening == true' <<<"$saved" >/dev/null ||
+  { echo "self-pair: the phone link was saved but is not listening: $saved" >&2; exit 1; }
 
 # 4. The link, minted over the app's own IPC.
 view=$(invoke remote_pairing_show)
