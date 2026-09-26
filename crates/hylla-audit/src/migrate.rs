@@ -16,19 +16,16 @@
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
 //! steps, never edits to an old block.
 
-use libsql::Connection;
+use libsql::{Connection, TransactionBehavior};
 
 use crate::{AuditError, error::SealDriverError};
 
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = 6;
 
-/// The v1 DDL (all four audit tables) applied as one `execute_batch`. The
-/// `user_version` stamp is a SEPARATE `execute_batch` issued after the DDL —
-/// they are NOT one atomic unit (each statement autocommits). Crash-recovery
-/// rests on every `CREATE` being `IF NOT EXISTS` and the stamp landing only
-/// after the DDL: a fresh open re-runs the idempotent DDL and re-stamps, never
-/// reading half-built schema.
+/// The v1 DDL (all four audit tables) applied as one `execute_batch`. [`migrate`]
+/// runs it and its `user_version` stamp in one transaction; every `CREATE` is
+/// also `IF NOT EXISTS`, so a file an older build left half-built still opens.
 ///
 /// Column contract (the durable audit store, SPEC section M INV-213 — FROZEN):
 /// - `runs`: one finished agent run; `run_id` = caller-minted UUIDv7 PK;
@@ -457,65 +454,67 @@ async fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
 /// # Errors
 /// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
-    let current = user_version(conn).await?;
-    if current > SCHEMA_VERSION {
-        return Err(AuditError::UnsupportedSchemaVersion {
-            found: current,
-            supported: SCHEMA_VERSION,
-        });
-    }
-    // Step-wise from the on-disk version to SCHEMA_VERSION. Every step is
-    // crash-safe re-runnable and its `user_version` stamp lands only AFTER the
-    // step's batch, so a crash mid-migration re-runs the same step whole on the
-    // next open, never reading half-built schema. Two distinct mechanisms back
-    // that: DDL_V1 relies on `CREATE ... IF NOT EXISTS` (autocommitting,
-    // idempotent); DDL_V2 relies on its explicit `BEGIN`/`COMMIT` (a crash
-    // mid-rebuild rolls back to intact v1, un-stamped).
-    let mut v = current;
-    while v < SCHEMA_VERSION {
-        match v {
-            0 => {
-                conn.execute_batch(DDL_V1).await.seal()?;
-            }
-            1 => {
-                conn.execute_batch(DDL_V2).await.seal()?;
-            }
-            2 => {
-                // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-                conn.execute_batch(DDL_V3).await.seal()?;
-            }
-            3 => {
-                conn.execute_batch(DDL_V4).await.seal()?;
-            }
-            4 => {
-                // ADD COLUMN cannot say IF NOT EXISTS, so the guard replaces the
-                // self-idempotence the other additive steps get from their SQL.
-                if !v5_column_present(conn).await? {
-                    conn.execute_batch(DDL_V5).await.seal()?;
-                }
-            }
-            5 => {
-                // A replayed rebuild would re-mint every uuid, so the guard is
-                // what keeps an existing row's id stable across a crash.
-                if !v6_uuid_tables(conn).await? {
-                    conn.execute_batch(DDL_V6).await.seal()?;
-                }
-            }
+    // Several processes open one audit.db at once. Each step therefore reads
+    // the version, runs, and stamps under ONE write lock: a process that read
+    // an old version outside the lock would replay a rebuild over a newer
+    // schema and stamp the file backwards.
+    loop {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .seal()?;
+        let v = user_version(&tx).await?;
+        if v > SCHEMA_VERSION {
+            return Err(AuditError::UnsupportedSchemaVersion {
+                found: v,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        if v == SCHEMA_VERSION {
+            tx.commit().await.seal()?;
+            return Ok(());
+        }
+        let step = match v {
+            0 => DDL_V1,
+            1 => in_open_tx(DDL_V2)?,
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            2 => DDL_V3,
+            3 => in_open_tx(DDL_V4)?,
+            // ADD COLUMN cannot say IF NOT EXISTS, so the guard replaces the
+            // self-idempotence the other additive steps get from their SQL.
+            4 if v5_column_present(&tx).await? => "",
+            4 => DDL_V5,
+            // A replayed rebuild would re-mint every uuid, so the guard is what
+            // keeps an existing row's id stable.
+            5 if v6_uuid_tables(&tx).await? => "",
+            5 => in_open_tx(DDL_V6)?,
             // Unreachable while SCHEMA_VERSION == 6: every gap has a step above.
             other => {
                 return Err(AuditError::CorruptRow(format!(
                     "no migration step from schema version {other}"
                 )));
             }
-        }
-        v += 1;
-        // `PRAGMA user_version = ?` rejects a bound parameter; `v` is a trusted
-        // in-crate step counter, never user input.
-        conn.execute_batch(&format!("PRAGMA user_version = {v}"))
+        };
+        tx.execute_batch(step).await.seal()?;
+        // `PRAGMA user_version = ?` rejects a bound parameter; the value is a
+        // trusted in-crate step counter, never user input.
+        tx.execute_batch(&format!("PRAGMA user_version = {}", v + 1))
             .await
             .seal()?;
+        tx.commit().await.seal()?;
     }
-    Ok(())
+}
+
+/// A frozen step's statements without its own `BEGIN`/`COMMIT`, for running
+/// inside the step transaction [`migrate`] already holds; a nested `BEGIN` is
+/// a driver error.
+fn in_open_tx(ddl: &'static str) -> Result<&'static str, AuditError> {
+    ddl.trim()
+        .strip_prefix("BEGIN;")
+        .and_then(|body| body.strip_suffix("COMMIT;"))
+        .ok_or_else(|| {
+            AuditError::CorruptRow("a rebuild step is not one BEGIN/COMMIT block".to_owned())
+        })
 }
 
 /// FILE-BACKED only. An in-memory database cannot observe a real pre-existing
@@ -631,6 +630,63 @@ mod tests {
         assert_eq!(
             scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions").await,
             0
+        );
+    }
+
+    /// A migration that read the version while a rival was mid-step must not
+    /// replay that step over the rival's result. The rival holds the write lock
+    /// through its v4 step and a scoped row; replaying v4 over it would copy the
+    /// row without its scope and fail, or stamp the file backwards.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_migration_waits_for_a_rivals_step_instead_of_replaying_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rival = file_conn(dir.path()).await;
+        seed_v3(&rival).await;
+        rival
+            .execute_batch("PRAGMA busy_timeout = 30000")
+            .await
+            .expect("rival busy timeout");
+        let tx = rival
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("rival lock");
+        tx.execute_batch(in_open_tx(DDL_V4).expect("v4 body"))
+            .await
+            .expect("rival v4");
+        tx.execute_batch(
+            "INSERT INTO workflow_admissions VALUES \
+             ('w1','w1',NULL,NULL,0,'[\"d\"]','h',9,'art','main',7); \
+             PRAGMA user_version = 4;",
+        )
+        .await
+        .expect("rival row and stamp");
+
+        let late = file_conn(dir.path()).await;
+        late.execute_batch("PRAGMA busy_timeout = 30000")
+            .await
+            .expect("busy timeout");
+        let migrating = tokio::spawn(async move { migrate(&late).await });
+        // Long enough for the late migration to read the version, if it reads
+        // outside the lock.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tx.commit().await.expect("rival commit");
+
+        migrating
+            .await
+            .expect("task")
+            .expect("the late migration resumes after the rival's step");
+        assert_eq!(
+            scalar_i64(&rival, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            scalar_i64(
+                &rival,
+                "SELECT count(*) FROM workflow_admissions WHERE artifact_id = 'art'"
+            )
+            .await,
+            1,
+            "the rival's scoped row survives"
         );
     }
 

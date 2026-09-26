@@ -1,0 +1,293 @@
+//! Integration test: through the real binary, the orchestrator moves a card
+//! between declared columns, archives and unarchives it, and creates a card
+//! under a parent. A card-pinned agent serve reaches none of the three writes,
+//! not even for its own card.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+const ORCH: &str = "orchestrator";
+
+struct Env {
+    _dir: tempfile::TempDir,
+    config: PathBuf,
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("hylla.toml");
+    let data_dir = dir.path().join("state");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    std::fs::write(
+        &config,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}\n",
+            data_dir.to_str().expect("utf8"),
+            // No call here embeds; the declaration only lets serve start.
+            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
+        ),
+    )
+    .expect("write config");
+    Env { _dir: dir, config }
+}
+
+/// One serve session running `calls` in order; returns each response.
+fn serve(config: &Path, pin: &[&str], calls: &[(&str, Value)]) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .args(["--config", config.to_str().expect("utf8"), "serve"])
+        .args(pin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hylla serve");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "board-move-archive-test", "version": "0.1.0"}}})
+        )
+        .expect("initialize");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .expect("initialized");
+        for (i, (name, args)) in calls.iter().enumerate() {
+            let method = if *name == "tools/list" {
+                json!({"jsonrpc": "2.0", "id": i + 2, "method": "tools/list", "params": {}})
+            } else {
+                json!({"jsonrpc": "2.0", "id": i + 2, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}})
+            };
+            writeln!(stdin, "{method}").expect("call");
+        }
+    }
+    let output = child.wait_with_output().expect("wait");
+    let stdout = String::from_utf8(output.stdout).expect("utf8");
+    (0..calls.len())
+        .map(|i| {
+            stdout
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .find(|v| v.get("id") == Some(&json!(i + 2)))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no answer to call {i}; stderr: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    )
+                })
+        })
+        .collect()
+}
+
+/// One call on its own unpinned serve, which must succeed.
+fn ok(config: &Path, name: &str, args: Value) -> Value {
+    let response = serve(config, &[], &[(name, args)]).remove(0);
+    assert!(response.get("error").is_none(), "{name}: {response}");
+    response["result"]["structuredContent"].clone()
+}
+
+fn refused(response: &Value, code: &str) {
+    let error = response
+        .get("error")
+        .unwrap_or_else(|| panic!("must be refused with {code}: {response}"));
+    assert_eq!(error["data"]["hylla_error"], json!(code), "{error}");
+}
+
+fn board(config: &Path, include_archived: bool) -> Vec<Value> {
+    ok(
+        config,
+        "hylla_board_get",
+        json!({"include_archived": include_archived}),
+    )["cards"]
+        .as_array()
+        .expect("cards")
+        .clone()
+}
+
+fn card<'a>(cards: &'a [Value], key: &str) -> Option<&'a Value> {
+    cards.iter().find(|c| c["card_id"] == json!(key))
+}
+
+fn create(config: &Path, key: &str, parent: Option<&str>) -> Value {
+    let mut args = json!({
+        "card_id": key, "author": ORCH, "column": "backlog", "title": key, "body": "b",
+    });
+    if let Some(parent) = parent {
+        args["parent_card_id"] = json!(parent);
+    }
+    ok(config, "hylla_card_create", args)
+}
+
+#[test]
+fn the_three_board_writes_are_listed_with_their_generated_docs() {
+    let env = env();
+    let listed = serve(&env.config, &[], &[("tools/list", json!({}))]).remove(0);
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    for name in [
+        "hylla_card_move",
+        "hylla_card_archive",
+        "hylla_card_unarchive",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == json!(name))
+            .unwrap_or_else(|| panic!("{name} not listed"));
+        let spec = hylla_mcp::registry::find(name).expect("registered");
+        assert_eq!(tool["description"], json!(spec.summary), "{name}");
+        let props = tool["inputSchema"]["properties"]
+            .as_object()
+            .expect("props");
+        assert!(
+            props.contains_key("card_key") && !props.contains_key("card_id"),
+            "{name} names its card card_key, so a lagom ceiling keeps it with no card pin"
+        );
+    }
+}
+
+#[test]
+fn a_card_moves_only_to_a_declared_column() {
+    let env = env();
+    create(&env.config, "mv", None);
+    let moved = ok(
+        &env.config,
+        "hylla_card_move",
+        json!({"card_key": "mv", "author": ORCH, "column": "ready"}),
+    );
+    assert_eq!(moved["column"], json!("ready"), "{moved}");
+    assert_eq!(moved["archived"], json!(false), "{moved}");
+
+    let bad = serve(
+        &env.config,
+        &[],
+        &[(
+            "hylla_card_move",
+            json!({"card_key": "mv", "author": ORCH, "column": "nowhere"}),
+        )],
+    );
+    refused(&bad[0], "column-undeclared");
+    let missing = serve(
+        &env.config,
+        &[],
+        &[(
+            "hylla_card_move",
+            json!({"card_key": "ghost", "author": ORCH, "column": "ready"}),
+        )],
+    );
+    refused(&missing[0], "card-not-found");
+    let cards = board(&env.config, false);
+    assert_eq!(
+        card(&cards, "mv").expect("mv")["column"],
+        json!("ready"),
+        "a refused move writes nothing"
+    );
+}
+
+#[test]
+fn archive_hides_a_card_keeps_its_thread_and_unarchive_brings_it_back() {
+    let env = env();
+    create(&env.config, "old", None);
+    ok(
+        &env.config,
+        "hylla_question_ask",
+        json!({"card_id": "old", "author": ORCH, "title": "Still needed?", "body": "b"}),
+    );
+    let archived = ok(
+        &env.config,
+        "hylla_card_archive",
+        json!({"card_key": "old", "author": ORCH}),
+    );
+    assert_eq!(archived["archived"], json!(true), "{archived}");
+
+    assert!(
+        card(&board(&env.config, false), "old").is_none(),
+        "default read hides it"
+    );
+    let all = board(&env.config, true);
+    let kept = card(&all, "old").expect("still stored");
+    assert_eq!(kept["archived"], json!(true), "{kept}");
+    assert_eq!(
+        kept["questions"][0]["title"],
+        json!("Still needed?"),
+        "{kept}"
+    );
+
+    let back = ok(
+        &env.config,
+        "hylla_card_unarchive",
+        json!({"card_key": "old", "author": ORCH}),
+    );
+    assert_eq!(back["archived"], json!(false), "{back}");
+    let restored = board(&env.config, false);
+    assert_eq!(
+        card(&restored, "old").expect("back")["archived"],
+        json!(false)
+    );
+}
+
+#[test]
+fn a_card_names_its_parent_and_an_unknown_parent_is_refused() {
+    let env = env();
+    create(&env.config, "decision", None);
+    create(&env.config, "lane", Some("decision"));
+    let cards = board(&env.config, false);
+    assert_eq!(
+        card(&cards, "lane").expect("lane")["parent_card_id"],
+        json!("decision")
+    );
+    assert!(card(&cards, "decision").expect("decision")["parent_card_id"].is_null());
+
+    let orphan = serve(
+        &env.config,
+        &[],
+        &[(
+            "hylla_card_create",
+            json!({"card_id": "orphan", "author": ORCH, "column": "backlog",
+                "title": "t", "body": "b", "parent_card_id": "nobody"}),
+        )],
+    );
+    refused(&orphan[0], "parent-not-found");
+    assert!(
+        card(&board(&env.config, true), "orphan").is_none(),
+        "writes nothing"
+    );
+}
+
+#[test]
+fn a_card_pinned_agent_cannot_move_or_archive_even_its_own_card() {
+    let env = env();
+    create(&env.config, "mine", None);
+    let pinned = serve(
+        &env.config,
+        &["--card-id", "mine", "--agent-id", "builder"],
+        &[
+            (
+                "hylla_card_archive",
+                json!({"card_key": "mine", "author": "builder"}),
+            ),
+            (
+                "hylla_card_move",
+                json!({"card_key": "mine", "author": "builder", "column": "done"}),
+            ),
+            (
+                "hylla_card_unarchive",
+                json!({"card_key": "mine", "author": "builder"}),
+            ),
+        ],
+    );
+    for response in &pinned {
+        refused(response, "settings-admin-forbidden");
+    }
+    let cards = board(&env.config, true);
+    let mine = card(&cards, "mine").expect("mine");
+    assert_eq!(mine["archived"], json!(false), "{mine}");
+    assert_eq!(mine["column"], json!("backlog"), "{mine}");
+}

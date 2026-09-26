@@ -217,6 +217,7 @@ impl SettingsDb {
         // still carry the step transaction its failure rolled back.
         let conn = retry::open_with_lock_budget(&budget, || async {
             let conn = db.connect().seal()?;
+            conn.busy_timeout(budget.busy_timeout()).seal()?;
             migrate::migrate(&conn).await?;
             Ok(conn)
         })
