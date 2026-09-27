@@ -15216,3 +15216,11 @@ does (`*.env` beyond `.env`) went to the developer.
 Broken if: a compiled cap on the replay; a silent skip of a failed act clean; a short `rev`
 accepted; `workspace:^` accepted; code or PDF split boundaries moved by the plain-text preference;
 a `plain-text` node without the label field.
+
+## DL-408 · EVERY `*.env` FILE IS REFUSED, NOT ONLY `.env` (dev-ruled 2026-09-27, board 269b88d0)
+
+**Widens DL-386 item 4 and DL-405.** A file named `.env` or ending in `.env` (`prod.env`,
+`app.env`) is never ingested, on any route including the plain-text opt-in, and every GDD write
+path refuses it before any write. `.env.example` stays ingestible (DL-386 item 4).
+
+Broken if: any `*.env` file reaches the graph by ingest or GDD; `.env.example` refused.
