@@ -1,4 +1,4 @@
-//! The two `initialize` handshake members a user declares per language server
+//! The `initialize` handshake members a user declares per language server
 //! reach the wire, read back through the PRODUCTION settings translator.
 //!
 //! Accept-vs-control, because either member alone proves little: one arm
@@ -90,6 +90,7 @@ fn bounds() -> SessionBounds {
         initialization_options: None,
         experimental_capabilities: None,
         ready_failures: Vec::new(),
+        ready_signals: Vec::new(),
         stderr_tail_bytes: 16 * 1024,
     }
 }
@@ -97,7 +98,11 @@ fn bounds() -> SessionBounds {
 /// Declares one `rust` candidate carrying `options`/`send_process_id`, reads it
 /// back through [`LanguageServerSource::language_servers`], opens a session and
 /// returns the `initialize` params the server was actually sent.
-async fn handshake_params(options: Option<Value>, send_process_id: bool) -> Value {
+async fn handshake_params(
+    options: Option<Value>,
+    send_process_id: bool,
+    experimental: Option<Value>,
+) -> Value {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let stub = dir.path().join("stub_lsp.py");
     std::fs::write(&stub, STUB).expect("write stub");
@@ -112,6 +117,7 @@ async fn handshake_params(options: Option<Value>, send_process_id: bool) -> Valu
             vec![LspCandidate {
                 initialization_options: options,
                 send_process_id,
+                experimental_capabilities: experimental,
                 ..LspCandidate::new(
                     "python3",
                     vec![
@@ -159,12 +165,18 @@ async fn handshake_params(options: Option<Value>, send_process_id: bool) -> Valu
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declared_handshake_reaches_the_server() {
     let declared = json!({"preferences": {"disableAutomaticTypingAcquisition": true}});
-    let params = handshake_params(Some(declared.clone()), false).await;
+    let experimental = json!({"serverStatusNotification": true});
+    let params = handshake_params(Some(declared.clone()), false, Some(experimental.clone())).await;
 
     assert_eq!(
         params.get("initializationOptions"),
         Some(&declared),
         "declared initializationOptions did not reach the server: {params}"
+    );
+    assert_eq!(
+        params.pointer("/capabilities/experimental"),
+        Some(&experimental),
+        "declared experimental capabilities did not reach the server: {params}"
     );
     assert_eq!(
         params.get("processId"),
@@ -177,13 +189,19 @@ async fn a_declared_handshake_reaches_the_server() {
 /// far has sent, so the two columns are behaviour-neutral by default.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_undeclared_handshake_keeps_the_previous_wire() {
-    let params = handshake_params(None, true).await;
+    let params = handshake_params(None, true, None).await;
 
     assert!(
         params
             .get("initializationOptions")
             .is_none_or(Value::is_null),
         "an undeclared options blob still sent a member: {params}"
+    );
+    assert!(
+        params
+            .pointer("/capabilities/experimental")
+            .is_none_or(Value::is_null),
+        "undeclared experimental capabilities still sent a member: {params}"
     );
     assert_eq!(
         params.get("processId").and_then(Value::as_u64),

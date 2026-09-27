@@ -15,21 +15,30 @@ export type PtySession = {
   close: () => Promise<void>;
 };
 
-export async function openPty(
-  cols: number,
-  rows: number,
-  handlers: PtyHandlers,
-  cwd?: string,
-  blocks?: boolean,
-  shell?: string,
-): Promise<PtySession> {
+/** How much of a live shell's past came back with it after a reload. */
+export type Replayed = "full" | "truncated" | "none";
+
+export type Reattached = {
+  session: PtySession;
+  /** The size the replay was recorded at. */
+  cols: number;
+  rows: number;
+  replayed: Replayed;
+  /** Nonzero: `onData`'s first message is the replay, this long. */
+  replayBytes: number;
+};
+
+/** What `pty_reattach` answers. */
+export type ReattachReply = Omit<Reattached, "session">;
+
+function channels(handlers: PtyHandlers) {
   // Raw bytes — no base64/JSON round-trip; messages arrive as ArrayBuffer.
   const onData = new Channel<ArrayBuffer>();
   const onExit = new Channel<number>();
 
   let released = false;
   const noop = () => {};
-  const releaseHandlers = () => {
+  const release = () => {
     if (released) return;
     released = true;
     onData.onmessage = noop;
@@ -39,23 +48,14 @@ export async function openPty(
   onData.onmessage = (buf) => handlers.onData(new Uint8Array(buf));
   onExit.onmessage = (code) => {
     handlers.onExit?.(code);
-    releaseHandlers();
+    release();
   };
+  return { onData, onExit, release };
+}
 
-  const id = await invoke<number>("pty_open", {
-    cols,
-    rows,
-    cwd: cwd ?? null,
-    workspace: currentWorkspaceEnv(),
-    blocks: blocks ?? false,
-    shell: shell ?? null,
-    onData,
-    onExit,
-  });
-
+function session(id: number, release: () => void): PtySession {
   let closed = false;
   const headers = { "x-pty-id": String(id) };
-
   return {
     id,
     // Raw bytes + id header: no JSON round-trip on the per-keystroke path.
@@ -67,8 +67,54 @@ export async function openPty(
       try {
         await invoke("pty_close", { id });
       } finally {
-        releaseHandlers();
+        release();
       }
     },
   };
+}
+
+export async function openPty(
+  cols: number,
+  rows: number,
+  handlers: PtyHandlers,
+  cwd: string | undefined,
+  blocks: boolean | undefined,
+  shell: string | undefined,
+  replayRingBytes: number,
+): Promise<PtySession> {
+  const { onData, onExit, release } = channels(handlers);
+  const id = await invoke<number>("pty_open", {
+    cols,
+    rows,
+    cwd: cwd ?? null,
+    workspace: currentWorkspaceEnv(),
+    blocks: blocks ?? false,
+    shell: shell ?? null,
+    replayRingBytes,
+    onData,
+    onExit,
+  });
+  return session(id, release);
+}
+
+/**
+ * Takes over a shell the previous page left running. Its replay arrives
+ * through `onData` before any live output.
+ */
+export async function reattachPty(
+  id: number,
+  handlers: PtyHandlers,
+): Promise<Reattached> {
+  const { onData, onExit, release } = channels(handlers);
+  try {
+    const got = await invoke<ReattachReply>("pty_reattach", {
+      id,
+      onData,
+      onExit,
+    });
+    return { session: session(id, release), ...got };
+  } catch (e) {
+    release();
+    throw e;
+  }
 }

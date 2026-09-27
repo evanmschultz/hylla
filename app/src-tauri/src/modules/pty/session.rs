@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use super::agent_detect::{AgentDetector, AgentSignal};
 use super::da_filter::DaFilter;
-use super::fanout::{Fanout, FanoutLimits};
+use super::fanout::{Fanout, FanoutLimits, ReplayRing};
 use super::shell_init;
 use super::Owner;
 use crate::modules::workspace::WorkspaceEnv;
@@ -22,6 +22,12 @@ const AGENT_EVENT: &str = "terax:agent-signal";
 const FLUSH_COALESCE: Duration = Duration::from_millis(4);
 const FLUSH_MAX_IDLE: Duration = Duration::from_millis(50);
 const READ_BUF: usize = 16 * 1024;
+/// A ring of `cap` bytes replays everything written while that fits, and
+/// otherwise its newest bytes up to the last one written, less at most 1 KiB
+/// at the front skipped to open on a line start. At this floor that is at
+/// least 15 KiB, several full screens. `REPLAY_RING_MIN` in
+/// `app/src/modules/settings/replayRing.ts` must match.
+pub(crate) const MIN_RELOAD_RING_BYTES: usize = 16 * 1024;
 // Cap on buffered-but-not-yet-flushed bytes. On overflow we discard the
 // entire pending buffer and emit an SGR-reset + notice in its place.
 // Dropping a partial prefix would slice a CSI sequence in half and corrupt
@@ -57,6 +63,54 @@ pub struct Session {
     /// `None` when no fanout bound is declared.
     pub fanout: Option<Arc<Fanout>>,
     pub(super) owner: Owner,
+    /// The page this session's output goes to. Every delivery holds the lock
+    /// across publish and send, so a reattach's replay and its first live
+    /// chunk can neither overlap nor leave a gap.
+    pub(super) sink: Arc<Mutex<Sink>>,
+}
+
+/// A page's two channels, plus what a reloaded page gets back. The channels
+/// are `None` while no page holds the session: a reloaded page's channel ids
+/// mean nothing to its successor, and a send into them queues payload for a
+/// fetch nobody will make.
+#[derive(Default)]
+pub(crate) struct Sink {
+    pub data: Option<Channel<Response>>,
+    pub exit: Option<Channel<i32>>,
+    /// The terminal's own replay, apart from the phone link's fanout, so a
+    /// reload restores the screen whether or not a phone was ever paired.
+    pub reload: Option<ReplayRing>,
+}
+
+impl Sink {
+    pub(super) fn bind(&mut self, data: Channel<Response>, exit: Channel<i32>) {
+        self.data = Some(data);
+        self.exit = Some(exit);
+    }
+
+    /// Keeps the replay: it is what the next page gets back.
+    pub(super) fn detach(&mut self) {
+        self.data = None;
+        self.exit = None;
+    }
+
+    /// A refused send detaches the page instead of stopping the flusher: the
+    /// session keeps running, and the ring keeps its output for a reattach.
+    fn send(&mut self, chunk: Vec<u8>) {
+        if let Some(reload) = &mut self.reload {
+            reload.push(&chunk);
+        }
+        let Some(data) = &self.data else { return };
+        if let Err(e) = data.send(Response::new(chunk)) {
+            log::debug!("pty sink detached, channel refused: {e}");
+            self.data = None;
+        }
+    }
+}
+
+pub(super) fn lock_sink(sink: &Mutex<Sink>) -> std::sync::MutexGuard<'_, Sink> {
+    sink.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Drop for Session {
@@ -129,13 +183,8 @@ fn deliver(fanout: Option<&Fanout>, chunk: Vec<u8>, sink: impl FnOnce(Vec<u8>) -
     sink(chunk)
 }
 
-/// Returns once `done` is set with nothing pending, or when `sink` refuses.
-fn run_flusher(
-    pending: &Pending,
-    done: &AtomicBool,
-    fanout: Option<&Fanout>,
-    mut sink: impl FnMut(Vec<u8>) -> bool,
-) {
+/// Returns once `done` is set with nothing pending, or when `emit` refuses.
+fn run_flusher(pending: &Pending, done: &AtomicBool, mut emit: impl FnMut(Vec<u8>) -> bool) {
     let (lock, cv) = pending;
     loop {
         {
@@ -154,7 +203,7 @@ fn run_flusher(
         if chunk.is_empty() {
             continue;
         }
-        if !deliver(fanout, chunk, &mut sink) {
+        if !emit(chunk) {
             return;
         }
     }
@@ -171,6 +220,7 @@ pub fn spawn<R: Runtime>(
     workspace: WorkspaceEnv,
     blocks: bool,
     shell: Option<String>,
+    reload_ring_bytes: Option<usize>,
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
@@ -206,6 +256,7 @@ pub fn spawn<R: Runtime>(
             pixel_height: 0,
         },
         host,
+        reload_ring_bytes,
         on_data,
         on_exit,
     )
@@ -219,11 +270,18 @@ pub(super) fn spawn_command(
     owner: Owner,
     size: PtySize,
     host: SessionHost,
+    reload_ring_bytes: Option<usize>,
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
     // Before the child exists, so a malformed declaration spawns nothing.
     let fanout = declared_fanout(cascade)?;
+    if let Some(n) = reload_ring_bytes.filter(|&n| n < MIN_RELOAD_RING_BYTES) {
+        return Err(format!(
+            "{} = {n} is too small; it must be at least {MIN_RELOAD_RING_BYTES}",
+            super::RELOAD_RING_KEY
+        ));
+    }
 
     #[cfg(windows)]
     let _spawn_guard = CONPTY_LIFECYCLE_LOCK.lock().unwrap();
@@ -259,6 +317,11 @@ pub(super) fn spawn_command(
     };
 
     let exited = Arc::new(AtomicBool::new(false));
+    let sink = Arc::new(Mutex::new(Sink {
+        data: Some(on_data),
+        exit: Some(on_exit),
+        reload: reload_ring_bytes.map(ReplayRing::new),
+    }));
 
     let session = Arc::new(Session {
         #[cfg(windows)]
@@ -270,6 +333,7 @@ pub(super) fn spawn_command(
         exited: exited.clone(),
         fanout: fanout.clone(),
         owner,
+        sink: sink.clone(),
     });
 
     let pending: Arc<Pending> =
@@ -339,29 +403,24 @@ pub(super) fn spawn_command(
         })
         .expect("spawn pty reader thread");
 
-    let on_data_flush = on_data.clone();
+    let sink_f = sink.clone();
     let pending_f = pending.clone();
     let done_f = done.clone();
     let fanout_f = fanout.clone();
     thread::Builder::new()
         .name("terax-pty-flusher".into())
         .spawn(move || {
-            run_flusher(
-                &pending_f,
-                &done_f,
-                fanout_f.as_deref(),
-                |chunk| match on_data_flush.send(Response::new(chunk)) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        log::debug!("pty flusher exiting, channel closed: {e}");
-                        false
-                    }
-                },
-            );
+            run_flusher(&pending_f, &done_f, |chunk| {
+                let mut sink = lock_sink(&sink_f);
+                deliver(fanout_f.as_deref(), chunk, |chunk| {
+                    sink.send(chunk);
+                    true
+                })
+            });
         })
         .expect("spawn pty flusher thread");
 
-    let on_data_exit = on_data;
+    let sink_e = sink;
     let pending_e = pending;
     let done_e = done;
     let fanout_e = fanout;
@@ -391,28 +450,121 @@ pub(super) fn spawn_command(
                 log::error!("pty reader thread panicked: {e:?}");
             }
             let (lock, cv) = &*pending_e;
-            let tail = std::mem::take(&mut *lock.lock().unwrap());
-            if !tail.is_empty() {
-                deliver(fanout_e.as_deref(), tail, |tail| {
-                    match on_data_exit.send(Response::new(tail)) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            log::debug!("pty final-data send failed (channel closed): {e}");
-                            false
-                        }
+            {
+                let mut sink = lock_sink(&sink_e);
+                let tail = std::mem::take(&mut *lock.lock().unwrap());
+                if !tail.is_empty() {
+                    deliver(fanout_e.as_deref(), tail, |tail| {
+                        sink.send(tail);
+                        true
+                    });
+                }
+                done_e.store(true, Ordering::Release);
+                cv.notify_all();
+                if let Some(exit) = &sink.exit {
+                    if let Err(e) = exit.send(code) {
+                        log::debug!("pty exit send failed (channel closed): {e}");
                     }
-                });
-            }
-            done_e.store(true, Ordering::Release);
-            cv.notify_all();
-            if let Err(e) = on_exit.send(code) {
-                log::debug!("pty exit send failed (channel closed): {e}");
+                }
             }
             on_reaped();
         })
         .expect("spawn pty waiter thread");
 
     Ok((session, size))
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    #[test]
+    fn reload_ring_keeps_the_newest_bytes_of_a_burst_larger_than_itself() {
+        let mut sink = Sink {
+            reload: Some(ReplayRing::new(MIN_RELOAD_RING_BYTES)),
+            ..Sink::default()
+        };
+        sink.send(b"before".to_vec());
+        let line = b"\x1b[32mok\x1b[0m build step \xe2\x9c\x93\n";
+        let big: Vec<u8> = line.iter().copied().cycle().take(MAX_PENDING).collect();
+        sink.send(big.clone());
+        let prompt = b"\x1b[1;32m~\x1b[0m $ ";
+        sink.send(prompt.to_vec());
+        let got = sink.reload.as_ref().expect("ring").snapshot();
+        assert!(got.truncated);
+        assert!(!got.bytes.is_empty() && got.bytes.len() <= MIN_RELOAD_RING_BYTES);
+        assert!([&big[..], &prompt[..]].concat().ends_with(&got.bytes));
+        assert!(got.bytes.starts_with(b"\x1b[32mok"), "cut at a line start");
+        assert!(MIN_RELOAD_RING_BYTES - got.bytes.len() < line.len());
+    }
+
+    #[test]
+    fn reload_ring_replays_match_the_model_after_every_send() {
+        use super::super::fanout::model;
+        let mut rng = model::Seeded::new(0x5EED_0002);
+        for cap in [MIN_RELOAD_RING_BYTES, 32 * 1024, 1024 * 1024] {
+            for lf in model::LF_DENSITIES {
+                let mut sink = Sink {
+                    reload: Some(ReplayRing::new(cap)),
+                    ..Sink::default()
+                };
+                let mut written = Vec::new();
+                let pushes = if cap >= 1024 * 1024 { 6 } else { 14 };
+                for step in 0..pushes {
+                    let len = rng.chunk_len(cap);
+                    let chunk = rng.bytes(len, lf);
+                    written.extend_from_slice(&chunk);
+                    sink.send(chunk);
+                    let at = format!("cap {cap} lf 1/{lf} step {step}");
+                    let got = sink.reload.as_ref().expect("ring").snapshot();
+                    model::assert_bounds(&got, &written, cap, &at);
+                    assert_eq!(got, model::replay(&written, cap), "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reload_ring_at_the_default_size_looks_for_a_line_start_in_the_first_kib() {
+        use super::super::fanout::model;
+        let cap = 1024 * 1024;
+        for lf in [1023, 1024] {
+            let mut sink = Sink {
+                reload: Some(ReplayRing::new(cap)),
+                ..Sink::default()
+            };
+            let mut burst = vec![b'x'; cap];
+            burst[lf] = b'\n';
+            sink.send(b"older".to_vec());
+            sink.send(burst.clone());
+            let got = sink.reload.as_ref().expect("ring").snapshot();
+            let want = if lf == 1023 {
+                &burst[1024..]
+            } else {
+                &burst[..]
+            };
+            assert_eq!(got.bytes, want, "lf at {lf}");
+            assert_eq!(got, model::replay(&[&b"older"[..], &burst].concat(), cap));
+        }
+    }
+
+    /// The settings page refuses what the desktop would refuse at spawn only
+    /// while both sides agree on the floor.
+    #[test]
+    fn ts_replay_ring_min_matches_the_rust_floor() {
+        let src = include_str!("../../../../src/modules/settings/replayRing.ts");
+        let expr = src
+            .lines()
+            .find_map(|l| l.strip_prefix("export const REPLAY_RING_MIN ="))
+            .expect("REPLAY_RING_MIN declared in replayRing.ts");
+        let value: usize = expr
+            .trim()
+            .trim_end_matches(';')
+            .split('*')
+            .map(|f| f.trim().parse::<usize>().expect("an integer product"))
+            .product();
+        assert_eq!(value, MIN_RELOAD_RING_BYTES);
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -449,6 +601,7 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             fanout: None,
             owner: Owner::Desktop,
+            sink: Default::default(),
         });
 
         assert!(
@@ -500,6 +653,7 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             fanout: None,
             owner: Owner::Desktop,
+            sink: Default::default(),
         });
 
         drop_session(session);
@@ -545,6 +699,7 @@ mod tests {
                 pixel_height: 0,
             },
             host,
+            None,
             on_data,
             on_exit,
         )
@@ -672,9 +827,11 @@ mod tests {
         let (sink_f, fanout_f, pending_f, done_f) =
             (sink.clone(), fanout.clone(), pending.clone(), done.clone());
         let flusher = thread::spawn(move || {
-            run_flusher(&pending_f, &done_f, Some(&fanout_f), |chunk| {
-                sink_f.lock().unwrap().extend_from_slice(&chunk);
-                true
+            run_flusher(&pending_f, &done_f, |chunk| {
+                deliver(Some(&fanout_f), chunk, |chunk| {
+                    sink_f.lock().unwrap().extend_from_slice(&chunk);
+                    true
+                })
             });
         });
 

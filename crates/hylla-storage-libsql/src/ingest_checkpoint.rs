@@ -20,7 +20,10 @@ use crate::{
     artifact_mutation::{
         bump_mutation_epoch, reject_unpublished_committed_state, require_mutation_epoch,
     },
-    mapping::{record_snapshot_version_in_transaction, require_snapshot_version_in_transaction},
+    mapping::{
+        duplicate_git_hash_snapshot, record_snapshot_version_in_transaction,
+        require_snapshot_version_in_transaction,
+    },
 };
 
 const SELECT_CHECKPOINT: &str = "
@@ -183,6 +186,20 @@ impl LibsqlStorage {
             return Err(LibsqlError::IngestWorkingStateDrift {
                 artifact: request.artifact,
                 rows: working_rows,
+            });
+        }
+
+        // Finalize would refuse this hash after the candidate rows had landed;
+        // refusing here rolls the whole candidate back instead.
+        if let Some(mapping) = request.publication_mapping.as_ref()
+            && let Some(hash) = mapping.git_hash.as_deref()
+            && let Some(existing_snapshot) =
+                duplicate_git_hash_snapshot(&tx, &request.artifact, hash, request.candidate).await?
+        {
+            return Err(LibsqlError::DuplicateGitHash {
+                artifact: request.artifact,
+                git_hash: hash.to_owned(),
+                existing_snapshot,
             });
         }
 
@@ -1740,6 +1757,81 @@ mod tests {
             2,
             "finalized replay is read-only"
         );
+    }
+
+    /// A candidate whose commit hash an earlier snapshot already holds rolls
+    /// back whole: no node, no checkpoint change, no epoch advance. Left to
+    /// finalize, the rows would land first and the checkpoint stick `Applied`.
+    #[tokio::test]
+    async fn candidate_reusing_a_published_commit_hash_writes_nothing() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let mapping = |snapshot, hash: &str| SnapshotVersion {
+            snapshot,
+            version: Some(ReleaseStamp::git_ordinal(1)),
+            label: None,
+            git_hash: Some(hash.into()),
+        };
+        let mut first = candidate_request(
+            None,
+            c1,
+            vec![eligible_node("first", c1)],
+            Vec::new(),
+            digest('1'),
+            digest('2'),
+        );
+        first.publication_mapping = Some(mapping(c1, "deadbeef"));
+        storage
+            .apply_ingest_candidate(first)
+            .await
+            .expect("apply c1");
+        let mut finalize = finalize_request(c1, digest('1'), vec![9]);
+        finalize.publication_mapping = Some(mapping(c1, "deadbeef"));
+        storage
+            .finalize_ingest_candidate(finalize)
+            .await
+            .expect("finalize c1");
+        let nodes_before = row_count(&storage, "nodes").await;
+        let checkpoint_before = storage.ingest_checkpoint(&artifact()).await.unwrap();
+
+        let mut second = at_epoch(
+            candidate_request(
+                Some(c1),
+                c2,
+                vec![eligible_node("second", c2)],
+                Vec::new(),
+                digest('3'),
+                digest('4'),
+            ),
+            2,
+        );
+        second.publication_mapping = Some(mapping(c2, "deadbeef"));
+        assert!(matches!(
+            Storage::apply_ingest_candidate(&storage, second.clone()).await,
+            Err(StorageError::DuplicateGitHash {
+                ref git_hash,
+                existing_snapshot,
+                ..
+            }) if git_hash == "deadbeef" && existing_snapshot == c1.value()
+        ));
+        assert_eq!(row_count(&storage, "nodes").await, nodes_before);
+        assert_eq!(
+            storage.ingest_checkpoint(&artifact()).await.unwrap(),
+            checkpoint_before
+        );
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            2
+        );
+
+        // Control: a hash no snapshot holds applies.
+        second.publication_mapping = Some(mapping(c2, "cafef00d"));
+        storage
+            .apply_ingest_candidate(second)
+            .await
+            .expect("a new commit applies");
     }
 
     #[tokio::test]

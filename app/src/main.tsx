@@ -2,7 +2,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles/globals.css";
 
 import { installPageMenuGuard } from "@/lib/pageMenuGuard";
-import { invoke } from "@tauri-apps/api/core";
+import { detachForReload } from "@/modules/terminal/lib/reattach";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ReactDOM from "react-dom/client";
 import App from "./app/App";
@@ -22,12 +22,14 @@ if (import.meta.env.DEV && import.meta.env.VITE_REACT_SCAN === "true") {
   scan({ enabled: true });
 }
 
-// Before the reap below: a reload from the page menu would run it again.
-// Before the reap below: a reload from the page menu would run it again.
 installPageMenuGuard(document);
 
-// Reap PTY sessions orphaned by a prior webview load before any tab spawns.
-await invoke("pty_close_all").catch(() => {});
+// Before any tab spawns: a reload's shells are detached here and claimed or
+// reaped once the workspace restores. On failure none are claimed, so the
+// restore reaps them all rather than leaving them running unseen.
+await detachForReload().catch((e: unknown) =>
+  console.error("[hylla] detaching shells on load failed:", e),
+);
 
 // Seed before first paint so default tab mounts at target cwd (no flicker).
 await initLaunchDir();

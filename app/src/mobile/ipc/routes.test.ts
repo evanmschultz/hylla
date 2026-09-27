@@ -47,7 +47,7 @@ describe("mobile invoke routing", () => {
     expect((err as Error).message).toContain("pty_open");
   });
 
-  it("refuses pty_close_all, secrets_* and ai_http_* before either invoker sees them", async () => {
+  it("refuses the desktop's reload lifecycle, secrets_* and ai_http_* before either invoker sees them", async () => {
     const local: string[] = [];
     mockIPC((cmd) => {
       local.push(cmd);
@@ -57,7 +57,9 @@ describe("mobile invoke routing", () => {
     setRemoteInvoker(remote as unknown as Invoker);
 
     for (const cmd of [
-      "pty_close_all",
+      "pty_detach_all",
+      "pty_reap_unclaimed",
+      "pty_reattach",
       "secrets_get",
       "secrets_get_all",
       "ai_http_stream",
@@ -111,7 +113,7 @@ describe("mobile invoke routing", () => {
       "plugin:biometricx|status",
       "link_other",
       "pty_open",
-      "pty_close_all",
+      "pty_reap_unclaimed",
       "plugin:event|listen",
       "plugin:event|unlisten",
       "plugin:opener|open_path",

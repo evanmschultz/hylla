@@ -222,6 +222,22 @@ where
         /// Snapshot carried by the rejected publication mapping.
         mapping_snapshot: i64,
     },
+    /// This commit is already ingested for this artifact and branch. One commit
+    /// maps to one snapshot, so publishing it again could only fail after the
+    /// write; refusing first leaves the corpus as it was.
+    #[error(
+        "commit {git_hash} is already ingested as snapshot {existing_snapshot}. Nothing was written. Commit a change, then ingest again"
+    )]
+    CommitAlreadyIngested {
+        /// The commit this ingest would have published.
+        git_hash: String,
+        /// The committed snapshot that commit already maps to.
+        existing_snapshot: i64,
+    },
+    /// Reading the recorded snapshot↔version mappings failed, so whether this
+    /// commit is already ingested is unknown — and unknown refuses.
+    #[error("read the recorded snapshot-version mappings: {0}")]
+    ReadMappings(#[source] StorageError),
     /// M-D1b ruling 3 (meta-committedness coherence): the artifact's
     /// PERSISTED `latest_version` read at the forward guard is itself NOT
     /// COMMITTED — a working sub-sequence or a negative multiple of
@@ -1205,6 +1221,29 @@ where
                 return Err(IngestError::NotForward {
                     attempted: version.value(),
                     current: current.value(),
+                });
+            }
+        }
+
+        // Finalize records the mapping only after the candidate rows land, and
+        // the commit hash is injective per artifact+branch: a hash already held
+        // by another snapshot would fail there with the rows already written.
+        if let Some(hash) = publication_mapping
+            .as_ref()
+            .and_then(|mapping| mapping.git_hash.as_deref())
+        {
+            let recorded = self
+                .storage
+                .snapshot_versions(&artifact)
+                .await
+                .map_err(IngestError::ReadMappings)?;
+            if let Some(existing) = recorded
+                .iter()
+                .find(|row| row.git_hash.as_deref() == Some(hash) && row.snapshot != version)
+            {
+                return Err(IngestError::CommitAlreadyIngested {
+                    git_hash: hash.to_owned(),
+                    existing_snapshot: existing.snapshot.value(),
                 });
             }
         }
@@ -3197,6 +3236,140 @@ mod tests {
         );
     }
 
+    fn commit_mapping(snapshot: Snapshot, hash: &str) -> SnapshotVersion {
+        SnapshotVersion {
+            snapshot,
+            version: Some(ReleaseStamp::git_ordinal(1)),
+            label: None,
+            git_hash: Some(hash.to_owned()),
+        }
+    }
+
+    /// Everything a second ingest could have touched, read back from the store.
+    async fn published_state(
+        storage: &LibsqlStorage,
+        artifact: &ArtifactRef,
+    ) -> (
+        Snapshot,
+        u64,
+        Vec<SnapshotVersion>,
+        Option<IngestCheckpoint>,
+        u64,
+    ) {
+        (
+            Storage::get_artifact(storage, artifact)
+                .await
+                .expect("artifact")
+                .latest_version,
+            storage
+                .artifact_mutation_epoch(artifact)
+                .await
+                .expect("epoch"),
+            Storage::snapshot_versions(storage, artifact)
+                .await
+                .expect("mappings"),
+            storage
+                .ingest_checkpoint(artifact)
+                .await
+                .expect("checkpoint"),
+            Storage::graph_head(storage, Some(Scope::Artifact(artifact.clone())))
+                .await
+                .expect("head")
+                .node_count,
+        )
+    }
+
+    /// Re-ingesting the commit an earlier snapshot already published refuses
+    /// before any write. Finalize alone would reject the duplicate hash only
+    /// after the candidate rows had landed, leaving an `Applied` checkpoint that
+    /// blocks every later ingest.
+    #[tokio::test]
+    async fn reingesting_an_already_published_commit_refuses_before_any_write() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let head = commit_main(&root, &[("lib.rs", "fn f() -> i32 {\n    1\n}\n")]);
+        // `commit_main` writes no index; a clean tree needs one, since the
+        // publication path refuses a dirty tree.
+        let repo = gix::open(root.as_std_path()).expect("open repo");
+        let tree = repo
+            .find_commit(head)
+            .expect("head commit")
+            .tree_id()
+            .expect("head tree")
+            .detach();
+        repo.index_from_tree(tree.as_ref())
+            .expect("index from tree")
+            .write(gix::index::write::Options::default())
+            .expect("write index");
+        let head = head.to_string();
+        let artifact = ArtifactRef::new("github.com/me/same-commit", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+
+        p.ingest_with_publication(
+            &root,
+            artifact.clone(),
+            one,
+            Some(commit_mapping(one, &head)),
+        )
+        .await
+        .expect("first ingest publishes the commit");
+        let before = published_state(&storage, &artifact).await;
+
+        let err = p
+            .ingest_with_publication(
+                &root,
+                artifact.clone(),
+                two,
+                Some(commit_mapping(two, &head)),
+            )
+            .await
+            .expect_err("the same commit must refuse");
+        match &err {
+            IngestError::CommitAlreadyIngested {
+                git_hash,
+                existing_snapshot,
+            } => {
+                assert_eq!(git_hash, &head);
+                assert_eq!(*existing_snapshot, one.value());
+            }
+            other => panic!("expected CommitAlreadyIngested, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains("Nothing was written"),
+            "the refusal says the corpus is untouched: {err}"
+        );
+        assert_eq!(
+            published_state(&storage, &artifact).await,
+            before,
+            "head, epoch, mappings, checkpoint and nodes are exactly as before"
+        );
+
+        // Control: a commit no snapshot holds publishes, so the refusal is
+        // keyed on the hash and not on "any second ingest".
+        p.ingest_with_publication(
+            &root,
+            artifact.clone(),
+            two,
+            Some(commit_mapping(
+                two,
+                "ffffffffffffffffffffffffffffffffffffffff",
+            )),
+        )
+        .await
+        .expect("a new commit publishes");
+        assert_eq!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            two
+        );
+    }
+
     /// A re-ingest REFUSES while working rows exist, and the rows SURVIVE.
     ///
     /// The band carries no liveness predicate, so "stranded" is unprovable from
@@ -3852,6 +4025,7 @@ mod tests {
             initialization_options: None,
             experimental_capabilities: None,
             ready_failures: Vec::new(),
+            ready_signals: Vec::new(),
             stderr_tail_bytes: 16 * 1024,
         }
     }

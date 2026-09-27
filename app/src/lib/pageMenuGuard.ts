@@ -1,7 +1,7 @@
 /**
- * WebKit's page menu offers Reload, and `main.tsx` runs `pty_close_all` on
- * every load, so one right-click on empty chrome is one click from killing
- * every shell. Bubble phase, never capture: Radix menus skip an event that is
+ * WebKit's page menu offers Reload and browser-page items that mean nothing in
+ * an app window; a reload also drops unsaved editor state and any shell a
+ * private tab holds. Bubble phase, never capture: Radix menus skip an event that is
  * already prevented, so they must see it first. Text fields keep their native
  * Cut/Copy/Paste menu.
  */

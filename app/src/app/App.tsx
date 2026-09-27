@@ -215,6 +215,7 @@ export default function App() {
     updateTab,
     selectByIndex,
     setLeafCwd,
+    setTabLaunch,
     focusPane,
     focusNextPaneInTab,
     splitActivePane,
@@ -1628,6 +1629,7 @@ export default function App() {
               onClose={handleClose}
               onPin={pinTab}
               onRename={handleRenameTab}
+              onSetLaunch={setTabLaunch}
               onReorder={reorderTabByGap}
               onToggleSidebar={toggleSidebar}
               onOpenCommandPalette={() => openCommandPalette("commands")}

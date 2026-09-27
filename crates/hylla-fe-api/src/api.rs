@@ -704,17 +704,7 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .collect();
         let servers =
             hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
-                let candidates = decl
-                    .candidates()
-                    .iter()
-                    .map(|c| hylla_ingest::ServerCandidate {
-                        command: c.command.clone(),
-                        args: c.args.clone(),
-                        install_hint: c.install_hint.clone(),
-                        initialization_options: c.initialization_options.clone(),
-                        send_process_id: c.send_process_id,
-                    })
-                    .collect();
+                let candidates = decl.candidates().iter().map(server_candidate).collect();
                 (decl.language().to_owned(), candidates)
             }))
             .with_language_requirements(requirements)
@@ -778,6 +768,45 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
     }
 }
 
+/// One declared candidate as the one ingest launches. Every field is named on
+/// both sides, so a member either side adds fails to compile here.
+#[cfg(feature = "work-board")]
+fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::ServerCandidate {
+    let hylla_settings::LspCandidate {
+        command,
+        args,
+        install_hint,
+        initialization_options,
+        send_process_id,
+        experimental_capabilities,
+        ready_signals,
+        ready_failures,
+    } = declared;
+    hylla_ingest::ServerCandidate {
+        command: command.clone(),
+        args: args.clone(),
+        install_hint: install_hint.clone(),
+        initialization_options: initialization_options.clone(),
+        send_process_id: *send_process_id,
+        experimental_capabilities: experimental_capabilities.clone(),
+        ready_signals: ready_signals
+            .iter()
+            .map(|s| hylla_ingest::ReadySignal {
+                method: s.method.clone(),
+                when: s.when.clone(),
+            })
+            .collect(),
+        ready_failures: ready_failures
+            .iter()
+            .map(|f| hylla_ingest::ReadyFailure {
+                method: f.method.clone(),
+                when: f.when.clone(),
+                message_pointer: f.message_pointer.clone(),
+            })
+            .collect(),
+    }
+}
+
 /// The declared milliseconds as the bounds a session observes. Every field is
 /// named, so a bound either side adds fails to compile here.
 #[cfg(feature = "work-board")]
@@ -808,15 +837,15 @@ fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::
         shutdown_timeout: ms(shutdown_timeout_ms),
         exit_deadline: ms(exit_deadline_ms),
         exit_poll: ms(exit_poll_ms),
-        // Placeholders. The handshake members belong to the SERVER and are
-        // declared per candidate, so `ServerCandidate::handshake` overwrites
-        // both before any session is configured; nothing reads what is set here.
+        // Placeholders. The handshake members and status notifications belong
+        // to the SERVER and are declared per candidate, so
+        // `ServerCandidate::handshake` overwrites all five before any session
+        // is configured; nothing reads what is set here.
         process_id: None,
         initialization_options: None,
-        // Server status extensions have no declaration surface yet, so none is
-        // sent and readiness is decided by probing alone.
         experimental_capabilities: None,
         ready_failures: Vec::new(),
+        ready_signals: Vec::new(),
         // No declared bound yet: bage's own default tail.
         stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }

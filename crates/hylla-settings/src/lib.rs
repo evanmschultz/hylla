@@ -93,7 +93,9 @@ pub use lagom_assets::{
     ShippedDenySet, ShippedLagomPolicy, parse_deny_set, parse_lagom_policy, shipped_deny_sets,
     shipped_lagom_policies, shipped_names,
 };
-pub use lsp::{InvalidLspDeclaration, LspCandidate, LspDeclaration, LspServer};
+pub use lsp::{
+    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, LspServer,
+};
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
@@ -312,7 +314,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 40);
+        assert_eq!(v, 41);
 
         for table in [
             "settings",
