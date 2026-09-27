@@ -247,16 +247,12 @@ mod tests {
 
     const SECRET: &str = "openrouter-secret-value";
 
-    /// The shipped floor, read rather than restated: a hand copy stays green when the asset
-    /// widens, and the asset's vouch list is the whole gate (DL-375).
-    const SHIPPED_ASSET: &str = include_str!("../../../../packaging/lagom/deny/omp-default.toml");
-
-    /// The set these tests hand the adapter: the shipped asset itself, so the generated
-    /// `config.yml` snapshot stays the shipped shape. The adapter compiles no deny value, and
-    /// that the ASSET is what a real route resolves is locked in
-    /// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+    /// The set these tests hand the adapter: the shipped `omp-default` floor itself, read
+    /// rather than restated, so the generated `config.yml` snapshot stays the shipped shape and
+    /// a widened vouch list cannot stay green (DL-375). That the shipped set is what a real
+    /// route resolves is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
     fn deny_set() -> BuiltinDenySet {
-        crate::deny::shipped_floor(SHIPPED_ASSET)
+        crate::deny::shipped_floor("omp-default")
     }
 
     /// The shipped floor with `extra` also vouched.

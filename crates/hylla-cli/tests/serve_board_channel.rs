@@ -124,19 +124,17 @@ impl Serve {
         Self::spawn_command(command)
     }
 
-    /// `hylla serve` behind `lagom serve`, the way `.mcp.json` launches it.
-    fn spawn_behind_lagom(lagom: &str, policy: &Path, data_dir: &Path) -> Self {
-        let mut command = Command::new(lagom);
-        command.env("HYLLA_DATA_DIR", data_dir);
+    /// `hylla serve` behind the gate built into `hylla`, the way a minted `.mcp.json` entry
+    /// launches it: `record` is a persisted mint record naming that serve as its upstream. The
+    /// gate runs with an EMPTY `PATH`, so no separate `lagom` can stand in for it.
+    fn spawn_behind_gate(record: &Path, data_dir: &Path, no_path: &Path) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+        command.env("HYLLA_DATA_DIR", data_dir).env("PATH", no_path);
         command.args([
-            "serve",
-            "--config",
-            policy.to_str().expect("utf8"),
-            "--",
-            env!("CARGO_BIN_EXE_hylla"),
-            "serve",
-            "--board-channel",
-            ASKER,
+            hylla_harness::GATE_SUBCOMMAND,
+            hylla_harness::GATE_ACTION,
+            "--record",
+            record.to_str().expect("utf8"),
         ]);
         Self::spawn_command(command)
     }
@@ -373,21 +371,41 @@ async fn with_the_channel_off_nothing_is_declared_or_sent() {
     assert!(channel_events(&seen).is_empty(), "sent while off: {seen:?}");
 }
 
-/// `.mcp.json` routes hylla through `lagom serve`. The capability and the
-/// event must cross it unchanged. Run with `--run-ignored all`; set
-/// `HYLLA_TEST_LAGOM_BIN` to test a lagom other than the one on PATH.
+/// A minted `.mcp.json` entry routes hylla through the gate built into `hylla`. The capability
+/// and the event must cross it unchanged.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the lagom binary"]
 async fn the_capability_and_the_event_cross_lagom() {
-    let lagom = std::env::var("HYLLA_TEST_LAGOM_BIN").unwrap_or_else(|_| "lagom".to_owned());
     let fixture = Fixture::new();
-    let policy = fixture.data_dir.with_file_name("lagom.toml");
-    std::fs::write(&policy, "default-presence = \"keep\"\n").expect("write lagom policy");
+    let keep: hylla_harness::Policy =
+        serde_json::from_value(json!({"default_presence": "keep"})).expect("policy");
+    let record = hylla_harness::mint_gate(
+        "board-channel",
+        &keep,
+        None,
+        hylla_harness::UpstreamCommand {
+            command: env!("CARGO_BIN_EXE_hylla").to_owned(),
+            args: vec![
+                "serve".to_owned(),
+                "--board-channel".to_owned(),
+                ASKER.to_owned(),
+            ],
+            env: Vec::new(),
+        },
+    )
+    .expect("mint");
+    let record_path = fixture.data_dir.with_file_name("mint.json");
+    std::fs::write(
+        &record_path,
+        serde_json::to_vec(&record).expect("record serializes"),
+    )
+    .expect("write the mint record");
+    let no_path = fixture.data_dir.with_file_name("empty-path");
+    std::fs::create_dir_all(&no_path).expect("create the empty PATH dir");
     let work = fixture.work().await;
     card(&work).await;
     let mine = ask(&work, "a-mine", ASKER).await;
 
-    let mut serve = Serve::spawn_behind_lagom(&lagom, &policy, &fixture.data_dir);
+    let mut serve = Serve::spawn_behind_gate(&record_path, &fixture.data_dir, &no_path);
     let init = serve.initialize();
     assert_eq!(
         init["capabilities"]["experimental"]["claude/channel"],

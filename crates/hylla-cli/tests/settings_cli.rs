@@ -191,32 +191,164 @@ async fn model_and_provider_rows_are_whole_and_validated() {
     );
 }
 
-/// DL-390: the lagom policy root is a row `hylla settings set` writes, read
-/// back naming the row; a relative root is refused before anything lands.
+/// DL-390, DL-394 item 3: every lagom ceiling a route names is a settings row.
+/// A fresh root reads the shipped definition and mints nothing; `set` stores a
+/// whole document after lagom's own reader and the sealed rule accept it; `get`
+/// shows what is stored and where it came from; `reset` returns to shipped.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_lagom_policy_root_is_a_settings_row() {
+async fn a_lagom_policy_is_a_settings_row_read_set_and_reset() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path();
-    let root = data.join("policies");
-    let declared = json!({"policy_root": root.to_str().expect("utf8")});
+    const KEY: &str = "lagom.policy.summary";
 
-    let got = json_out(data, &["get", "lagom"]);
+    let got = json_out(data, &["get", KEY]);
     assert_eq!(
-        field(&got, "lagom.policy_root")["value"],
-        Value::Null,
+        field(&got, "lagom.policy.summary.origin")["value"],
+        "default"
+    );
+    assert_eq!(field(&got, KEY)["source"], "shipped", "{got}");
+    assert!(
+        field(&got, KEY)["value"]["tools"]["hylla_submit_summary"].is_object(),
+        "{got}"
+    );
+    let listed = json_out(data, &["list"]);
+    let keys: Vec<&str> = listed["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter_map(|r| r["key"].as_str())
+        .collect();
+    for shipped in ["lagom.policy.orchestrator", KEY, "deny_set.claude-summary"] {
+        assert!(keys.contains(&shipped), "{shipped} not listed: {keys:?}");
+    }
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    let sealed = json!({"lagom_policy": 1, "default_presence": "drop", "tools": {"hylla_search": {"presence": "keep"}}});
+    for (bad, needle) in [
+        (
+            json!({"lagom_policy": 1, "default_presence": "keep"}).to_string(),
+            "open",
+        ),
+        (json!({"lagom_policy": 1}).to_string(), "default_presence"),
+        (
+            json!({"lagom_policy": 2, "default_presence": "drop"}).to_string(),
+            "format 2",
+        ),
+        (
+            json!({"lagom_policy": 1, "default_presence": "drop", "toolz": {}}).to_string(),
+            "toolz",
+        ),
+        ("summary.toml".to_owned(), "not JSON"),
+    ] {
+        let stderr = refused(data, KEY, &bad);
+        assert!(stderr.contains(needle), "{bad}: {stderr}");
+        assert!(stderr.contains("nothing was written"), "{stderr}");
+        assert_eq!(stored(data, KEY).await, None, "{bad}: a refusal wrote");
+    }
+
+    settings_set(data, KEY, &sealed.to_string());
+    // Stored in lagom's canonical form: every rule spelled out, so the row reads the same
+    // whichever lagom writes it next.
+    let canonical = json!({"lagom_policy": 1, "default_presence": "drop", "tools":
+        {"hylla_search": {"presence": "keep", "description": "passthrough"}}});
+    assert_eq!(stored(data, KEY).await, Some(canonical.clone()));
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(
+        field(&got, "lagom.policy.summary.origin")["value"],
+        "changed"
+    );
+    assert_eq!(field(&got, KEY)["value"], canonical, "{got}");
+    assert_eq!(
+        field(&got, KEY)["source"],
+        format!("settings:{KEY}"),
         "{got}"
     );
 
-    let stderr = refused(data, "lagom", r#"{"policy_root":"packaging/lagom"}"#);
-    assert!(stderr.contains("relative"), "{stderr}");
-    assert_eq!(stored(data, "lagom").await, None, "a refusal wrote");
+    json_out(data, &["reset", KEY]);
+    assert_eq!(stored(data, KEY).await, None, "reset deletes the row");
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(
+        field(&got, "lagom.policy.summary.origin")["value"],
+        "default"
+    );
+}
 
-    settings_set(data, "lagom", &declared.to_string());
-    assert_eq!(stored(data, "lagom").await, Some(declared));
-    let got = json_out(data, &["get", "lagom"]);
-    let f = field(&got, "lagom.policy_root");
-    assert_eq!(f["value"], json!(root.to_str().expect("utf8")), "{got}");
-    assert_eq!(f["source"], json!("settings:lagom"), "{got}");
+/// A deny set is a settings row too, and its env switches are screened at the
+/// write: a name off the list is refused naming the variable, never its value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deny_set_is_a_settings_row_and_an_env_value_is_screened() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    const KEY: &str = "deny_set.mine";
+
+    let stderr = refused(
+        data,
+        KEY,
+        r#"{"deny":[],"settings":{"env":{"ANTHROPIC_API_KEY":"sk-cli-leak"}}}"#,
+    );
+    assert!(stderr.contains("ANTHROPIC_API_KEY"), "{stderr}");
+    assert!(!stderr.contains("sk-cli-leak"), "{stderr}");
+
+    let declared = json!({"deny": ["Bash"], "argv_allow": ["claude"]});
+    settings_set(data, KEY, &declared.to_string());
+    assert_eq!(stored(data, KEY).await, Some(declared.clone()));
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(field(&got, "deny_set.mine.origin")["value"], "custom");
+    assert_eq!(field(&got, KEY)["value"], declared);
+
+    let out = hylla(data)
+        .args(["settings", "get", "deny_set.no-such"])
+        .output()
+        .expect("run hylla settings get");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("hylla settings list"),
+        "an unknown name points at the list"
+    );
+}
+
+/// One bad `lagom.policy.*` row does not take `list` down: the others still show, and the bad
+/// row is named as invalid with its reason and the fix. `get` on it still refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_names_a_bad_lagom_row_and_still_shows_the_others() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    const BAD: &str = "lagom.policy.broken";
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .setting_set(BAD, &json!({"lagom_policy": 1, "default_presence": "keep"}))
+        .await
+        .expect("a row another build wrote");
+
+    let listed = json_out(data, &["list"]);
+    let rows = listed["rows"].as_array().expect("rows");
+    let keys: Vec<&str> = rows.iter().filter_map(|r| r["key"].as_str()).collect();
+    for good in ["notify", "lagom.policy.summary", "deny_set.claude-summary"] {
+        assert!(keys.contains(&good), "{good} not listed: {keys:?}");
+    }
+    let bad = rows
+        .iter()
+        .find(|r| r["key"] == json!(BAD))
+        .unwrap_or_else(|| panic!("{BAD} not named: {keys:?}"));
+    assert_eq!(field(bad, "lagom.policy.broken.origin")["value"], "invalid");
+    let error = field(bad, "lagom.policy.broken.error")["value"]
+        .as_str()
+        .expect("reason");
+    assert!(error.contains("open"), "{error}");
+    assert!(
+        error.contains("hylla settings reset lagom.policy.broken"),
+        "{error}"
+    );
+
+    let out = hylla(data)
+        .args(["settings", "get", BAD])
+        .output()
+        .expect("run hylla settings get");
+    assert!(!out.status.success(), "get on a bad row must refuse");
 }
 
 #[test]

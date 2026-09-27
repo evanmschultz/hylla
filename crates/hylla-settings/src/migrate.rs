@@ -60,7 +60,8 @@
 //! [`PROFILE_ENV_NAMES_STEP`] `harness_profiles.env_names`, the variable NAMES
 //! a profile passes from the spawning environment, then [`ARTIFACT_TYPES_STEP`]
 //! the declared artifact-type registry, then [`ROUTE_EFFORT_STEP`]
-//! `agent_routes.effort`, the reasoning effort a route declares). Each
+//! `agent_routes.effort`, the reasoning effort a route declares, then
+//! [`LAGOM_ASSET_NAMES_STEP`], route refs to lagom assets as names). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -75,7 +76,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = ROUTE_EFFORT_STEP;
+pub const SCHEMA_VERSION: i64 = LAGOM_ASSET_NAMES_STEP;
 
 /// The version the `harness_profiles.env_names` step stamps. Shipped; frozen.
 pub(crate) const PROFILE_ENV_NAMES_STEP: i64 = 36;
@@ -86,6 +87,11 @@ pub(crate) const ARTIFACT_TYPES_STEP: i64 = PROFILE_ENV_NAMES_STEP + 1;
 /// The version the `agent_routes.effort` step stamps. ONE constant, so its
 /// place in the sequence moves in one place.
 pub(crate) const ROUTE_EFFORT_STEP: i64 = ARTIFACT_TYPES_STEP + 1;
+
+/// The version the step that moved lagom assets into `settings.db` stamps:
+/// route refs become names and the retired `lagom` row goes. ONE constant, so
+/// its place in the sequence moves in one place.
+pub(crate) const LAGOM_ASSET_NAMES_STEP: i64 = ROUTE_EFFORT_STEP + 1;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -2030,6 +2036,16 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 tx.execute_batch(DDL_ROUTE_EFFORT).await.seal()?;
             }
         }
+        from if from == LAGOM_ASSET_NAMES_STEP - 1 => {
+            // TABLE guards as on the `15` arm: a file without a table has no row to rename or
+            // delete. Both writes are idempotent, so a replay after a crash re-enters cleanly.
+            if table_exists(tx, "agent_routes").await? {
+                crate::lagom_assets::rename_route_refs(tx).await?;
+            }
+            if table_exists(tx, "settings").await? {
+                crate::lagom_assets::delete_policy_root_row(tx).await?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3797,7 +3813,7 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: "claude".to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["-p".to_owned(), "--json".to_owned()],
             // Synthetic NAMES; no column on this table can hold a value.
@@ -5762,9 +5778,10 @@ mod tests {
                 PROFILE_ENV_NAMES_STEP,
                 ARTIFACT_TYPES_STEP,
                 ROUTE_EFFORT_STEP,
+                LAGOM_ASSET_NAMES_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 38],
+            [35, 36, 37, 38, 39, 39],
             "a shipped step number never moves; a new step appends"
         );
     }
@@ -5821,10 +5838,7 @@ mod tests {
         drop(early);
 
         let db = crate::SettingsDb::open(&path).await.expect("migrate");
-        assert_eq!(
-            user_version(db.conn()).await.expect("uv"),
-            ROUTE_EFFORT_STEP
-        );
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         let route = db
             .routes_get("carried")
             .await

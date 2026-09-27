@@ -478,7 +478,7 @@ mod tests {
             kind: "claude".into(),
             profile_name: "claude".into(),
             model: "m".into(),
-            base_policy_ref: "summary.toml".into(),
+            base_policy_ref: "summary".into(),
             upstream_command: "hylla".into(),
             upstream_args: vec!["serve".into()],
             upstream_env_names: Vec::new(),

@@ -596,8 +596,31 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// This binary, as the gate every agent it spawns launches.
+fn own_gate() -> Result<hylla_fe_api::GateProgram, BoxError> {
+    let exe = std::env::current_exe()?;
+    let exe = camino::Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| format!("devserver binary path is not UTF-8: {}", p.display()))?;
+    Ok(hylla_fe_api::GateProgram::new(exe)?)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
+    // First, before logging: a spawned agent's MCP entry launched this binary as its gate, and
+    // stdout is that agent's JSON-RPC channel from the first byte.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(invocation) = hylla_fe_api::gate_invocation(&argv) {
+        let served = match invocation {
+            Ok(invocation) => hylla_fe_api::serve_gate(invocation).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = served {
+            eprintln!("hylla gate: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     // Not `?`: `Termination` renders a returned `Err` with `Debug`, which prints
     // the variant name and hides the refusal the operator has to act on.
     if let Err(e) = hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Capture) {
@@ -689,21 +712,29 @@ async fn main() -> Result<(), BoxError> {
     }
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;
-    // The policy root and run bounds are NOT required here: the runner refuses an answer naming
-    // whichever is undeclared, so a devserver serving only the board still starts.
+    // The run bounds are NOT required here: the runner refuses an answer naming whichever is
+    // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {
         Some(dirs) => {
             let audit = AuditDb::open(&dirs.audit_db().path).await?;
+            let gate = own_gate()?;
             let starter = WorkflowStarter::new(
                 settings.clone(),
                 audit.clone(),
                 dirs.clone(),
                 cascade.clone(),
                 Author::new(DEVELOPER)?,
+                gate.clone(),
             );
-            let runner =
-                CardAnswerRunner::open(settings, audit, dirs, cascade, Author::new(DEVELOPER)?)
-                    .await?;
+            let runner = CardAnswerRunner::open(
+                settings,
+                audit,
+                dirs,
+                cascade,
+                Author::new(DEVELOPER)?,
+                gate,
+            )
+            .await?;
             state.with_card_answer(runner).with_workflow_start(starter)
         }
         None => {

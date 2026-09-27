@@ -128,7 +128,7 @@ pub struct AgentRouteDeclarationWire {
     pub profile_name: String,
     /// Model id handed to the harness.
     pub model: String,
-    /// Reference to the sealed base-policy asset.
+    /// Name of the sealed lagom ceiling in settings.db.
     pub base_policy_ref: String,
     /// Upstream executable.
     pub upstream_command: String,
@@ -138,9 +138,9 @@ pub struct AgentRouteDeclarationWire {
     pub upstream_args: Vec<String>,
     /// Environment variable names required upstream, never their values.
     pub upstream_env_names: Vec<String>,
-    /// Reference to the builtin-tool deny-set asset. Required key, nullable
-    /// value: `null` is no declaration, `""` names the empty-named asset
-    /// (DL-304), and an omitted key is refused rather than read as either.
+    /// Name of the builtin-tool deny set in settings.db. Required key, nullable
+    /// value: `null` is no declaration, and an omitted key is refused rather
+    /// than read as one. A name nothing declares is refused.
     #[serde(deserialize_with = "Option::deserialize")]
     pub deny_set_ref: Option<String>,
     /// Reasoning effort the harness is launched at, in its own vocabulary (`low`, `high`, …).
@@ -197,7 +197,7 @@ pub struct AgentRouteOutput {
     pub profile_name: String,
     /// Model id handed to the harness.
     pub model: String,
-    /// Reference to the sealed base-policy asset.
+    /// Name of the sealed lagom ceiling.
     pub base_policy_ref: String,
     /// Upstream executable.
     pub upstream_command: String,
@@ -205,8 +205,7 @@ pub struct AgentRouteOutput {
     pub upstream_args: Vec<String>,
     /// Environment variable NAMES, never their values.
     pub upstream_env_names: Vec<String>,
-    /// Reference to the builtin-tool deny-set asset; absent stays distinct from
-    /// the empty-named asset.
+    /// Name of the builtin-tool deny set; absent is no declaration.
     pub deny_set_ref: Option<String>,
     /// Declared reasoning effort; absent means the harness default.
     pub effort: Option<String>,
@@ -350,11 +349,11 @@ mod tests {
             "kind": "claude-code",
             "profile_name": "claude",
             "model": "opus",
-            "base_policy_ref": "packaging/lagom/researcher.toml",
+            "base_policy_ref": "researcher",
             "upstream_command": "claude",
             "upstream_args": ["-p", "b c"],
             "upstream_env_names": ["SYNTHETIC_TOKEN_NAME"],
-            "deny_set_ref": "packaging/lagom/deny/researcher.toml",
+            "deny_set_ref": "claude-default",
             "effort": "low",
         })
     }
@@ -387,10 +386,7 @@ mod tests {
         let named = serde_json::from_value::<AgentRouteDeclarationWire>(declaration())
             .expect("named")
             .lower();
-        assert_eq!(
-            named.deny_set_ref.as_deref(),
-            Some("packaging/lagom/deny/researcher.toml")
-        );
+        assert_eq!(named.deny_set_ref.as_deref(), Some("claude-default"));
         assert_eq!(named.upstream_args, vec!["-p".to_owned(), "b c".to_owned()]);
         assert_eq!(named.effort.as_deref(), Some("low"));
 

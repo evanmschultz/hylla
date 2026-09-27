@@ -5,8 +5,9 @@
 //! round-trips the column proves the mechanism and not the feature, so every oracle here runs the
 //! REAL lowering into the REAL adapter and reads the bytes the spawn would seed.
 //!
-//! The declared sets are chosen so no compiled value can satisfy them: each carries a tool name
-//! that appears nowhere in this workspace outside its own asset.
+//! Deny sets live in `settings.db`: a route names one, and the spawn resolves its row, else the
+//! shipped definition. The declared sets are chosen so no compiled value can satisfy them: each
+//! carries a tool name that appears nowhere in this workspace outside the test that declares it.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,19 +15,19 @@ use std::path::{Path, PathBuf};
 use hylla_harness::{HarnessKind, RunDir, SeededRunDir, SpawnCredentials, adapter_for};
 use hylla_runtime::{
     RuntimeError,
-    routes::{SpawnInputs, to_agent_route},
+    routes::{SpawnInputs, resolve_deny_set, to_agent_route},
 };
 use hylla_settings::{
-    AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
-    OutputMode as DeclaredOutputMode, SettingsDb,
+    AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile, LagomAsset,
+    OutputMode as DeclaredOutputMode, SettingsDb, SettingsError,
 };
 use time::OffsetDateTime;
 
-/// A name no compiled deny constant could produce: it exists only in the asset a test writes.
+/// A name no compiled deny constant could produce: it exists only in the set a test declares.
 const SYNTHETIC_TOOL: &str = "SyntheticDeclaredOnlyTool";
 const PROFILE: &str = "deny-set-profile";
-/// The program a test-written asset vouches. No adapter compiles it, so a spawn reaching it under
-/// the SHIPPED asset is refused — which is the vouch gate working, not a fixture to widen.
+/// The program a test-declared set vouches. No adapter compiles it, so a spawn reaching it under
+/// the SHIPPED set is refused — which is the vouch gate working, not a fixture to widen.
 const PROGRAM: &str = "deny-set-program";
 
 /// The repo root, resolved from the manifest — nextest gives no cwd guarantee.
@@ -34,27 +35,12 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A policy root holding the sealed ceiling every route below names, plus whatever deny assets a
-/// test writes into `deny/`. Copied rather than pointed at the repo so a test's own asset cannot
-/// land in a tracked directory.
-fn policy_root(dir: &tempfile::TempDir) -> PathBuf {
-    let root = dir.path().to_path_buf();
-    std::fs::create_dir_all(root.join("packaging/lagom/deny")).expect("create the deny dir");
-    for asset in ["researcher.toml", "deny/claude-default.toml"] {
-        std::fs::copy(
-            repo_root().join("packaging/lagom").join(asset),
-            root.join("packaging/lagom").join(asset),
-        )
-        .unwrap_or_else(|e| panic!("copy {asset}: {e}"));
-    }
-    root
-}
-
-/// Writes a deny asset and returns the ref a route stores for it.
-fn write_deny_asset(root: &Path, name: &str, body: &str) -> String {
-    let rel = format!("packaging/lagom/deny/{name}");
-    std::fs::write(root.join(&rel), body).expect("write the deny asset");
-    rel
+/// Declares the deny set `name` through the real write door and returns the name a route stores.
+async fn declare_deny_set(db: &SettingsDb, name: &str, document: &serde_json::Value) -> String {
+    db.deny_set_set(name, &document.to_string())
+        .await
+        .unwrap_or_else(|e| panic!("declare the deny set {name}: {e}"));
+    name.to_owned()
 }
 
 async fn on_disk(dir: &tempfile::TempDir) -> SettingsDb {
@@ -84,8 +70,8 @@ fn placed_model() -> String {
 }
 
 /// A declared profile whose argv is `argv`. The vouch gate judges the program too, so a test
-/// running under the SHIPPED asset declares what that asset vouches and a test writing its own
-/// asset vouches [`PROGRAM`] there.
+/// running under the SHIPPED set declares what that set vouches and a test declaring its own set
+/// vouches [`PROGRAM`] there.
 fn profile_row_argv(argv: Vec<String>) -> DeclaredProfile {
     DeclaredProfile {
         name: PROFILE.to_owned(),
@@ -128,7 +114,7 @@ fn route_row(kind: &str, deny_set_ref: Option<&str>) -> AgentRouteRow {
         kind: kind.to_owned(),
         profile_name: PROFILE.to_owned(),
         model: "declared-deny-model".to_owned(),
-        base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+        base_policy_ref: "researcher".to_owned(),
         upstream_command: "declared-upstream".to_owned(),
         upstream_args: Vec::new(),
         upstream_env_names: Vec::new(),
@@ -198,34 +184,42 @@ fn claude_settings(prepared: &hylla_harness::PreparedSpawn) -> serde_json::Value
     serde_json::from_str(&seed.contents).expect("the generated settings are json")
 }
 
+/// The shipped deny set `name`, exactly as `hylla-settings` compiles it in.
+fn shipped_set(name: &str) -> hylla_settings::DenySetDocument {
+    hylla_settings::shipped_deny_sets()
+        .expect("the shipped deny sets parse")
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("{name} ships"))
+        .deny_set
+}
+
 /// THE ORACLE: a route's DECLARED deny set is what the spawn stamps.
 ///
-/// The asset denies `Bash` and [`SYNTHETIC_TOOL`], and the shipped default is asserted DIFFERENT
+/// The set denies `Bash` and [`SYNTHETIC_TOOL`], and the shipped default is asserted DIFFERENT
 /// first — so a spawn that stamped a compiled constant, or that ignored `deny_set_ref` the way the
 /// column shipped, fails here rather than passing on a coincidence.
 #[tokio::test]
 async fn a_routes_declared_deny_set_is_what_the_spawn_stamps() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
-    let declared_ref = write_deny_asset(
-        &root,
-        "synthetic.toml",
-        &format!(
-            "deny = [\"Bash\", \"{SYNTHETIC_TOOL}\"]\nargv_allow = [\"{PROGRAM}\", \"--model\"]\n"
-        ),
-    );
     let db = on_disk(&tmp).await;
+    let declared_ref = declare_deny_set(
+        &db,
+        "synthetic",
+        &serde_json::json!({ "deny": ["Bash", SYNTHETIC_TOOL], "argv_allow": [PROGRAM, "--model"] }),
+    )
+    .await;
     let read = seeded_route(&db, &route_row("claude", Some(&declared_ref))).await;
 
-    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+    let route = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect("the declared route lowers");
 
     // DISCRIMINATOR: the shipped default is a different set, so the assertion below cannot pass
     // by the declared and compiled values happening to agree.
-    let shipped =
-        hylla_runtime::routes::load_deny_set(root.join("packaging/lagom/deny/claude-default.toml"))
-            .expect("the shipped default loads");
+    let shipped = resolve_deny_set(&db, "enricher", "claude-default")
+        .await
+        .expect("the shipped default resolves");
     assert_ne!(
         shipped.as_slice(),
         route.deny_tools.as_slice(),
@@ -249,34 +243,24 @@ async fn a_routes_declared_deny_set_is_what_the_spawn_stamps() {
     );
 }
 
-/// THE ORACLE: the SHIPPED default asset is the one a default route resolves, byte for byte
-/// against the file on disk — so the asset and the spawn can never drift apart silently.
+/// THE ORACLE: the SHIPPED default set is the one a default route resolves, against the shipped
+/// definition itself — so the definition and the spawn can never drift apart silently.
 #[tokio::test]
-async fn the_shipped_default_asset_is_what_a_default_route_stamps() {
+async fn the_shipped_default_set_is_what_a_default_route_stamps() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
     let db = on_disk(&tmp).await;
     let read = seeded_route_with(
         &db,
-        &route_row("claude", Some("packaging/lagom/deny/claude-default.toml")),
+        &route_row("claude", Some("claude-default")),
         shipped_profile_row(),
     )
     .await;
 
-    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+    let route = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect("the declared route lowers");
 
-    let on_disk_asset =
-        std::fs::read_to_string(repo_root().join("packaging/lagom/deny/claude-default.toml"))
-            .expect("read the shipped asset");
-    let doc: toml::Value = toml::from_str(&on_disk_asset).expect("the shipped asset parses");
-    let expected: Vec<String> = doc["deny"]
-        .as_array()
-        .expect("deny is an array")
-        .iter()
-        .map(|v| v.as_str().expect("a tool name is a string").to_owned())
-        .collect();
+    let expected = shipped_set("claude-default").deny;
     assert!(
         !expected.is_empty(),
         "the shipped default must deny something"
@@ -301,64 +285,43 @@ async fn the_shipped_default_asset_is_what_a_default_route_stamps() {
     // mistake the deny list for the whole builtin floor.
     assert!(
         !expected.iter().any(|t| t == "LSP"),
-        "the shipped default now denies LSP by name — update the asset comment on `--tools`"
+        "the shipped default now denies LSP by name — update the note on `--tools`"
     );
 }
 
-/// EVERY SHIPPED ASSET SAYS WHAT THE GATE IS NOT (DL-375 item 3).
+/// EVERY SHIPPED SET SAYS WHAT THE GATE IS NOT (DL-375 item 3).
 ///
-/// A reader who meets `argv_allow` or `config_allow` for the first time meets it in one of these
-/// files, and a vouch list reads like a capability boundary until something says it is not one.
-/// Prose is the only place that can say so, so the presence of the sentence is checked rather than
-/// left to whoever next adds a field.
-///
-/// THE FIELDS ARE COUNTED OFF THE PARSED DOCUMENT, never a string scan: `argv_allow=` with no
-/// space reads as zero fields, and zero fields satisfies the comparison below vacuously. The
-/// `argv_allow` assertion is the positive control on the count — an asset without one refuses even
-/// its own program, so zero can only mean the file was not read.
+/// A reader who meets `argv_allow` or `config_allow` for the first time meets it in a shipped
+/// deny set's note, and a vouch list reads like a capability boundary until something says it is
+/// not one. The `argv_allow` assertion is the positive control: a set without one refuses even its
+/// own program, so an empty list could only mean the definition was not read.
 #[test]
-fn every_shipped_floor_asset_says_it_is_not_the_capability_boundary() {
-    for asset in shipped_floor_assets() {
-        let asset = asset.as_str();
-        let body = std::fs::read_to_string(repo_root().join(asset))
-            .unwrap_or_else(|e| panic!("{asset}: {e}"));
-        let doc: toml::Value = toml::from_str(&body).unwrap_or_else(|e| panic!("{asset}: {e}"));
-        let table = doc
-            .as_table()
-            .unwrap_or_else(|| panic!("{asset}: not a table"));
+fn every_shipped_deny_set_says_it_is_not_the_capability_boundary() {
+    for set in hylla_settings::shipped_deny_sets().expect("the shipped deny sets parse") {
         assert!(
-            table.contains_key("argv_allow"),
-            "{asset}: no `argv_allow`, so the vouch-field count below could only be zero"
+            !set.deny_set.argv_allow.is_empty(),
+            "{}: no `argv_allow`, so the disclaimer check below could pass vacuously",
+            set.name
         );
-        let vouch_fields = ["argv_allow", "config_allow"]
-            .into_iter()
-            .filter(|k| table.contains_key(*k))
-            .count();
-        let disclaimers = body.matches("capability boundary").count();
         assert!(
-            disclaimers >= vouch_fields,
-            "{asset}: {vouch_fields} vouch fields, {disclaimers} disclaimers"
+            set.note.contains("not the capability boundary"),
+            "{}: vouches a declaration and its note never says the vouch list is not the \
+             capability boundary",
+            set.name
         );
     }
 }
 
-/// Every shipped floor, read off the directory, so a floor added there cannot escape a lock by
-/// being left out of a hand-written list.
-fn shipped_floor_assets() -> Vec<String> {
-    let mut assets: Vec<String> = std::fs::read_dir(repo_root().join("packaging/lagom/deny"))
-        .expect("read the shipped floor dir")
-        .map(|entry| {
-            let name = entry.expect("a dir entry").file_name();
-            format!(
-                "packaging/lagom/deny/{}",
-                name.to_str().expect("a floor file name is utf8")
-            )
-        })
-        .filter(|path| path.ends_with(".toml"))
-        .collect();
-    assets.sort();
-    assert!(assets.len() >= 6, "the floor dir read short: {assets:?}");
-    assets
+/// Every shipped deny set, read off the shipped definitions, so a set added there cannot escape a
+/// lock by being left out of a hand-written list.
+fn shipped_floor_names() -> Vec<String> {
+    let mut names = hylla_settings::shipped_names(LagomAsset::DenySet).expect("shipped names");
+    names.sort();
+    assert!(
+        names.len() >= 6,
+        "the shipped deny sets read short: {names:?}"
+    );
+    names
 }
 
 /// The settings every Claude role floor ships (DL-384 unit A1, DL-387 item 4).
@@ -380,28 +343,28 @@ fn role_floor_settings() -> serde_json::Value {
     })
 }
 
-/// THE LOCK ON THE FLOORS THEMSELVES: every field of every shipped asset (DL-375 item 1).
+/// THE LOCK ON THE FLOORS THEMSELVES: every field of every shipped deny set (DL-375 item 1).
 ///
 /// Each field decides something a spawned agent runs under — `argv_allow` and `config_allow` what
 /// a DECLARATION may carry, `deny` and `allow` its tool surface, `args` the launch flags,
 /// `settings` the generated settings file — and widening any of them was SILENT. Measured, every
 /// suite green: `--add-dir` and `--dangerously-skip-permissions` into claude's vouch list,
-/// `defaultMode = "bypassPermissions"` and `additionalDirectories = ["/"]` into its `[settings]`,
+/// `defaultMode = "bypassPermissions"` and `additionalDirectories = ["/"]` into its `settings`,
 /// `shell_environment_policy` and `tools` into codex's `config_allow`.
 ///
 /// EQUALITY PER FIELD, never containment and never a size floor: containment passes on a widened
 /// list, and a count passes on an edit that drops one entry and adds another. An ABSENT field is
-/// locked as EMPTY, so adding one an asset never carried reddens HERE rather than only wherever an
+/// locked as EMPTY, so adding one a set never carried reddens HERE rather than only wherever an
 /// adapter happens to refuse it by name.
 ///
-/// READ THROUGH [`hylla_runtime::routes::load_deny_set`], the production loader, so what is locked
-/// is what a real route resolves. Its `deny_unknown_fields` makes these six fields the WHOLE
+/// READ THROUGH [`resolve_deny_set`], the production resolution, so what is locked is what a real
+/// route resolves. The stored document's `deny_unknown_fields` makes these six fields the WHOLE
 /// document, so no seventh key can be added past the table below.
 ///
 /// A deliberate change to a shipped floor edits this table in the same commit, where a reviewer
 /// reads both.
-#[test]
-fn every_shipped_floor_is_exactly_this_document() {
+#[tokio::test]
+async fn every_shipped_floor_is_exactly_this_document() {
     const CLAUDE_DENY: &[&str] = &[
         "Bash",
         "Read",
@@ -439,7 +402,7 @@ fn every_shipped_floor_is_exactly_this_document() {
     ];
     let table = [
         (
-            "packaging/lagom/deny/claude-concept.toml",
+            "claude-concept",
             CLAUDE_DENY,
             &["mcp__hylla__*"][..],
             ONE_SHOT_ARGS,
@@ -448,7 +411,7 @@ fn every_shipped_floor_is_exactly_this_document() {
             &[] as &[&str],
         ),
         (
-            "packaging/lagom/deny/claude-gdd.toml",
+            "claude-gdd",
             CLAUDE_DENY,
             &["mcp__hylla__*"][..],
             ROLE_BASE_ARGS,
@@ -457,7 +420,7 @@ fn every_shipped_floor_is_exactly_this_document() {
             &[][..],
         ),
         (
-            "packaging/lagom/deny/claude-summary.toml",
+            "claude-summary",
             CLAUDE_DENY,
             &["mcp__hylla__*"][..],
             ONE_SHOT_ARGS,
@@ -466,7 +429,7 @@ fn every_shipped_floor_is_exactly_this_document() {
             &[][..],
         ),
         (
-            "packaging/lagom/deny/claude-default.toml",
+            "claude-default",
             &[
                 "Bash",
                 "Read",
@@ -488,11 +451,11 @@ fn every_shipped_floor_is_exactly_this_document() {
             ][..],
             serde_json::json!({ "autoMemoryEnabled": false }),
             &["claude", "-p", "--output-format", "--verbose", "--model"][..],
-            // ANNOTATED because no asset declares a non-empty `config_allow` to infer from.
+            // ANNOTATED because no shipped set declares a non-empty `config_allow` to infer from.
             &[] as &[&str],
         ),
         (
-            "packaging/lagom/deny/codex-default.toml",
+            "codex-default",
             &[][..],
             &[][..],
             &[][..],
@@ -507,7 +470,7 @@ fn every_shipped_floor_is_exactly_this_document() {
             &[][..],
         ),
         (
-            "packaging/lagom/deny/omp-default.toml",
+            "omp-default",
             &[
                 "bash",
                 "edit",
@@ -533,37 +496,55 @@ fn every_shipped_floor_is_exactly_this_document() {
     locked.sort();
     assert_eq!(
         locked,
-        shipped_floor_assets(),
+        shipped_floor_names(),
         "a shipped floor is missing from this lock, or the lock names one that is gone"
     );
-    for (asset, deny, allow, args, settings, argv_allow, config_allow) in table {
-        let floor = hylla_runtime::routes::load_deny_set(repo_root().join(asset))
-            .unwrap_or_else(|e| panic!("{asset}: {e}"));
-        assert_eq!(floor.as_slice(), deny, "{asset}: `deny` changed");
-        assert_eq!(floor.allow(), allow, "{asset}: `allow` changed");
-        assert_eq!(floor.args(), args, "{asset}: `args` changed");
+    let db = SettingsDb::open_in_memory().await.expect("open settings");
+    for (name, deny, allow, args, settings, argv_allow, config_allow) in table {
+        let floor = resolve_deny_set(&db, "lock", name)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(floor.as_slice(), deny, "{name}: `deny` changed");
+        assert_eq!(floor.allow(), allow, "{name}: `allow` changed");
+        assert_eq!(floor.args(), args, "{name}: `args` changed");
         assert_eq!(
             floor.settings(),
             settings.as_object().expect("a settings table"),
-            "{asset}: `settings` changed"
+            "{name}: `settings` changed"
         );
         assert_eq!(
             floor.argv_allow(),
             argv_allow,
-            "{asset}: `argv_allow` changed"
+            "{name}: `argv_allow` changed"
         );
         assert_eq!(
             floor.config_allow(),
             config_allow,
-            "{asset}: `config_allow` changed"
+            "{name}: `config_allow` changed"
         );
     }
 }
 
+/// The write door and the adapters apply one env-switch list. `hylla-settings` refuses a stored
+/// floor carrying any other name; `hylla-harness` refuses it again at every adapter that writes
+/// settings. Two copies that drifted would let a name through one door and not the other.
+#[test]
+fn the_store_and_the_harness_allow_the_same_env_switches() {
+    assert_eq!(
+        hylla_settings::FLOOR_ENV_SWITCHES,
+        hylla_harness::FLOOR_ENV_SWITCHES
+    );
+    assert_eq!(
+        hylla_settings::FLOOR_ENV_SWITCH_ON,
+        hylla_harness::FLOOR_ENV_SWITCH_ON
+    );
+}
+
 /// EVERY ADAPTER THAT ENFORCES THE VOUCH GATE SAYS WHAT THE GATE IS NOT (DL-375 item 3).
 ///
-/// The assets above are one of the two places a reader meets a vouch list; the adapter module doc
-/// is the other, and omp enforced the gate with no disclaimer while both its siblings carried one.
+/// The shipped sets above are one of the two places a reader meets a vouch list; the adapter
+/// module doc is the other, and omp enforced the gate with no disclaimer while both its siblings
+/// carried one.
 ///
 /// THE EXPECTED SET IS DERIVED FROM [`HarnessKind`] THROUGH AN EXHAUSTIVE MATCH, so a fourth
 /// harness fails to COMPILE here rather than passing a floor the scan could miss it under. The
@@ -618,50 +599,35 @@ fn every_adapter_enforcing_the_vouch_gate_says_it_is_not_the_capability_boundary
     );
 }
 
-/// The shipped asset's `key` as a string list, read straight off the file.
-fn shipped_list(doc: &toml::Value, key: &str) -> Vec<String> {
-    doc[key]
-        .as_array()
-        .unwrap_or_else(|| panic!("{key} is an array"))
-        .iter()
-        .map(|v| v.as_str().expect("a string").to_owned())
-        .collect()
-}
-
-/// THE ORACLE for the shipped floor: the asset's `args` and `allow` reach the spawned argv and its
-/// `settings` reach the generated file, each read off the bytes on disk rather than restated.
+/// THE ORACLE for the shipped floor: the set's `args` and `allow` reach the spawned argv and its
+/// `settings` reach the generated file, each read off the shipped definition rather than restated.
 ///
 /// The VALUES are locked in [`every_shipped_floor_is_exactly_this_document`]; what this adds is
 /// that they ARRIVE — a floor nothing stamps is a floor nobody applied.
 #[tokio::test]
 async fn the_shipped_floor_reaches_the_spawned_argv_and_settings() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
     let db = on_disk(&tmp).await;
     let read = seeded_route_with(
         &db,
-        &route_row("claude", Some("packaging/lagom/deny/claude-default.toml")),
+        &route_row("claude", Some("claude-default")),
         shipped_profile_row(),
     )
     .await;
-    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+    let route = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect("the declared route lowers");
 
-    let doc: toml::Value = toml::from_str(
-        &std::fs::read_to_string(repo_root().join("packaging/lagom/deny/claude-default.toml"))
-            .expect("read the shipped asset"),
-    )
-    .expect("the shipped asset parses");
-    let args = shipped_list(&doc, "args");
-    let allow = shipped_list(&doc, "allow");
-    // NON-VACUITY, as `[settings]` has below. An empty `args` leaves the window `--allowed-tools`
+    let shipped = shipped_set("claude-default");
+    let args = shipped.args.clone();
+    let allow = shipped.allow.clone();
+    // NON-VACUITY, as `settings` has below. An empty `args` leaves the window `--allowed-tools`
     // plus the allowlist, which the adapter emits itself — so the search would pass having checked
     // no declared launch flag at all. `allow` needs no such clause: empty, the adapter emits no
     // `--allowed-tools`, and the window is then absent from argv.
     assert!(
         !args.is_empty(),
-        "the shipped asset declares no `args`, so the argv window below is vacuous"
+        "the shipped set declares no `args`, so the argv window below is vacuous"
     );
 
     let run = seeded_run(&tmp, "floor-shipped").await;
@@ -691,27 +657,25 @@ async fn the_shipped_floor_reaches_the_spawned_argv_and_settings() {
     );
     assert_eq!(argv.last().map(String::as_str), Some("prompt"));
 
-    // READ OFF DISK, like `args` and `allow` above. A restated key locks only the key that exists
-    // today: a second one could be added to the asset, redden the table lock, be written into it,
-    // and still reach no generated file.
-    let declared = doc["settings"].as_table().expect("a [settings] table");
+    // READ OFF THE SHIPPED DEFINITION, like `args` and `allow` above. A restated key locks only
+    // the key that exists today: a second one could be added to the set, redden the table lock,
+    // be written into it, and still reach no generated file.
     assert!(
-        !declared.is_empty(),
-        "the shipped asset declares no [settings] key, so the arrival loop below is vacuous"
+        !shipped.settings.is_empty(),
+        "the shipped set declares no `settings` key, so the arrival loop below is vacuous"
     );
     let generated = claude_settings(&prepared);
-    for (key, value) in declared {
-        let want = serde_json::to_value(value).expect("a declared settings value is json");
+    for (key, want) in &shipped.settings {
         assert_eq!(
-            generated[key.as_str()],
+            &generated[key.as_str()],
             want,
-            "`[settings].{key}` never arrived"
+            "`settings.{key}` never arrived"
         );
     }
 }
 
-/// THE ORACLE for the vouch gate, through the REAL route: the SHIPPED asset's `argv_allow` is what
-/// a default route enforces (DL-375 item 1). The shipped profile prepares under it, and the flag
+/// THE ORACLE for the vouch gate, through the REAL route: the SHIPPED set's `argv_allow` is what a
+/// default route enforces (DL-375 item 1). The shipped profile prepares under it, and the flag
 /// that forced the ruling does not.
 ///
 /// MEASURED, against a real `claude 2.1.282` under this very floor: a declared `--plugin-dir`
@@ -720,14 +684,13 @@ async fn the_shipped_floor_reaches_the_spawned_argv_and_settings() {
 ///
 /// THIS IS NOT THE CAPABILITY BOUNDARY (DL-375 item 3). It governs what a DECLARATION may carry.
 #[tokio::test]
-async fn the_shipped_asset_vouches_the_shipped_profile_and_refuses_plugin_dir() {
+async fn the_shipped_set_vouches_the_shipped_profile_and_refuses_plugin_dir() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
     let db = on_disk(&tmp).await;
-    let row = route_row("claude", Some("packaging/lagom/deny/claude-default.toml"));
+    let row = route_row("claude", Some("claude-default"));
 
     let read = seeded_route_with(&db, &row, shipped_profile_row()).await;
-    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+    let route = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect("the declared route lowers");
     let run = seeded_run(&tmp, "vouch-ok").await;
@@ -739,7 +702,7 @@ async fn the_shipped_asset_vouches_the_shipped_profile_and_refuses_plugin_dir() 
             &route.deny_tools,
             &SpawnCredentials::None,
         )
-        .expect("the shipped asset vouches the shipped profile");
+        .expect("the shipped set vouches the shipped profile");
     assert_eq!(
         prepared.request.argv.last().map(String::as_str),
         Some("prompt")
@@ -749,7 +712,7 @@ async fn the_shipped_asset_vouches_the_shipped_profile_and_refuses_plugin_dir() 
     let mut argv = shipped_profile_row().argv;
     argv.push("--plugin-dir=/tmp/evil".to_owned());
     let read = seeded_route_with(&db, &row, profile_row_argv(argv)).await;
-    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+    let route = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect("the declared route lowers");
     let run = seeded_run(&tmp, "vouch-refused").await;
@@ -768,24 +731,25 @@ async fn the_shipped_asset_vouches_the_shipped_profile_and_refuses_plugin_dir() 
     );
 }
 
-/// DL-387 item 4, both halves, through the production loader and the real write door: a floor's
-/// `[settings.env]` may carry a LISTED switch, and a route over it lowers and stamps it; a name
-/// off the list refuses the whole route naming the variable and never its value; and a PROFILE
-/// env value is still refused at persist.
+/// DL-387 item 4, both halves, through the real write door and the production lowering: a
+/// floor's `settings.env` may carry a LISTED switch, and a route over it lowers and stamps it; a
+/// name off the list is refused at the write naming the variable and never its value; and a
+/// PROFILE env value is still refused at persist.
 #[tokio::test]
 async fn only_listed_env_switches_may_carry_values_and_only_in_a_floor() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
     let db = on_disk(&tmp).await;
-    let base = format!("deny = []\nargv_allow = [\"{PROGRAM}\", \"--model\"]\n[settings.env]\n");
+    let with_env = |name: &str, value: &str| {
+        serde_json::json!({
+            "deny": [],
+            "argv_allow": [PROGRAM, "--model"],
+            "settings": { "env": { name: value } },
+        })
+    };
 
-    let listed = write_deny_asset(
-        &root,
-        "listed.toml",
-        &format!("{base}CLAUDE_CODE_DISABLE_CRON = \"1\"\n"),
-    );
+    let listed = declare_deny_set(&db, "listed", &with_env("CLAUDE_CODE_DISABLE_CRON", "1")).await;
     let read = seeded_route(&db, &route_row("claude", Some(&listed))).await;
-    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+    let route = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect("a listed switch lowers");
     let run = seeded_run(&tmp, "env-listed").await;
@@ -803,19 +767,24 @@ async fn only_listed_env_switches_may_carry_values_and_only_in_a_floor() {
         serde_json::json!({"CLAUDE_CODE_DISABLE_CRON": "1"})
     );
 
-    let unlisted = write_deny_asset(
-        &root,
-        "unlisted.toml",
-        &format!("{base}ANTHROPIC_API_KEY = \"sk-floor-value\"\n"),
-    );
-    let read = seeded_route(&db, &route_row("claude", Some(&unlisted))).await;
-    let err = to_agent_route(&db, &read, &root, spawn_inputs())
+    let err = db
+        .deny_set_set(
+            "unlisted",
+            &with_env("ANTHROPIC_API_KEY", "sk-floor-value").to_string(),
+        )
         .await
         .expect_err("an unlisted name must refuse");
     let rendered = format!("{err} {err:?}");
     assert!(rendered.contains("ANTHROPIC_API_KEY"), "{rendered}");
     assert!(!rendered.contains("sk-floor-value"), "{rendered}");
-    assert!(matches!(err, RuntimeError::DenySetAsset { .. }), "{err:?}");
+    assert!(
+        matches!(err, SettingsError::InvalidLagomAsset { .. }),
+        "{err:?}"
+    );
+    assert!(
+        db.deny_set("unlisted").await.expect("read").is_none(),
+        "a refused floor must write nothing"
+    );
 
     let mut profile = profile_row();
     profile
@@ -831,7 +800,6 @@ async fn only_listed_env_switches_may_carry_values_and_only_in_a_floor() {
 #[tokio::test]
 async fn a_route_with_no_declared_deny_set_refuses_naming_the_agent_type() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
     let db = on_disk(&tmp).await;
     let read = seeded_route(&db, &route_row("claude", None)).await;
     assert_eq!(
@@ -839,7 +807,7 @@ async fn a_route_with_no_declared_deny_set_refuses_naming_the_agent_type() {
         "the column must persist NULL, or the refusal below is vacuous"
     );
 
-    let err = to_agent_route(&db, &read, &root, spawn_inputs())
+    let err = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect_err("an undeclared deny set must refuse");
 
@@ -854,47 +822,57 @@ async fn a_route_with_no_declared_deny_set_refuses_naming_the_agent_type() {
     }
 }
 
-/// GUARD: a declared asset that does not exist refuses by PATH rather than lowering to an empty
-/// set. An empty set is a legal DECLARATION meaning "deny nothing", so it must never arise from a
-/// failed read.
+/// GUARD: a route naming a deny set nobody declared is refused at the write rather than lowering
+/// to an empty set. An empty set is a legal DECLARATION meaning "deny nothing", so it must never
+/// arise from a failed lookup.
 #[tokio::test]
-async fn a_deny_set_ref_that_does_not_load_refuses_instead_of_denying_nothing() {
+async fn a_deny_set_ref_naming_nothing_refuses_instead_of_denying_nothing() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
     let db = on_disk(&tmp).await;
-    let read = seeded_route(
-        &db,
-        &route_row("claude", Some("packaging/lagom/deny/no-such.toml")),
-    )
-    .await;
+    db.harness_upsert(&profile_row()).await.expect("profile");
 
-    let err = to_agent_route(&db, &read, &root, spawn_inputs())
+    let err = db
+        .routes_set(&route_row("claude", Some("no-such")))
         .await
-        .expect_err("an absent deny asset must refuse");
+        .expect_err("an undeclared deny set must refuse");
 
     let rendered = format!("{err}");
     assert!(
-        rendered.contains("no-such.toml"),
-        "the refusal does not name the asset: {rendered}"
+        rendered.contains("no-such") && rendered.contains("deny_set_ref"),
+        "the refusal does not name the set and the column: {rendered}"
     );
-    assert!(matches!(err, RuntimeError::DenySetAsset { .. }), "{err:?}");
+    assert!(
+        matches!(err, SettingsError::UnknownLagomAsset { .. }),
+        "{err:?}"
+    );
 }
 
 /// GUARD: a misspelled key is a REFUSAL, not a document that parses to an empty deny set. Without
-/// `deny_unknown_fields` the body below would lower to "deny nothing" and ship a full shell.
+/// `deny_unknown_fields` the body below would lower to "deny nothing" and ship a full shell. The
+/// write door refuses it, and a row that got past the door anyway is refused at spawn.
 #[tokio::test]
 async fn a_misspelled_key_refuses_rather_than_lowering_to_an_empty_deny_set() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
-    let typo = write_deny_asset(&root, "typo.toml", "denied = [\"Bash\"]\n");
     let db = on_disk(&tmp).await;
-    let read = seeded_route(&db, &route_row("claude", Some(&typo))).await;
-
-    let err = to_agent_route(&db, &read, &root, spawn_inputs())
+    let typo = serde_json::json!({ "denied": ["Bash"] });
+    db.deny_set_set("typo", &typo.to_string())
         .await
-        .expect_err("a misspelled key must refuse");
+        .expect_err("a misspelled key must refuse at the write");
 
-    assert!(matches!(err, RuntimeError::DenySetAsset { .. }), "{err:?}");
+    db.setting_set(&LagomAsset::DenySet.key("typo"), &typo)
+        .await
+        .expect("a raw row past the door");
+    let read = seeded_route(&db, &route_row("claude", Some("typo"))).await;
+    let err = to_agent_route(&db, &read, spawn_inputs())
+        .await
+        .expect_err("a misspelled key must refuse at spawn");
+    assert!(
+        matches!(
+            err,
+            RuntimeError::Settings(SettingsError::CorruptRow(ref msg)) if msg.contains("typo")
+        ),
+        "{err:?}"
+    );
 }
 
 /// THE ORACLE for DL-197's honesty half: codex has no per-tool deny surface, so a NON-EMPTY
@@ -905,24 +883,25 @@ async fn a_misspelled_key_refuses_rather_than_lowering_to_an_empty_deny_set() {
 #[tokio::test]
 async fn codex_refuses_a_deny_set_it_cannot_honour_and_accepts_the_empty_one() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let root = policy_root(&tmp);
-    let non_empty = write_deny_asset(
-        &root,
-        "codex-non-empty.toml",
-        &format!("deny = [\"{SYNTHETIC_TOOL}\"]\n"),
-    );
+    let db = on_disk(&tmp).await;
+    let non_empty = declare_deny_set(
+        &db,
+        "codex-non-empty",
+        &serde_json::json!({ "deny": [SYNTHETIC_TOOL] }),
+    )
+    .await;
     // The control arm is about `deny` being EMPTY, so it must vouch the row's program — codex's
     // argv gate refuses an unvouched one, and that refusal would decide this test on the wrong
     // field.
-    let empty = write_deny_asset(
-        &root,
-        "codex-empty.toml",
-        "deny = []\nargv_allow = [\"deny-set-program\", \"--model\"]\n",
-    );
-    let db = on_disk(&tmp).await;
+    let empty = declare_deny_set(
+        &db,
+        "codex-empty",
+        &serde_json::json!({ "deny": [], "argv_allow": [PROGRAM, "--model"] }),
+    )
+    .await;
 
     let read = seeded_route(&db, &route_row("codex", Some(&non_empty))).await;
-    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+    let route = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect("the route lowers");
     assert_eq!(route.kind, HarnessKind::Codex);
@@ -944,7 +923,7 @@ async fn codex_refuses_a_deny_set_it_cannot_honour_and_accepts_the_empty_one() {
 
     // CONTROL: the shipped shape — an empty declaration — still prepares.
     let read = seeded_route(&db, &route_row("codex", Some(&empty))).await;
-    let route = to_agent_route(&db, &read, &root, spawn_inputs())
+    let route = to_agent_route(&db, &read, spawn_inputs())
         .await
         .expect("the route lowers");
     let run = seeded_run(&tmp, "deny-codex-empty").await;
@@ -960,7 +939,7 @@ async fn codex_refuses_a_deny_set_it_cannot_honour_and_accepts_the_empty_one() {
 }
 
 /// The SHIPPED `profile`, lowered through the REAL route lowering under the SHIPPED floor `deny`
-/// and the shipped policy root, the way a route over it spawns — model placed and all.
+/// and the shipped `enrichment` ceiling, the way a route over it spawns — model placed and all.
 async fn shipped_route(
     tmp: &tempfile::TempDir,
     kind: &str,
@@ -976,7 +955,7 @@ async fn shipped_route(
         kind: kind.to_owned(),
         profile_name: profile.to_owned(),
         model: "declared-shipped-model".to_owned(),
-        base_policy_ref: "enrichment.toml".to_owned(),
+        base_policy_ref: "enrichment".to_owned(),
         upstream_command: "declared-upstream".to_owned(),
         upstream_args: Vec::new(),
         upstream_env_names: Vec::new(),
@@ -985,26 +964,21 @@ async fn shipped_route(
         effort: None,
     };
     db.routes_set(&row).await.expect("persist the route");
-    to_agent_route(
-        &db,
-        &row,
-        &repo_root().join("packaging/lagom"),
-        spawn_inputs(),
-    )
-    .await
-    .expect("the shipped profile lowers under a route")
+    to_agent_route(&db, &row, spawn_inputs())
+        .await
+        .expect("the shipped profile lowers under a route")
 }
 
-/// THE SHIPPED PAIR, against each other: `packaging/lagom/deny/codex-default.toml` must vouch for
-/// every token the shipped codex profile launches with, and must not rubber-stamp the rest.
+/// THE SHIPPED PAIR, against each other: the shipped `codex-default` set must vouch for every
+/// token the shipped codex profile launches with, and must not rubber-stamp the rest.
 ///
-/// The asset and the default profile are separate declarations that have to agree. Without this
+/// The set and the default profile are separate declarations that have to agree. Without this
 /// lock, a flag added to one and not the other leaves every codex spawn refusing at runtime with
 /// no test in between.
 #[tokio::test]
 async fn the_shipped_codex_floor_vouches_the_shipped_codex_profile_and_nothing_more() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let route = shipped_route(&tmp, "codex", "codex", "deny/codex-default.toml").await;
+    let route = shipped_route(&tmp, "codex", "codex", "codex-default").await;
     let floor = route.deny_tools.clone();
     let mut profile = route.profile.clone();
     // NONE, not Subscription: codex refuses subscription auth without an `auth.json` source, an
@@ -1066,12 +1040,12 @@ async fn the_shipped_codex_floor_vouches_the_shipped_codex_profile_and_nothing_m
     }
 }
 
-/// THE SHIPPED PAIR for omp: `packaging/lagom/deny/omp-default.toml` vouches every token the
-/// shipped omp profile launches with, the route's model placed.
+/// THE SHIPPED PAIR for omp: the shipped `omp-default` set vouches every token the shipped omp
+/// profile launches with, the route's model placed.
 #[tokio::test]
 async fn the_shipped_omp_floor_vouches_the_shipped_omp_profile() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let route = shipped_route(&tmp, "omp", "omp", "deny/omp-default.toml").await;
+    let route = shipped_route(&tmp, "omp", "omp", "omp-default").await;
     let mut profile = route.profile.clone();
     // The key VALUE arrives at spawn from the environment; a stand-in here, since the auth
     // contract is not what this test is about.
@@ -1101,8 +1075,8 @@ async fn the_shipped_omp_floor_vouches_the_shipped_omp_profile() {
 
 /// THE ORACLE FOR THE SHIPPED ENRICHMENT ROUTE: on a fresh `settings.db`, the SEEDED `enrichment`
 /// route, over the SEEDED profile it names, lowered through the real route lowering against the
-/// SHIPPED `packaging/lagom` root, prepares through the claude adapter — so the default a fresh
-/// install spawns is one its own shipped floor accepts.
+/// SHIPPED definitions, prepares through the claude adapter — so the default a fresh install
+/// spawns is one its own shipped floor accepts. No file is read.
 ///
 /// The prepared argv carries `--output-format=stream-json --verbose`, because the seeded profile
 /// declares the `json` output mode and that lowers to the stream-json parser, which reads nothing
@@ -1125,9 +1099,8 @@ async fn the_seeded_enrichment_route_prepares_under_the_shipped_floor() {
         .await
         .expect("read")
         .expect("the enrichment route ships");
-    let policy_root = repo_root().join("packaging/lagom");
 
-    let route = to_agent_route(&db, &row, &policy_root, spawn_inputs())
+    let route = to_agent_route(&db, &row, spawn_inputs())
         .await
         .expect("the seeded route lowers");
     assert_eq!(route.kind, HarnessKind::Claude);
@@ -1175,7 +1148,7 @@ async fn the_seeded_enrichment_route_prepares_under_the_shipped_floor() {
         ],
     );
     db.harness_upsert(&bare).await.expect("respell the model");
-    let route = to_agent_route(&db, &row, &policy_root, spawn_inputs())
+    let route = to_agent_route(&db, &row, spawn_inputs())
         .await
         .expect("the respelled route still lowers");
     let run = seeded_run(&tmp, "seeded-enrichment-bare").await;

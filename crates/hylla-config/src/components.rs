@@ -153,32 +153,8 @@ const BOARD_CHANNEL: Component = Component {
     validate: |cascade| resolve_board_channel_interval(cascade).map(drop),
 };
 
-/// The `settings.db` row key holding the lagom policy-asset root.
-pub const LAGOM_ROW: &str = "lagom";
-
-/// The lagom row. The assets are files a user supplies, so nothing ships: an
-/// undeclared root is refused, never guessed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LagomRow {
-    /// Absolute directory every route's policy and deny-set refs resolve under.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy_root: Option<String>,
-}
-
-const LAGOM: Component = Component {
-    key: LAGOM_ROW,
-    fields: &["policy_root"],
-    shipped: None,
-    owner: ComponentOwner::Host,
-    children: &[],
-    canonical: canonical::<LagomRow>,
-    project: project_lagom,
-    validate: |cascade| crate::resolve_policy_root(cascade).map(drop),
-};
-
 /// Every registered component.
-pub const COMPONENTS: &[Component] = &[NOTIFY, BOARD_CHANNEL, LAGOM];
+pub const COMPONENTS: &[Component] = &[NOTIFY, BOARD_CHANNEL];
 
 /// The component stored under `key`, if one is registered.
 pub fn component(key: &str) -> Option<&'static Component> {
@@ -252,15 +228,6 @@ fn project_board_channel(
                 PinnedLeaf::Inferred(v.to_string()),
             )
         })
-        .into_iter()
-        .collect())
-}
-
-fn project_lagom(key: &str, value: &Json) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
-    let row: LagomRow = parse(key, value)?;
-    Ok(row
-        .policy_root
-        .map(|v| (env_name(key, "policy_root"), PinnedLeaf::Str(v)))
         .into_iter()
         .collect())
 }

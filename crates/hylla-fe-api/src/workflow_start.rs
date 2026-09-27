@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, ConfigError, DataDirs};
+use hylla_runtime::GateProgram;
 /// Re-exported so a host branches on the runtime's refusal without a second dep edge to it.
 pub use hylla_runtime::run::DeclaredRunError;
 use hylla_runtime::run::{DeclaredRunHost, run_declared};
@@ -44,13 +45,13 @@ pub struct WorkflowStarter {
     host: DeclaredRunHost,
     /// Why every start would fail on a run bound, `None` when none would. Resolved at
     /// construction because a cascade's layers are fixed when it is built, so the start-time value
-    /// is the same; shared because every refused start returns it. The policy root is a settings
-    /// row that can change while the host lives, so it is read per start instead.
+    /// is the same; shared because every refused start returns it.
     undeclared: Option<Arc<ConfigError>>,
 }
 
 impl WorkflowStarter {
-    /// Binds the host's stores. `author` authors the board rows a started run projects.
+    /// Binds the host's stores. `author` authors the board rows a started run projects; `gate`
+    /// is the host's own binary, which every spawned agent's MCP entry launches.
     #[must_use]
     pub fn new(
         settings: SettingsDb,
@@ -58,13 +59,14 @@ impl WorkflowStarter {
         dirs: DataDirs,
         cascade: Cascade,
         author: Author,
+        gate: GateProgram,
     ) -> Self {
         // Not a refusal to construct: a host nobody starts a run on needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
             .err()
             .map(Arc::new);
         Self {
-            host: DeclaredRunHost::new(settings, audit, dirs, cascade, author),
+            host: DeclaredRunHost::new(settings, audit, dirs, cascade, author, gate),
             undeclared,
         }
     }
@@ -95,11 +97,6 @@ impl WorkflowStarter {
         if let Some(undeclared) = &self.undeclared {
             return Err(WorkflowStartError::Config(undeclared.clone()));
         }
-        self.host
-            .policy_root()
-            .await
-            .map_err(|e| WorkflowStartError::Run(Box::new(e.into())))?
-            .map_err(|e| WorkflowStartError::Config(Arc::new(e)))?;
 
         let report = run_declared(
             &self.host,

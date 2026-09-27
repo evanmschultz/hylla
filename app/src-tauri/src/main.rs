@@ -2,6 +2,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // First, before any window: an agent this app spawned launched it as its lagom gate, and
+    // stdout is that agent's JSON-RPC channel from the first byte.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(invocation) = hylla_fe_api::gate_invocation(&argv) {
+        let served = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+            .and_then(|runtime| {
+                let invocation = invocation.map_err(|e| e.to_string())?;
+                runtime
+                    .block_on(hylla_fe_api::serve_gate(invocation))
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = served {
+            eprintln!("hylla gate: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     #[cfg(target_os = "macos")]
     {
         // Disable macOS press-and-hold character popup, so key repeat works in terminal.

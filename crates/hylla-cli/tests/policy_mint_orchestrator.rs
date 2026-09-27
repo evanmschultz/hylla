@@ -1,14 +1,14 @@
 //! `hylla policy mint` over the shipped orchestrator ceiling, driven through the real binary.
 //!
-//! Two tiers. The first always runs: it mints, then reads the persisted record back and
+//! Two tiers, both always run. The first mints, then reads the persisted record back and
 //! checks what lagom will enforce. The second is the proof by execution: it launches the
-//! EXACT `mcpServers` entry the mint printed — the real `lagom` binary over the real
-//! `hylla serve` — and watches reads answer, writes and a foreign branch fail to land, and
-//! the calls reach `audit.db`. It needs `lagom` on PATH, which hosted CI does not install, so
-//! it is gated rather than silently skipped.
+//! EXACT `mcpServers` entry the mint printed — this `hylla` binary's built-in gate over the
+//! real `hylla serve`, with an empty `PATH` so no separate `lagom` can be what answers — and
+//! watches reads answer, writes and a foreign branch fail to land, and the calls reach
+//! `audit.db`.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use camino::Utf8PathBuf;
@@ -59,16 +59,12 @@ const ORCHESTRATOR_ONLY: [&str; 4] = [
 ];
 const PINNED_ARGS: [&str; 3] = ["artifact_id", "branch", "version_pin"];
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repo root")
-}
-
-fn ceiling() -> PathBuf {
-    repo_root().join("packaging/lagom/orchestrator.toml")
-}
+/// The shipped ceiling this file mints over, by the name routes and `--ceiling` use.
+const CEILING: &str = "orchestrator";
+/// The shipped ceiling whose one tool, `hylla_submit_concepts`, is pair-shaped: it takes
+/// `artifact_id` and `branch` and no snapshot argument.
+const PAIR_CEILING: &str = "concept";
+const PAIR_TOOL: &str = "hylla_submit_concepts";
 
 fn artifact(branch: &str) -> ArtifactRef {
     ArtifactRef::new(ARTIFACT, branch).expect("artifact ref")
@@ -212,17 +208,36 @@ impl Fixture {
         entry_of(&self.mint(session))
     }
 
-    /// A sealed ceiling identical to the orchestrator's minus its orchestrator-only tools.
-    fn reads_only_ceiling(&self) -> PathBuf {
-        let mut ceiling = std::fs::read_to_string(ceiling()).expect("read the shipped ceiling");
+    /// Declares, through `hylla settings set`, a sealed ceiling identical to the orchestrator's
+    /// minus its orchestrator-only tools, and returns its name.
+    fn reads_only_ceiling(&self) -> String {
+        const NAME: &str = "orchestrator-reads-only";
+        let shipped = hylla_settings::shipped_lagom_policies()
+            .expect("shipped ceilings")
+            .into_iter()
+            .find(|p| p.name == CEILING)
+            .expect("the orchestrator ceiling ships")
+            .policy;
+        let mut document = serde_json::to_value(&shipped).expect("policy serializes");
+        document["lagom_policy"] = json!(1);
         for tool in ORCHESTRATOR_ONLY {
-            let kept = format!("[tools.{tool}]\npresence = \"keep\"");
-            assert!(ceiling.contains(&kept), "the shipped ceiling keeps {tool}");
-            ceiling = ceiling.replace(&kept, &format!("[tools.{tool}]\npresence = \"drop\""));
+            let presence = &mut document["tools"][tool]["presence"];
+            assert_eq!(*presence, "keep", "the shipped ceiling keeps {tool}");
+            *presence = json!("drop");
         }
-        let path = self.dir.path().join("reads-only.toml");
-        std::fs::write(&path, ceiling).expect("write ceiling");
-        path
+        let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+            .arg("--config")
+            .arg(self.config())
+            .args(["settings", "set", &format!("lagom.policy.{NAME}")])
+            .arg(document.to_string())
+            .output()
+            .expect("run hylla settings set");
+        assert!(
+            out.status.success(),
+            "declare the ceiling: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        NAME.to_owned()
     }
 }
 
@@ -231,7 +246,7 @@ struct Mint<'a> {
     session: &'a str,
     serve: &'a str,
     branch: &'a str,
-    ceiling: PathBuf,
+    ceiling: String,
     env: Vec<(&'a str, &'a str)>,
 }
 
@@ -241,7 +256,7 @@ impl<'a> Mint<'a> {
             session,
             serve: "unbound",
             branch: BRANCH,
-            ceiling: ceiling(),
+            ceiling: CEILING.to_owned(),
             env: Vec::new(),
         }
     }
@@ -271,18 +286,18 @@ fn read_record(entry: &Value) -> Value {
 
 fn record_path(entry: &Value) -> PathBuf {
     let args = entry["args"].as_array().expect("args");
-    assert_eq!(args[0], "refire", "{entry}");
-    assert_eq!(args[1], "--record", "{entry}");
-    PathBuf::from(args[2].as_str().expect("record path"))
+    assert_eq!(args[..3], ["lagom-gate", "refire", "--record"], "{entry}");
+    PathBuf::from(args[3].as_str().expect("record path"))
 }
 
-/// The mint persists a record lagom can refire, pinning the one branch and a concrete
-/// snapshot on every kept corpus read, dropping everything else, and serving unbound.
+/// The mint persists a record the gate can refire, pinning the one branch and a concrete
+/// snapshot on every kept corpus read, dropping everything else, and serving unbound. The
+/// entry launches this `hylla` binary by absolute path: no separate `lagom` is named.
 #[tokio::test(flavor = "multi_thread")]
 async fn mint_pins_every_kept_read_to_one_branch_and_drops_writes() {
     let fixture = Fixture::new().await;
     let entry = fixture.minted_entry("orch-a");
-    assert_eq!(entry["command"], "lagom", "{entry}");
+    assert_eq!(entry["command"], env!("CARGO_BIN_EXE_hylla"), "{entry}");
     let record = read_record(&entry);
 
     let policy = &record["resolved"]["policy"];
@@ -407,6 +422,57 @@ async fn a_pin_on_a_branch_holding_nothing_is_refused() {
     );
 }
 
+/// A ceiling name nothing declares is refused by name, and nothing is minted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undeclared_ceiling_name_is_refused() {
+    let fixture = Fixture::new().await;
+    let out = fixture.mint_with(&Mint {
+        ceiling: "orchestrator.toml".to_owned(),
+        ..Mint::unbound("orch-undeclared")
+    });
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "an undeclared ceiling must refuse");
+    assert!(out.stdout.is_empty(), "no entry printed on refusal");
+    assert!(
+        stderr.contains("orchestrator.toml") && stderr.contains("hylla settings list"),
+        "the refusal names the ceiling and where to look: {stderr}"
+    );
+    entry_of(&fixture.mint("orch-undeclared"));
+}
+
+/// The concept ceiling keeps one PAIR-shaped tool. Its record pins the artifact and branch and
+/// FORBIDS both snapshot args, so the record itself proves the agent cannot name a snapshot;
+/// the bound serve's argv carries the one it runs at.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pair_tool_record_forbids_every_snapshot_arg() {
+    let fixture = Fixture::new().await;
+    let entry = entry_of(&fixture.mint_with(&Mint {
+        serve: "bound",
+        ceiling: PAIR_CEILING.to_owned(),
+        ..Mint::unbound("concept-pair")
+    }));
+    let record = read_record(&entry);
+    let tools = record["resolved"]["policy"]["tools"]
+        .as_object()
+        .expect("tools");
+    let kept: Vec<&str> = tools
+        .iter()
+        .filter(|(_, t)| t["presence"] == "keep")
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(kept, [PAIR_TOOL]);
+    let args = &tools[PAIR_TOOL]["args"];
+    assert_eq!(args["artifact_id"]["pin"], ARTIFACT, "{args}");
+    assert_eq!(args["branch"]["pin"], BRANCH, "{args}");
+    assert_eq!(args["version_pin"], "forbid", "{args}");
+    assert_eq!(args["version_range"], "forbid", "{args}");
+    let upstream = record["resolved"]["upstream"]["args"].to_string();
+    assert!(
+        upstream.contains("--version-pin") && upstream.contains(&head_pin()),
+        "the bound serve carries the snapshot: {upstream}"
+    );
+}
+
 /// The entry is redirected into `.mcp.json`, so it carries the NAME for the harness to
 /// expand and the value reaches neither it nor the persisted record.
 #[tokio::test(flavor = "multi_thread")]
@@ -432,12 +498,14 @@ async fn an_upstream_env_value_is_never_written() {
     assert!(!record.contains(VALUE), "the value reached mint.json");
 }
 
-/// One `lagom refire` session over the minted entry, driven in lock-step.
+/// One gate session over the minted entry, driven in lock-step.
 struct Proxied {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
     stdout: BufReader<std::process::ChildStdout>,
     next_id: i64,
+    /// The empty directory that is the session's whole `PATH`.
+    _no_path: tempfile::TempDir,
 }
 
 impl Drop for Proxied {
@@ -448,6 +516,8 @@ impl Drop for Proxied {
 }
 
 impl Proxied {
+    /// Launches `entry` with an EMPTY `PATH`, so nothing named `lagom` can resolve: whatever
+    /// gates the session is the program the entry names.
     fn start(entry: &Value) -> Self {
         let args: Vec<&str> = entry["args"]
             .as_array()
@@ -455,8 +525,10 @@ impl Proxied {
             .iter()
             .map(|a| a.as_str().expect("string arg"))
             .collect();
+        let no_path = tempfile::tempdir().expect("an empty PATH dir");
         let mut child = Command::new(entry["command"].as_str().expect("command"))
             .args(args)
+            .env("PATH", no_path.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -469,6 +541,7 @@ impl Proxied {
             stdin,
             stdout,
             next_id: 1,
+            _no_path: no_path,
         };
         session.request(
             "initialize",
@@ -517,15 +590,99 @@ fn refusal(response: &Value) -> String {
         .to_string()
 }
 
-/// The proving observable, by execution through the real `lagom` and the real `hylla`.
+/// The `version_pin` observable, by execution through the gate built into `hylla` and the real
+/// `hylla serve`, with no `lagom` on PATH: the pair tool advertises no snapshot argument, a call
+/// naming one — any value, `null` included — is refused by the gate by name and never reaches
+/// the server, and the same call without it does.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns the real `lagom` binary; run with HYLLA_TEST_LAGOM=1 and lagom on PATH"]
-async fn minted_entry_serves_the_board_and_confines_the_session_to_one_branch() {
-    assert_eq!(
-        std::env::var("HYLLA_TEST_LAGOM").as_deref(),
-        Ok("1"),
-        "set HYLLA_TEST_LAGOM=1 to run this tier; an unset gate must not pass"
+async fn a_pair_tool_call_naming_a_version_pin_is_refused_by_lagom() {
+    let fixture = Fixture::new().await;
+    let entry = entry_of(&fixture.mint_with(&Mint {
+        serve: "bound",
+        ceiling: PAIR_CEILING.to_owned(),
+        ..Mint::unbound("concept-live")
+    }));
+    let mut session = Proxied::start(&entry);
+
+    let listed = session.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    assert_eq!(tools.len(), 1, "{listed}");
+    assert_eq!(tools[0]["name"], PAIR_TOOL);
+    let props = tools[0]["inputSchema"]["properties"]
+        .as_object()
+        .expect("properties");
+    for hidden in ["artifact_id", "branch", "version_pin", "version_range"] {
+        assert!(
+            !props.contains_key(hidden),
+            "{PAIR_TOOL} advertises {hidden}"
+        );
+    }
+
+    let call = json!({ "edge_version": 1, "concepts": [] });
+    for (arg, value) in [
+        ("version_pin", json!("snapshot:999000000")),
+        ("version_pin", Value::Null),
+        ("version_range", json!("..snapshot:999000000")),
+    ] {
+        let mut arguments = call.clone();
+        arguments[arg] = value.clone();
+        let response = session.call(PAIR_TOOL, arguments);
+        assert_eq!(
+            response["error"]["code"], -32001,
+            "{arg}={value}: {response}"
+        );
+        assert!(
+            refusal(&response).contains(arg),
+            "the refusal names `{arg}`: {response}"
+        );
+    }
+    // Control: the same call without a snapshot argument passes lagom and reaches the server.
+    let reached = session.call(PAIR_TOOL, call);
+    assert_ne!(
+        reached["error"]["code"], -32001,
+        "a call with no snapshot arg must pass lagom: {reached}"
     );
+    drop(session);
+
+    let audit = hylla_audit::AuditDb::open(
+        Utf8PathBuf::from_path_buf(fixture.dir.path().join("state").join("audit.db"))
+            .expect("utf8"),
+    )
+    .await
+    .expect("open audit.db");
+    let mut calls = Vec::new();
+    for agent in [CLIENT_NAME, "lagom"] {
+        for run in audit.runs_by_agent(agent, None).await.expect("runs").items {
+            calls.extend(
+                audit
+                    .tool_call_lifecycles(&run.run_id, None)
+                    .await
+                    .expect("calls")
+                    .items,
+            );
+        }
+    }
+    let reached: Vec<_> = calls
+        .iter()
+        .filter(|c| c.record.tool_name == PAIR_TOOL)
+        .collect();
+    assert_eq!(
+        reached.len(),
+        1,
+        "only the call with no snapshot arg reached the server: {reached:?}"
+    );
+    let args: Value = serde_json::from_str(&reached[0].record.args_json).expect("args json");
+    assert!(args.get("version_pin").is_none(), "{args}");
+    assert_eq!(
+        args["branch"], BRANCH,
+        "the server saw the pinned branch: {args}"
+    );
+}
+
+/// The proving observable, by execution through the gate built into `hylla` and the real
+/// `hylla serve`, with no `lagom` on PATH.
+#[tokio::test(flavor = "multi_thread")]
+async fn minted_entry_serves_the_board_and_confines_the_session_to_one_branch() {
     let fixture = Fixture::new().await;
     let entry = fixture.minted_entry("orch-live");
     let mut session = Proxied::start(&entry);

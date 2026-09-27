@@ -30,6 +30,12 @@ pub mod workflow_start;
 /// already holds, never a second dep edge.
 #[cfg(feature = "run-control")]
 pub use hylla_audit::AuditDb;
+/// A host that runs agents names its own binary as their gate, and that binary answers the gate
+/// argv before anything else: every spawned agent's MCP entry launches it.
+#[cfg(feature = "run-control")]
+pub use hylla_runtime::{
+    GATE_SUBCOMMAND, GateInvocation, GateProgram, LagomGateError, gate_invocation, serve_gate,
+};
 #[cfg(feature = "run-control")]
 pub use hylla_work::Author;
 /// What a host needs to write a board card and its question into the

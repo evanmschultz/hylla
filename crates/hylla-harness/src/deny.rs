@@ -2,8 +2,8 @@
 //!
 //! A compiled constant a user cannot override is a HYLLA.md §1 violation even
 //! when its value is the one we want, so the floor arrives as data: the route's
-//! `deny_set_ref` names an editable asset under `packaging/`, the resolve layer
-//! loads it, and the adapter stamps exactly what it was handed.
+//! `deny_set_ref` names an editable deny set in `settings.db`, the resolve layer
+//! reads it, and the adapter stamps exactly what it was handed.
 //!
 //! DL-197 splits what a deny set buys. CONTEXT MINIMALITY needs the adapter to
 //! actually REMOVE the tool from the advertised set; AUTHORITY GATING is the
@@ -160,9 +160,9 @@ impl BuiltinDenySet {
     }
 }
 
-/// The on-disk asset shape: one TOML document under `packaging/lagom/deny/`,
-/// git-tracked and editable beside the lagom policies it accompanies (DL-301,
-/// DL-304 item 1b).
+/// The declared floor as the resolve layer hands it over. The stored form and
+/// its write-time rules belong to `settings.db`; this crate reads no settings,
+/// so the caller builds one of these from what it resolved.
 ///
 /// `deny_unknown_fields` so a misspelled key is a refusal rather than a document
 /// that parses to an EMPTY floor — silently handing an agent the full builtin
@@ -196,21 +196,31 @@ pub struct DenySetDocument {
     pub config_allow: Vec<String>,
 }
 
-/// A shipped `packaging/lagom/deny/*.toml`, parsed through the production
-/// deserializer.
-///
-/// WHY A TEST MAY NOT RESTATE ONE: a hand copy does not move when the asset
-/// moves, so every negative arm keeps passing while the vouch list the gate is
-/// made of grows. Measured — adding `--dangerously-skip-permissions` to the
-/// claude asset left the whole crate green.
+/// The shipped deny sets, as `hylla-settings` compiles them in.
 #[cfg(test)]
-pub(crate) fn shipped_floor(asset: &str) -> BuiltinDenySet {
-    let floor: BuiltinDenySet = toml::from_str::<DenySetDocument>(asset)
-        .expect("a shipped floor asset parses")
-        .into();
+const SHIPPED_DENY_SETS: &str = include_str!("../../hylla-settings/seed/deny_sets.json");
+
+/// The shipped deny set `name`, parsed through the production deserializer.
+///
+/// WHY A TEST MAY NOT RESTATE ONE: a hand copy does not move when the shipped
+/// set moves, so every negative arm keeps passing while the vouch list the gate
+/// is made of grows. Measured — adding `--dangerously-skip-permissions` to the
+/// claude floor left the whole crate green.
+#[cfg(test)]
+pub(crate) fn shipped_floor(name: &str) -> BuiltinDenySet {
+    let seeds: Vec<Value> =
+        serde_json::from_str(SHIPPED_DENY_SETS).expect("the shipped deny sets parse");
+    let entry = seeds
+        .into_iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("no shipped deny set {name:?}"));
+    let floor: BuiltinDenySet =
+        serde_json::from_value::<DenySetDocument>(entry["deny_set"].clone())
+            .expect("a shipped floor parses")
+            .into();
     floor
         .check_env()
-        .expect("a shipped floor asset declares only listed env switches");
+        .expect("a shipped floor declares only listed env switches");
     floor
 }
 

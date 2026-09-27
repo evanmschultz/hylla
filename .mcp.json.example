@@ -1,32 +1,32 @@
 {
   "mcpServers": {
-    "hylla": {
-      "command": "lagom",
+    "hylla_researcher": {
+      "command": "/absolute/path/to/hylla",
       "args": [
-        "serve",
-        "--config",
-        "packaging/lagom/researcher.toml",
-        "--",
-        "hylla",
-        "serve"
-      ],
-      "env": {
-        "HYLLA_DEBRIEFS_DIR": "/absolute/path/to/hylla/main/.hylla/debriefs/",
-        "HYLLA_EMBED_BASE_URL": "http://host.docker.internal:11434/v1",
-        "HYLLA_EMBED_MODEL": "qwen3-embedding:8b",
-        "HYLLA_EMBED_THRESHOLD": "0.60"
-      }
-    },
-    "hylla_orchestrator": {
-      "command": "lagom",
-      "args": [
+        "lagom-gate",
         "refire",
         "--record",
-        "/absolute/path/to/data-dir/agent-runs/runs/session-<name>/lagom/mint.json",
+        "/absolute/path/to/data-dir/agent-runs/runs/session-<researcher-session>/lagom/mint.json",
         "--",
         "/absolute/path/to/hylla",
-        "--config",
-        "/absolute/path/to/hylla.toml",
+        "serve",
+        "--artifact-id",
+        "<artifact-id>",
+        "--branch",
+        "<branch>",
+        "--version-pin",
+        "snapshot:<n>"
+      ]
+    },
+    "hylla_orchestrator": {
+      "command": "/absolute/path/to/hylla",
+      "args": [
+        "lagom-gate",
+        "refire",
+        "--record",
+        "/absolute/path/to/data-dir/agent-runs/runs/session-<orchestrator-session>/lagom/mint.json",
+        "--",
+        "/absolute/path/to/hylla",
         "serve"
       ]
     }

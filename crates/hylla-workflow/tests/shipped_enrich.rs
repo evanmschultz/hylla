@@ -15,9 +15,8 @@ use hylla_workflow::{
 /// The id an operator types. Load-bearing as a literal: it is the whole entry point.
 const ENRICH_ID: &str = "enrich";
 
-/// The agent kind the enrichment lagom projection is declared for
-/// (`packaging/lagom/enrichment.toml`): the step must name THAT kind, or the
-/// sealed enrichment ceiling never reaches the spawn.
+/// The agent kind the shipped `enrichment` route is declared for: the step
+/// must name THAT kind, or the route's sealed ceiling never reaches the spawn.
 const ENRICH_AGENT_TYPE: &str = "enrichment";
 
 async fn fresh_db(dir: &tempfile::TempDir) -> SettingsDb {

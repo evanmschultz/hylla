@@ -58,5 +58,5 @@ evan answered: <question title>
 
 - Only answers written **after** the serve started are sent. Nothing is
   replayed after a restart; read the board for older ones.
-- Behind `lagom serve`, an event written in the first moment of startup —
-  while lagom runs its own `initialize` probe — can be lost.
+- Behind Hylla's built-in lagom gate, an event written in the first moment of
+  startup — while the gate runs its own `initialize` probe — can be lost.

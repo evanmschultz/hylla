@@ -4,7 +4,8 @@
 //! Claude Code session) has no spawner, so without this its `.mcp.json` names a shared
 //! ceiling with nothing pinned. This runs the SAME compiler and persist guards the spawner
 //! runs, against the live `tools/list` of the exact upstream the session will launch, and
-//! prints the `mcpServers` entry that launches `lagom refire` over the persisted record.
+//! prints the `mcpServers` entry that has this `hylla` binary's built-in gate replay the
+//! persisted record. No separate `lagom` is involved.
 //!
 //! CLI-only for the reason `capability mint` is: a mint reachable over MCP would let the
 //! pinned agent mint itself a wider one.
@@ -12,7 +13,6 @@
 //! Stdout carries ONLY the JSON entry, so it can be redirected into a config file; every
 //! diagnostic goes to stderr.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -21,8 +21,8 @@ use camino::{Utf8Path, Utf8PathBuf};
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, ValueEnum};
 use hylla_harness::{
-    CapabilityGap, RunDir, SnapshotPin, SpawnScope, UpstreamCommand, compile_authority_overlay,
-    kept_tools, load_mint, materialize_authority_upstream, mint_and_seed, verify_authority_pins,
+    RunDir, SnapshotPin, SpawnScope, UpstreamCommand, compile_authority_overlay, kept_tools,
+    load_mint, materialize_authority_upstream, mint_and_seed, verify_authority_pins,
     verify_narrows, verify_upstream_authority,
 };
 use hylla_mcp::VersionPin;
@@ -47,9 +47,10 @@ pub enum ServeBinding {
 /// CLI arguments for `hylla policy mint`.
 #[derive(Debug, Args)]
 pub struct PolicyMintArgs {
-    /// Sealed lagom ceiling to narrow, e.g. `packaging/lagom/orchestrator.toml`.
-    #[arg(long)]
-    pub ceiling: Utf8PathBuf,
+    /// Name of the sealed lagom ceiling to narrow, e.g. `orchestrator`. `hylla settings list`
+    /// shows the declared names.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub ceiling: String,
     /// Artifact every kept read is pinned to.
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     pub artifact_id: String,
@@ -169,22 +170,23 @@ fn upstream_env_name(name: &str) -> anyhow::Result<hylla_config::EnvVarName> {
     })
 }
 
-/// One stderr line per distinct gap, naming every tool it covers. A line per tool buries
-/// the one fact that matters — which dimension lagom leaves to the server.
-fn report_gaps(gaps: &[CapabilityGap]) {
-    let mut grouped: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
-    for gap in gaps {
-        grouped
-            .entry((gap.arg, gap.fallback))
-            .or_default()
-            .push(&gap.tool);
-    }
-    for ((arg, fallback), tools) in grouped {
-        eprintln!(
-            "hylla: lagom cannot pin `{arg}`; enforced by {fallback} on: {}",
-            tools.join(", ")
-        );
-    }
+/// The ceiling `name` as a spawn would resolve it: its `settings.db` row, else the shipped
+/// definition. Reads only; a missing `settings.db` is not created.
+async fn resolve_ceiling(
+    config_path: Option<&Utf8Path>,
+    name: &str,
+) -> anyhow::Result<hylla_harness::Policy> {
+    let db = common::settings_for_read(config_path).await?;
+    db.lagom_policy(name)
+        .await
+        .with_context(|| format!("read the lagom ceiling `{name}`"))?
+        .map(|entry| entry.policy)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no lagom ceiling named `{name}`; `hylla settings list` shows the declared names. \
+                 Nothing was minted."
+            )
+        })
 }
 
 /// The upstream the session launches: this binary, this config, `serve`. Absolute paths,
@@ -212,13 +214,12 @@ fn static_upstream(config_path: Option<&Utf8Path>) -> anyhow::Result<UpstreamCom
 /// stdout, and returns it.
 ///
 /// # Errors
-/// An unsealed or unreadable ceiling, an unresolvable pin or one that sees no node, a bound
+/// An undeclared or corrupt ceiling, an unresolvable pin or one that sees no node, a bound
 /// serve over a ceiling keeping orchestrator-only tools, a failed probe, any gate refusal
 /// (partial authority tool, card tool with no card, drift), or a reused session name.
 pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow::Result<Value> {
     check_session(&args.session)?;
-    let base = hylla_runtime::routes::load_base_policy(args.ceiling.as_std_path())
-        .with_context(|| format!("load the lagom ceiling {}", args.ceiling))?;
+    let base = resolve_ceiling(config_path, &args.ceiling).await?;
     let snapshot = resolve_snapshot(config_path, &args).await?;
 
     let upstream = static_upstream(config_path)?;
@@ -254,7 +255,6 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
         }
     }
     let compiled = compile_authority_overlay(&scope, &base, &tools)?;
-    report_gaps(&compiled.capability_gaps);
     let served = match args.serve {
         ServeBinding::Bound => materialize_authority_upstream(&scope, &upstream, None)?,
         ServeBinding::Unbound => upstream.clone(),
@@ -272,9 +272,10 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
         Some(&compiled.overlay),
         served,
         &args.server_name,
+        &common::own_gate()?,
     )
     .await?;
-    // Checked against the bytes on disk, which are what `lagom refire` will read.
+    // Checked against the bytes on disk, which are what the gate will read.
     let persisted = load_mint(&gate.record_path).await?;
     verify_narrows(&tools, &base, &persisted.resolved.policy)?;
     verify_authority_pins(&scope, &base, &tools, &persisted)?;
@@ -323,7 +324,7 @@ mod tests {
     const FULL: [&str; 13] = [
         "mint",
         "--ceiling",
-        "c.toml",
+        "orchestrator",
         "--artifact-id",
         "a",
         "--branch",

@@ -1,0 +1,236 @@
+[
+  {
+    "name": "claude-concept",
+    "note": "Claude Code concept agent: no builtin tool, no inherited settings, a few turns. Only the concept write reaches Hylla. argv_allow is what a declaration may carry, not the capability boundary.",
+    "deny_set": {
+      "deny": [
+        "Bash",
+        "Read",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Glob",
+        "Grep"
+      ],
+      "allow": [
+        "mcp__hylla__*"
+      ],
+      "args": [
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--max-turns=4"
+      ],
+      "settings": {
+        "autoMemoryEnabled": false,
+        "includeGitInstructions": false,
+        "disableAllHooks": true,
+        "disableBundledSkills": true,
+        "disableWorkflows": true,
+        "enableArtifact": false,
+        "env": {
+          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+          "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+          "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
+          "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+          "CLAUDE_CODE_DISABLE_CRON": "1"
+        }
+      },
+      "argv_allow": [
+        "claude",
+        "-p",
+        "--output-format",
+        "--verbose",
+        "--model"
+      ]
+    }
+  },
+  {
+    "name": "claude-default",
+    "note": "Claude Code default: nothing inherited, no builtin tool. The agent keeps the sealed Hylla MCP, its prompt and the seeded protocol. argv_allow is what a declaration may carry, not the capability boundary.",
+    "deny_set": {
+      "deny": [
+        "Bash",
+        "Read",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Glob",
+        "Grep"
+      ],
+      "allow": [
+        "mcp__hylla__*"
+      ],
+      "args": [
+        "--permission-mode",
+        "dontAsk",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--tools",
+        ""
+      ],
+      "settings": {
+        "autoMemoryEnabled": false
+      },
+      "argv_allow": [
+        "claude",
+        "-p",
+        "--output-format",
+        "--verbose",
+        "--model"
+      ]
+    }
+  },
+  {
+    "name": "claude-gdd",
+    "note": "Claude Code GDD agent: no builtin file or shell tool; it edits through Hylla's GDD tools. Default prompt, effort and turns. argv_allow is what a declaration may carry, not the capability boundary.",
+    "deny_set": {
+      "deny": [
+        "Bash",
+        "Read",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Glob",
+        "Grep"
+      ],
+      "allow": [
+        "mcp__hylla__*"
+      ],
+      "args": [
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--tools",
+        "",
+        "--no-session-persistence"
+      ],
+      "settings": {
+        "autoMemoryEnabled": false,
+        "includeGitInstructions": false,
+        "disableAllHooks": true,
+        "disableBundledSkills": true,
+        "disableWorkflows": true,
+        "enableArtifact": false,
+        "env": {
+          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+          "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+          "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
+          "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+          "CLAUDE_CODE_DISABLE_CRON": "1"
+        }
+      },
+      "argv_allow": [
+        "claude",
+        "-p",
+        "--output-format",
+        "--verbose",
+        "--model"
+      ]
+    }
+  },
+  {
+    "name": "claude-summary",
+    "note": "Claude Code summary agent: no builtin tool, no memory, hook, skill or subagent, at most 4 turns. Only the summary write reaches Hylla. argv_allow is what a declaration may carry, not the capability boundary.",
+    "deny_set": {
+      "deny": [
+        "Bash",
+        "Read",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Glob",
+        "Grep"
+      ],
+      "allow": [
+        "mcp__hylla__*"
+      ],
+      "args": [
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--max-turns=4"
+      ],
+      "settings": {
+        "autoMemoryEnabled": false,
+        "includeGitInstructions": false,
+        "disableAllHooks": true,
+        "disableBundledSkills": true,
+        "disableWorkflows": true,
+        "enableArtifact": false,
+        "env": {
+          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+          "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+          "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
+          "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+          "CLAUDE_CODE_DISABLE_CRON": "1"
+        }
+      },
+      "argv_allow": [
+        "claude",
+        "-p",
+        "--output-format",
+        "--verbose",
+        "--model"
+      ]
+    }
+  },
+  {
+    "name": "codex-default",
+    "note": "codex default. codex has no per-tool deny key, so `deny` stays empty; the adapter's read-only sandbox and disabled shell contain it. argv_allow and config_allow are what a declaration may carry, not the capability boundary.",
+    "deny_set": {
+      "deny": [],
+      "argv_allow": [
+        "codex",
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "--model"
+      ]
+    }
+  },
+  {
+    "name": "omp-default",
+    "note": "omp default. Denied tools stay advertised and only their calls fail. Names match exactly: `ast_edit`, never `ast-edit`. argv_allow is what a declaration may carry, not the capability boundary.",
+    "deny_set": {
+      "deny": [
+        "bash",
+        "edit",
+        "write",
+        "ast_edit",
+        "memory_edit",
+        "eval",
+        "browser",
+        "task",
+        "generate_image",
+        "github",
+        "debug",
+        "checkpoint"
+      ],
+      "argv_allow": [
+        "omp",
+        "-p",
+        "--model"
+      ]
+    }
+  }
+]

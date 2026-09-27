@@ -481,6 +481,7 @@ mod tests {
             audit.clone(),
             format!("{base}/runs"),
             std::collections::BTreeMap::new(),
+            hylla_harness::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         );
         let drive = Drive {
             driver: RouteDriver {
@@ -688,6 +689,7 @@ mod tests {
             audit.clone(),
             format!("{base}/runs"),
             std::collections::BTreeMap::new(),
+            hylla_harness::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         );
         let drive = Drive {
             driver: RouteDriver {

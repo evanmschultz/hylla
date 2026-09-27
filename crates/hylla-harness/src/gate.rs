@@ -3,22 +3,19 @@
 //! pinned-argument policy; INV-202's removal from the advertised set).
 //!
 //! Every harness spawn gets an EPHEMERAL sealed MCP projection: a sealed
-//! integrator `base` policy (the ceiling every role starts from —
-//! `packaging/lagom/{researcher,enrichment,gdd-editor}.toml`) narrowed by an
-//! optional per-agent `overlay`, resolved once via [`lagom_core::mint`] into a
-//! [`MintRecord`]. The record is persisted to `<rundir>/lagom/mint.json` so the
-//! run is **refirable** — [`refire`] reproduces the exact projection
-//! byte-for-byte even after the on-disk config drifts (SPEC §8.2). The seeded
-//! `.mcp.json` entry references ONLY that per-run minted record (never the
-//! shared packaging TOML), so a spawn can never inherit a wider surface than the
+//! integrator `base` policy (the ceiling the route names, resolved from
+//! `settings.db`) narrowed by an optional per-agent `overlay`, resolved once via
+//! [`lagom_core::mint`] into a [`MintRecord`]. The record is persisted to
+//! `<rundir>/lagom/mint.json` so the run is **refirable** — [`refire`]
+//! reproduces the exact projection byte-for-byte even after the stored ceiling
+//! changes (SPEC §8.2). The seeded `.mcp.json` entry references ONLY that
+//! per-run minted record, so a spawn can never inherit a wider surface than the
 //! one minted for it.
 //!
 //! **Boundary.** This module accepts a pre-built `base: &Policy` and an optional
-//! pre-built `overlay: &Policy`. Loading `base` from `packaging/lagom/*.toml`
-//! (lagom's flat human TOML surface) is the canonical `lagom_config::load`'s job
-//! — a dep the workflow lane wires in; the recipe→overlay compiler is likewise
-//! the workflow lane's. This crate stays on `lagom-core` (transport-less, pure)
-//! so the gate seam is testable with zero I/O beyond the run-dir writes.
+//! pre-built `overlay: &Policy`. Resolving `base` is the caller's job — this
+//! crate reads no settings. It stays on `lagom-core` (transport-less, pure) so
+//! the gate seam is testable with zero I/O beyond the run-dir writes.
 //!
 //! **Narrow-only, two ways.** (1) [`mint_gate`] surfaces any *widening* overlay
 //! as a typed [`GateError::Widen`] (lagom's `merge` IS the sandbox enforcement,
@@ -41,12 +38,10 @@ use lagom_core::{
 };
 pub use lagom_core::{MintRecord, Policy, ResolvedPolicy, ToolDef, UpstreamCommand, refire};
 
+use crate::lagom_gate::{GateProgram, gate_args};
+
 /// Filename of the persisted mint record inside `<rundir>/lagom/`.
 const MINT_FILE: &str = "mint.json";
-
-/// The lagom binary a seeded `.mcp.json` entry launches (wraps the upstream
-/// `hylla serve` child; INV-200 isolation).
-const LAGOM_CMD: &str = "lagom";
 
 /// Failures across the mint → persist → refire → verify lifecycle. Typed
 /// variants (never string-matched) per the workspace error policy; callers
@@ -151,6 +146,20 @@ pub enum GateError {
     UnpinnableNodeScope {
         /// The node the scope binds.
         node_id: String,
+    },
+
+    /// A kept tool takes an `edge_version` band, but the spawn is bound to a
+    /// snapshot inside a band rather than on its boundary, so there is no one
+    /// committed band to pin it to.
+    #[error(
+        "kept tool `{tool}` writes at an `edge_version` band, but the spawn snapshot \
+         {snapshot} is not a committed band"
+    )]
+    UncommittedEdgeBand {
+        /// The kept band-taking tool.
+        tool: String,
+        /// The scope's snapshot.
+        snapshot: i64,
     },
 
     /// The live upstream schema drifted from the compiled authority overlay: a
@@ -425,7 +434,7 @@ fn free_form_text_sites(
                 }
                 ArgPolicy::Constrain(Constraint::Enum(values)) => values.iter().any(carries_text),
                 ArgPolicy::Constrain(Constraint::Range { .. } | Constraint::Pattern(_)) => false,
-                ArgPolicy::Passthrough => false,
+                ArgPolicy::Passthrough | ArgPolicy::Forbid => false,
             };
             if offends {
                 sites.push(format!("{origin} tool `{tool}` arg `{arg}`"));
@@ -541,7 +550,7 @@ pub async fn persist_mint(
         .await
         .map_err(persist_err)?;
     file.write_all(&bytes).await.map_err(persist_err)?;
-    // fsync: the seeded `.mcp.json` will point `lagom refire` at this record, so
+    // fsync: the seeded `.mcp.json` will point the gate at this record, so
     // it must be durable before the spawn that reads it can run.
     file.sync_all().await.map_err(persist_err)?;
     Ok(path)
@@ -595,45 +604,35 @@ pub fn verify_narrows(
 }
 
 /// Build the `.mcp.json` `mcpServers` seed for a minted spawn: a single entry
-/// keyed by `server_name` launching `lagom refire --record <mint.json> --
-/// <upstream>` (INV-201).
+/// keyed by `server_name` launching `program lagom-gate refire --record
+/// <mint.json> -- <upstream>` (INV-201).
 ///
-/// **Refire, not `serve --config`.** The per-run artifact is a [`MintRecord`]
-/// (JSON), not a `lagom.toml`; only `lagom refire --record` consumes it, and
-/// only refire reproduces the minted projection byte-for-byte (`serve --config`
-/// re-resolves + drift-validates against the live upstream, which is not the
-/// byte-identical guarantee this seam promises — SPEC §8.2). The trailing `--`
-/// upstream is the record's own recorded launch command, passed explicitly so
-/// the entry is self-documenting and the binary is relocatable.
+/// **Refire, not a re-mint.** Only a replay of the persisted [`MintRecord`]
+/// reproduces the minted projection byte-for-byte (SPEC §8.2). The trailing
+/// upstream is the record's own, so the entry reads as what it launches; the
+/// gate refuses any other.
 ///
 /// The result shape (`{"mcpServers": {<name>: {"command", "args"}}}`) is exactly
 /// what [`crate::profile::ConfigSeed::mcp_seed`] carries and the harness adapters
 /// consume — references ONLY `mint_record_path`, never a shared packaging file.
 pub fn seed_mcp_config(
     server_name: &str,
+    program: &GateProgram,
     mint_record_path: &Utf8Path,
     upstream: &UpstreamCommand,
 ) -> Value {
-    let mut args: Vec<Value> = vec![
-        json!("refire"),
-        json!("--record"),
-        json!(mint_record_path.as_str()),
-        json!("--"),
-        json!(upstream.command),
-    ];
-    args.extend(upstream.args.iter().map(|a| json!(a)));
     json!({
         "mcpServers": {
             server_name: {
-                "command": LAGOM_CMD,
-                "args": args,
+                "command": program.path().as_str(),
+                "args": gate_args(mint_record_path, upstream),
             }
         }
     })
 }
 
 /// One-call gate for a spawn: mint `base`↓`overlay`, persist to
-/// `<rundir>/lagom/mint.json`, and build the refire seed referencing it.
+/// `<rundir>/lagom/mint.json`, and build the seed that has `program` refire it.
 ///
 /// Returns a [`MintedGate`] bundling the record, its path, and the
 /// `mcpServers` seed. Widening overlays fail as [`GateError::Widen`] before any
@@ -647,13 +646,19 @@ pub async fn mint_and_seed(
     overlay: Option<&Policy>,
     upstream: UpstreamCommand,
     server_name: &str,
+    program: &GateProgram,
 ) -> Result<MintedGate, GateError> {
     let record = mint_gate(run_id, base, overlay, upstream)?;
     // The exemption's bound is compiled from the SAME overlay this mint resolved,
     // so it is established before the write rather than detected after it.
     let admitted = AuthorityAdmission::from_overlay(overlay);
     let record_path = persist_mint(run, &record, &admitted).await?;
-    let mcp_seed = seed_mcp_config(server_name, &record_path, &record.resolved.upstream);
+    let mcp_seed = seed_mcp_config(
+        server_name,
+        program,
+        &record_path,
+        &record.resolved.upstream,
+    );
     Ok(MintedGate {
         record,
         record_path,
@@ -671,9 +676,8 @@ pub async fn mint_and_seed(
 // pinned arg is removed from the agent-visible schema and re-injected on every
 // call (lagom `project`/`rewrite`), so a bound agent structurally CANNOT read
 // another artifact/branch or a different snapshot — it cannot even FORM the
-// call. The sealed role TOMLs (`packaging/lagom/*.toml`) stay capability
-// CEILINGS; runtime authority lives ONLY in this overlay + the persisted
-// [`MintRecord`].
+// call. The sealed ceilings a route names stay capability CEILINGS; runtime
+// authority lives ONLY in this overlay + the persisted [`MintRecord`].
 
 /// Wire arg name of the pinned artifact identity (matches the enforcement tools'
 /// `artifact_id` param, G14-B3).
@@ -703,9 +707,13 @@ pub const NODE_PIN_ARG: &str = "node_id";
 const ARG_NODE_ID: &str = NODE_PIN_ARG;
 /// Wire arg name of the claim holder a one-node spawn submits under.
 const ARG_CALLER_ID: &str = "caller_id";
+/// Wire arg name of the committed band a concept write lands at
+/// (`hylla_submit_concepts`): a band `N`, not a raw snapshot. Left open, the
+/// agent chooses the version its writes carry.
+const ARG_EDGE_VERSION: &str = "edge_version";
 /// Every arg a mint pins from the [`SpawnScope`] — the exact set
 /// [`AuthorityAdmission`] admits and [`verify_authority_pins`] re-checks.
-const SCOPE_PINNED: [&str; 7] = [
+const SCOPE_PINNED: [&str; 8] = [
     ARG_ARTIFACT_ID,
     ARG_BRANCH,
     ARG_VERSION_PIN,
@@ -713,6 +721,7 @@ const SCOPE_PINNED: [&str; 7] = [
     ARG_AGENT_ID,
     ARG_NODE_ID,
     ARG_CALLER_ID,
+    ARG_EDGE_VERSION,
 ];
 
 /// `hylla serve --artifact-id` (the CLI spelling of [`ARG_ARTIFACT_ID`]).
@@ -808,41 +817,16 @@ pub struct CardScope {
     pub agent_id: String,
 }
 
-/// A lagom capability the compiler NEEDED but lagom v0.1.0 cannot express. Per
-/// the standing "we OWN lagom — fix it, never work around it" rule (AC3), the
-/// gap is SURFACED as a typed value carried in [`CompiledOverlay::capability_gaps`]
-/// (never patched over with a hylla-side regex/wrapper). It is a typed
-/// [`std::error::Error`] so a caller may log/escalate it verbatim.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error(
-    "lagom v0.1.0 cannot {capability} for arg `{arg}` on kept tool `{tool}`; \
-     that dimension stays enforced by {fallback}"
-)]
-pub struct CapabilityGap {
-    /// The kept tool the missing capability was needed on.
-    pub tool: String,
-    /// The authority arg the missing capability was needed for.
-    pub arg: &'static str,
-    /// The EXACT lagom capability that is missing.
-    pub capability: &'static str,
-    /// Where authority for this dimension is enforced instead (so the gap is a
-    /// documented defense-in-depth hole, not an unguarded one).
-    pub fallback: &'static str,
-}
-
-/// The compiled per-spawn authority overlay + any surfaced [`CapabilityGap`]s.
+/// The compiled per-spawn authority overlay.
 ///
 /// [`Self::overlay`] narrows the sealed base by pinning the authority triple on
-/// every kept authority-shaped tool; feed it to [`mint_gate`]/[`mint_and_seed`]
-/// as the `overlay`. [`Self::capability_gaps`] is the AC3 report surface — a
-/// non-empty list means a lagom capability was missing (e.g. pin-to-absent for
-/// `version_range`) and the caller should record/escalate it.
+/// every kept authority-shaped tool, and forbidding the snapshot args a
+/// pair-shaped tool must never receive; feed it to [`mint_gate`]/
+/// [`mint_and_seed`] as the `overlay`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledOverlay {
     /// The narrowing overlay pinning the authority triple.
     pub overlay: Policy,
-    /// Missing-lagom-capability findings (AC3) — surfaced, never worked around.
-    pub capability_gaps: Vec<CapabilityGap>,
 }
 
 /// Which authority shape a tool's live schema exposes.
@@ -853,8 +837,9 @@ enum AuthorityShape {
     Full,
     /// Exposes EXACTLY `artifact_id` + `branch` and no snapshot arg — the WgS
     /// write/GDD shape (`hylla_graph_edit`, `hylla_gdd_commit|resume|abandon`, the
-    /// shadow legs, the mode-2 metadata legs). Pin the pair; the snapshot dimension
-    /// has no arg to pin and is surfaced as a [`CapabilityGap`] (WFAUTH-3).
+    /// shadow legs, the mode-2 metadata legs) and `hylla_submit_concepts`. Pin the
+    /// pair and FORBID the snapshot args, so the record itself proves the agent
+    /// cannot name a snapshot; the serve argv binds the one the spawn runs at.
     Pair,
     /// Exposes any OTHER partial subset — a scope hole, fail-loud.
     Partial {
@@ -902,13 +887,19 @@ fn classify_authority(schema: &Value) -> AuthorityShape {
     }
 }
 
+/// The snapshot args a pair-shaped tool must never receive. Neither exists on
+/// such a tool today, and lagom's [`ArgPolicy::Forbid`] is valid on an
+/// undeclared arg, so the forbid is what keeps it that way if the server ever
+/// grows one: the agent's call carrying it is refused by name.
+const PAIR_FORBIDDEN: [&str; 2] = [ARG_VERSION_PIN, ARG_VERSION_RANGE];
+
 /// Build the pinned [`ToolPolicy`] for one authority-shaped tool: every arg the
 /// shape exposes is [`ArgPolicy::Pin`]ned to the scope's fixed value.
 ///
 /// `version_pin: None` = the [`AuthorityShape::Pair`] case — the arg does not exist
-/// on this tool's schema, so pinning it would be a [`GateError::SchemaDrift`]
-/// (lagom `validate` rejects a pin on an absent arg); the snapshot dimension rides
-/// the spawn's serve argv instead.
+/// on this tool's schema, so it cannot be pinned (lagom `validate` rejects a pin
+/// on an absent arg). It is [`ArgPolicy::Forbid`]den instead, with
+/// `version_range`, and the snapshot rides the spawn's serve argv.
 fn pinned_tool_policy(artifact_id: &str, branch: &str, version_pin: Option<&str>) -> ToolPolicy {
     let mut args: BTreeMap<String, ArgPolicy> = BTreeMap::new();
     args.insert(
@@ -916,11 +907,18 @@ fn pinned_tool_policy(artifact_id: &str, branch: &str, version_pin: Option<&str>
         ArgPolicy::Pin(json!(artifact_id)),
     );
     args.insert(ARG_BRANCH.to_string(), ArgPolicy::Pin(json!(branch)));
-    if let Some(version_pin) = version_pin {
-        args.insert(
-            ARG_VERSION_PIN.to_string(),
-            ArgPolicy::Pin(json!(version_pin)),
-        );
+    match version_pin {
+        Some(version_pin) => {
+            args.insert(
+                ARG_VERSION_PIN.to_string(),
+                ArgPolicy::Pin(json!(version_pin)),
+            );
+        }
+        None => {
+            for arg in PAIR_FORBIDDEN {
+                args.insert(arg.to_string(), ArgPolicy::Forbid);
+            }
+        }
     }
     ToolPolicy {
         args,
@@ -943,26 +941,24 @@ pub fn kept_tools(upstream: &[ToolDef], base: &Policy) -> BTreeSet<String> {
 ///
 /// - `scope` — the per-spawn authority; a [`SnapshotPin::Latest`] or an empty
 ///   identity field fails loud BEFORE any policy work.
-/// - `base` — the sealed role ceiling (`packaging/lagom/*.toml` loaded to a
-///   [`Policy`]); its kept set (via real lagom [`project`]) scopes which tools
+/// - `base` — the sealed role ceiling the route names; its kept set (via real lagom [`project`]) scopes which tools
 ///   get pinned. Left sealed — runtime authority is the overlay only (AC5).
 /// - `upstream` — the LIVE `tools/list` [`ToolDef`]s; the compiler reads their
 ///   schemas to detect the authority shape (AC2) and lagom [`validate`] confirms
 ///   every pin references a real, correctly-typed arg.
 ///
 /// `version_pin` is pinned to the CONCRETE `snapshot:<N>` wire spelling — never
-/// `@LATEST`. `version_range` (the ceiling guard) is NOT pinned: the strict
-/// posture is pin-to-absent, which lagom v0.1.0's [`ArgPolicy`] cannot express
-/// (Pin injects a value, cannot OMIT an optional arg), so that gap is SURFACED
-/// as a [`CapabilityGap`] (AC3) — the runtime `authority_gate::resolve_bounded_read`
-/// remains its enforcement (`upper <= pin`, never clamped).
+/// `@LATEST`. On a full-triple tool `version_range` is the ceiling's to declare:
+/// the server holds its upper bound at or below the pin
+/// (`authority_gate::resolve_bounded_read`, never clamped).
 ///
 /// **Pair-shaped tools (WFAUTH-3).** A kept tool exposing EXACTLY
 /// `artifact_id`+`branch` (every `WgS` write tool: `hylla_graph_edit`, the mode-2
-/// metadata legs, `hylla_gdd_commit|resume|abandon`, the shadow legs) gets that pair
-/// pinned, and its snapshot dimension is surfaced as a [`CapabilityGap`] naming the
-/// serve argv ([`materialize_authority_upstream`]) that carries it. Any OTHER
-/// partial subset still fails loud. Two consequences a caller must know:
+/// metadata legs, `hylla_gdd_commit|resume|abandon`, the shadow legs, and
+/// `hylla_submit_concepts`) gets that pair pinned and `version_pin` and
+/// `version_range` forbidden; the serve argv ([`materialize_authority_upstream`])
+/// binds the snapshot. Any OTHER partial subset still fails loud. Two
+/// consequences a caller must know:
 /// (1) pair-pinning is only sound when the SAME spawn's upstream argv carries the
 /// tuple — `spawn_one` pairs them, so a direct caller of this fn that mints over an
 /// unbound upstream would bind only artifact+branch;
@@ -981,6 +977,11 @@ pub fn kept_tools(upstream: &[ToolDef], base: &Policy) -> BTreeSet<String> {
 ///
 /// **Card tools.** With a [`CardScope`], every kept tool declaring `card_id` or
 /// `agent_id` gets each declared one pinned to the scope's card and author.
+///
+/// **Band tools.** Every kept tool declaring `edge_version` (`hylla_submit_concepts`)
+/// gets it pinned to the scope snapshot's committed band, so the version a write
+/// carries is the spawn's, never the agent's; a snapshot off a band boundary is
+/// [`GateError::UncommittedEdgeBand`].
 pub fn compile_authority_overlay(
     scope: &SpawnScope,
     base: &Policy,
@@ -995,14 +996,13 @@ pub fn compile_authority_overlay(
         default_presence: base.default_presence,
         tools: BTreeMap::new(),
     };
-    let mut capability_gaps = Vec::new();
 
     for tool in upstream {
         if !kept.contains(&tool.name) {
             continue;
         }
-        match classify_authority(&tool.input_schema) {
-            AuthorityShape::None => {}
+        let version_pin = match classify_authority(&tool.input_schema) {
+            AuthorityShape::None => continue,
             AuthorityShape::Partial { present, missing } => {
                 return Err(GateError::PartialAuthorityTool {
                     tool: tool.name.clone(),
@@ -1010,35 +1010,13 @@ pub fn compile_authority_overlay(
                     missing,
                 });
             }
-            // WFAUTH-3: pin the pair; the snapshot dimension has no arg on this
-            // tool, so it is SURFACED and enforced by the spawn's serve argv.
-            AuthorityShape::Pair => {
-                overlay.tools.insert(
-                    tool.name.clone(),
-                    pinned_tool_policy(&scope.artifact_id, &scope.branch, None),
-                );
-                capability_gaps.push(CapabilityGap {
-                    tool: tool.name.clone(),
-                    arg: ARG_VERSION_PIN,
-                    capability: "pin an arg the live schema does not declare (a pair-shaped write tool exposes artifact_id+branch only)",
-                    fallback: "the spawn's `hylla serve --version-pin snapshot:<N>` AuthorityBinding (materialize_authority_upstream)",
-                });
-            }
-            AuthorityShape::Full => {
-                overlay.tools.insert(
-                    tool.name.clone(),
-                    pinned_tool_policy(&scope.artifact_id, &scope.branch, Some(&version_pin)),
-                );
-                if schema_has_arg(&tool.input_schema, ARG_VERSION_RANGE) {
-                    capability_gaps.push(CapabilityGap {
-                        tool: tool.name.clone(),
-                        arg: ARG_VERSION_RANGE,
-                        capability: "pin an optional arg to ABSENT (ArgPolicy::Pin injects a value, it cannot omit an arg)",
-                        fallback: "authority_gate::resolve_bounded_read (version_range upper <= pin, never clamped)",
-                    });
-                }
-            }
-        }
+            AuthorityShape::Pair => None,
+            AuthorityShape::Full => Some(version_pin.as_str()),
+        };
+        overlay.tools.insert(
+            tool.name.clone(),
+            pinned_tool_policy(&scope.artifact_id, &scope.branch, version_pin),
+        );
     }
 
     // Defense-in-depth via real lagom fns: merge proves narrow-only; validate
@@ -1047,14 +1025,12 @@ pub fn compile_authority_overlay(
     // pin onto a vanished arg — caught loud here, never forwarded.
     pin_card_tools(scope, upstream, &kept, &mut overlay)?;
     pin_node_tools(scope, upstream, &kept, &mut overlay)?;
+    pin_edge_version(scope, upstream, &kept, &mut overlay)?;
 
     let merged = merge(base, &overlay)?;
     validate(&merged, upstream).map_err(|errs| GateError::SchemaDrift(join_drift(&errs)))?;
 
-    Ok(CompiledOverlay {
-        overlay,
-        capability_gaps,
-    })
+    Ok(CompiledOverlay { overlay })
 }
 
 /// Pin the scope's card on every KEPT tool declaring [`ARG_CARD_ID`] or
@@ -1142,6 +1118,46 @@ fn pin_node_tools(
     }
 }
 
+/// Pin the scope's committed band on every KEPT tool declaring a top-level
+/// [`ARG_EDGE_VERSION`], so a concept write lands at the version the spawn is bound
+/// to rather than one the agent picks.
+///
+/// # Errors
+/// [`GateError::UncommittedEdgeBand`] when such a tool is kept and the scope's
+/// snapshot is not a committed band boundary: no band is then the spawn's own.
+fn pin_edge_version(
+    scope: &SpawnScope,
+    upstream: &[ToolDef],
+    kept: &BTreeSet<String>,
+    overlay: &mut Policy,
+) -> Result<(), GateError> {
+    let SnapshotPin::Concrete(snapshot) = scope.snapshot else {
+        return Err(GateError::UnresolvedLatest);
+    };
+    for tool in upstream.iter().filter(|tool| kept.contains(&tool.name)) {
+        if !schema_has_arg(&tool.input_schema, ARG_EDGE_VERSION) {
+            continue;
+        }
+        let bound = hylla_model::Snapshot::new(snapshot);
+        if snapshot < 0 || !bound.is_committed() {
+            return Err(GateError::UncommittedEdgeBand {
+                tool: tool.name.clone(),
+                snapshot,
+            });
+        }
+        overlay
+            .tools
+            .entry(tool.name.clone())
+            .or_default()
+            .args
+            .insert(
+                ARG_EDGE_VERSION.to_string(),
+                ArgPolicy::Pin(json!(bound.band())),
+            );
+    }
+    Ok(())
+}
+
 /// Verify a persisted [`MintRecord`]'s authority pins MATCH the pins the compiler
 /// intends for `scope` — the arg-policy sibling to [`verify_narrows`] (AC4).
 ///
@@ -1152,12 +1168,14 @@ fn pin_node_tools(
 /// non-`Pin` arg) is [`GateError::AuthorityDrift`] — a tampered or drifted mint
 /// never serves trusted-as-is.
 ///
-/// Covers PAIR pins too: the loop checks whatever the recompiled overlay actually
-/// pinned, so a pair tool's `artifact_id`/`branch` are verified and its absent
-/// `version_pin` is skipped rather than reported as drift.
+/// Covers PAIR tools too: their `artifact_id`/`branch` pins are verified, and so
+/// are their `version_pin`/`version_range` forbids and any `edge_version` pin — a
+/// record that lost one would let the agent name a version, which is drift like
+/// any lost pin.
 ///
 /// # Errors
-/// - [`GateError::AuthorityDrift`] — a persisted pin differs from the intended.
+/// - [`GateError::AuthorityDrift`] — a persisted pin or forbid differs from the
+///   intended.
 /// - Any [`compile_authority_overlay`] error (bad scope / partial tool / drift).
 pub fn verify_authority_pins(
     scope: &SpawnScope,
@@ -1168,17 +1186,19 @@ pub fn verify_authority_pins(
     let intended = compile_authority_overlay(scope, base, upstream)?;
     let expected = merge(base, &intended.overlay)?;
     for (tool, tp) in &expected.tools {
-        for arg in SCOPE_PINNED {
-            let Some(ArgPolicy::Pin(want)) = tp.args.get(arg) else {
-                continue;
-            };
-            let found = record
+        let found = |arg: &str| {
+            record
                 .resolved
                 .policy
                 .tools
                 .get(tool)
-                .and_then(|t| t.args.get(arg));
-            match found {
+                .and_then(|t| t.args.get(arg))
+        };
+        for arg in SCOPE_PINNED {
+            let Some(ArgPolicy::Pin(want)) = tp.args.get(arg) else {
+                continue;
+            };
+            match found(arg) {
                 Some(ArgPolicy::Pin(have)) if have == want => {}
                 other => {
                     return Err(GateError::AuthorityDrift {
@@ -1188,6 +1208,20 @@ pub fn verify_authority_pins(
                         found: describe_arg(other),
                     });
                 }
+            }
+        }
+        for arg in PAIR_FORBIDDEN {
+            if !matches!(tp.args.get(arg), Some(ArgPolicy::Forbid)) {
+                continue;
+            }
+            let other = found(arg);
+            if !matches!(other, Some(ArgPolicy::Forbid)) {
+                return Err(GateError::AuthorityDrift {
+                    tool: tool.clone(),
+                    arg,
+                    expected: "forbid".to_owned(),
+                    found: describe_arg(other),
+                });
             }
         }
     }
@@ -1427,6 +1461,12 @@ mod tests {
         }
     }
 
+    const PROGRAM: &str = "/opt/hylla/bin/hylla";
+
+    fn program() -> GateProgram {
+        GateProgram::new(PROGRAM).expect("absolute")
+    }
+
     /// Two upstream tools; a sealed base keeps `search` only, so the base
     /// projection = {search} and any minted projection must stay within it.
     fn upstream_defs() -> Vec<ToolDef> {
@@ -1561,6 +1601,7 @@ mod tests {
             None,
             upstream_with_env(),
             "hylla",
+            &program(),
         )
         .await
         .unwrap_err();
@@ -1759,6 +1800,7 @@ mod tests {
             ArgPolicy::Constrain(Constraint::Range { .. }) => ("constrain/range", false),
             ArgPolicy::Constrain(Constraint::Pattern(_)) => ("constrain/pattern", false),
             ArgPolicy::Passthrough => ("passthrough", false),
+            ArgPolicy::Forbid => ("forbid", false),
         }
     }
 
@@ -1772,7 +1814,7 @@ mod tests {
     /// [`carries_text`] for a new [`Value`] arm. Equality against the
     /// candidate-derived tags catches the other direction — a candidate dropped
     /// or duplicated in [`admission_candidates`].
-    const ADMISSION_TAGS: [&str; 16] = [
+    const ADMISSION_TAGS: [&str; 17] = [
         "pin/string",
         "pin/null",
         "pin/bool",
@@ -1789,6 +1831,7 @@ mod tests {
         "constrain/range",
         "constrain/pattern",
         "passthrough",
+        "forbid",
     ];
 
     /// One candidate per arm. Every value-carrying shape carries the SAME string
@@ -1815,6 +1858,7 @@ mod tests {
             }),
             ArgPolicy::Constrain(Constraint::Pattern(FAKE_SCOPE_PIN.to_string())),
             ArgPolicy::Passthrough,
+            ArgPolicy::Forbid,
         ]
     }
 
@@ -2003,9 +2047,14 @@ mod tests {
 
         let admitted = AuthorityAdmission::from_overlay(Some(&overlay));
         for (tool, tool_policy) in &overlay.tools {
+            // A pair tool forbids `version_pin` rather than pinning it; a forbid carries no
+            // value, so there is nothing for the harvest to admit.
             let pins: Vec<(&'static str, &ArgPolicy)> = AUTHORITY_REQUIRED
                 .into_iter()
-                .filter_map(|arg| tool_policy.args.get(arg).map(|policy| (arg, policy)))
+                .filter_map(|arg| match tool_policy.args.get(arg) {
+                    Some(policy @ ArgPolicy::Pin(_)) => Some((arg, policy)),
+                    _ => None,
+                })
                 .collect();
             assert!(
                 !pins.is_empty(),
@@ -2406,18 +2455,20 @@ mod tests {
     }
 
     /// ACCEPTANCE: the seed references ONLY the minted record (refire --record),
-    /// launches `lagom`, trails the recorded upstream, and is consumable by the
-    /// harness adapters' isolation extractor as exactly one server.
+    /// launches the given Hylla program's gate, trails the recorded upstream, and
+    /// is consumable by the harness adapters' isolation extractor as exactly one
+    /// server.
     #[test]
     fn seed_references_only_minted_record_and_is_adapter_shaped() {
         let record_path = Utf8Path::new("/runs/run-gate-1/lagom/mint.json");
-        let seed = seed_mcp_config("hylla", record_path, &upstream());
+        let seed = seed_mcp_config("hylla", &program(), record_path, &upstream());
 
         let entry = &seed["mcpServers"]["hylla"];
-        assert_eq!(entry["command"], json!(LAGOM_CMD));
+        assert_eq!(entry["command"], json!(PROGRAM));
         assert_eq!(
             entry["args"],
             json!([
+                "lagom-gate",
                 "refire",
                 "--record",
                 "/runs/run-gate-1/lagom/mint.json",
@@ -2426,10 +2477,10 @@ mod tests {
                 "serve"
             ])
         );
-        // References the per-run minted record, never a shared packaging TOML.
+        // References the per-run minted record, never a shared lagom config file.
         let text = serde_json::to_string(&seed).unwrap();
         assert!(
-            !text.contains("packaging/lagom"),
+            !text.contains("--config"),
             "must not reference shared base config"
         );
         assert!(
@@ -2446,14 +2497,22 @@ mod tests {
     #[tokio::test]
     async fn mint_and_seed_bundles_record_path_and_seed() {
         let (_tmp, run) = seeded().await;
-        let gate = mint_and_seed(&run, "r", &sealed_base(), None, upstream(), "hylla")
-            .await
-            .unwrap();
+        let gate = mint_and_seed(
+            &run,
+            "r",
+            &sealed_base(),
+            None,
+            upstream(),
+            "hylla",
+            &program(),
+        )
+        .await
+        .unwrap();
         assert_eq!(gate.record_path, run.lagom().join("mint.json"));
         assert!(gate.record_path.is_file());
         // Seed points at the persisted record.
         let args = &gate.mcp_seed["mcpServers"]["hylla"]["args"];
-        assert_eq!(args[2], json!(gate.record_path.as_str()));
+        assert_eq!(args[3], json!(gate.record_path.as_str()));
         // Persisted record refires byte-identically to the bundled one.
         let refired = refire(&load_mint(&gate.record_path).await.unwrap());
         assert_eq!(
@@ -2472,6 +2531,7 @@ mod tests {
             Some(&widening_overlay()),
             upstream(),
             "hylla",
+            &program(),
         )
         .await
         .unwrap_err();
@@ -2599,6 +2659,7 @@ mod tests {
                 env: vec![],
             },
             "hylla",
+            &program(),
         )
         .await
         .expect("admitted card pins persist");
@@ -2686,6 +2747,7 @@ mod tests {
                 env: vec![],
             },
             "hylla",
+            &program(),
         )
         .await
         .expect("admitted node pins persist");
@@ -2879,20 +2941,17 @@ mod tests {
         );
     }
 
-    /// AC3: `version_range` cannot be pinned-to-absent by lagom v0.1.0 — the gap
-    /// is SURFACED (typed [`CapabilityGap`]), never worked around.
+    /// A full-triple tool's `version_range` is the ceiling's to declare: the
+    /// compiler adds no rule for it, and the server bounds it by the pin.
     #[test]
-    fn compile_surfaces_version_range_capability_gap() {
+    fn compile_leaves_a_full_tools_version_range_to_the_ceiling() {
         let c = compile_authority_overlay(&scope_snap(1), &authority_base(), &authority_upstream())
             .unwrap();
-        let gap = c
-            .capability_gaps
-            .iter()
-            .find(|g| g.arg == "version_range")
-            .expect("range gap surfaced");
-        assert_eq!(gap.tool, "hylla_search");
-        assert!(gap.capability.contains("ABSENT"), "{}", gap.capability);
-        assert!(gap.fallback.contains("authority_gate"), "{}", gap.fallback);
+        assert!(
+            !c.overlay.tools["hylla_search"]
+                .args
+                .contains_key("version_range")
+        );
     }
 
     /// AC6 projection (real lagom `project`): the pinned triple DISAPPEARS from
@@ -3101,6 +3160,115 @@ mod tests {
         )]
     }
 
+    /// The concept ceiling's one kept tool, in its wire shape: the pair, the
+    /// committed `edge_version` band the agent would otherwise choose, and no
+    /// snapshot arg.
+    fn concept_base() -> Policy {
+        serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": { "hylla_submit_concepts": { "presence": "keep" } }
+        }))
+        .unwrap()
+    }
+
+    fn concept_upstream() -> Vec<ToolDef> {
+        vec![ToolDef::new(
+            "hylla_submit_concepts",
+            None,
+            json!({
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "edge_version": {"type": "integer", "format": "int64"},
+                    "concepts": {"type": "array"}
+                },
+                "required": ["artifact_id", "branch", "edge_version", "concepts"]
+            }),
+        )]
+    }
+
+    /// The concept write's version is the spawn's committed band: pinned, hidden
+    /// from the agent, and overwritten on a call naming another — while the
+    /// snapshot args stay forbidden.
+    #[test]
+    fn the_concept_band_is_pinned_to_the_spawn_and_the_snapshot_args_stay_forbidden() {
+        let base = concept_base();
+        let upstream = concept_upstream();
+        let scope = scope_snap(3 * hylla_model::Snapshot::SCALE);
+        let overlay = compile_authority_overlay(&scope, &base, &upstream)
+            .unwrap()
+            .overlay;
+        let tp = &overlay.tools["hylla_submit_concepts"];
+        assert_eq!(tp.args["edge_version"], ArgPolicy::Pin(json!(3)));
+        assert_eq!(tp.args["version_pin"], ArgPolicy::Forbid);
+        assert_eq!(tp.args["version_range"], ArgPolicy::Forbid);
+
+        let merged = merge(&base, &overlay).unwrap();
+        let def = project(&upstream, &merged).remove(0);
+        let props = def.input_schema["properties"].as_object().unwrap();
+        assert!(!props.contains_key("edge_version"), "{props:?}");
+        let out = lagom_core::rewrite(
+            &lagom_core::ToolCall::new(
+                "hylla_submit_concepts",
+                json!({"edge_version": 999, "concepts": []}),
+            ),
+            &merged,
+        )
+        .unwrap();
+        assert_eq!(out.arguments["edge_version"], json!(3));
+        lagom_core::rewrite(
+            &lagom_core::ToolCall::new(
+                "hylla_submit_concepts",
+                json!({"version_pin": "snapshot:3000000", "concepts": []}),
+            ),
+            &merged,
+        )
+        .expect_err("the snapshot arg stays forbidden");
+
+        let mut record = mint_gate(
+            "wf-1",
+            &base,
+            Some(&overlay),
+            materialize_authority_upstream(&scope, &upstream_cmd(), None).unwrap(),
+        )
+        .unwrap();
+        verify_authority_pins(&scope, &base, &upstream, &record).expect("honest mint");
+        record
+            .resolved
+            .policy
+            .tools
+            .get_mut("hylla_submit_concepts")
+            .unwrap()
+            .args
+            .remove("edge_version");
+        match verify_authority_pins(&scope, &base, &upstream, &record).unwrap_err() {
+            GateError::AuthorityDrift { tool, arg, .. } => {
+                assert_eq!(
+                    (tool.as_str(), arg),
+                    ("hylla_submit_concepts", "edge_version")
+                );
+            }
+            other => panic!("expected AuthorityDrift, got {other:?}"),
+        }
+    }
+
+    /// A spawn bound inside a band has no committed band of its own to pin, so a
+    /// kept band-taking tool refuses rather than rounding to one.
+    #[test]
+    fn a_snapshot_off_a_band_boundary_refuses_a_band_taking_tool() {
+        let scope = scope_snap(3 * hylla_model::Snapshot::SCALE + 7);
+        match compile_authority_overlay(&scope, &concept_base(), &concept_upstream()) {
+            Err(GateError::UncommittedEdgeBand { tool, snapshot }) => {
+                assert_eq!(tool, "hylla_submit_concepts");
+                assert_eq!(snapshot, 3 * hylla_model::Snapshot::SCALE + 7);
+            }
+            other => panic!("expected UncommittedEdgeBand, got {other:?}"),
+        }
+        compile_authority_overlay(&scope, &pair_base(), &pair_upstream())
+            .expect("control: a tool with no band is unaffected");
+    }
+
     // --- pair-shaped authority pinning (WFAUTH-3) --------------------------
 
     /// WFAUTH-3 AC(a): a PAIR-shaped write tool (`artifact_id`+`branch`, no
@@ -3115,29 +3283,87 @@ mod tests {
             ArgPolicy::Pin(json!("github.com/me/foo"))
         );
         assert_eq!(tp.args["branch"], ArgPolicy::Pin(json!("main")));
-        assert!(
-            !tp.args.contains_key("version_pin"),
-            "a pair tool has no version_pin arg to pin"
-        );
+        assert_eq!(tp.args["version_pin"], ArgPolicy::Forbid);
+        assert_eq!(tp.args["version_range"], ArgPolicy::Forbid);
     }
 
-    /// WFAUTH-3 AC(a): the unpinnable snapshot dimension is SURFACED as a typed
-    /// [`CapabilityGap`] whose `fallback` names the WFAUTH-2 serve argv — never
-    /// silently dropped.
+    /// The pair tool's snapshot args are forbidden in the record, so the agent
+    /// cannot name a snapshot: a call carrying `version_pin`, any value, `null`
+    /// included, is refused by name and never forwarded. Control: the same call
+    /// without it goes through.
     #[test]
-    fn compile_surfaces_the_pair_snapshot_dimension_gap() {
-        let c = compile_authority_overlay(&scope_snap(5), &pair_base(), &pair_upstream()).unwrap();
-        let gap = c
-            .capability_gaps
-            .iter()
-            .find(|g| g.arg == "version_pin")
-            .expect("snapshot-dimension gap surfaced");
-        assert_eq!(gap.tool, "hylla_graph_edit");
-        assert!(
-            gap.fallback.contains("--version-pin"),
-            "the gap must name the serve-argv binding that carries the dimension: {}",
-            gap.fallback
-        );
+    fn a_pair_tool_call_naming_a_snapshot_is_refused() {
+        let base = pair_base();
+        let upstream = pair_upstream();
+        let merged = merge(
+            &base,
+            &compile_authority_overlay(&scope_snap(5), &base, &upstream)
+                .unwrap()
+                .overlay,
+        )
+        .unwrap();
+        let args = json!({ "leg": "edit_region", "node_id": "n", "new_text": "t" });
+        lagom_core::rewrite(
+            &lagom_core::ToolCall::new("hylla_graph_edit", args.clone()),
+            &merged,
+        )
+        .expect("control: a call naming no snapshot goes through");
+        for (arg, value) in [
+            ("version_pin", json!("snapshot:99")),
+            ("version_pin", Value::Null),
+            ("version_range", json!("snapshot:1..snapshot:99")),
+        ] {
+            let mut call = args.clone();
+            call[arg] = value.clone();
+            let err = lagom_core::rewrite(
+                &lagom_core::ToolCall::new("hylla_graph_edit", call),
+                &merged,
+            )
+            .expect_err("a snapshot arg on a pair tool must be refused");
+            assert!(err.to_string().contains(arg), "{arg}={value}: {err}");
+        }
+    }
+
+    /// A record that lost a pair tool's forbid is drift, like a lost pin.
+    #[test]
+    fn verify_authority_pins_covers_pair_forbids() {
+        let base = pair_base();
+        let upstream = pair_upstream();
+        let scope = scope_snap(5);
+        let overlay = compile_authority_overlay(&scope, &base, &upstream)
+            .unwrap()
+            .overlay;
+        let mut record = mint_gate(
+            "wf-1",
+            &base,
+            Some(&overlay),
+            materialize_authority_upstream(&scope, &upstream_cmd(), None).unwrap(),
+        )
+        .unwrap();
+        verify_authority_pins(&scope, &base, &upstream, &record).expect("honest pair mint");
+
+        record
+            .resolved
+            .policy
+            .tools
+            .get_mut("hylla_graph_edit")
+            .unwrap()
+            .args
+            .remove("version_pin");
+        match verify_authority_pins(&scope, &base, &upstream, &record).unwrap_err() {
+            GateError::AuthorityDrift {
+                tool,
+                arg,
+                expected,
+                found,
+            } => {
+                assert_eq!(tool, "hylla_graph_edit");
+                assert_eq!(arg, "version_pin");
+                assert_eq!(expected, "forbid");
+                assert_eq!(found, "absent");
+            }
+            other => panic!("expected AuthorityDrift, got {other:?}"),
+        }
     }
 
     /// WFAUTH-3 AC(c): a GENUINE partial (only `artifact_id`) still fails loud —
@@ -3409,12 +3635,14 @@ mod tests {
         let record = mint_gate("wf-1", &sealed_base(), None, bound).unwrap();
         let seed = seed_mcp_config(
             "hylla",
+            &program(),
             Utf8Path::new("/runs/r/lagom/mint.json"),
             &record.resolved.upstream,
         );
         assert_eq!(
             seed["mcpServers"]["hylla"]["args"],
             json!([
+                "lagom-gate",
                 "refire",
                 "--record",
                 "/runs/r/lagom/mint.json",

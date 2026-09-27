@@ -33,6 +33,18 @@ use hylla_settings::{OpenLockBudget, SettingsDb};
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 
+/// This `hylla` binary, as the gate every agent it spawns launches: absolute, so the harness's
+/// own cwd and `PATH` cannot pick another.
+///
+/// # Errors
+/// The running executable cannot be located or its path is not UTF-8.
+pub fn own_gate() -> anyhow::Result<hylla_harness::GateProgram> {
+    let exe = std::env::current_exe().context("locate the running hylla binary")?;
+    let exe = camino::Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| anyhow::anyhow!("hylla binary path is not UTF-8: {}", p.display()))?;
+    Ok(hylla_harness::GateProgram::new(exe)?)
+}
+
 /// Built-in defaults, least-specific layer of every cascade this crate
 /// builds. Deliberately MINIMAL — only `gdd.wal_dir`.
 ///
@@ -407,6 +419,25 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
         .await
         .with_context(|| format!("seed the question link into {path}"))?;
     Ok(db)
+}
+
+/// The production `settings.db` for a READ, opened only when it exists. With no file there, an
+/// empty in-memory store stands in, so a read resolves exactly what a fresh install resolves —
+/// shipped definitions — and mints no state.
+///
+/// # Errors
+/// As [`open_settings_at`].
+pub async fn settings_for_read(config_path: Option<&Utf8Path>) -> anyhow::Result<SettingsDb> {
+    let cascade = build_cascade(config_path)?;
+    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
+    let path = &dirs.settings_db.path;
+    if path.is_file() {
+        open_settings_at(&cascade, path).await
+    } else {
+        SettingsDb::open_in_memory()
+            .await
+            .context("open an empty in-memory settings store")
+    }
 }
 
 /// Opens the persisted-trust store — the real settings.db `trusted_paths`

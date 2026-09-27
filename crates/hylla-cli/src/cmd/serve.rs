@@ -404,14 +404,15 @@ async fn build_server(
         .question_link()
         .await
         .context("read the question link")?;
-    // Bounds and the policy root resolve per run off this cascade, so a serve that never drives a
-    // workflow is not refused for a declaration only a run needs.
+    // Bounds resolve per run off this cascade, so a serve that never drives a workflow is not
+    // refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
         settings.clone(),
         audit.clone(),
         common::resolve_dirs(config_path)?,
         cascade,
         hylla_work::Author::new(PROJECTION_AUTHOR).context("name the projection's author")?,
+        common::own_gate()?,
     );
     let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
         .with_weights(weights)

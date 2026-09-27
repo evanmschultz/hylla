@@ -27,6 +27,24 @@ fn main() -> std::process::ExitCode {
 }
 
 async fn hylla_main() -> std::process::ExitCode {
+    // First, before logging or clap: a spawned agent's MCP entry launched this binary as its
+    // lagom gate, and stdout is that agent's JSON-RPC channel from the first byte. Absent from
+    // `--help` because it is Hylla's own plumbing, not a command anyone types.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(invocation) = hylla_harness::gate_invocation(&argv) {
+        let served = match invocation {
+            Ok(invocation) => hylla_harness::serve_gate(invocation).await,
+            Err(e) => Err(e),
+        };
+        return match served {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("hylla gate: {e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+
     // STDERR is load-bearing: every `tracing::*!` call in this binary and its
     // dependencies must stay off the stdout `rmcp`'s stdio transport owns.
     // `Capture` because nothing else in this process claims the `log` logger,

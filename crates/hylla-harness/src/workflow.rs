@@ -22,8 +22,7 @@
 //!    `artifact_id`+`branch`+`version_pin=snapshot:<N>` on every kept tool;
 //!    [`mint_and_seed`] persists the [`MintRecord`] + a `.mcp.json` seed
 //!    referencing ONLY that record; [`verify_authority_pins`] re-checks the pins
-//!    against the PERSISTED record. Widening is typed [`GateError::Widen`];
-//!    [`CapabilityGap`]s are surfaced (stderr), never swallowed.
+//!    against the PERSISTED record. Widening is typed [`GateError::Widen`].
 //! 4. **Isolated spawn** — cwd + every config/auth target forced under the seeded
 //!    tree; seeds materialized durably (incl. [`SensitiveCopy`] legs); the real
 //!    [`SpawnEngine`] drives the selected adapter's [`PreparedSpawn`] under the
@@ -62,10 +61,11 @@ use hylla_workflow::{
 use crate::adapters::{AdapterError, HarnessKind, SeedFile, adapter_for};
 use crate::deny::BuiltinDenySet;
 use crate::gate::{
-    CapabilityGap, CardScope, GateError, NodeScope, Policy, SnapshotPin, SpawnScope, ToolDef,
-    UpstreamCommand, compile_authority_overlay, load_mint, materialize_authority_upstream,
-    mint_and_seed, verify_authority_pins, verify_upstream_authority,
+    CardScope, GateError, NodeScope, Policy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
+    compile_authority_overlay, load_mint, materialize_authority_upstream, mint_and_seed,
+    verify_authority_pins, verify_upstream_authority,
 };
+use crate::lagom_gate::GateProgram;
 use crate::outcome::{OutcomeStatus, RunOutcome};
 use crate::parse::parser_for_mode;
 use crate::profile::HarnessProfile;
@@ -99,11 +99,11 @@ pub struct AgentRoute {
     pub model: String,
     /// Isolated agent id recorded on the audit run.
     pub agent_id: String,
-    /// Sealed capability CEILING (`packaging/lagom/*.toml` loaded to a [`Policy`]);
-    /// the per-spawn overlay only ever NARROWS it.
+    /// Sealed capability CEILING — the lagom policy the route names, resolved from
+    /// `settings.db`; the per-spawn overlay only ever NARROWS it.
     pub base_policy: Policy,
-    /// The route's DECLARED builtin-tool deny set, loaded from the asset its
-    /// `deny_set_ref` names (DL-304 item 1). Reaches the adapter verbatim.
+    /// The route's DECLARED builtin-tool deny set, the one its `deny_set_ref`
+    /// names (DL-304 item 1). Reaches the adapter verbatim.
     ///
     /// This is a SECOND, WEAKER mechanism than [`Self::base_policy`], and the two
     /// must not be read as one. The sealed policy governs Hylla's OWN MCP tools
@@ -262,7 +262,8 @@ fn as_spawn_retained(rundir: Utf8PathBuf, cause: WorkflowSpawnError) -> AgentSpa
 
 /// The concrete [`AgentSpawner`]: a resolved route table + shared spawn engine +
 /// open `audit.db` + the run-tree base dir + the environment every agent's MCP
-/// server is launched with (all caller-resolved — no env reads here).
+/// server is launched with + the Hylla binary that gates it (all caller-resolved
+/// — no env reads here).
 ///
 /// No `Debug`: [`AuditDb`] is a live db handle that does not implement it. Cheap
 /// to [`Clone`] (engine semaphore + audit handle are `Arc`-shared).
@@ -273,6 +274,7 @@ pub struct WorkflowAgentSpawner {
     audit: AuditDb,
     base: Utf8PathBuf,
     server: ServerEnv,
+    gate: GateProgram,
 }
 
 /// What every agent's MCP server is launched with: plain variables written into its config, and
@@ -286,18 +288,22 @@ struct ServerEnv {
 impl WorkflowAgentSpawner {
     /// Build the spawner from a fully-resolved route table (keyed by `agent_type`),
     /// a bounded [`SpawnEngine`], an open [`AuditDb`], the run-tree `base`
-    /// directory, and `server_env` (all resolved by the caller — DF-4).
+    /// directory, `server_env` and `gate` (all resolved by the caller — DF-4).
     ///
     /// `server_env` is what the SPAWNING host hands every agent's MCP server — its own
     /// resolved state root, so an agent reads and writes the store its run does. It lands in
     /// the generated MCP config's server entry and nowhere else: not the harness process's
     /// environment, not the persisted mint. A route cannot reach it.
+    ///
+    /// `gate` is the Hylla binary every agent's MCP entry launches to serve its minted record;
+    /// the host passes its own.
     pub fn new(
         routes: HashMap<String, AgentRoute>,
         engine: SpawnEngine,
         audit: AuditDb,
         base: impl Into<Utf8PathBuf>,
         server_env: BTreeMap<String, String>,
+        gate: GateProgram,
     ) -> Self {
         Self {
             routes,
@@ -308,6 +314,7 @@ impl WorkflowAgentSpawner {
                 plain: server_env,
                 secrets: BTreeMap::new(),
             },
+            gate,
         }
     }
 
@@ -338,15 +345,17 @@ impl WorkflowAgentSpawner {
         req: AgentSpawnRequest,
         cancel: CancelToken,
     ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send + 'static {
-        spawn_one(
-            self.engine.clone(),
-            self.audit.clone(),
-            self.base.clone(),
-            self.server.clone(),
-            route,
-            req,
-            cancel,
-        )
+        spawn_one(self.host(), route, req, cancel)
+    }
+
+    fn host(&self) -> SpawnHost {
+        SpawnHost {
+            engine: self.engine.clone(),
+            audit: self.audit.clone(),
+            base: self.base.clone(),
+            server: self.server.clone(),
+            gate: self.gate.clone(),
+        }
     }
 
     /// Closes, as killed, every server run `agent_id` still holds open. For a caller that has
@@ -379,6 +388,15 @@ impl WorkflowAgentSpawner {
             .await?;
         Ok(detail)
     }
+}
+
+/// The spawner's shared state, owned by one spawn's future.
+struct SpawnHost {
+    engine: SpawnEngine,
+    audit: AuditDb,
+    base: Utf8PathBuf,
+    server: ServerEnv,
+    gate: GateProgram,
 }
 
 /// `verdict`, then the end of the agent's final text: the words it finished on.
@@ -427,16 +445,13 @@ impl AgentSpawner for WorkflowAgentSpawner {
     ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
         // Sync prelude clones everything the future owns, so the returned future is
         // `'static` + `Send` (drivable inside the engine's `JoinSet`, no `&self`).
-        let engine = self.engine.clone();
-        let audit = self.audit.clone();
-        let base = self.base.clone();
-        let server = self.server.clone();
+        let host = self.host();
         let route = self.routes.get(&req.agent_type).cloned();
         async move {
             let route = route.ok_or_else(|| {
                 as_spawn(WorkflowSpawnError::UnknownAgentType(req.agent_type.clone()))
             })?;
-            spawn_one(engine, audit, base, server, route, req, cancel).await
+            spawn_one(host, route, req, cancel).await
         }
     }
 }
@@ -446,14 +461,18 @@ impl AgentSpawner for WorkflowAgentSpawner {
 /// seeded rundir to its Drop-GC, and the only paths that KEEP the tree are a
 /// successful promote (which GCs it) or a promote failure (retained for recovery).
 async fn spawn_one(
-    engine: SpawnEngine,
-    audit: AuditDb,
-    base: Utf8PathBuf,
-    server: ServerEnv,
+    host: SpawnHost,
     route: AgentRoute,
     req: AgentSpawnRequest,
     cancel: CancelToken,
 ) -> Result<AgentOutcome, AgentSpawnError> {
+    let SpawnHost {
+        engine,
+        audit,
+        base,
+        server,
+        gate: gate_program,
+    } = host;
     // (1) Authority — carried by type, so there is nothing to refuse here.
     let authority: SpawnAuthority = req.authority.clone();
 
@@ -487,7 +506,6 @@ async fn spawn_one(
     };
     let compiled = compile_authority_overlay(&scope, &route.base_policy, &route.pin_tools)
         .map_err(as_spawn)?;
-    surface_capability_gaps(&child_run_id, &compiled.capability_gaps);
     // (3b) WFAUTH-2: materialize THIS request's authority into the UPSTREAM argv, so
     // the wrapped `hylla serve` binds its own server-side authority instead of
     // serving unrestricted. The route's `upstream` is STATIC (one recipe, every
@@ -505,6 +523,7 @@ async fn spawn_one(
         Some(&compiled.overlay),
         bound_upstream,
         SERVER_NAME,
+        &gate_program,
     )
     .await
     .map_err(as_spawn)?;
@@ -845,22 +864,6 @@ fn inputs_is_empty(inputs: &Value) -> bool {
         Value::Object(m) => m.is_empty(),
         Value::Array(a) => a.is_empty(),
         _ => false,
-    }
-}
-
-/// Surface every compiled [`CapabilityGap`] fail-loud on stderr — never swallowed.
-/// The port's [`AgentOutcome`] carries no structured metadata channel, and
-/// injecting synthetic audit rows would break the tool-call-count == transcript
-/// invariant (§14.5), so stderr is the honest non-corrupting surface (mirrors the
-/// crate's existing `killpg` surprise-errno reporting). The version_range gap is
-/// the KNOWN standing one, enforced at runtime by `authority_gate` (see gate.rs).
-///
-/// ACCEPTED-DEVIATION (AC3, MVP): stderr stays the surface — [`AgentOutcome`] has no
-/// metadata channel and a synthetic audit row would corrupt tool-call-count ==
-/// transcript (§14.5); revisit only if/when the port grows a structured gap channel.
-fn surface_capability_gaps(run_id: &str, gaps: &[CapabilityGap]) {
-    for gap in gaps {
-        eprintln!("hylla-harness: run {run_id} lagom capability gap: {gap}");
     }
 }
 

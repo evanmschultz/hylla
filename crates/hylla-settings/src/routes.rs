@@ -16,7 +16,7 @@ use serde_json::Value as Json;
 use time::OffsetDateTime;
 
 use crate::{
-    SealDriverError, SettingsDb, SettingsError,
+    LagomAsset, SealDriverError, SettingsDb, SettingsError,
     migrate::{begin_migration_tx, commit_migration_tx},
     retry::execute_with_lock_retry,
     seed::{Conffile, ShippedSeedReport, canonical_hash, conffile_verdict},
@@ -65,8 +65,9 @@ pub struct AgentRouteRow {
     pub profile_name: String,
     /// Model id handed to the harness.
     pub model: String,
-    /// Reference to the lagom policy asset sealed at spawn — never the policy
-    /// body, which would be free to diverge from the file the seal reads.
+    /// Name of the lagom ceiling sealed at spawn (`hylla settings get
+    /// lagom.policy.<name>`) — never the policy body, which would be a second
+    /// copy free to diverge from the one the spawn resolves.
     pub base_policy_ref: String,
     /// `argv[0]` of the upstream command.
     pub upstream_command: String,
@@ -87,20 +88,14 @@ pub struct AgentRouteRow {
     pub upstream_env_names: Vec<String>,
     /// Last-write time (UTC), set by the repo on every write.
     pub updated_at: OffsetDateTime,
-    /// Reference to the builtin-tool deny-set asset, on the
+    /// Name of the builtin-tool deny set (`deny_set.<name>`), on the
     /// [`AgentRouteRow::base_policy_ref`] argument: a name, never the deny list
-    /// itself, which would be free to diverge from the file a spawn reads.
+    /// itself.
     ///
     /// `Option` is LOAD-BEARING, not ergonomics. `None` is ABSENCE — no
-    /// declaration, which the resolve layer owes a fail-loud refusal — while
-    /// `Some("")` is a route DECLARING the empty-named asset. Collapsing the two
-    /// would make a miss indistinguishable from a deliberate choice and hand
-    /// back a tool policy nobody declared.
-    ///
-    /// Stored AS DECLARED and never content-screened: an asset path has no other
-    /// home, so a screen here would discard a working declaration on a guess —
-    /// the [`AgentRouteRow::upstream_args`] side of the boundary, not the
-    /// [`AgentRouteRow::upstream_env_names`] side.
+    /// declaration, which the resolve layer owes a fail-loud refusal. A named
+    /// set that resolves to nothing is refused at the write. Collapsing absence
+    /// into any default would hand back a tool policy nobody declared.
     pub deny_set_ref: Option<String>,
     /// Reasoning effort the route's harness is launched at, in the harness's own vocabulary
     /// (`low`, `high`, …) — no compiled list decides which levels exist. `None` declares none,
@@ -120,6 +115,7 @@ impl SettingsDb {
         check_route_key(&route.agent_type)?;
         reject_non_name_env_names(&route.upstream_env_names)?;
         check_route_effort(route.effort.as_deref())?;
+        self.check_route_assets(route).await?;
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
@@ -130,6 +126,30 @@ impl SettingsDb {
             |_| std::future::ready(()),
         )
         .await?;
+        Ok(())
+    }
+
+    /// Refuses a route whose ceiling or deny set resolves to nothing, so the
+    /// mistake surfaces at the write rather than at the next spawn. An absent
+    /// `deny_set_ref` stays absent here; lowering refuses it.
+    ///
+    /// RESIDUAL: not one transaction with the upsert, so a concurrent reset of
+    /// a custom asset can leave the route naming nothing. Lowering then refuses
+    /// it by name, which fails closed.
+    async fn check_route_assets(&self, route: &AgentRouteRow) -> Result<(), SettingsError> {
+        let mut named = vec![(LagomAsset::Policy, route.base_policy_ref.as_str())];
+        if let Some(deny) = &route.deny_set_ref {
+            named.push((LagomAsset::DenySet, deny.as_str()));
+        }
+        for (kind, name) in named {
+            if !self.lagom_asset_declared(kind, name).await? {
+                return Err(SettingsError::UnknownLagomAsset {
+                    kind,
+                    column: kind.route_column(),
+                    name: name.to_owned(),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -338,7 +358,7 @@ const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
         deny_set_ref = excluded.deny_set_ref,
         effort = excluded.effort";
 
-const ROUTE_SEED_SET: &str = "agent_routes";
+pub(crate) const ROUTE_SEED_SET: &str = "agent_routes";
 
 /// The shipped routes as rows, screened by the same key and env-NAME rules as
 /// [`SettingsDb::routes_set`], for a reader that needs the declaration without a database.
@@ -416,7 +436,7 @@ fn route_declared_json(r: &AgentRouteRow) -> Json {
 }
 
 /// The conffile hash of the stored route keyed `agent_type`, if one exists.
-async fn current_route_hash(
+pub(crate) async fn current_route_hash(
     tx: &libsql::Transaction,
     agent_type: &str,
 ) -> Result<Option<String>, SettingsError> {
@@ -512,6 +532,235 @@ mod tests {
         db
     }
 
+    /// An install the previous build seeded — shipped route with asset-file refs and the hash of
+    /// that body recorded, the retired `lagom` row, schema 38 — migrates to names: the shipped
+    /// relative refs become names, any other path stays as written for lowering to refuse naming
+    /// it, the `lagom` row goes, and the unedited shipped route then reads as CURRENT rather than
+    /// as a user edit.
+    #[tokio::test]
+    async fn an_install_seeded_with_asset_paths_migrates_to_names_and_reads_as_current() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.seed_default_agent_routes().await.expect("seed");
+        let mut old = db
+            .routes_get("enrichment")
+            .await
+            .expect("get")
+            .expect("ships");
+        old.base_policy_ref = "summary.toml".to_owned();
+        old.deny_set_ref = Some("deny/claude-summary.toml".to_owned());
+        let old_hash = canonical_hash(&route_declared_json(&old)).expect("hash");
+        let conn = db.conn();
+        conn.execute(
+            "UPDATE agent_routes SET base_policy_ref = ?1, deny_set_ref = ?2 \
+             WHERE agent_type = 'enrichment'",
+            ["summary.toml", "deny/claude-summary.toml"],
+        )
+        .await
+        .expect("the previous build's refs");
+        conn.execute(
+            "UPDATE shipped_seed_rows SET seeded_hash = ?1 \
+             WHERE seed_set = 'agent_routes' AND seed_key = 'enrichment'",
+            [old_hash.as_str()],
+        )
+        .await
+        .expect("the previous build's record");
+        for (agent_type, base, deny) in [
+            (
+                "relative",
+                "researcher.toml",
+                Some("deny/codex-default.toml"),
+            ),
+            (
+                "by-repo-path",
+                "packaging/lagom/researcher.toml",
+                Some("packaging/lagom/deny/codex-default.toml"),
+            ),
+            ("custom-file", "/abs/mine.toml", None),
+            (
+                "own-copy",
+                "/abs/summary.toml",
+                Some("/abs/deny/claude-summary.toml"),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO agent_routes (agent_type, kind, profile_name, model, base_policy_ref, \
+                 upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref) \
+                 VALUES (?1, 'claude', 'claude', 'sonnet', ?2, 'hylla', '[]', '[]', \
+                 '2020-01-01T00:00:00Z', ?3)",
+                libsql::params![agent_type, base, deny],
+            )
+            .await
+            .expect("a user's own route");
+        }
+        db.setting_set("lagom", &serde_json::json!({"policy_root": "/some/dir"}))
+            .await
+            .expect("the retired row");
+        conn.execute_batch("PRAGMA user_version = 38")
+            .await
+            .expect("the previous schema");
+        drop(db);
+
+        let db = SettingsDb::open(&path).await.expect("migrate");
+        let refs = async |agent_type: &str| {
+            let row = db
+                .routes_get(agent_type)
+                .await
+                .expect("get")
+                .expect("present");
+            (row.base_policy_ref, row.deny_set_ref)
+        };
+        assert_eq!(
+            refs("enrichment").await,
+            ("summary".to_owned(), Some("claude-summary".to_owned()))
+        );
+        assert_eq!(
+            refs("relative").await,
+            ("researcher".to_owned(), Some("codex-default".to_owned()))
+        );
+        assert_eq!(
+            refs("by-repo-path").await,
+            (
+                "packaging/lagom/researcher.toml".to_owned(),
+                Some("packaging/lagom/deny/codex-default.toml".to_owned())
+            )
+        );
+        assert_eq!(
+            refs("custom-file").await,
+            ("/abs/mine.toml".to_owned(), None)
+        );
+        assert_eq!(
+            refs("own-copy").await,
+            (
+                "/abs/summary.toml".to_owned(),
+                Some("/abs/deny/claude-summary.toml".to_owned())
+            )
+        );
+        assert!(db.setting_get("lagom").await.expect("get").is_none());
+
+        let report = db.seed_default_agent_routes().await.expect("reseed");
+        assert!(
+            report.edited_kept.is_empty() && report.updated.is_empty(),
+            "the migrated shipped route must read as current: {report:?}"
+        );
+    }
+
+    /// Schema 38 holding `old` as the enrichment route, seeded with `recorded` as its body.
+    async fn install_at_38(old: &AgentRouteRow, recorded: &AgentRouteRow) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.seed_default_agent_routes().await.expect("seed");
+        let conn = db.conn();
+        conn.execute(
+            "UPDATE agent_routes SET model = ?1, base_policy_ref = ?2, deny_set_ref = ?3, \
+             effort = ?4 WHERE agent_type = 'enrichment'",
+            libsql::params![
+                old.model.as_str(),
+                old.base_policy_ref.as_str(),
+                old.deny_set_ref.as_deref(),
+                old.effort.as_deref()
+            ],
+        )
+        .await
+        .expect("the earlier release's body");
+        let hash = canonical_hash(&route_declared_json(recorded)).expect("hash");
+        conn.execute(
+            "UPDATE shipped_seed_rows SET seeded_hash = ?1 \
+             WHERE seed_set = 'agent_routes' AND seed_key = 'enrichment'",
+            [hash.as_str()],
+        )
+        .await
+        .expect("the earlier release's record");
+        conn.execute_batch("PRAGMA user_version = 38")
+            .await
+            .expect("the previous schema");
+        dir
+    }
+
+    /// Earlier shipped enrichment bodies, each with the relative refs its release shipped.
+    fn earlier_shipped_bodies(current: &AgentRouteRow) -> Vec<AgentRouteRow> {
+        let mut no_effort = current.clone();
+        no_effort.base_policy_ref = "summary.toml".to_owned();
+        no_effort.deny_set_ref = Some("deny/claude-summary.toml".to_owned());
+        no_effort.effort = None;
+        let mut enrichment_ceiling = no_effort.clone();
+        enrichment_ceiling.base_policy_ref = "enrichment.toml".to_owned();
+        enrichment_ceiling.deny_set_ref = Some("deny/claude-default.toml".to_owned());
+        vec![no_effort, enrichment_ceiling]
+    }
+
+    /// An unedited route an EARLIER release seeded — a body that differs from today's shipped
+    /// route in more than its refs — still moves to the shipped body after the rename, reported
+    /// as UPDATED. The rename alone would strand it as a user edit.
+    #[tokio::test]
+    async fn an_unedited_route_from_an_earlier_release_is_updated_after_the_rename() {
+        let current = shipped_agent_routes()
+            .expect("shipped")
+            .into_iter()
+            .find(|r| r.agent_type == "enrichment")
+            .expect("enrichment ships");
+        for old in earlier_shipped_bodies(&current) {
+            let dir = install_at_38(&old, &old).await;
+            let path =
+                camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let db = SettingsDb::open(&path).await.expect("migrate");
+            let report = db.seed_default_agent_routes().await.expect("reseed");
+            assert_eq!(
+                report.updated,
+                vec!["agent_routes/enrichment".to_owned()],
+                "{}: {report:?}",
+                old.base_policy_ref
+            );
+            assert!(report.edited_kept.is_empty(), "{report:?}");
+            let mut got = db
+                .routes_get("enrichment")
+                .await
+                .expect("get")
+                .expect("present");
+            got.updated_at = current.updated_at;
+            assert_eq!(got, current, "{}", old.base_policy_ref);
+        }
+    }
+
+    /// Control: a route the user edited before the rename is still kept as an edit after it,
+    /// with its refs renamed and the edit intact.
+    #[tokio::test]
+    async fn a_route_edited_before_the_rename_stays_an_edit() {
+        let current = shipped_agent_routes()
+            .expect("shipped")
+            .into_iter()
+            .find(|r| r.agent_type == "enrichment")
+            .expect("enrichment ships");
+        let seeded = earlier_shipped_bodies(&current).remove(0);
+        let mut edited = seeded.clone();
+        edited.model = "user-chosen-model".to_owned();
+        let dir = install_at_38(&edited, &seeded).await;
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("migrate");
+        let report = db.seed_default_agent_routes().await.expect("reseed");
+        assert_eq!(
+            report.edited_kept,
+            vec!["agent_routes/enrichment".to_owned()],
+            "{report:?}"
+        );
+        assert!(report.updated.is_empty(), "{report:?}");
+        let got = db
+            .routes_get("enrichment")
+            .await
+            .expect("get")
+            .expect("kept");
+        assert_eq!(got.model, "user-chosen-model");
+        assert_eq!(
+            (got.base_policy_ref.as_str(), got.deny_set_ref.as_deref()),
+            ("summary", Some("claude-summary"))
+        );
+    }
+
     /// A misspelled key in a shipped route refuses the seed rather than being
     /// dropped. The control is the shipped file itself, so the refusal can only
     /// come from the added key.
@@ -555,14 +804,14 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: "claude".to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["-p".to_owned(), "--json".to_owned()],
             // Synthetic NAME, outside the reserved `HYLLA_` config prefix
             // `EnvVarName::parse` refuses; no real credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
-            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+            deny_set_ref: Some("claude-default".to_owned()),
             effort: Some("medium".to_owned()),
         }
     }
@@ -652,11 +901,10 @@ mod tests {
         assert!(read.updated_at > declared.updated_at, "repo must stamp now");
     }
 
-    /// THE ORACLE. A DECLARED deny-set reference survives the round trip, and an
-    /// UNDECLARED one stays distinguishable from a route declaring the
-    /// EMPTY-NAMED asset: DL-304(a) makes an empty deny set a visible user
-    /// choice, so a miss that read back as `Some("")` would be a tool policy
-    /// nobody declared and the resolve layer could never refuse it.
+    /// THE ORACLE. A DECLARED deny-set reference survives the round trip, an
+    /// UNDECLARED one reads back ABSENT, and a reference naming no deny set —
+    /// the empty name included — is refused rather than stored, so a miss can
+    /// never read back as a tool policy nobody declared.
     ///
     /// COVERAGE LIMIT: persistence round-trip fidelity only. It says nothing
     /// about whether any spawn path honours the reference.
@@ -670,9 +918,12 @@ mod tests {
                 .expect("route present")
                 .deny_set_ref
         };
+        db.deny_set_set("enricher", r#"{"deny":["Bash"]}"#)
+            .await
+            .expect("declare a custom deny set");
 
         let mut declared = sample("enricher");
-        declared.deny_set_ref = Some("packaging/lagom/deny/enricher.toml".to_owned());
+        declared.deny_set_ref = Some("enricher".to_owned());
         db.routes_set(&declared).await.expect("declared");
 
         let mut absent = sample("auditor");
@@ -681,24 +932,28 @@ mod tests {
 
         let mut empty = sample("judge");
         empty.deny_set_ref = Some(String::new());
-        db.routes_set(&empty).await.expect("empty");
+        assert!(
+            matches!(
+                db.routes_set(&empty).await,
+                Err(SettingsError::UnknownLagomAsset { .. })
+            ),
+            "the empty name declares no deny set"
+        );
 
         assert_eq!(
             read("enricher").await.as_deref(),
-            Some("packaging/lagom/deny/enricher.toml"),
+            Some("enricher"),
             "a declared reference must survive verbatim"
         );
-        let read_absent = read("auditor").await;
-        let read_empty = read("judge").await;
-        assert_eq!(read_absent, None, "an undeclared reference reads ABSENT");
         assert_eq!(
-            read_empty.as_deref(),
-            Some(""),
-            "the empty-named asset is a DECLARED choice, not a miss"
+            read("auditor").await,
+            None,
+            "an undeclared reference reads ABSENT"
         );
-        assert_ne!(
-            read_absent, read_empty,
-            "ABSENT and EMPTY must stay distinguishable at the type"
+        assert_eq!(
+            db.routes_get("judge").await.expect("get"),
+            None,
+            "a refused route writes nothing"
         );
     }
 
@@ -711,7 +966,10 @@ mod tests {
     async fn deny_set_reference_is_never_normalized() {
         let db = open_seeded().await;
         // u + COMBINING DIAERESIS: NFC would fuse it to a single scalar.
-        let declared = "packaging/lagom/deny sets/u\u{308}nicode ref.toml";
+        let declared = "deny sets/u\u{308}nicode ref";
+        db.deny_set_set(declared, r#"{"deny":[]}"#)
+            .await
+            .expect("declare the oddly named set");
         let mut route = sample("enricher");
         route.deny_set_ref = Some(declared.to_owned());
         db.routes_set(&route).await.expect("set");

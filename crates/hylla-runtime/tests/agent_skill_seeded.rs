@@ -16,7 +16,7 @@
 //! copy finds no file, so the capture is absent.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -81,10 +81,6 @@ const KEPT: [&str; 3] = [
 /// spawn-filtering. Its presence in a rendered skill would mean the body came from a compiled
 /// list rather than from this spawn's inventory.
 const UNPINNED: &str = "hylla_gdd_commit";
-
-fn policy_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn pin_tools() -> Vec<ToolDef> {
     PINNED
@@ -158,18 +154,18 @@ fn declared_profile(base: &str, argv0: &str) -> DeclaredProfile {
     }
 }
 
-/// A floor vouching the capture script this probe runs instead of a real `claude`, named by
-/// absolute path (an absolute `deny_set_ref` replaces the policy root it is joined onto). The
-/// SHIPPED asset vouches `claude` and nothing else, so a probe running its own binary declares its
-/// own floor rather than widening the shipped one.
-fn stub_floor(dir: &str, argv0: &str) -> String {
-    let path = format!("{dir}/claude-stub-floor.toml");
-    std::fs::write(
-        &path,
-        format!("deny = [\"Bash\"]\nargv_allow = [\"{argv0}\", \"--model\"]\n"),
-    )
-    .expect("write the stub floor");
-    path
+/// Declares a floor vouching the capture script this probe runs instead of a real `claude`, and
+/// returns its name. The SHIPPED floor vouches `claude` and nothing else, so a probe running its
+/// own binary declares its own floor rather than widening the shipped one.
+async fn stub_floor(settings: &SettingsDb, argv0: &str) -> String {
+    settings
+        .deny_set_set(
+            "claude-stub-floor",
+            &json!({ "deny": ["Bash"], "argv_allow": [argv0, "--model"] }).to_string(),
+        )
+        .await
+        .expect("declare the stub floor");
+    "claude-stub-floor".to_string()
 }
 
 fn declared_route(deny_set_ref: String) -> AgentRouteRow {
@@ -178,7 +174,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         kind: HARNESS.to_string(),
         profile_name: PROFILE.to_string(),
         model: MODEL.to_string(),
-        base_policy_ref: "packaging/lagom/enrichment.toml".to_string(),
+        base_policy_ref: "enrichment".to_string(),
         upstream_command: "hylla".to_string(),
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
@@ -233,7 +229,7 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
         .await
         .expect("persist the harness row");
     settings
-        .routes_set(&declared_route(stub_floor(&base, &argv0)))
+        .routes_set(&declared_route(stub_floor(&settings, &argv0).await))
         .await
         .expect("persist the route row");
     let audit = AuditDb::open(format!("{base}/audit.db").as_str())
@@ -276,11 +272,11 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
             settings: settings.clone(),
             prompts,
             audit,
-            policy_root: policy_root(),
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
             serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
     .await
