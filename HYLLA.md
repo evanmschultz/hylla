@@ -56,8 +56,9 @@ its subsystem.**
 - **HYLLA HARDCODES NOTHING — IT ENFORCES DECLARATIONS AND FAILS LOUD. The first rule; all else is
   subordinate.**
   - Scope (DL-402): users declare prompts, workflows, harness/agent definitions and taxonomies.
-    Graph construction, APIs and enforcement are Hylla's own and fixed; graph quality is never a user
-    setting.
+    Graph construction, APIs and enforcement are Hylla's own and fixed; where a choice decides graph
+    quality we pick the best answer, unless the developer ruled it declared (the community-detection
+    edge weights stay declared, DL-402 item 4).
   - No workflow, fusion, review process, hook, isolation policy or taxonomy is compiled in. Hylla
     type-checks the declaration, runs it, ENFORCES that it happened, and HARD-FAILS passing the real
     error up. Our defaults ship as downloadable, user-editable DEFINITIONS (SPEC §1.1.4 generalized).
