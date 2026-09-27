@@ -15100,3 +15100,41 @@ most sensible and best for graph construction and retrieval of codebases."
 
 Broken if: a graph-construction or retrieval choice exposed as a required user declaration; a
 self-link reaching `mapeq`.
+
+## DL-403 · RULINGS OF 2026-09-27: NAMES, PINS, PLATFORMS, MVP BAR, SESSIONS (dev-ruled 2026-09-27)
+
+1. **No Terax name in Hylla.** "Terax" appears only in the Terax theme (Terax's own default) and in
+   credits (`LICENSE`, `NOTICE`, `app/VENDORED_FROM.md`, the in-app credits). No other theme carries
+   it. Persisted old names migrate without loss; the `LEGACY_*` migration names are deleted in a later
+   release. Terax's own project files and instruction files (`app/TERAX.md`, `app/AGENTS.md`,
+   `app/CLAUDE.md`, its guides) are removed; only `HYLLA.md` governs.
+2. **About & licences.** A settings page with hand-written credits (Terax first, each ported theme's
+   original author, bage, lagom) and build-generated open-source licence lists for Rust and npm.
+3. **The app carries the CLI** with a one-click "Install `hylla` command"; app users need neither.
+4. **Phone settings are SQLite**, consistent with desktop (best practice for a shared, synced model);
+   JSON remains only until the SQLite move lands.
+5. **Session persistence** is a crate in this repo with an obvious name, a single install, and the
+   herdr-style handover so updates keep sessions alive.
+6. **Exact pins, split by kind (refines DL-357 for owned packages).** End products pin exactly
+   (Hylla, the lagom CLI, the lagom bindings and parity runners, bage's CLI). Published library crates
+   declare minimum versions; the committed `Cargo.lock` plus `--locked` decides what we build.
+7. **Community-detection edge weights (refines DL-402 item 4).** No graph behaviour is a user control
+   by default. The weights stay adjustable only because shipping tuned per-edge-kind defaults with an
+   optional, easy override is normal graph-tool practice; if research shows it is not, they become
+   fixed. A required declaration with no default is wrong.
+8. **Terax's built-in AI agent is hidden for MVP**, with a WHY comment in code. Post-MVP it is planned
+   as a front-end-only customisation agent (TS and/or Python mods; never backend or server). Harness
+   agents stay an OPTION, never a requirement.
+9. **MVP platforms: macOS and iPhone.** Desktop updates through Tauri's official signed updater, whose
+   new dependency still needs the written justification. Signing waits on the EIN. Windows and Linux
+   desktop are post-MVP.
+10. **Single-URL web ingest is post-MVP.**
+11. **The MVP bar:** DL-380's fixtures with a determinism check on every push, AND one G12
+    fresh-dogfood run as the final sign-off, AND every release-blocking board item done. Boards
+    organised per project and nested sub-project (Tillsyn's intent, more flexible) are among them and
+    need a plan and prototypes first.
+12. **Notices:** a terminal needing attention and a long-running command finishing notify desktop AND
+    phone by default, smart about focus, with per-device settings.
+
+Broken if: "terax" outside the theme and credits; a published library crate pinned `=X.Y.Z`; a
+required edge-weight declaration with no shipped default; the Terax agent reachable in the MVP UI.
