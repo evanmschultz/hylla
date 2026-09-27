@@ -850,7 +850,7 @@ describe("phone boot", () => {
     delete doc.hidden;
   });
 
-  it("a paired boot mounts App; its first remote calls include get_launch_dir and never pty_close_all", async () => {
+  it("a paired boot mounts App; its first remote calls include get_launch_dir and never the desktop's reload lifecycle", async () => {
     const socket = await bootPaired();
 
     expect(socket.link.opened).toEqual(["/rpc"]);
@@ -860,8 +860,14 @@ describe("phone boot", () => {
     );
     const remote = socket.calls.map((c) => c.cmd);
     expect(remote[0]).toBe("get_launch_dir");
-    expect(remote).not.toContain("pty_close_all");
-    expect(attempted).not.toContain("pty_close_all");
+    for (const cmd of [
+      "pty_detach_all",
+      "pty_reap_unclaimed",
+      "pty_reattach",
+    ]) {
+      expect(remote, cmd).not.toContain(cmd);
+      expect(attempted, cmd).not.toContain(cmd);
+    }
     expect(screen.queryByText(/insecure: plaintext/i)).toBe(null);
   }, 90_000);
 

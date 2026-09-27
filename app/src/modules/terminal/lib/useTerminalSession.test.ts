@@ -27,7 +27,20 @@ type FakeTerm = {
   };
   reset: () => void;
   clear: () => void;
+  // Block mode's decorations subscribe to these; the fake never fires them.
+  onWriteParsed: () => { dispose: () => void };
+  onScroll: () => { dispose: () => void };
+  onRender: () => { dispose: () => void };
+  parser: {
+    registerOscHandler: (
+      id: number,
+      fn: (data: string) => boolean,
+    ) => { dispose: () => void };
+  };
 };
+
+// An OSC sequence as xterm's parser hands it to a handler: id, then the data.
+const OSC = /\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 
 const pool = vi.hoisted(() => {
   const state: {
@@ -57,6 +70,7 @@ const pool = vi.hoisted(() => {
     const resizeListeners = new Set<
       (e: { cols: number; rows: number }) => void
     >();
+    const osc = new Map<number, (data: string) => boolean>();
     const term: FakeTerm = {
       events: [],
       options: {},
@@ -71,6 +85,7 @@ const pool = vi.hoisted(() => {
           const { d, cb } = queue.shift() as (typeof queue)[number];
           const text = decode(d);
           if (text.length > 0) term.events.push(`write:${text}`);
+          for (const m of text.matchAll(OSC)) osc.get(Number(m[1]))?.(m[2]);
           cb?.();
         }
       },
@@ -91,6 +106,15 @@ const pool = vi.hoisted(() => {
       clear() {
         term.events.push("clear");
       },
+      onWriteParsed: () => ({ dispose: () => {} }),
+      onScroll: () => ({ dispose: () => {} }),
+      onRender: () => ({ dispose: () => {} }),
+      parser: {
+        registerOscHandler(id, fn) {
+          osc.set(id, fn);
+          return { dispose: () => osc.delete(id) };
+        },
+      },
     };
     return term;
   };
@@ -104,10 +128,12 @@ vi.mock("./rendererPool", () => {
       leafId: number;
       ownsSize: boolean;
       drainRing: (w: (b: Uint8Array) => void) => void;
+      registerOsc: (term: FakeTerm) => unknown;
     }) => {
       const slot = { term: pool.makeTerm() };
       pool.state.bound.set(p.leafId, slot);
       pool.state.ownsSize.set(p.leafId, p.ownsSize);
+      p.registerOsc(slot.term);
       p.drainRing((b) => slot.term.write(b));
       const fit = pool.state.fitOnBind;
       if (fit) slot.term.resize(fit[0], fit[1]);
@@ -178,7 +204,7 @@ function sayOwner(word: unknown): void {
 vi.mock("@/lib/fonts", () => ({ ensureMonoFontsLoaded: async () => {} }));
 vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: () => null }));
 vi.mock("@/modules/settings/preferences", () => {
-  const prefs = { terminalShell: "" };
+  const prefs = { terminalShell: "", terminalReplayRingBytes: 65_536 };
   const usePreferencesStore = Object.assign(
     (sel: (p: Record<string, unknown>) => unknown) => sel(prefs),
     { getState: () => prefs },
@@ -524,6 +550,8 @@ describe("useTerminalSession desktop leaf", () => {
     const { mod, leafId } = await mount();
     await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
     expect(calls[0].cmd).toBe("pty_open");
+    // The terminal's own replay ring, so a reload needs no phone link.
+    expect(calls[0].args.replayRingBytes).toBe(65_536);
     expect(await mod.leafHasForegroundProcess(leafId)).toBe(true);
     pool.state.adapter?.resolveLeaf(leafId)?.resizePty(90, 20);
     mod.disposeSession(leafId);
@@ -619,6 +647,260 @@ describe("useTerminalSession desktop leaf", () => {
     await waitFor(() => expect(link.heard.length).toBe(before));
   });
 
+  it("a leaf restored after a reload takes over its live shell and starts none", async () => {
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        return { cols: 80, rows: 24, replayed: "truncated", replayBytes: 0 };
+      }
+      return null;
+    });
+    const leafId = nextLeaf;
+    session.claimRestoredPty(leafId, 57);
+    const { mod } = await mount();
+    await waitFor(() => expect(mod.leafIdForPty(57)).toBe(leafId));
+    const term = termOf(leafId);
+    term.flush();
+
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_open");
+    expect(calls.find((c) => c.cmd === "pty_reattach")?.args.id).toBe(57);
+    expect(term.events.join("")).toContain("Older output was trimmed");
+  });
+
+  type Sent = { onmessage: (m: ArrayBuffer) => void };
+  const send = (channel: unknown, text: string) =>
+    (channel as Sent).onmessage(bytes(text).buffer as ArrayBuffer);
+  const typed = () =>
+    calls
+      .filter((c) => c.cmd === "pty_write")
+      .map((c) => new TextDecoder().decode(c.args as unknown as Uint8Array));
+
+  /** A reattach whose `pty_reattach` runs `during` with the page's data channel. */
+  async function reattachWith(
+    reply: Record<string, unknown>,
+    during: (onData: unknown, leafId: number) => void,
+  ) {
+    const leafId = nextLeaf;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        during((args as { onData: unknown }).onData, leafId);
+        return reply;
+      }
+      return null;
+    });
+    session.claimRestoredPty(leafId, 57);
+    const m = await mount();
+    await waitFor(() => expect(m.mod.leafIdForPty(57)).toBe(leafId));
+    return m;
+  }
+
+  it("replayed output types nothing into the live shell", async () => {
+    const replay = "prompt$ \x1b[c\x1b[6n";
+    const { leafId } = await reattachWith(
+      { cols: 80, rows: 24, replayed: "full", replayBytes: replay.length },
+      (onData) => send(onData, replay),
+    );
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    // xterm's answers to the replayed DA1 and DSR, while it parses the replay.
+    bridge?.writeToPty("\x1b[?1;2c\x1b[1;9R");
+    termOf(leafId).flush();
+    bridge?.writeToPty("ls\r");
+    await waitFor(() => expect(typed()).toEqual(["ls\r"]));
+  });
+
+  it("a replay is parsed at the size it was recorded at, then the grid returns", async () => {
+    const { leafId } = await reattachWith(
+      { cols: 100, rows: 30, replayed: "full", replayBytes: 6 },
+      (onData) => send(onData, "REPLAY"),
+    );
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events).toEqual([
+      "resize:100x30",
+      "write:REPLAY",
+      "resize:80x24",
+    ]);
+  });
+
+  it("a replay arriving after the reply still comes first, and its note after it", async () => {
+    const { leafId } = await reattachWith(
+      { cols: 80, rows: 24, replayed: "truncated", replayBytes: 6 },
+      (onData) =>
+        setTimeout(() => {
+          send(onData, "REPLAY");
+          send(onData, "LIVE");
+        }, 0),
+    );
+    const term = termOf(leafId);
+    await waitFor(() => {
+      term.flush();
+      expect(term.events.join("|")).toContain("LIVE");
+    });
+    const shown = term.events.join("|");
+    expect(shown.indexOf("REPLAY")).toBeLessThan(shown.indexOf("trimmed"));
+    expect(shown.indexOf("trimmed")).toBeLessThan(shown.indexOf("LIVE"));
+  });
+
+  it("a replay parked while the leaf had no grid stays muted until it parses", async () => {
+    const replay = "prompt$ \x1b[6n";
+    const leafId = nextLeaf++;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        // Another leaf took the grid, so the replay waits in the ring.
+        pool.state.bound.delete(leafId);
+        send((args as { onData: unknown }).onData, replay);
+        return { cols: 80, rows: 24, replayed: "full", replayBytes: 14 };
+      }
+      return null;
+    });
+    session.claimRestoredPty(leafId, 57);
+    const mod = session;
+    const first = renderHook(() =>
+      mod.useTerminalSession({
+        leafId,
+        container: { current: document.createElement("div") },
+        visible: true,
+      }),
+    );
+    await waitFor(() => expect(mod.leafIdForPty(57)).toBe(leafId));
+    expect(pool.state.bound.has(leafId)).toBe(false);
+    first.unmount();
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      mod.useTerminalSession({ leafId, container, visible: true }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    bridge?.writeToPty("\x1b[1;9R");
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events.join("")).toContain("prompt$");
+    bridge?.writeToPty("ls\r");
+    await waitFor(() => expect(typed()).toEqual(["ls\r"]));
+  });
+
+  it("a respawn after a parked replay types into the new shell", async () => {
+    const leafId = nextLeaf++;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        pool.state.bound.delete(leafId);
+        send((args as { onData: unknown }).onData, "old$ ");
+        return { cols: 80, rows: 24, replayed: "full", replayBytes: 5 };
+      }
+      if (cmd === "pty_open") return 41;
+      return null;
+    });
+    session.claimRestoredPty(leafId, 57);
+    const mod = session;
+    renderHook(() =>
+      mod.useTerminalSession({
+        leafId,
+        container: { current: document.createElement("div") },
+        visible: true,
+      }),
+    );
+    await waitFor(() => expect(mod.leafIdForPty(57)).toBe(leafId));
+    expect(pool.state.bound.has(leafId)).toBe(false);
+
+    await mod.respawnSession(leafId);
+    await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
+    await waitFor(() => expect(typed()).toEqual(["ls\r"]));
+  });
+
+  it.each([
+    ["plain", false],
+    ["blocks", true],
+  ])("a replay neither copies to the clipboard nor moves the directory (%s)", async (_mode, blocks) => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (t: string) => void copied.push(t) },
+    });
+    const dirs: string[] = [];
+    const clip = (t: string) => `\x1b]52;c;${btoa(t)}\x07`;
+    const cwd = (d: string) => `\x1b]7;file://host${d}\x07`;
+    const replay = `${clip("old-copy")}${cwd("/old/dir")}old$ `;
+    const leafId = nextLeaf++;
+    let onData: unknown = null;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        onData = (args as { onData: unknown }).onData;
+        send(onData, replay);
+        return {
+          cols: 80,
+          rows: 24,
+          replayed: "full",
+          replayBytes: bytes(replay).length,
+        };
+      }
+      return null;
+    });
+    session.claimRestoredPty(leafId, 57);
+    const mod = session;
+    renderHook(() =>
+      mod.useTerminalSession({
+        leafId,
+        container: { current: document.createElement("div") },
+        visible: true,
+        blocks,
+        onCwd: (d: string) => dirs.push(d),
+      }),
+    );
+    await waitFor(() => expect(mod.leafIdForPty(57)).toBe(leafId));
+    const term = termOf(leafId);
+    term.flush();
+    await microtasks();
+    expect([copied, dirs]).toEqual([[], []]);
+
+    // Live output after the replay still reaches both.
+    send(onData, `${clip("new-copy")}${cwd("/new/dir")}new$ `);
+    term.flush();
+    await microtasks();
+    expect([copied, dirs]).toEqual([["new-copy"], ["/new/dir"]]);
+  });
+
+  it("a restored shell that is gone falls back to a new one", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach")
+        throw new Error("pty_reattach: no session 57");
+      if (cmd === "pty_open") return 41;
+      return null;
+    });
+    try {
+      const leafId = nextLeaf;
+      session.claimRestoredPty(leafId, 57);
+      const { mod } = await mount();
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      expect(calls.map((c) => c.cmd).slice(0, 2)).toEqual([
+        "pty_reattach",
+        "pty_open",
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("closing a restored leaf never shown still ends its shell", async () => {
+    session.claimRestoredPty(999_001, 58);
+    session.disposeSession(999_001);
+    await waitFor(() =>
+      expect(calls).toContainEqual({ cmd: "pty_close", args: { id: 58 } }),
+    );
+  });
+
   it("a shell that cannot start is reported as Hylla, never terax", async () => {
     const spawnError = vi.spyOn(console, "error").mockImplementation(() => {});
     mockIPC((cmd) => {
@@ -641,5 +923,87 @@ describe("useTerminalSession desktop leaf", () => {
     } finally {
       spawnError.mockRestore();
     }
+  });
+
+  describe("a declared launch command", () => {
+    const CMD = "tmux new -A -s orch";
+
+    it("is typed into the new shell a relaunch gives the leaf, once", async () => {
+      const leafId = nextLeaf;
+      session.claimRestoreLaunch(leafId, CMD);
+      const { mod } = await mount();
+      await waitFor(() => expect(typed()).toEqual([`${CMD}\r`]));
+
+      // The shell exiting and a new one starting is not a restart.
+      await mod.respawnSession(leafId);
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      await microtasks();
+      expect(typed()).toEqual([`${CMD}\r`]);
+    });
+
+    it("is never typed into a live shell a reload takes back", async () => {
+      const { mod, leafId } = await reattachWith(
+        { cols: 80, rows: 24, replayed: "full", replayBytes: 0 },
+        (_onData, leaf) => session.claimRestoreLaunch(leaf, CMD),
+      );
+      await microtasks();
+      expect(typed()).toEqual([]);
+
+      // Nor held for the next shell: it already ran in this one.
+      mockIPC((cmd, args) => {
+        if (cmd.startsWith("plugin:event|")) return null;
+        calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+        return cmd === "pty_open" ? 41 : null;
+      });
+      await mod.respawnSession(leafId);
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      await microtasks();
+      expect(typed()).toEqual([]);
+    });
+
+    it("runs in the new shell when the reloaded one is gone", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      mockIPC((cmd, args) => {
+        if (cmd.startsWith("plugin:event|")) return null;
+        calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+        if (cmd === "pty_reattach")
+          throw new Error("pty_reattach: no session 57");
+        if (cmd === "pty_open") return 41;
+        return null;
+      });
+      try {
+        const leafId = nextLeaf;
+        session.claimRestoredPty(leafId, 57);
+        session.claimRestoreLaunch(leafId, CMD);
+        await mount();
+        await waitFor(() => expect(typed()).toEqual([`${CMD}\r`]));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("holding a control byte is refused in the terminal and never typed", async () => {
+      const leafId = nextLeaf;
+      session.claimRestoreLaunch(leafId, "tmux\rrm -rf ~");
+      await mount();
+      const term = termOf(leafId);
+      await waitFor(() => {
+        term.flush();
+        expect(term.events.join("")).toContain(
+          "restart command was not run: it holds a control character",
+        );
+      });
+      expect(typed()).toEqual([]);
+    });
+
+    it("is dropped with a leaf closed before it was shown", async () => {
+      const leafId = nextLeaf;
+      session.claimRestoreLaunch(leafId, CMD);
+      session.disposeSession(leafId);
+      const { mod } = await mount();
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      await microtasks();
+      expect(typed()).toEqual([]);
+    });
   });
 });

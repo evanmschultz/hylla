@@ -1526,6 +1526,8 @@ pub fn run() {
                     if let Some(state) = app.try_state::<lsp::LspState>() {
                         state.kill_all();
                     }
+                    // A reload keeps shells alive; only a quit ends them.
+                    pty::close_every_session();
                     if LAUNCH_REFUSED.load(Ordering::SeqCst) {
                         exit_refused(app);
                     }
@@ -1578,7 +1580,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_write,
         pty::pty_resize,
         pty::pty_close,
-        pty::pty_close_all,
+        pty::pty_detach_all,
+        pty::pty_reattach,
+        pty::pty_reap_unclaimed,
+        pty::pty_idle,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
         pty::pty_shell_name,

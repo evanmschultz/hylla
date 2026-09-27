@@ -192,6 +192,7 @@ async fn open<R: Runtime>(app: AppHandle<R>, args: Args, out: &Outbound) -> Resu
         workspace: arg(CMD, &args, "workspace")?,
         blocks: arg(CMD, &args, "blocks")?,
         shell: arg(CMD, &args, "shell")?,
+        replay_ring_bytes: None,
         on_data: channel_arg(CMD, &args, "onData", out)?,
         on_exit: channel_arg(CMD, &args, "onExit", out)?,
     };

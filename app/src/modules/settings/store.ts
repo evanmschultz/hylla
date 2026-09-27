@@ -21,7 +21,21 @@ import {
   isAutoSaveMode,
   resolveAutoSaveMode,
 } from "@/modules/settings/autoSaveMode";
+import {
+  checkReplayRing,
+  REPLAY_RING_DEFAULT,
+  REPLAY_RING_KEY,
+  readReplayRing,
+} from "@/modules/settings/replayRing";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import {
+  checkUpdateValue,
+  readUpdatePrefs,
+  UPDATE_DEFAULTS,
+  UPDATE_KEYS,
+  type UpdateFaults,
+  type UpdatePrefs,
+} from "@/modules/settings/updates";
 import type { KeyBinding, ShortcutId } from "@/modules/shortcuts/shortcuts";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -169,6 +183,10 @@ export type Preferences = {
    */
   phoneTerminalFontSize: number;
   terminalScrollback: number;
+  /** Bytes each terminal keeps for a reload to bring back. */
+  terminalReplayRingBytes: number;
+  /** A stored ring size no terminal can open with; never written, only shown. */
+  terminalReplayRingFault: string | null;
   lastWslDistro: string | null;
   zoomLevel: number;
   agentNotifications: boolean;
@@ -184,7 +202,10 @@ export type Preferences = {
   editorCustomFormatCommand: string;
   lspActivation: Record<string, LspActivation>;
   lspCustomServers: LspCustomServer[];
-};
+} & UpdatePrefs & {
+    /** Stored update values no code knows; never written, only shown. */
+    updateFaults: UpdateFaults;
+  };
 
 export type EditorFormatter =
   | "lsp"
@@ -347,6 +368,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
   phoneTerminalFontSize: PHONE_TERMINAL_FONT_SIZE_DEFAULT,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
+  terminalReplayRingBytes: REPLAY_RING_DEFAULT,
+  terminalReplayRingFault: null,
   lastWslDistro: null,
   zoomLevel: 1.0,
   agentNotifications: true,
@@ -360,6 +383,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorCustomFormatCommand: "",
   lspActivation: {},
   lspCustomServers: [],
+  ...UPDATE_DEFAULTS,
+  updateFaults: {},
 };
 
 const store = appStore("settings");
@@ -380,7 +405,17 @@ export async function loadPreferences(): Promise<Preferences> {
   const entries = await store.entries();
   const map = new Map<string, unknown>(entries);
   const get = <T>(k: string): T | undefined => map.get(k) as T | undefined;
+  const updates = readUpdatePrefs((k) => map.get(k));
+  for (const fault of Object.values(updates.faults)) {
+    console.error(`[hylla] ${fault}`);
+  }
+  const ring = readReplayRing(map.get(REPLAY_RING_KEY));
+  if (ring.fault) console.error(`[hylla] ${ring.fault}`);
   return {
+    ...updates.prefs,
+    updateFaults: updates.faults,
+    terminalReplayRingBytes: ring.bytes,
+    terminalReplayRingFault: ring.fault,
     theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
     themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
     backgroundKind:
@@ -844,6 +879,11 @@ export async function setTerminalScrollback(value: number): Promise<void> {
   await writePref(KEY_TERMINAL_SCROLLBACK, clampScrollback(value));
 }
 
+/** Refuses, and stores nothing, for a size no terminal can open with. */
+export async function setTerminalReplayRingBytes(value: number): Promise<void> {
+  await writePref(REPLAY_RING_KEY, checkReplayRing(value));
+}
+
 export async function setLastWslDistro(value: string | null): Promise<void> {
   await writePref(KEY_LAST_WSL_DISTRO, value);
 }
@@ -917,6 +957,14 @@ export async function resetShortcuts(): Promise<void> {
   await writePref(KEY_SHORTCUTS, DEFAULT_PREFERENCES.shortcuts);
 }
 
+/** Refuses, and stores nothing, for a value outside the declared list. */
+export async function setUpdatePref<K extends keyof UpdatePrefs>(
+  pref: K,
+  value: UpdatePrefs[K],
+): Promise<void> {
+  await writePref(UPDATE_KEYS[pref], checkUpdateValue(pref, value));
+}
+
 export type PrefKey = keyof Preferences;
 
 /** Subscribe to changes from any window (settings → main). */
@@ -969,6 +1017,7 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
     [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
     [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
+    [REPLAY_RING_KEY]: "terminalReplayRingBytes",
     [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
     [KEY_ZOOM_LEVEL]: "zoomLevel",
     [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
@@ -982,6 +1031,9 @@ export async function onPreferencesChange(
     [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
     [KEY_LSP_ACTIVATION]: "lspActivation",
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
+    [UPDATE_KEYS.updateMode]: "updateMode",
+    [UPDATE_KEYS.updateChannel]: "updateChannel",
+    [UPDATE_KEYS.updateApply]: "updateApply",
   };
   return listen<{ key: string; value: unknown }>(PREFS_CHANGED_EVENT, (e) => {
     const mapped = map[e.payload.key];

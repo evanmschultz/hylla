@@ -40,6 +40,8 @@ type Props = {
   onPin: (id: number) => void;
   /** Set a terminal tab's custom label; empty string resets to default. */
   onRename: (id: number, title: string) => void;
+  /** Set or clear the command a terminal tab runs after a restart. */
+  onSetLaunch?: (id: number, command: string | undefined) => void;
   /** Move a dragged tab to a new position (insertion gap index). */
   onReorder: (fromId: number, toGapIndex: number) => void;
   onOverrideLanguage?: (id: number, lang: string | null) => void;
@@ -96,6 +98,7 @@ function DesktopHeader({
   onClose,
   onPin,
   onRename,
+  onSetLaunch,
   onReorder,
   onOverrideLanguage,
   onToggleSidebar,
@@ -209,6 +212,7 @@ function DesktopHeader({
           onClose={onClose}
           onPin={onPin}
           onRename={onRename}
+          onSetLaunch={onSetLaunch}
           onReorder={onReorder}
           onOverrideLanguage={onOverrideLanguage}
           compact={compact}
