@@ -209,6 +209,22 @@ describe("OSC 52 clipboard handler", () => {
     expect(writeClipboard).not.toHaveBeenCalled();
   });
 
+  it("writes nothing while its skip holds, and resumes after", async () => {
+    const { term, handlers } = makeFakeTerm();
+    const writeClipboard = vi.fn();
+    let replaying = true;
+    registerOsc52ClipboardHandler(term, writeClipboard, () => replaying);
+
+    handlers.get(52)?.("c;b2xk");
+    await flushClipboardQueue();
+    expect(writeClipboard).not.toHaveBeenCalled();
+
+    replaying = false;
+    handlers.get(52)?.("c;SGVsbG8=");
+    await flushClipboardQueue();
+    expect(writeClipboard.mock.calls).toEqual([["Hello"]]);
+  });
+
   it("ignores oversized payloads", async () => {
     const { term, handlers } = makeFakeTerm();
     const writeClipboard = vi.fn();

@@ -222,6 +222,22 @@ where
         /// Snapshot carried by the rejected publication mapping.
         mapping_snapshot: i64,
     },
+    /// This commit is already ingested for this artifact and branch. One commit
+    /// maps to one snapshot, so publishing it again could only fail after the
+    /// write; refusing first leaves the corpus as it was.
+    #[error(
+        "commit {git_hash} is already ingested as snapshot {existing_snapshot}. Nothing was written. Commit a change, then ingest again"
+    )]
+    CommitAlreadyIngested {
+        /// The commit this ingest would have published.
+        git_hash: String,
+        /// The committed snapshot that commit already maps to.
+        existing_snapshot: i64,
+    },
+    /// Reading the recorded snapshot↔version mappings failed, so whether this
+    /// commit is already ingested is unknown — and unknown refuses.
+    #[error("read the recorded snapshot-version mappings: {0}")]
+    ReadMappings(#[source] StorageError),
     /// M-D1b ruling 3 (meta-committedness coherence): the artifact's
     /// PERSISTED `latest_version` read at the forward guard is itself NOT
     /// COMMITTED — a working sub-sequence or a negative multiple of
@@ -1209,6 +1225,29 @@ where
             }
         }
 
+        // Finalize records the mapping only after the candidate rows land, and
+        // the commit hash is injective per artifact+branch: a hash already held
+        // by another snapshot would fail there with the rows already written.
+        if let Some(hash) = publication_mapping
+            .as_ref()
+            .and_then(|mapping| mapping.git_hash.as_deref())
+        {
+            let recorded = self
+                .storage
+                .snapshot_versions(&artifact)
+                .await
+                .map_err(IngestError::ReadMappings)?;
+            if let Some(existing) = recorded
+                .iter()
+                .find(|row| row.git_hash.as_deref() == Some(hash) && row.snapshot != version)
+            {
+                return Err(IngestError::CommitAlreadyIngested {
+                    git_hash: hash.to_owned(),
+                    existing_snapshot: existing.snapshot.value(),
+                });
+            }
+        }
+
         // An open edit session OUTRANKS this ingest. Placed above every write —
         // and above the walk and the language-server spawn, which cost real work
         // an ingest that cannot proceed should never buy. A working band is what
@@ -1428,6 +1467,12 @@ where
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
         let phase = PhaseClock::start(&artifact, "parse");
+        // Pages chunk at the same declared size, from the same cap-checked
+        // source, as the content split below.
+        let page_split = self
+            .content_embedding
+            .as_ref()
+            .and_then(ContentEmbeddingRuntime::split_size);
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
         // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway.
@@ -1448,6 +1493,7 @@ where
                 version,
                 &source,
                 file,
+                page_split,
             )
             .await?;
             per_file[idx] = Some(FileWork::from_outcome(&file.path, outcome));
@@ -3187,6 +3233,140 @@ mod tests {
         assert!(
             matches!(read, Err(StorageError::ArtifactNotFound(_))),
             "refused ingest must write nothing, got {read:?}"
+        );
+    }
+
+    fn commit_mapping(snapshot: Snapshot, hash: &str) -> SnapshotVersion {
+        SnapshotVersion {
+            snapshot,
+            version: Some(ReleaseStamp::git_ordinal(1)),
+            label: None,
+            git_hash: Some(hash.to_owned()),
+        }
+    }
+
+    /// Everything a second ingest could have touched, read back from the store.
+    async fn published_state(
+        storage: &LibsqlStorage,
+        artifact: &ArtifactRef,
+    ) -> (
+        Snapshot,
+        u64,
+        Vec<SnapshotVersion>,
+        Option<IngestCheckpoint>,
+        u64,
+    ) {
+        (
+            Storage::get_artifact(storage, artifact)
+                .await
+                .expect("artifact")
+                .latest_version,
+            storage
+                .artifact_mutation_epoch(artifact)
+                .await
+                .expect("epoch"),
+            Storage::snapshot_versions(storage, artifact)
+                .await
+                .expect("mappings"),
+            storage
+                .ingest_checkpoint(artifact)
+                .await
+                .expect("checkpoint"),
+            Storage::graph_head(storage, Some(Scope::Artifact(artifact.clone())))
+                .await
+                .expect("head")
+                .node_count,
+        )
+    }
+
+    /// Re-ingesting the commit an earlier snapshot already published refuses
+    /// before any write. Finalize alone would reject the duplicate hash only
+    /// after the candidate rows had landed, leaving an `Applied` checkpoint that
+    /// blocks every later ingest.
+    #[tokio::test]
+    async fn reingesting_an_already_published_commit_refuses_before_any_write() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let head = commit_main(&root, &[("lib.rs", "fn f() -> i32 {\n    1\n}\n")]);
+        // `commit_main` writes no index; a clean tree needs one, since the
+        // publication path refuses a dirty tree.
+        let repo = gix::open(root.as_std_path()).expect("open repo");
+        let tree = repo
+            .find_commit(head)
+            .expect("head commit")
+            .tree_id()
+            .expect("head tree")
+            .detach();
+        repo.index_from_tree(tree.as_ref())
+            .expect("index from tree")
+            .write(gix::index::write::Options::default())
+            .expect("write index");
+        let head = head.to_string();
+        let artifact = ArtifactRef::new("github.com/me/same-commit", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+
+        p.ingest_with_publication(
+            &root,
+            artifact.clone(),
+            one,
+            Some(commit_mapping(one, &head)),
+        )
+        .await
+        .expect("first ingest publishes the commit");
+        let before = published_state(&storage, &artifact).await;
+
+        let err = p
+            .ingest_with_publication(
+                &root,
+                artifact.clone(),
+                two,
+                Some(commit_mapping(two, &head)),
+            )
+            .await
+            .expect_err("the same commit must refuse");
+        match &err {
+            IngestError::CommitAlreadyIngested {
+                git_hash,
+                existing_snapshot,
+            } => {
+                assert_eq!(git_hash, &head);
+                assert_eq!(*existing_snapshot, one.value());
+            }
+            other => panic!("expected CommitAlreadyIngested, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains("Nothing was written"),
+            "the refusal says the corpus is untouched: {err}"
+        );
+        assert_eq!(
+            published_state(&storage, &artifact).await,
+            before,
+            "head, epoch, mappings, checkpoint and nodes are exactly as before"
+        );
+
+        // Control: a commit no snapshot holds publishes, so the refusal is
+        // keyed on the hash and not on "any second ingest".
+        p.ingest_with_publication(
+            &root,
+            artifact.clone(),
+            two,
+            Some(commit_mapping(
+                two,
+                "ffffffffffffffffffffffffffffffffffffffff",
+            )),
+        )
+        .await
+        .expect("a new commit publishes");
+        assert_eq!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            two
         );
     }
 
@@ -5449,5 +5629,128 @@ mod tests {
         assert_eq!(kinds, [SURFACE_DOCKERFILE, "markdown"]);
         assert_eq!(refusal.uncovered[1].files, [Utf8PathBuf::from("README.md")]);
         assert_untouched(&observer, &artifact).await;
+    }
+
+    /// Supplies page PAYLOAD only; pdfium is not what is under test. The ids,
+    /// kinds and chunking come from the builders the pipeline runs.
+    struct TextPagesLoader(Vec<String>);
+
+    impl hylla_doc::DocLoader for TextPagesLoader {
+        type Error = std::convert::Infallible;
+
+        async fn load<B: BlobStore>(
+            &self,
+            bytes: Vec<u8>,
+            blobs: &B,
+        ) -> Result<hylla_doc::LoadedDoc, Self::Error> {
+            let raw = blobs
+                .put(&bytes, "application/pdf")
+                .await
+                .expect("blob store accepts document bytes");
+            let mut pages = Vec::new();
+            for (index, text) in self.0.iter().enumerate() {
+                let image = blobs
+                    .put(format!("page {index}").as_bytes(), "image/png")
+                    .await
+                    .expect("blob store accepts page image bytes");
+                pages.push(hylla_doc::LoadedPage {
+                    index,
+                    image,
+                    text: text.clone(),
+                });
+            }
+            Ok(hylla_doc::LoadedDoc {
+                raw,
+                pages,
+                gate_warnings: Vec::new(),
+            })
+        }
+    }
+
+    /// A paper ingested with a declared split size: every page's text lands in
+    /// `doc.Chunk` leaves no larger than the size, the leaves read back in
+    /// order as the page byte for byte, and no byte is stored twice — neither
+    /// between neighbouring chunks nor on the page itself (DL-319, DL-386
+    /// item 3, DL-348 item 7).
+    #[tokio::test]
+    async fn a_paper_chunks_at_the_declared_size_with_every_byte_stored_once() {
+        const SIZE: usize = 120;
+        let sentence = "Every eligible byte lands in exactly one chunk of the page. ";
+        let page_texts = vec![
+            format!("{}\n\n{}\n", sentence.repeat(9), sentence.repeat(4)),
+            "A short second page.\n".to_owned(),
+            "   \n".to_owned(),
+        ];
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        let artifact = ArtifactRef::new("github.com/me/declared-chunks", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        IngestPipeline::<_, TextPagesLoader, _>::new(
+            storage.clone(),
+            Some(TextPagesLoader(page_texts.clone())),
+            blobs,
+        )
+        .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+        .with_embedding_units(crate::testing::shipped_embedding_units())
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("ingest the paper");
+
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        for (index, text) in page_texts.iter().enumerate() {
+            let page = nodes
+                .iter()
+                .find(|n| {
+                    n.core.kind.as_str() == "doc.Page" && n.core.name == format!("page-{index}")
+                })
+                .unwrap_or_else(|| panic!("page {index} was minted"));
+            assert_eq!(page.core.content, None, "page {index} holds no second copy");
+            let prefix = format!("{}/chunk-", page.core.id.as_str());
+            let mut chunks: Vec<(usize, &str)> = nodes
+                .iter()
+                .filter(|n| n.core.kind.as_str() == "doc.Chunk")
+                .filter_map(|n| {
+                    let ordinal = n.core.id.as_str().strip_prefix(&prefix)?.parse().ok()?;
+                    Some((
+                        ordinal,
+                        n.core.content.as_deref().expect("chunk holds text"),
+                    ))
+                })
+                .collect();
+            chunks.sort_by_key(|(ordinal, _)| *ordinal);
+            let joined: String = chunks.iter().map(|(_, c)| *c).collect();
+            if text.trim().is_empty() {
+                assert!(chunks.is_empty(), "a blank page mints no chunk");
+                continue;
+            }
+            assert_eq!(joined, *text, "page {index} reads back as its chunks");
+            for (ordinal, chunk) in &chunks {
+                assert!(
+                    chunk.chars().count() <= SIZE,
+                    "page {index} chunk {ordinal}: {} chars over the declared {SIZE}",
+                    chunk.chars().count()
+                );
+            }
+        }
+        let first_page_chunks = nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() == "doc.Chunk" && n.core.id.as_str().contains("/0/"))
+            .count();
+        assert!(
+            first_page_chunks > 3,
+            "the first page must split at the declared size, got {first_page_chunks}"
+        );
     }
 }

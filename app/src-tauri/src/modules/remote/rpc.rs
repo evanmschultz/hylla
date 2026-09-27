@@ -736,7 +736,7 @@ mod tests {
     /// "Allow the whole app" is one click, so the gate itself, reading the
     /// shipped list, must keep out what no phone should hold.
     #[test]
-    fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_close_all() {
+    fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_the_reaper() {
         let declared = crate::phone_link::full_app_declaration();
         let allow = super::Allowlist::declared(&declared).expect("the shipped list is valid");
         let admitted = |cmd: &str| allow.admits(cmd);
@@ -754,7 +754,7 @@ mod tests {
                     admitted("remote_pty_take_over"),
                     admitted("secrets_get"),
                     admitted("secrets_get_all"),
-                    admitted("pty_close_all"),
+                    admitted("pty_reap_unclaimed"),
                     admitted("open_settings_window"),
                     admitted("remote_pairing_show"),
                     admitted("remote_device_revoke"),

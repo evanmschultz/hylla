@@ -58,6 +58,7 @@ import type {
   TrustKind,
   TrustListing,
   TrustListWire,
+  TrustRequest,
   TrustRowWire,
   WorkbenchLayout,
   WorkflowEventName,
@@ -342,6 +343,15 @@ export interface HyllaClient {
    * loud when it cuts rows (never a silent cap).
    */
   trustList(limit?: number): Promise<TrustListing>;
+  /**
+   * Removes the decision stored for exactly `path` — the owner's undo. `true`
+   * when one existed; the path is back to no decision.
+   */
+  trustRevoke(path: string): Promise<boolean>;
+  /** Paths a GDD leg refused that still wait on the owner's decision. */
+  trustRequests(): Promise<TrustRequest[]>;
+  /** Drops the request for `path` once answered; `true` when one was pending. */
+  trustRequestClear(path: string): Promise<boolean>;
   /** Every harness profile, name-ordered + fully drained (both enum tokens re-validated). */
   harnessList(): Promise<HarnessProfile[]>;
   /**
@@ -621,6 +631,54 @@ class HyllaTransportClient implements HyllaClient {
       return { items: items.slice(0, limit), truncated: true };
     }
     return { items, truncated: false };
+  }
+
+  async trustRevoke(path: string): Promise<boolean> {
+    const t = this.transport;
+    const removed =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_trust_revoke", { path })
+        : await httpRequest<unknown>(t.baseUrl, "/trust_revoke", {
+            body: { path },
+          });
+    if (typeof removed !== "boolean") {
+      throw new HyllaClientError(
+        "decode",
+        `trust revoke came back as ${JSON.stringify(removed)}, not true/false`,
+      );
+    }
+    return removed;
+  }
+
+  async trustRequests(): Promise<TrustRequest[]> {
+    const t = this.transport;
+    const rows =
+      t.kind === "tauri"
+        ? await tauriInvoke<{ path: string; kind: string }[]>(
+            "hylla_trust_requests",
+          )
+        : await httpRequest<{ path: string; kind: string }[]>(
+            t.baseUrl,
+            "/trust_requests",
+          );
+    if (!Array.isArray(rows)) {
+      throw new HyllaClientError(
+        "decode",
+        `trust requests came back as ${JSON.stringify(rows)}, not a list`,
+      );
+    }
+    return rows.map((r) => ({ path: r.path, kind: parseTrustKind(r.kind) }));
+  }
+
+  async trustRequestClear(path: string): Promise<boolean> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      return tauriInvoke<boolean>("hylla_trust_request_clear", { path });
+    }
+    return httpRequest<boolean>(t.baseUrl, "/trust_requests", {
+      method: "DELETE",
+      query: { path },
+    });
   }
 
   async harnessList(): Promise<HarnessProfile[]> {

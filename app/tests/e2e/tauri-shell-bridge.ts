@@ -49,6 +49,18 @@ export const UI_LAYOUT_ROUTES: Record<string, string> = {
   hylla_ui_layout_reset: "DELETE /ui_layout",
 };
 
+/**
+ * The GDD trust prompt's commands on the devserver's real settings.db. Opt-in:
+ * the main window polls for requests on every screen, and the request table is
+ * ONE per backend — unmapped, the bridge answers "none pending", so a request
+ * one spec records never opens a dialog over another spec's page.
+ */
+export const TRUST_ROUTES: Record<string, string> = {
+  hylla_trust_requests: "GET /trust_requests",
+  hylla_trust_request_clear: "DELETE /trust_requests",
+  hylla_trust_set: "POST /trust_set",
+};
+
 /** Where the bridge keeps the layout row when the spec did not map it to the backend. */
 const PAGE_LAYOUT_KEY = "__e2e.ui.workbench";
 
@@ -129,14 +141,26 @@ export async function installTauriShellBridge(
         currentWebview: { windowLabel: "main", label: "main" },
       };
 
-      // `GET <path>?<scalar args>` for a read, `POST <path>` with the whole arg
-      // object for a write — which one a route takes is the leading verb. A
-      // third word names the ONE arg the HTTP leg carries instead: the POST
-      // body, or, for a GET, a scope or artifact ref spread into its query the
-      // way the client's own HTTP leg spreads it.
+      // `GET <path>?<scalar args>` for a read, `DELETE <path>?<scalar args>`
+      // for a removal, `POST <path>` with the whole arg object for a write —
+      // which one a route takes is the leading verb. A third word names the ONE
+      // arg the HTTP leg carries instead: the POST body, or, for a GET, a scope
+      // or artifact ref spread into its query the way the client's own HTTP leg
+      // spreads it.
+      const toQuery = (url: URL, query: Record<string, unknown>) => {
+        // The invoke bridge snake_cases arg names on the way to Rust; the HTTP
+        // routes take the same snake_case, so the shim must do it too.
+        for (const [k, v] of Object.entries(query))
+          if (v !== undefined && v !== null && typeof v !== "object")
+            url.searchParams.set(
+              k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`),
+              String(v),
+            );
+      };
       const call = async (spec: string, args: Record<string, unknown>) => {
         const [verb, path, only] = spec.split(" ");
         const url = new URL(path, `http://${base}`);
+        if (verb === "DELETE") toQuery(url, args);
         if (verb === "POST" || verb === "DELETE") {
           const body =
             verb === "DELETE"
@@ -168,14 +192,7 @@ export async function installTauriShellBridge(
               : ((ref as { Artifact?: Record<string, unknown> }).Artifact ??
                 ref);
         }
-        // The invoke bridge snake_cases arg names on the way to Rust; the HTTP
-        // routes take the same snake_case, so the shim must do it too.
-        for (const [k, v] of Object.entries(query))
-          if (v !== undefined && v !== null && typeof v !== "object")
-            url.searchParams.set(
-              k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`),
-              String(v),
-            );
+        toQuery(url, query);
         const res = await fetch(url);
         if (!res.ok) throw new Error(`${res.status} ${path}`);
         return res.json();
@@ -255,6 +272,9 @@ export async function installTauriShellBridge(
             window.localStorage.removeItem(layoutKey);
             return had;
           }
+          // Unmapped: none pending for this context (see TRUST_ROUTES).
+          case "hylla_trust_requests":
+            return [];
           default:
             if (cmd.startsWith("hylla_"))
               throw new Error(`e2e bridge has no route for ${cmd}`);

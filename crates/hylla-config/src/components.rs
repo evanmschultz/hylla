@@ -20,6 +20,7 @@ use crate::board_channel::{BOARD_CHANNEL_ROW, resolve_board_channel_interval};
 use crate::cascade::Cascade;
 use crate::layers::{ENV_PREFIX, Layer, PinnedLeaf};
 use crate::notify::resolve_notify_config;
+use crate::pdf_gate::resolve_pdf_gate_caps;
 use crate::provenance::Provenance;
 
 /// The `settings.db` row key holding the notification sink.
@@ -153,8 +154,58 @@ const BOARD_CHANNEL: Component = Component {
     validate: |cascade| resolve_board_channel_interval(cascade).map(drop),
 };
 
+/// The `settings.db` row key holding the PDF gate caps.
+pub const PDF_GATE_ROW: &str = "doc.pdf_gate";
+
+/// The PDF gate caps' shipped definition, as a row. Locked equal to
+/// [`crate::PDF_GATE_DEFAULTS_TOML`] by test, since the cascade folds that in.
+pub const PDF_GATE_SHIPPED_JSON: &str = r#"{"max_file_bytes":268435456,"max_object_count":1000000,"max_nesting_depth":32,"max_decompression_ratio":100,"max_total_decompressed":1073741824,"max_pages":10000}"#;
+
+/// The PDF gate caps row. `i64` so a zero or negative value reaches
+/// [`resolve_pdf_gate_caps`] and is refused there by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfGateRow {
+    /// Raw file size, bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_file_bytes: Option<i64>,
+    /// Indirect-object count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_object_count: Option<i64>,
+    /// Array/dictionary nesting depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nesting_depth: Option<i64>,
+    /// Per-stream expansion ratio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_decompression_ratio: Option<i64>,
+    /// Running decompressed-byte budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_decompressed: Option<i64>,
+    /// Page count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_pages: Option<i64>,
+}
+
+const PDF_GATE: Component = Component {
+    key: PDF_GATE_ROW,
+    fields: &[
+        "max_file_bytes",
+        "max_object_count",
+        "max_nesting_depth",
+        "max_decompression_ratio",
+        "max_total_decompressed",
+        "max_pages",
+    ],
+    shipped: Some(PDF_GATE_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<PdfGateRow>,
+    project: project_pdf_gate,
+    validate: |cascade| resolve_pdf_gate_caps(cascade).map(drop),
+};
+
 /// Every registered component.
-pub const COMPONENTS: &[Component] = &[NOTIFY, BOARD_CHANNEL];
+pub const COMPONENTS: &[Component] = &[NOTIFY, BOARD_CHANNEL, PDF_GATE];
 
 /// The component stored under `key`, if one is registered.
 pub fn component(key: &str) -> Option<&'static Component> {
@@ -230,6 +281,21 @@ fn project_board_channel(
         })
         .into_iter()
         .collect())
+}
+
+fn project_pdf_gate(key: &str, value: &Json) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
+    let row: PdfGateRow = parse(key, value)?;
+    Ok([
+        ("max_file_bytes", row.max_file_bytes),
+        ("max_object_count", row.max_object_count),
+        ("max_nesting_depth", row.max_nesting_depth),
+        ("max_decompression_ratio", row.max_decompression_ratio),
+        ("max_total_decompressed", row.max_total_decompressed),
+        ("max_pages", row.max_pages),
+    ]
+    .into_iter()
+    .filter_map(|(field, v)| v.map(|v| (env_name(key, field), PinnedLeaf::Inferred(v.to_string()))))
+    .collect())
 }
 
 /// The layer every registered component row projects into, provenance
@@ -505,6 +571,60 @@ mod tests {
             .canonical(&json!({"timeout_ms": 5}))
             .unwrap();
         assert_eq!(c, json!({"timeout_ms": 5}));
+    }
+
+    fn pdf_gate_shipped() -> Cascade {
+        let mut c = Cascade::new();
+        c.push(Layer::defaults(crate::PDF_GATE_DEFAULTS_TOML).expect("shipped"));
+        c
+    }
+
+    #[test]
+    fn the_pdf_gate_shipped_json_matches_the_shipped_toml() {
+        let mut from_json = Cascade::new();
+        from_json.push(
+            component_layer([(
+                PDF_GATE_ROW.to_owned(),
+                serde_json::from_str(PDF_GATE_SHIPPED_JSON).unwrap(),
+            )])
+            .unwrap(),
+        );
+        let values = |c: &Cascade| {
+            resolve_components(c).unwrap()[PDF_GATE_ROW]
+                .iter()
+                .map(|f| f.value.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values(&pdf_gate_shipped()), values(&from_json));
+    }
+
+    #[test]
+    fn a_pdf_gate_row_overrides_one_cap_and_names_itself() {
+        let mut c = pdf_gate_shipped();
+        c.push(component_layer([(PDF_GATE_ROW.to_owned(), json!({"max_pages": 3}))]).unwrap());
+        let caps = resolve_pdf_gate_caps(&c).unwrap();
+        assert_eq!(caps.max_pages.value, 3);
+        assert_eq!(
+            caps.max_pages.provenance,
+            Provenance::Settings(PDF_GATE_ROW.into())
+        );
+        assert_eq!(caps.max_file_bytes.provenance, Provenance::Default);
+    }
+
+    #[test]
+    fn a_zero_pdf_gate_row_is_refused_by_the_resolver() {
+        let mut c = pdf_gate_shipped();
+        c.push(component_layer([(PDF_GATE_ROW.to_owned(), json!({"max_pages": 0}))]).unwrap());
+        let err = component(PDF_GATE_ROW).unwrap().validate(&c).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::InvalidCap { key, value: 0 } if key == "doc.pdf_gate.max_pages"),
+            "{err:?}"
+        );
+        let err = component_layer([(PDF_GATE_ROW.to_owned(), json!({"max_page": 3}))]).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidSettingsRow { .. }),
+            "{err:?}"
+        );
     }
 
     #[test]

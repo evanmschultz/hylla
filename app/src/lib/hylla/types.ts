@@ -743,6 +743,15 @@ export interface TrustListing {
 }
 
 /**
+ * A path a GDD leg refused that no decision covers yet — the app asks the owner
+ * about it. Same shape on both legs (`TrustRequestWire` / `GET /trust_requests`).
+ */
+export interface TrustRequest {
+  path: string;
+  kind: TrustKind;
+}
+
+/**
  * The names Hylla SEEDS — a byte-exact mirror of the Rust golden snapshot
  * (`golden_event_name_snapshot` in `crates/hylla-workflow/src/event.rs`), in
  * seed order. A test reads that golden and fails on any drift, so this list is

@@ -2631,6 +2631,7 @@ version = "0.0.1"
 dependencies = [
  "camino",
  "hylla-blob-fs",
+ "hylla-config",
  "hylla-model",
  "hylla-storage",
  "image",

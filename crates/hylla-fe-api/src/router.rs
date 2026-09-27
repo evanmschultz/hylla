@@ -185,6 +185,13 @@ pub fn router(state: RouterState) -> Router {
         .route("/trust_check", post(trust_check))
         .route("/trust_set", post(trust_set))
         .route("/trust_list", get(trust_list))
+        .route("/trust_revoke", post(trust_revoke))
+        .route(
+            "/trust_requests",
+            get(trust_requests_pending)
+                .post(trust_request_record)
+                .delete(trust_request_clear),
+        )
         .route(
             "/harness",
             get(harness_list)
@@ -913,6 +920,79 @@ async fn trust_list(
         })
         .collect();
     Ok(Json(rows))
+}
+
+/// `POST /trust_revoke { path }`: removes the decision stored for exactly
+/// `path`, the owner's undo. Answers `true` when one existed — the Tauri leg's
+/// shape.
+async fn trust_revoke(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TrustCheckReq>,
+) -> Result<Json<bool>, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    let removed = state.settings.trust_revoke(req.path.as_str()).await?;
+    Ok(Json(removed))
+}
+
+/// One pending `GET /trust_requests` row — the Tauri leg's shape.
+#[derive(Serialize)]
+struct TrustRequestRow {
+    path: String,
+    kind: String,
+}
+
+/// `GET /trust_requests`: the paths a GDD leg refused that no decision covers
+/// yet — what the app asks the owner about. Fully drained.
+async fn trust_requests_pending(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<TrustRequestRow>>, SettingsHttpError> {
+    let rows = state
+        .settings
+        .trust_requests_pending()
+        .await?
+        .into_iter()
+        .map(|r| TrustRequestRow {
+            path: r.path.into_string(),
+            kind: trust_kind_str(r.kind).into(),
+        })
+        .collect();
+    Ok(Json(rows))
+}
+
+/// `{ "path", "kind": "dir|repo" }` for `POST /trust_requests`.
+#[derive(Deserialize)]
+struct TrustRequestReq {
+    path: String,
+    kind: String,
+}
+
+/// `POST /trust_requests`: records a pending request, as a refusing GDD leg
+/// does. It grants nothing; only `/trust_set` decides.
+async fn trust_request_record(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TrustRequestReq>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let kind = parse_trust_kind(&req.kind)?;
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .trust_request_record(req.path.as_str(), kind)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /trust_requests?path=<p>`: the owner answered, so the request is
+/// dropped. Answers `true` when one was pending — the Tauri leg's shape.
+async fn trust_request_clear(
+    State(state): State<RouterState>,
+    Query(req): Query<TrustCheckReq>,
+) -> Result<Json<bool>, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    let cleared = state
+        .settings
+        .trust_request_clear(req.path.as_str())
+        .await?;
+    Ok(Json(cleared))
 }
 
 /// The full harness tuple on the wire (schema v11). Enum fields

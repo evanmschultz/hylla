@@ -118,7 +118,7 @@ mod tests {
         let bytes = minimal_pdf_bytes("Hostile");
         let caps = PdfGateCaps {
             max_file_bytes: 1,
-            ..PdfGateCaps::default()
+            ..crate::gate::shipped_caps()
         };
 
         let result = screen_then_parse(bytes, &caps, &blobs, |b| recorder.record(b)).await;
@@ -151,7 +151,7 @@ mod tests {
         let bytes = minimal_pdf_bytes("Hello Hylla");
         let expected_len = bytes.len();
 
-        let screened = screen_then_parse(bytes, &PdfGateCaps::default(), &blobs, |b| {
+        let screened = screen_then_parse(bytes, &crate::gate::shipped_caps(), &blobs, |b| {
             recorder.record(b)
         })
         .await

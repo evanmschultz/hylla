@@ -53,7 +53,12 @@ const CHOICES: IngestChoices = {
 function clientWith(ingestStart: HyllaClient["ingestStart"]) {
   const ingestTypeDefaultSet = vi.fn(async () => undefined);
   const client = {
-    trustCheck: vi.fn(async () => "trusted" as const),
+    trustCheck: vi.fn(async () => {
+      throw new Error("ingest has no trust gate");
+    }),
+    trustSet: vi.fn(async () => {
+      throw new Error("ingest has no trust gate");
+    }),
     ingestChoices: vi.fn(async () => CHOICES),
     ingestTypeDefaultSet,
     ingestStart,
@@ -87,6 +92,35 @@ async function choose(testId: string, value: string) {
 }
 
 describe("IngestLauncher", () => {
+  it("says not to ingest untrusted code, with the reason one click away", async () => {
+    const { client } = clientWith(vi.fn() as never);
+    await renderLauncher(client);
+    const warning = screen.getByTestId("ingest-untrusted-warning");
+    expect(warning.querySelector("summary")?.textContent).toBe(
+      "Do not ingest untrusted code.",
+    );
+    expect(warning.hasAttribute("open")).toBe(false);
+    expect(warning.textContent).toContain("run code from the repo");
+  });
+
+  it("ingests with no trust check and no trust dialog", async () => {
+    const ingestStart = vi.fn(async () => ({
+      nodes_written: 3,
+      not_read: { groups: [] },
+    }));
+    const { client } = clientWith(ingestStart as never);
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/never-trusted");
+    expect(ingestStart).toHaveBeenCalledTimes(1);
+    expect(client.trustCheck).not.toHaveBeenCalled();
+    expect(client.trustSet).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("ingest-status").textContent).toContain(
+      "Ingested 3 nodes from /work/never-trusted.",
+    );
+  });
+
   it("starts with nothing chosen and cannot ingest until both are", async () => {
     const ingestStart = vi.fn(async () => ({ nodes_written: 3 }));
     const { client } = clientWith(ingestStart as never);

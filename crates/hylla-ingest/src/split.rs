@@ -361,7 +361,7 @@ fn locator_spans_the_content(node: &Node) -> bool {
 /// cuts at `limit` rather than growing past it. Fragments PARTITION the input:
 /// their concatenation is byte-identical to `text`, which is what makes the
 /// split lossless.
-fn split_text(text: &str, limit: usize) -> Vec<String> {
+pub(crate) fn split_text(text: &str, limit: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {

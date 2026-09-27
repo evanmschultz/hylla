@@ -15,13 +15,21 @@ import {
 import type { BlockMode } from "../block/lib/modeMachine";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
+import { launchCommandFault } from "./launchCommand";
 import {
   createShellIntegrationState,
   registerCwdHandler,
   registerOsc52ClipboardHandler,
   registerPromptTracker,
 } from "./osc-handlers";
-import { openPty, type PtySession } from "./pty-bridge";
+import {
+  openPty,
+  type PtyHandlers,
+  type PtySession,
+  type ReattachReply,
+  type Replayed,
+  reattachPty,
+} from "./pty-bridge";
 import { attachRemote, type RemoteTarget } from "./remote-bridge";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
@@ -114,6 +122,11 @@ type Session = {
   takenElsewhere: { size: Screen | null } | null;
   // Stops watching who owns this leaf's session.
   ownerWatch: (() => void) | null;
+  // Replays being parsed. A replay repeats the queries the shell once sent,
+  // and xterm answers them as if typed; none may reach the live shell.
+  replyMute: number;
+  // The replay went to the dormant ring, so the next bind parses it.
+  replayInRing: boolean;
 };
 
 const sessions = new Map<number, Session>();
@@ -311,8 +324,19 @@ export function leafIdForPty(ptyId: number): number | null {
 /** Views watching which session a leaf is bound to; the ownership cursor is one. */
 const ptyIdListeners = new Map<number, Set<() => void>>();
 
+/** Views watching every leaf's binding: saving the workspace is one. */
+const anyPtyIdListeners = new Set<() => void>();
+
 function notifyPtyId(leafId: number): void {
   for (const cb of ptyIdListeners.get(leafId) ?? []) cb();
+  for (const cb of anyPtyIdListeners) cb();
+}
+
+export function subscribeAnyPtyId(cb: () => void): () => void {
+  anyPtyIdListeners.add(cb);
+  return () => {
+    anyPtyIdListeners.delete(cb);
+  };
 }
 
 /**
@@ -418,6 +442,7 @@ configureRendererPool({
     if (!s) return null;
     return {
       writeToPty: (typed) => {
+        if (s.replyMute > 0) return;
         // Shell spawn failed (bad cwd, missing binary): Enter retries.
         if (s.spawnFailed) {
           if (typed.includes("\r")) void respawnSession(leafId);
@@ -526,6 +551,8 @@ function ensureSession(
     screen: null,
     takenElsewhere: null,
     ownerWatch: null,
+    replyMute: 0,
+    replayInRing: false,
   };
   sessions.set(leafId, session);
 
@@ -690,6 +717,119 @@ function endRemoteLeaf(
   );
 }
 
+const textEncoder = new TextEncoder();
+
+// A full replay needs no word: the screen simply comes back as it was.
+const REPLAY_NOTE: Record<Replayed, string | null> = {
+  full: null,
+  truncated:
+    "\r\n\x1b[2m[hylla] reconnected. Older output was trimmed.\x1b[0m\r\n",
+  none: "\r\n\x1b[2m[hylla] reconnected. Earlier output was not kept.\x1b[0m\r\n",
+};
+
+/**
+ * Holds a reattach's output until its reply says which message is the replay:
+ * channel messages keep their order, but may arrive before or after the reply.
+ */
+function replayGate(leafId: number, s: Session) {
+  let held: Uint8Array[] | null = [];
+  let replay: ReattachReply | null = null;
+  const route = (bytes: Uint8Array) => {
+    if (replay) {
+      const got = replay;
+      replay = null;
+      writeReplay(leafId, s, bytes, got);
+      return;
+    }
+    deliverPtyBytes(leafId, bytes);
+  };
+  return {
+    onData: (bytes: Uint8Array) => {
+      if (held) held.push(bytes);
+      else route(bytes);
+    },
+    open: (got: ReattachReply) => {
+      if (got.replayBytes > 0) replay = got;
+      else noteReplay(leafId, got.replayed);
+      const early = held ?? [];
+      held = null;
+      for (const bytes of early) route(bytes);
+    },
+  };
+}
+
+function noteReplay(leafId: number, replayed: Replayed): void {
+  const note = REPLAY_NOTE[replayed];
+  if (note) deliverPtyBytes(leafId, textEncoder.encode(note));
+}
+
+// Parsed at the size it was recorded at, so its lines wrap as they did; the
+// grid then returns to the size this page gave it.
+function writeReplay(
+  leafId: number,
+  s: Session,
+  bytes: Uint8Array,
+  got: ReattachReply,
+): void {
+  s.replyMute++;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  if (term) {
+    let back: [number, number] | null = null;
+    term.write(QUEUE_MARK, () => {
+      back = [term.cols, term.rows];
+      if (got.cols > 0 && got.rows > 0) term.resize(got.cols, got.rows);
+    });
+    term.write(bytes, () => {
+      s.replyMute = Math.max(0, s.replyMute - 1);
+      if (back) term.resize(back[0], back[1]);
+    });
+  } else {
+    s.dormantRing.push(bytes);
+    s.replayInRing = true;
+  }
+  noteReplay(leafId, got.replayed);
+}
+
+/** Shells a reloaded page found still running, keyed by the leaf that held each. */
+const restoredPty = new Map<number, number>();
+
+/** The leaf's next open takes over `ptyId` instead of starting a new shell. */
+export function claimRestoredPty(leafId: number, ptyId: number): void {
+  restoredPty.set(leafId, ptyId);
+}
+
+/** Restored leaves' declared launch commands, not yet run. */
+const restoreLaunch = new Map<number, string>();
+
+/**
+ * The leaf's first NEW shell gets `cmd` typed into it. A leaf that takes its
+ * live shell back drops it unrun, or a reload would type it into whatever that
+ * shell is running.
+ */
+export function claimRestoreLaunch(leafId: number, cmd: string): void {
+  restoreLaunch.set(leafId, cmd);
+}
+
+function runRestoreLaunch(leafId: number, pty: PtySession): void {
+  const cmd = restoreLaunch.get(leafId);
+  if (cmd === undefined) return;
+  // Once: a respawn after the shell exits is a plain shell.
+  restoreLaunch.delete(leafId);
+  const fault = launchCommandFault(cmd);
+  if (fault) {
+    deliverPtyBytes(
+      leafId,
+      textEncoder.encode(
+        `\r\n\x1b[31m[hylla] this terminal's restart command was not run: ${fault}. Set it again from the tab's menu.\x1b[0m\r\n`,
+      ),
+    );
+    return;
+  }
+  // Typed, not passed to the shell's argv: the tty holds it until the prompt
+  // reads it, whatever shell the user runs.
+  void pty.write(`${cmd}\r`);
+}
+
 async function openPtyForSession(
   leafId: number,
   s: Session,
@@ -706,30 +846,46 @@ async function openPtyForSession(
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),
     });
   }
+  const handlers: PtyHandlers = {
+    onData: (bytes) => deliverPtyBytes(leafId, bytes),
+    onExit: (code) => {
+      s.shellExited = true;
+      s.pty = null;
+      notifyPtyId(leafId);
+      releaseOwnerWatch(s);
+      s.pendingInput = "";
+      s.commandRunning = false;
+      const slot = getSlotForLeaf(leafId);
+      if (slot) slot.term.options.disableStdin = true;
+      scheduleHiddenRelease(leafId, s);
+      if (s.callbacks.onExit) s.callbacks.onExit(code);
+      else s.pendingExit = code;
+    },
+  };
+  const live = restoredPty.get(leafId);
+  if (live !== undefined) {
+    // Once: a respawn after this shell exits must start a new one.
+    restoredPty.delete(leafId);
+    const gate = replayGate(leafId, s);
+    try {
+      const got = await reattachPty(live, { ...handlers, onData: gate.onData });
+      gate.open(got);
+      restoreLaunch.delete(leafId);
+      return got.session;
+    } catch (e) {
+      console.warn("[hylla] reattach failed, starting a new shell:", e);
+    }
+  }
   const startCols = s.cols > 0 ? s.cols : 80;
   const startRows = s.rows > 0 ? s.rows : 24;
   const pty = await openPty(
     startCols,
     startRows,
-    {
-      onData: (bytes) => deliverPtyBytes(leafId, bytes),
-      onExit: (code) => {
-        s.shellExited = true;
-        s.pty = null;
-        notifyPtyId(leafId);
-        releaseOwnerWatch(s);
-        s.pendingInput = "";
-        s.commandRunning = false;
-        const slot = getSlotForLeaf(leafId);
-        if (slot) slot.term.options.disableStdin = true;
-        scheduleHiddenRelease(leafId, s);
-        if (s.callbacks.onExit) s.callbacks.onExit(code);
-        else s.pendingExit = code;
-      },
-    },
+    handlers,
     cwd,
     s.blocks,
     usePreferencesStore.getState().terminalShell || undefined,
+    usePreferencesStore.getState().terminalReplayRingBytes,
   );
   // Only resize if the bound dims changed during the spawn: a same-size
   // ResizePseudoConsole during conhost warmup is a known ConPTY trigger for
@@ -741,6 +897,7 @@ async function openPtyForSession(
   ) {
     void pty.resize(s.cols, s.rows);
   }
+  runRestoreLaunch(leafId, pty);
   return pty;
 }
 
@@ -770,7 +927,9 @@ function bindLeafToSlot(leafId: number, s: Session): void {
   if (!s.container) return;
   const altScreen = s.altScreenAtRelease;
   s.altScreenAtRelease = false;
-  acquireSlot({
+  const replayInRing = s.replayInRing;
+  s.replayInRing = false;
+  const slot = acquireSlot({
     leafId,
     container: s.container,
     snapshot: s.snapshot,
@@ -786,11 +945,16 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     // case: its size is theirs until control comes back.
     ownsSize: s.remote === null && s.takenElsewhere === null,
     registerOsc: (term) => {
+      // A replay re-parses old output. Its copies and directories are history,
+      // and its trimmed start may have lost the marker that said a command
+      // (untrusted output) was running.
+      const replaying = () => s.replyMute > 0;
       if (s.blocks) {
-        const osc52 = registerOsc52ClipboardHandler(term);
+        const osc52 = registerOsc52ClipboardHandler(term, undefined, replaying);
         const deco = new BlockDecorations(term, {
           onCwd: (next) => {
             markSessionReady(leafId);
+            if (replaying()) return;
             if (s.lastCwd === next) return;
             s.lastCwd = next;
             s.callbacks.onCwd?.(next);
@@ -827,17 +991,24 @@ function bindLeafToSlot(leafId: number, s: Session): void {
         term,
         (next) => {
           markSessionReady(leafId);
+          if (replaying()) return;
           if (s.lastCwd === next) return;
           s.lastCwd = next;
           s.callbacks.onCwd?.(next);
         },
         shellState,
       );
-      const osc52 = registerOsc52ClipboardHandler(term);
+      const osc52 = registerOsc52ClipboardHandler(term, undefined, replaying);
       return [prompt.dispose, cwd, osc52];
     },
     onSearchReady: (addon) => s.callbacks.onSearchReady?.(addon),
   });
+  if (replayInRing) {
+    // The drain above queued the replay; replies stay muted until it parses.
+    slot.term.write(QUEUE_MARK, () => {
+      s.replyMute = Math.max(0, s.replyMute - 1);
+    });
+  }
   lockRemoteGrid(leafId, s);
   snapToOwnerSize(leafId, s);
   s.snapshot = null;
@@ -997,6 +1168,8 @@ export async function respawnSession(
   s.altScreenAtRelease = false;
   s.commandRunning = false;
   s.spawnFailed = false;
+  s.replyMute = 0;
+  s.replayInRing = false;
   cancelHiddenRelease(s);
 
   const slot = getSlotForLeaf(leafId);
@@ -1053,6 +1226,16 @@ export async function leafHasForegroundProcess(
 }
 
 export function disposeSession(leafId: number): void {
+  // A restored shell whose tab closed before it was ever shown is still this
+  // leaf's to end.
+  const unclaimed = restoredPty.get(leafId);
+  if (unclaimed !== undefined) {
+    restoredPty.delete(leafId);
+    void invoke("pty_close", { id: unclaimed }).catch((e: unknown) =>
+      console.error("[hylla] pty_close failed for restored shell", e),
+    );
+  }
+  restoreLaunch.delete(leafId);
   const s = sessions.get(leafId);
   if (!s) return;
   s.disposed = true;

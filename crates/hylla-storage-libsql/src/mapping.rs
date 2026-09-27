@@ -240,7 +240,7 @@ async fn snapshot_version_in_transaction(
     Ok(existing)
 }
 
-async fn duplicate_git_hash_snapshot(
+pub(crate) async fn duplicate_git_hash_snapshot(
     tx: &Transaction,
     artifact: &ArtifactRef,
     hash: &str,
