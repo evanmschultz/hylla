@@ -15138,3 +15138,20 @@ self-link reaching `mapeq`.
 
 Broken if: "terax" outside the theme and credits; a published library crate pinned `=X.Y.Z`; a
 required edge-weight declaration with no shipped default; the Terax agent reachable in the MVP UI.
+
+## DL-404 · `unicode-segmentation =1.13.3` ADDED TO `hylla-ingest` (DL-382 justification, 2026-09-27)
+
+Approval: DL-388 item 2 (a Unicode segmentation dependency for the plain-text splitter), subject to
+this written justification.
+
+- **Need:** the plain-text route (DL-386) splits by size; a cut inside a grapheme cluster corrupts
+  text. The live `split_text` does exactly that (red test
+  `split::tests::a_hard_cut_never_lands_inside_a_grapheme_cluster`). UAX #29 is not hand-rolled.
+- **Licence:** MIT OR Apache-2.0.
+- **Release:** 1.13.3, 2026-06-01, older than 72h, not yanked; newest release.
+- **Advisories:** none — RustSec `crates/unicode-segmentation` does not exist (control:
+  `crates/time` does).
+- **Maintenance:** unicode-rs org (`github.com/unicode-rs/unicode-segmentation`); ~572M downloads.
+- **Footprint:** pure Rust; zero runtime dependencies (criterion, proptest, quickcheck are dev-only).
+
+Broken if: the pin moves off an exact `=` version, or a second segmentation crate enters the tree.
