@@ -582,6 +582,12 @@ impl Shared {
     fn resume(&self, public: &[u8; KEY_LEN], now: SystemTime) -> Option<watch::Receiver<u64>> {
         let store = self.store();
         if !Self::device_live(&store, public, now) {
+            // A phone holding a key this desktop never enrolled can only be fixed by pairing
+            // again, so it is named in the default log. The fingerprint prefix is a hash of the
+            // public key: enough to match the phone, nothing that stands in for it.
+            let print = fingerprint(public).unwrap_or_default();
+            let short = print.get(..9).unwrap_or(&print);
+            log::warn!("remote: phone key {short} is not paired here, or expired; pair it again");
             return None;
         }
         let epoch = self.admit_epoch(&store);
@@ -2425,6 +2431,60 @@ mod tests {
         .map(drop);
 
         assert_eq!((on_ws, on_rpc, paired), (rejected(), rejected(), Ok(())));
+    }
+
+    /// The wire refusal is uniform, so the desktop's default log is the only place the owner can
+    /// learn a phone is presenting a key it never enrolled — and it names that key by a short
+    /// fingerprint, never the key itself.
+    #[tokio::test]
+    async fn a_resume_with_an_unenrolled_key_is_named_in_the_default_log() {
+        super::super::log_capture::install();
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let link = testing::pairing_link(&server);
+        let desktop = *link.desktop_key();
+        let key = || StaticKeypair::generate().expect("a phone key");
+        let unenrolled_warns = || {
+            super::super::log_capture::take()
+                .into_iter()
+                .filter(|l| l.starts_with("WARN") && l.contains("not paired here"))
+                .collect::<Vec<_>>()
+        };
+        let enrolled = testing::Phone::try_pair(&link, key(), WS_PATH)
+            .await
+            .expect("the genuine pairing admits")
+            .key
+            .clone();
+        let _ = super::super::log_capture::take();
+
+        let stranger = key();
+        let print = fingerprint(stranger.public()).expect("a fingerprint");
+        let secret = hex(stranger.public());
+        let refused = testing::Phone::try_resume(addr, &desktop, stranger, WS_PATH)
+            .await
+            .map(drop);
+        let warned = unenrolled_warns();
+        // Control: the enrolled key resumes and is not named.
+        let resumed = testing::Phone::try_resume(addr, &desktop, enrolled, WS_PATH)
+            .await
+            .map(drop);
+        let control = unenrolled_warns();
+
+        assert_eq!(
+            (
+                refused,
+                warned.len(),
+                warned.iter().all(|l| l.contains(&print[..9])),
+                warned.iter().any(|l| l.contains(&secret)),
+                resumed,
+                control.len(),
+            ),
+            (rejected(), 1, true, false, Ok(()), 0),
+            "{warned:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
