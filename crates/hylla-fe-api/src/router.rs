@@ -28,8 +28,8 @@ use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
     NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
-    TrustDecision, TrustKind, model_setting_key, provider_setting_key, strip_model_setting_prefix,
-    strip_provider_setting_prefix,
+    TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
+    provider_setting_key, strip_model_setting_prefix, strip_provider_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
@@ -208,6 +208,12 @@ pub fn router(state: RouterState) -> Router {
             get(provider_settings_list)
                 .post(provider_settings_upsert)
                 .delete(provider_settings_delete),
+        )
+        .route(
+            "/ui_layout",
+            get(ui_layout_get)
+                .post(ui_layout_set)
+                .delete(ui_layout_reset),
         )
         .route(
             "/routes",
@@ -1559,6 +1565,44 @@ async fn provider_settings_delete(
 }
 
 // ---------------------------------------------------------------------------
+// The desktop layout row, mirroring the Tauri `hylla_ui_layout_*` commands so
+// Playwright drives the same store the app does.
+// ---------------------------------------------------------------------------
+
+/// `GET /ui_layout`: the saved layout, or `null` when none is saved. A row that
+/// is not a valid layout is a loud 500, never read as absent.
+async fn ui_layout_get(
+    State(state): State<RouterState>,
+) -> Result<Json<Option<WorkbenchLayout>>, SettingsHttpError> {
+    Ok(Json(state.settings.workbench().await?))
+}
+
+/// `POST /ui_layout`: saves the layout whole. Invalid = 400 with nothing written.
+async fn ui_layout_set(
+    State(state): State<RouterState>,
+    WireJson(layout): WireJson<WorkbenchLayout>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .workbench_set(&layout)
+        .await
+        .map_err(|e| match e {
+            WorkbenchError::Invalid(_) => SettingsHttpError::Bad(e.to_string()),
+            WorkbenchError::Settings(e) => SettingsHttpError::Settings(e),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /ui_layout`: forgets the saved layout; the body says whether one existed.
+async fn ui_layout_reset(
+    State(state): State<RouterState>,
+) -> Result<Json<bool>, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    Ok(Json(state.settings.workbench_reset().await?))
+}
+
+// ---------------------------------------------------------------------------
 // Declaration doors — workflow definitions + agent routes.
 //
 // Mirrors the Tauri `hylla_workflow_*` / `hylla_routes_*` commands so a browser
@@ -1884,6 +1928,76 @@ mod tests {
         let board: KanbanBoard = serde_json::from_slice(&bytes).expect("board json");
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"triage"), "{names:?}");
+    }
+
+    /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
+    /// with a 400 that leaves the saved one standing, and reset forgets it.
+    #[tokio::test]
+    async fn ui_layout_route_saves_refuses_and_resets_the_row() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let send = |method: &str, body: Option<serde_json::Value>| {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri("/ui_layout")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+                .expect("request");
+            oneshot(app.clone(), request)
+        };
+        let read = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        };
+        let layout = serde_json::json!({
+            "version": 1,
+            "primarySide": "right",
+            "regions": { "primary": ["explorer"], "secondary": ["board"], "main": ["terminal", "board"] },
+            "active": { "primary": "explorer", "secondary": null },
+            "minimized": [],
+            "sizes": { "primary": 300.0 }
+        });
+
+        let (status, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!((status, body), (StatusCode::OK, serde_json::Value::Null));
+
+        let saved = send("POST", Some(layout.clone())).await.expect("post");
+        assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+        let (status, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!((status, body), (StatusCode::OK, layout.clone()));
+
+        let mut bad = layout.clone();
+        bad["minimized"] = serde_json::json!(["graph"]);
+        let (status, body) = read(send("POST", Some(bad)).await.expect("post")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.to_string().contains("graph"), "{body}");
+        let (_, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!(body, layout, "a refused write leaves the saved layout");
+
+        let (status, body) = read(send("DELETE", None).await.expect("delete")).await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, serde_json::Value::Bool(true))
+        );
+        let (_, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!(body, serde_json::Value::Null);
     }
 
     /// `POST /card_answer` on a host with no runner is a typed 501 naming why, never a 200 for an

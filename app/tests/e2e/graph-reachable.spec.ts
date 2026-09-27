@@ -1,16 +1,21 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
-import { installTauriShellBridge, windowRequests } from "./tauri-shell-bridge";
+import {
+  GRAPH_ROUTES,
+  installTauriShellBridge,
+  windowRequests,
+} from "./tauri-shell-bridge";
 
 /**
  * Every other graph spec navigates straight to `graph.html`, which proves the
  * page renders and proves nothing about a person being able to FIND it. This
- * one starts on the first screen and never calls `goto` on a graph URL it
- * chose: the only graph URL it opens is the one the app asked the shell for.
+ * one starts on the first screen and never navigates anywhere else.
  */
 
 const FIRST_SCREEN = "/";
+
+const SURFACE = '[data-feature-surface="graph"]';
 
 /** The palette entry under test — the desktop's route to the graph. */
 const GRAPH_COMMAND = "Open the graph";
@@ -78,17 +83,14 @@ test.describe("the graph is reachable from the app's first screen", () => {
   });
 
   /**
-   * The desktop opens the graph in its OWN window (`openFeature`), which a
-   * browser cannot host. So the claim is split where the platform splits it:
-   * the palette asks the shell for exactly one `graph` window, and the page
-   * that window would load mounts a live canvas.
+   * One app: the graph mounts a live canvas inside the window the person is
+   * already in, on the app's own background, and no second window is asked for.
    */
-  test("command palette opens the graph window with the canvas mounted", async ({
+  test("command palette opens the graph inside the app with the canvas mounted", async ({
     page,
-    context,
   }, testInfo) => {
     test.setTimeout(180_000);
-    await installTauriShellBridge(page, BACKEND, {});
+    await installTauriShellBridge(page, BACKEND, GRAPH_ROUTES);
     const consoleErrors = collectBrowserErrors(page);
 
     await page.goto(FIRST_SCREEN);
@@ -116,30 +118,65 @@ test.describe("the graph is reachable from the app's first screen", () => {
     await entry.click();
     await expect(paletteInput).toBeHidden();
 
-    await expect.poll(() => windowRequests(page)).toHaveLength(1);
-    const [request] = await windowRequests(page);
-    expect(request.label).toBe("graph");
-    expect(request.url).toBe("graph.html");
-
-    // The window the shell would open, at the URL the app asked for. The
-    // budget is generous because the first paint builds a layout from a real
-    // corpus read, not a fixture.
-    const graphWindow = await context.newPage();
-    const windowErrors = collectBrowserErrors(graphWindow);
-    await graphWindow.goto(`/${request.url}`);
-    await expect(graphWindow.getByTestId("graph-canvas-root")).toBeVisible({
-      timeout: 120_000,
-    });
-    await expect(graphWindow.getByTestId("cosmos-graph")).toBeVisible();
-    await shot(graphWindow, testInfo, "3-graph-open");
-
-    await expect(
-      page.locator('[role="alert"], [data-tone="error"]'),
-    ).toHaveCount(0);
-    await expect(
-      graphWindow.locator('[role="alert"], [data-tone="error"]'),
-    ).toHaveCount(0);
+    await expectGraphInApp(page, testInfo);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
-    expect(windowErrors, windowErrors.join("\n")).toHaveLength(0);
+  });
+
+  test("the welcome pane's graph button opens the graph inside the app", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(180_000);
+    await installTauriShellBridge(page, BACKEND, GRAPH_ROUTES);
+    const consoleErrors = collectBrowserErrors(page);
+
+    await page.goto(FIRST_SCREEN);
+    await page
+      .getByTestId("home-pane")
+      .getByRole("button", { name: "Open the graph" })
+      .click();
+
+    await expectGraphInApp(page, testInfo);
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 });
+
+/**
+ * A live canvas inside the app, on its background, with no window asked for.
+ * The budget is generous because the first paint builds a layout from a real
+ * corpus read, not a fixture.
+ */
+async function expectGraphInApp(
+  page: Page,
+  testInfo: import("@playwright/test").TestInfo,
+): Promise<void> {
+  const surface = page.locator(SURFACE);
+  await expect(surface).toBeVisible();
+  await expect(surface).toHaveAccessibleName("Graph");
+  await expect(surface.getByTestId("graph-canvas-root")).toBeVisible({
+    timeout: 120_000,
+  });
+  await expect(surface.getByTestId("cosmos-graph")).toBeVisible();
+  await expect(surface).toBeFocused();
+
+  const bg = await page.evaluate((sel) => {
+    const opaque = (el: Element | null): string => {
+      for (let at = el; at; at = at.parentElement) {
+        const c = getComputedStyle(at).backgroundColor;
+        if (c !== "rgba(0, 0, 0, 0)" && c !== "transparent") return c;
+      }
+      return "none";
+    };
+    return {
+      surface: opaque(document.querySelector(sel)),
+      app: getComputedStyle(document.body).backgroundColor,
+    };
+  }, SURFACE);
+  expect(bg.surface).toBe(bg.app);
+  await expect(page.getByRole("main")).toHaveCount(1);
+
+  expect(await windowRequests(page)).toEqual([]);
+  await shot(page, testInfo, `graph-in-app-${testInfo.project.name}`);
+  await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(
+    0,
+  );
+}

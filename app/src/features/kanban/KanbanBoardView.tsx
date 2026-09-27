@@ -138,7 +138,7 @@ export function KanbanBoardView({
             key={name}
             data-column={name}
             aria-label={name}
-            className="flex w-[78vw] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 md:w-[44%] xl:w-56"
+            className="flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56"
           >
             <div className="flex items-center justify-between px-1">
               <span className="text-sm font-medium">{name}</span>

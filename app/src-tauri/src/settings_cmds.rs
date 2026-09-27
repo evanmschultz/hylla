@@ -40,7 +40,7 @@ use hylla_fe_api::{KanbanBoard, WorkflowEvent, WorkflowEventPage};
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
     strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EnrichmentClaimPolicy, EventRow,
-    HarnessProfile, OutputMode, SettingsDb,
+    HarnessProfile, OutputMode, SettingsDb, WorkbenchLayout,
 };
 use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
@@ -719,6 +719,44 @@ pub async fn hylla_provider_settings_delete(
     provider_id: String,
 ) -> Result<bool, String> {
     provider_settings_delete_impl(state.settings(), &provider_id).await
+}
+
+// --- desktop layout ---------------------------------------------------------
+
+/// The saved layout; `None` means the app's shipped default applies. A row
+/// that is not a valid layout is an `Err`, never read as absent.
+#[tauri::command]
+pub async fn hylla_ui_layout_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<WorkbenchLayout>, String> {
+    state
+        .settings()
+        .workbench()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Saves the layout whole; an invalid one is refused with nothing written.
+#[tauri::command]
+pub async fn hylla_ui_layout_set(
+    state: State<'_, HyllaState>,
+    layout: WorkbenchLayout,
+) -> Result<(), String> {
+    state
+        .settings()
+        .workbench_set(&layout)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Forgets the saved layout; `true` when there was one.
+#[tauri::command]
+pub async fn hylla_ui_layout_reset(state: State<'_, HyllaState>) -> Result<bool, String> {
+    state
+        .settings()
+        .workbench_reset()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // --- workflow definitions ---------------------------------------------------

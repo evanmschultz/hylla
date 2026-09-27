@@ -1,0 +1,211 @@
+import {
+  createHyllaClient,
+  type HyllaClient,
+  type WorkbenchLayout,
+} from "@/lib/hylla";
+import { LEGACY_LAYOUT_KEYS } from "@/modules/sidebar/layout";
+import type { SidebarGroupId, SidebarLayout } from "@/modules/sidebar/types";
+import { toast } from "sonner";
+import { DEFAULT_MAIN, type MainViews } from "./mainViews";
+
+/**
+ * The desktop layout lives in ONE settings.db row, `ui.workbench` (DL-390).
+ * It is read once before the shell's first render and written whole, after a
+ * short quiet period, whenever the user changes it.
+ *
+ * Every failure is loud: a failed read shows the default and says so, a
+ * failed write says the layout was not saved.
+ */
+
+/** Long enough to fold a drag into one write; short enough to lose nothing on quit. */
+export const SAVE_QUIET_MS = 300;
+
+type Boot = {
+  /** The saved row, or null when none is saved (or it could not be read). */
+  row: WorkbenchLayout | null;
+  /** Why the row could not be read; saving is off for the session. */
+  loadError: string | null;
+  /** False on the phone, which has no desktop layout, and after a failed read. */
+  persist: boolean;
+  /** The pre-settings.db app left a layout in localStorage to import. */
+  hadLegacy: boolean;
+};
+
+const NOT_BOOTED: Boot = {
+  row: null,
+  loadError: null,
+  persist: false,
+  hadLegacy: false,
+};
+
+let boot: Boot = NOT_BOOTED;
+let client: HyllaClient | null = null;
+const slices: {
+  sidebar: SidebarLayout | null;
+  sizes: Record<string, number>;
+  main: MainViews;
+} = { sidebar: null, sizes: {}, main: DEFAULT_MAIN };
+let timer: ReturnType<typeof setTimeout> | null = null;
+let chain: Promise<void> = Promise.resolve();
+
+function hasLegacy(): boolean {
+  try {
+    return LEGACY_LAYOUT_KEYS.some(
+      (key) => window.localStorage.getItem(key) !== null,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * Reads the row. Awaited before the shell renders, so the first paint is the
+ * user's layout rather than the default snapping to it.
+ */
+export async function initWorkbench(opts: {
+  persist: boolean;
+  client?: HyllaClient;
+}): Promise<void> {
+  slices.sidebar = null;
+  slices.sizes = {};
+  slices.main = DEFAULT_MAIN;
+  if (!opts.persist) {
+    boot = { ...NOT_BOOTED, hadLegacy: hasLegacy() };
+    client = null;
+    return;
+  }
+  client = opts.client ?? createHyllaClient();
+  try {
+    const row = await client.uiLayoutGet();
+    boot = {
+      row,
+      loadError: null,
+      persist: true,
+      hadLegacy: row === null && hasLegacy(),
+    };
+  } catch (e) {
+    boot = {
+      row: null,
+      loadError: message(e),
+      persist: false,
+      hadLegacy: false,
+    };
+  }
+}
+
+export function workbenchBoot(): Readonly<Boot> {
+  return boot;
+}
+
+/** Says, once, that the saved layout could not be read. */
+export function reportLoadError(): void {
+  if (boot.loadError === null) return;
+  toast.error("Layout not loaded. Using the default.", {
+    description: `Changes are not saved this session. ${boot.loadError}`,
+  });
+}
+
+/** The row as the current slices describe it; null until the sidebars report. */
+export function workbenchDocument(): WorkbenchLayout | null {
+  const sidebar = slices.sidebar;
+  if (sidebar === null) return null;
+  return {
+    version: 1,
+    primarySide: sidebar.primarySide,
+    regions: {
+      primary: [...sidebar.groups.primary],
+      secondary: [...sidebar.groups.secondary],
+      main: [...slices.main.order],
+    },
+    active: { ...sidebar.active },
+    minimized: [...slices.main.minimized],
+    sizes: { ...slices.sizes },
+  };
+}
+
+function write(): Promise<void> {
+  const doc = workbenchDocument();
+  const to = client;
+  if (!boot.persist || doc === null || to === null) return chain;
+  chain = chain.then(() =>
+    to.uiLayoutSet(doc).catch((e: unknown) => {
+      toast.error("Layout not saved", { description: message(e) });
+      throw e;
+    }),
+  );
+  // The next write must not inherit this one's failure.
+  const done = chain;
+  chain = chain.catch(() => {});
+  return done;
+}
+
+function schedule(): void {
+  if (!boot.persist) return;
+  if (timer !== null) clearTimeout(timer);
+  timer = setTimeout(() => {
+    timer = null;
+    void write().catch(() => {
+      // Already reported by `write`.
+    });
+  }, SAVE_QUIET_MS);
+}
+
+/** Writes now, skipping the quiet period. Rejects when the write fails. */
+export function flushWorkbench(): Promise<void> {
+  if (timer !== null) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  return write();
+}
+
+/** Records a slice's starting value without writing it. */
+export function seedSidebar(layout: SidebarLayout): void {
+  slices.sidebar = layout;
+}
+export function seedSize(group: SidebarGroupId, px: number): void {
+  slices.sizes[group] = px;
+}
+export function seedMain(main: MainViews): void {
+  slices.main = main;
+}
+
+export function saveSidebar(layout: SidebarLayout): void {
+  slices.sidebar = layout;
+  schedule();
+}
+export function saveSize(group: SidebarGroupId, px: number): void {
+  slices.sizes[group] = Math.round(px);
+  schedule();
+}
+export function saveMain(main: MainViews): void {
+  slices.main = main;
+  schedule();
+}
+
+/**
+ * Copies the layout the pre-settings.db app kept in localStorage into the row,
+ * once, and removes the old keys only after the row is saved.
+ */
+export async function importLegacyLayout(): Promise<void> {
+  if (!boot.persist || !boot.hadLegacy) return;
+  try {
+    await flushWorkbench();
+  } catch {
+    // Reported by `write`; the old keys stay so the next launch retries.
+    return;
+  }
+  boot = { ...boot, hadLegacy: false };
+  for (const key of LEGACY_LAYOUT_KEYS) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // A key that cannot be removed is re-imported next launch, harmlessly:
+      // a saved row always wins over it.
+    }
+  }
+}

@@ -61,6 +61,7 @@ mod trust;
 mod unit_rules;
 mod util;
 mod vocab;
+mod workbench;
 mod workflow;
 
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
@@ -119,6 +120,10 @@ pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use unit_rules::{shipped_language_requirements, shipped_unit_rules};
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
+pub use workbench::{
+    InvalidWorkbench, WORKBENCH_KEY, WORKBENCH_VERSION, WorkbenchActive, WorkbenchError,
+    WorkbenchLayout, WorkbenchRegions, WorkbenchSide,
+};
 pub use workflow::WorkflowDef;
 
 /// The SINGLE canonical `settings.db` key prefix for a per-algo model-tiering

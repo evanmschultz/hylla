@@ -122,7 +122,7 @@ function GraphBody(): React.ReactElement {
     // own honest copy instead of reusing the "nothing ingested" message.
     const isCorpusScope = scope === "Corpus";
     return (
-      <main className="flex min-h-dvh items-center justify-center p-6">
+      <div className="flex min-h-dvh items-center justify-center p-6">
         <div
           className="text-center text-sm text-muted-foreground"
           role="status"
@@ -147,7 +147,7 @@ function GraphBody(): React.ReactElement {
             </>
           )}
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -165,7 +165,7 @@ function GraphBody(): React.ReactElement {
 
   return (
     <div className="relative flex h-dvh w-full overflow-hidden">
-      <main
+      <div
         className="relative h-full min-w-0 flex-1 overflow-hidden"
         data-testid="graph-canvas-root"
       >
@@ -194,7 +194,7 @@ function GraphBody(): React.ReactElement {
             {head?.max_snapshot ?? 0}
           </p>
         </div>
-      </main>
+      </div>
       {/* Panel OVERLAYS the canvas (md+ `absolute right-0`), never a width-
           consuming flex dock. WHY (DL-29 FC2, live-proven): docking `md:w-80`
           shrinks the `flex-1` canvas 320px → the renderer re-fits → the just-selected
