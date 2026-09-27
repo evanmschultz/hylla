@@ -658,6 +658,11 @@ mod tests {
     /// Concurrent seeders on ONE file: each name lands once and is counted once.
     /// Without an up-front write lock two seeders both see "never seeded" and
     /// the second insert fails or double-counts.
+    ///
+    /// Each handle opens through the production door under the SHIPPED
+    /// declaration, as every Hylla process does. Plain `open` sets no SQLite
+    /// lock wait, so its seeders queue on the per-statement backoff alone, which
+    /// six whole-set transactions outlast on a loaded host.
     #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
     async fn concurrent_seeders_insert_each_name_exactly_once() {
         const SEEDERS: usize = 6;
@@ -668,9 +673,22 @@ mod tests {
         let shipped: Vec<(String, Json)> = (0..NAMES)
             .map(|i| (format!("c{i:02}"), json!({ "v": i })))
             .collect();
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("shipped declaration"),
+        );
+        let budget = crate::OpenLockBudget::from_declared(
+            &hylla_config::resolve_storage_write_contention(&cascade).expect("contention"),
+        )
+        .expect("budget");
         let mut dbs = Vec::new();
         for _ in 0..SEEDERS {
-            dbs.push(SettingsDb::open(&path).await.expect("open"));
+            dbs.push(
+                SettingsDb::open_with_lock_budget(&path, budget)
+                    .await
+                    .expect("open"),
+            );
         }
 
         let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(SEEDERS));
