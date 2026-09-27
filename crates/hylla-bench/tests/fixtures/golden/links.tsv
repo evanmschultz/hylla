@@ -1,0 +1,6 @@
+main.txt	parser.txt	calls
+main.txt	typecheck.txt	calls
+main.txt	codegen.txt	calls
+parser.txt	lexer.txt	calls
+parser.txt	errors.txt	calls
+typecheck.txt	errors.txt	calls

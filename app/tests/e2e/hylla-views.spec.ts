@@ -506,7 +506,7 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
       BACKEND,
       { ...KANBAN_ROUTES, ...GRAPH_ROUTES },
       {
-        path: "terax-spaces.json",
+        store: "spaces",
         entries: [
           ["spaces", [space("sp-work", "Work"), space("sp-board", "Plans")]],
           ["activeId", "sp-work"],

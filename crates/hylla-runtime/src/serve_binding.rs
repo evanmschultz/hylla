@@ -22,7 +22,8 @@ use hylla_config::{
     Cascade, DATA_DIR_VAR, DataDirs, EMBED_CONTENT_ALGO, EnvVarName, PathProvenance,
     resolve_provider_model, resolve_secret_from_env,
 };
-use hylla_settings::{ProfileName, SettingsDb};
+use hylla_harness::GateProgram;
+use hylla_settings::{HYLLA_PLACEHOLDER, ProfileName, SettingsDb};
 
 use crate::RuntimeError;
 
@@ -35,17 +36,44 @@ pub struct RunServe {
     data_dir: String,
     prompt_profile: Option<ProfileName>,
     embedding_key: Option<EnvVarName>,
+    program: GateProgram,
 }
 
 impl RunServe {
     /// A binding over the resolved state root `data_dir` and an already-resolved
-    /// `prompt_profile`, passing no embedding key.
-    pub fn new(data_dir: impl Into<String>, prompt_profile: Option<ProfileName>) -> Self {
+    /// `prompt_profile`, passing no embedding key. `program` is the host's own Hylla binary, which
+    /// a route's [`HYLLA_PLACEHOLDER`] upstream resolves to.
+    pub fn new(
+        data_dir: impl Into<String>,
+        prompt_profile: Option<ProfileName>,
+        program: GateProgram,
+    ) -> Self {
         Self {
             data_dir: data_dir.into(),
             prompt_profile,
             embedding_key: None,
+            program,
         }
+    }
+
+    /// The program a route's declared `upstream_command` launches with `args`: the host's own
+    /// binary for [`HYLLA_PLACEHOLDER`], anything else exactly as declared.
+    ///
+    /// # Errors
+    /// [`RuntimeError::HostUpstreamNotServe`] for a placeholder whose `args` do not start with
+    /// [`SERVE_SUBCOMMAND`].
+    pub fn upstream_program(
+        &self,
+        agent_type: &str,
+        declared: &str,
+        args: &[String],
+    ) -> Result<String, RuntimeError> {
+        refuse_host_upstream_not_serving(agent_type, declared, args)?;
+        Ok(if declared == HYLLA_PLACEHOLDER {
+            self.program.path().as_str().to_owned()
+        } else {
+            declared.to_owned()
+        })
     }
 
     /// Passes the variable `name` to every server this run starts.
@@ -56,7 +84,8 @@ impl RunServe {
     }
 
     /// The binding for a run over `(artifact_id, branch)`: `dirs`' root, the profile that
-    /// pair was ingested under, and the key variable `cascade`'s embedding provider names.
+    /// pair was ingested under, the key variable `cascade`'s embedding provider names, and
+    /// `program`, the host's own Hylla binary.
     ///
     /// # Errors
     /// [`RuntimeError::CorpusDbOverridden`] when `dirs`' corpus db is not the one under the
@@ -69,13 +98,14 @@ impl RunServe {
         cascade: &Cascade,
         artifact_id: &str,
         branch: &str,
+        program: GateProgram,
     ) -> Result<Self, RuntimeError> {
         refuse_corpus_override(dirs)?;
         let prompt_profile = settings
             .artifact_prompt_profile_get(artifact_id, branch)
             .await?;
         let key = embedding_key_name(cascade)?;
-        let serve = Self::new(dirs.root.path.as_str(), prompt_profile);
+        let serve = Self::new(dirs.root.path.as_str(), prompt_profile, program);
         Ok(match key {
             Some(name) => serve.with_embedding_key(name),
             None => serve,
@@ -162,6 +192,28 @@ pub fn refuse_corpus_override(dirs: &DataDirs) -> Result<(), RuntimeError> {
         other => format!("{other:?}"),
     };
     Err(RuntimeError::CorpusDbOverridden { source_layer })
+}
+
+/// The first argument a Hylla host answers by serving MCP on its stdio; every other argv is the
+/// host's own (the desktop app opens its window).
+pub const SERVE_SUBCOMMAND: &str = "serve";
+
+/// Refuses a [`HYLLA_PLACEHOLDER`] upstream whose `args` do not start with [`SERVE_SUBCOMMAND`].
+///
+/// # Errors
+/// [`RuntimeError::HostUpstreamNotServe`].
+pub(crate) fn refuse_host_upstream_not_serving(
+    agent_type: &str,
+    command: &str,
+    args: &[String],
+) -> Result<(), RuntimeError> {
+    if command != HYLLA_PLACEHOLDER || args.first().is_some_and(|a| a == SERVE_SUBCOMMAND) {
+        return Ok(());
+    }
+    Err(RuntimeError::HostUpstreamNotServe {
+        agent_type: agent_type.to_owned(),
+        first: args.first().cloned(),
+    })
 }
 
 /// Refuses route-declared upstream `args` naming a flag the run binds, in either spelling.
@@ -281,7 +333,7 @@ mod tests {
     fn an_unset_embedding_key_refuses_naming_it() {
         const UNSET: &str = "FX_EMBED_KEY_NEVER_SET_7C1";
         let name = EnvVarName::parse("test", UNSET.to_owned()).expect("name");
-        let serve = RunServe::new("/r", None).with_embedding_key(name);
+        let serve = RunServe::new("/r", None, program()).with_embedding_key(name);
         assert!(!serve.server_env().contains_key(UNSET));
         let err = serve.server_secrets().expect_err("unset");
         assert!(err.to_string().contains(UNSET), "{err}");
@@ -308,7 +360,7 @@ mod tests {
     #[test]
     fn the_bound_profile_is_appended_and_none_appends_nothing() {
         let profile = ProfileName::parse("math-books").expect("profile");
-        let serve = RunServe::new("/scratch/root", Some(profile));
+        let serve = RunServe::new("/scratch/root", Some(profile), program());
         let mut args = vec!["serve".to_owned()];
         serve.bind_args("enrichment", &mut args).expect("bind");
         assert_eq!(args, ["serve", "--prompt-profile", "math-books"]);
@@ -319,9 +371,78 @@ mod tests {
         assert!(serve.server_secrets().expect("no key to read").is_empty());
 
         let mut bare = vec!["serve".to_owned()];
-        RunServe::new("/r", None)
+        RunServe::new("/r", None, program())
             .bind_args("enrichment", &mut bare)
             .expect("bind");
         assert_eq!(bare, ["serve"]);
+    }
+
+    const PROGRAM: &str = "/Applications/Hylla.app/Contents/MacOS/hylla-app";
+
+    fn program() -> GateProgram {
+        GateProgram::new(PROGRAM).expect("absolute")
+    }
+
+    /// Only the whole placeholder names the host's binary; a bare `hylla`, a path, and a
+    /// placeholder inside a longer word stay as declared.
+    #[test]
+    fn only_the_placeholder_resolves_to_the_hosts_own_binary() {
+        let serve = RunServe::new("/r", None, program());
+        let args = ["serve".to_owned()];
+        assert_eq!(
+            serve
+                .upstream_program("enrichment", HYLLA_PLACEHOLDER, &args)
+                .expect("serve first"),
+            PROGRAM
+        );
+        for declared in ["hylla", "/usr/local/bin/hylla", "{hylla}-dev", " {hylla}"] {
+            assert_eq!(
+                serve
+                    .upstream_program("enrichment", declared, &args)
+                    .expect("as declared"),
+                declared
+            );
+        }
+    }
+
+    /// The host answers only `serve` in first place as a server, so a placeholder with anything
+    /// else there is refused naming it; a declared program takes whatever argv it declares.
+    #[test]
+    fn a_placeholder_not_starting_with_serve_is_refused() {
+        let serve = RunServe::new("/r", None, program());
+        let args = |tokens: &[&str]| tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+        for (declared, first) in [
+            (args(&["--config", "/c.toml", "serve"]), Some("--config")),
+            (args(&[]), None),
+            (args(&["serves"]), Some("serves")),
+            (args(&["mcp", "serve"]), Some("mcp")),
+        ] {
+            match serve.upstream_program("enrichment", HYLLA_PLACEHOLDER, &declared) {
+                Err(RuntimeError::HostUpstreamNotServe {
+                    agent_type,
+                    first: named,
+                }) => {
+                    assert_eq!(agent_type, "enrichment");
+                    assert_eq!(named.as_deref(), first, "{declared:?}");
+                }
+                other => panic!("{declared:?}: {other:?}"),
+            }
+            assert_eq!(
+                serve
+                    .upstream_program("enrichment", "/usr/local/bin/hylla", &declared)
+                    .expect("a declared program is not the host"),
+                "/usr/local/bin/hylla"
+            );
+        }
+        assert_eq!(
+            serve
+                .upstream_program(
+                    "enrichment",
+                    HYLLA_PLACEHOLDER,
+                    &args(&["serve", "--config", "/c.toml"])
+                )
+                .expect("options after serve"),
+            PROGRAM
+        );
     }
 }

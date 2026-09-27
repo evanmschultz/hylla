@@ -24,6 +24,8 @@
 //!   [`hylla_storage::VectorIndex`].
 //! - [`keyword`] — the top-level [`keyword::search`] entry point that wires
 //!   the above together over [`hylla_storage::Storage::search`].
+//! - [`query`] — ONE composable query mixing keyword, vector and graph
+//!   neighbourhood legs under declared weights (DL-359).
 //! - [`analytics`] — graphify-parity read-side analytics (`god_nodes`,
 //!   `shortest_path`, `graph_stats`, `get_concept_group`).
 //! - [`activation`] — the pure recency/usage decay curve over the NON-VERSIONED
@@ -34,14 +36,19 @@ pub mod activation;
 pub mod analytics;
 pub mod imports;
 pub mod keyword;
+pub mod query;
 pub mod rank;
 pub mod vector;
 
 pub use activation::decayed;
 pub use imports::imports_find;
 pub use keyword::{search, search_weighted};
+pub use query::{
+    FusedHit, FusionWeights, GraphLeg, GraphSeeds, HybridQuery, HybridResult, KeywordLeg,
+    LegReport, LegScores, VectorLeg, hybrid,
+};
 pub use rank::{
-    BlendWeights, Budgeted, Normalized, Ranked, apply_token_budget, blend, explore,
+    BlendWeights, Budgeted, Normalized, Ranked, apply_token_budget, blend, explore, fuse,
     normalize_cosine, normalize_relevance, rerank, tokenize_qualified, truncate,
 };
 pub use vector::{vector_search, vector_search_weighted};
@@ -88,5 +95,26 @@ pub enum SearchError {
     MaxDepthExceeded {
         /// The depth cap that was hit.
         max_depth: usize,
+    },
+
+    /// A [`query::hybrid`] call asked for no leg at all: there is nothing to
+    /// retrieve and no order to return.
+    #[error("the query asks for no part: name at least one of keyword, vector or graph")]
+    EmptyQuery,
+
+    /// Every leg the query asked for weighs zero, so no leg can rank anything.
+    #[error("every asked query part has weight 0; at least one must weigh more")]
+    NoWeightedLeg,
+
+    /// The graph leg seeds from the top text hits, but no text leg was asked.
+    #[error("the graph part seeds from the top text hits, but no keyword or vector part was asked")]
+    GraphSeedsNeedTextLeg,
+
+    /// A keyword input the fused keyword leg cannot honour; dropping it would leave
+    /// the caller believing it applied.
+    #[error("the keyword part cannot honour `{input}`")]
+    UnsupportedKeywordInput {
+        /// The refused input.
+        input: &'static str,
     },
 }

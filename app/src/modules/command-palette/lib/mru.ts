@@ -1,14 +1,16 @@
 // Non-critical, single-window usage ranking. localStorage keeps it off the
 // preferences store and its IPC change-broadcast path.
 
-const KEY = "terax-palette-mru";
+import { LOCAL_KEYS, readLocal } from "@/lib/storageNames";
+
+const KEY = LOCAL_KEYS.paletteMru;
 const MAX_ENTRIES = 120;
 
 type MruMap = Record<string, number>;
 
 function read(): MruMap {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = readLocal(KEY);
     return raw ? (JSON.parse(raw) as MruMap) : {};
   } catch {
     return {};
