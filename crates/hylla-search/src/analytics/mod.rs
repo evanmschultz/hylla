@@ -1,7 +1,9 @@
 //! Graphify-parity analytics: global degree/centrality ranking
 //! ([`god_nodes`]), [`shortest_path`] lookup, one-call multi-hop
-//! [`neighbourhood`] subgraphs, whole-scope [`graph_stats`], and concept groups ([`get_concept_group`] — a concept plus its
-//! `expresses` members, NOT topological detection).
+//! [`neighbourhood`] subgraphs, whole-scope [`graph_stats`], concept groups
+//! ([`get_concept_group`] — a concept plus its `expresses` members, NOT
+//! topological detection), and the declared-weight graph projection
+//! topological detection runs over ([`community_projection`]).
 //!
 //! Each submodule is a thin function over
 //! [`hylla_storage::Storage`]'s already-cursor-drained `nodes`/`edges`
@@ -9,6 +11,7 @@
 //! round-trip beyond what `Storage` already exposes, consistent with this
 //! crate's "thin projection" design documented at the crate root.
 
+pub mod community_projection;
 pub mod concept_group;
 pub(crate) mod endpoint;
 pub mod god_nodes;
@@ -16,6 +19,10 @@ pub mod neighbourhood;
 pub mod shortest_path;
 pub mod stats;
 
+pub use community_projection::{
+    CommunityError, CommunityProjection, DroppedRows, EdgeKindWeights, SelfLink, SelfLinkTreatment,
+    WeightedEdge, community_projection,
+};
 pub use concept_group::{ConceptGroup, get_concept_group, get_concept_group_bounded};
 pub use god_nodes::{GodNodesResult, KindFilter, NodeRank, god_nodes, is_behavior_carrier};
 pub use neighbourhood::{
