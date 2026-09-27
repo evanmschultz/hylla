@@ -15079,3 +15079,24 @@ really matter. We just don't want bloat or spaghetti nasty code or deps we don't
 
 Broken if: a gate failing on binary size alone; an unused or duplicated dependency passing a gate
 with no recorded reason.
+
+## DL-402 · "HARDCODES NOTHING" HAS A SCOPE; GRAPH CONSTRUCTION IS OURS (dev-ruled 2026-09-27)
+
+**Narrows how HYLLA.md §1's first rule is read; supersedes any reading of DL-196/DL-197 that makes
+graph construction a user declaration.** His words: "We do hardcode things like graph construction,
+api, a lot of … shit. We just don't hardcode prompts and workflows, but we do hardcode how workflows
+are enforced and things. The recursive thing is not something we are flexible about. We NEED it to be
+most sensible and best for graph construction and retrieval of codebases."
+
+1. **Declared by users:** prompts, workflows, harness and agent definitions, and the taxonomies those
+   use (hook kinds, event names, kanban columns, the audit failure taxonomy).
+2. **Hylla's own, and fixed:** graph construction, the APIs, and how declarations are ENFORCED. Where
+   a choice decides graph quality for construction or retrieval, we pick the best answer and ship it;
+   it is never pushed to the user as a setting.
+3. **Applied:** the community-detection projection ALWAYS drops a self-link (a recursive function's
+   edge to itself) and counts it — `mapeq` refuses self links and one carries no community signal. The
+   stored graph and graph navigation keep the self-edge.
+4. **Kept declared, by his ruling on the same day:** the per-edge-kind weights that projection uses.
+
+Broken if: a graph-construction or retrieval choice exposed as a required user declaration; a
+self-link reaching `mapeq`.
