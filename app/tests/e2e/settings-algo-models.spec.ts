@@ -79,6 +79,10 @@ async function installTauriBridge(page: Page): Promise<void> {
       switch (cmd) {
         case "hylla_model_settings_list":
           return (await checked(`${origin}/model_settings`)).json();
+        // The Models page also mounts the embedding route panel, which reads
+        // this list; the default arm's `null` would leave it in its error state.
+        case "hylla_provider_settings_list":
+          return (await checked(`${origin}/provider_settings`)).json();
         case "hylla_model_settings_upsert": {
           const createOnly =
             payload?.createOnly === true ? "?create_only=true" : "";

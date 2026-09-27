@@ -61,15 +61,17 @@ pub struct RouterState {
     /// struct field must be initialized. `harness_upsert` overwrites
     /// `updated_at` with `now()` regardless, so any real value is correct.
     harness_ts_donor: Arc<HarnessProfile>,
-    /// Serializes ALL write handlers. Both backing stores — the corpus and the
-    /// `settings.db` `SettingsDb` — may each hold ONE `libsql::Connection`, and
-    /// a single connection forbids concurrent `BEGIN IMMEDIATE`: two writers
-    /// racing on the shared conn surface an intermittent 500 "cannot start a
-    /// transaction within a transaction". ONE mutex conservatively serializes
-    /// every writer — slightly over-broad (the two conns are independent) but
-    /// minimal-correct; reads stay fully concurrent (plain SELECTs open no txn,
-    /// so read+write never trips the guard).
-    write_lock: Arc<Mutex<()>>,
+    /// Serializes writers per backing store. The corpus and `settings.db` each
+    /// hold ONE `libsql::Connection`, and one connection forbids concurrent
+    /// `BEGIN IMMEDIATE`: two writers racing on it surface an intermittent 500
+    /// "cannot start a transaction within a transaction". ONE lock PER store,
+    /// because the two conns are independent and an ingest holds the corpus for
+    /// seconds: a shared lock queues every settings save behind it. Reads stay
+    /// concurrent (plain SELECTs open no txn).
+    corpus_write: Arc<Mutex<()>>,
+    /// See `corpus_write`. The api takes this same lock for the settings rows
+    /// an ingest records, via [`RouterState::with_settings_write_lock`].
+    settings_write: Arc<Mutex<()>>,
     /// The work graph the board is read from.
     work: Arc<WorkGraph>,
     /// The runner an answer resumes, or why this host has none.
@@ -132,11 +134,21 @@ impl RouterState {
             api,
             settings: Arc::new(settings),
             harness_ts_donor: Arc::new(donor),
-            write_lock: Arc::new(Mutex::new(())),
+            corpus_write: Arc::new(Mutex::new(())),
+            settings_write: Arc::new(Mutex::new(())),
             work: Arc::new(work),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
         })
+    }
+
+    /// Shares `lock` with the api's own settings writes
+    /// ([`crate::LiveFeApi::with_settings_write_lock`]), so both serialize on
+    /// the ONE `settings.db` connection they share.
+    #[must_use]
+    pub fn with_settings_write_lock(mut self, lock: Arc<Mutex<()>>) -> Self {
+        self.settings_write = lock;
+        self
     }
 
     /// Serves `POST /card_answer` through `runner`. Without it the route answers 501.
@@ -462,9 +474,10 @@ async fn ingest_start(
     State(state): State<RouterState>,
     Json(req): Json<IngestRequest>,
 ) -> Result<Json<IngestSummary>, FeError> {
-    // Hold the write-lock for the whole ingest apply so a concurrent writer
-    // cannot open a second `BEGIN IMMEDIATE` on the shared corpus conn.
-    let _write = state.write_lock.lock().await;
+    // Held for the whole ingest so a second ingest cannot open another
+    // `BEGIN IMMEDIATE` on the shared corpus conn. The settings rows an ingest
+    // records take `settings_write` inside the api, never for the ingest's length.
+    let _write = state.corpus_write.lock().await;
     Ok(Json(state.api.ingest_start(req).await?))
 }
 
@@ -482,7 +495,7 @@ async fn ingest_type_default_set(
     State(state): State<RouterState>,
     Json(req): Json<crate::dto::IngestTypeDefaultRequest>,
 ) -> Result<StatusCode, FeError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     state.api.ingest_type_default_set(req).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -884,7 +897,7 @@ async fn trust_set(
     let kind = parse_trust_kind(&req.kind)?;
     let decision = parse_trust_decision(&req.decision)?;
     // Serialize settings.db writers (parse/validate 400s stay lock-free).
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     state
         .settings
         .trust_set(req.path.as_str(), kind, decision)
@@ -929,7 +942,7 @@ async fn trust_revoke(
     State(state): State<RouterState>,
     WireJson(req): WireJson<TrustCheckReq>,
 ) -> Result<Json<bool>, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     let removed = state.settings.trust_revoke(req.path.as_str()).await?;
     Ok(Json(removed))
 }
@@ -973,7 +986,7 @@ async fn trust_request_record(
     WireJson(req): WireJson<TrustRequestReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let kind = parse_trust_kind(&req.kind)?;
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     state
         .settings
         .trust_request_record(req.path.as_str(), kind)
@@ -987,7 +1000,7 @@ async fn trust_request_clear(
     State(state): State<RouterState>,
     Query(req): Query<TrustCheckReq>,
 ) -> Result<Json<bool>, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     let cleared = state
         .settings
         .trust_request_clear(req.path.as_str())
@@ -1092,7 +1105,7 @@ async fn harness_upsert(
 ) -> Result<StatusCode, SettingsHttpError> {
     let profile = wire.into_profile(&state.harness_ts_donor)?;
     // Serialize settings.db writers (wire-parse 400s stay lock-free).
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     state.settings.harness_upsert(&profile).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1110,7 +1123,7 @@ async fn harness_delete(
     State(state): State<RouterState>,
     Query(q): Query<NameParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     if state.settings.harness_delete(&q.name).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -1165,7 +1178,7 @@ async fn shipped_reset(
     State(state): State<RouterState>,
     WireJson(body): WireJson<ShippedResetBody>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     hylla_workflow::reset_to_shipped(&state.settings, &body.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1189,7 +1202,7 @@ async fn routes_delete(
     State(state): State<RouterState>,
     Query(q): Query<RouteKeyParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     if state.settings.routes_delete(&q.agent_type).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -1307,7 +1320,7 @@ async fn prompt_upsert(
     WireJson(req): WireJson<PromptUpsertReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let group = wire_group(req.prompt_group.as_deref())?;
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     state
         .settings
         .prompt_upsert(&group, &req.node_type, &req.action, &req.template)
@@ -1331,7 +1344,7 @@ async fn prompt_delete(
     Query(q): Query<PromptKeyParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let group = wire_group(q.prompt_group.as_deref())?;
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     if state
         .settings
         .prompt_delete(&group, &q.node_type, &q.action)
@@ -1434,7 +1447,7 @@ async fn granularity_set(
     WireJson(req): WireJson<GranularitySetReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let group = wire_group(req.prompt_group.as_deref())?;
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     state
         .settings
         .granularity_set(&group, &req.node_type, &req.granularity)
@@ -1548,7 +1561,7 @@ async fn model_settings_upsert(
     wire.setting
         .validate(&wire.algo_id)
         .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     store_model_setting(&state.settings, &wire, params.create_only).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1564,7 +1577,7 @@ async fn model_settings_delete(
     State(state): State<RouterState>,
     Query(q): Query<AlgoIdParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     if state
         .settings
         .setting_delete(&model_setting_key(&q.algo_id))
@@ -1674,7 +1687,7 @@ async fn provider_settings_upsert(
     wire.setting
         .validate(&wire.provider_id)
         .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     store_provider_setting(&state.settings, &wire, params.create_only).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1690,7 +1703,7 @@ async fn provider_settings_delete(
     State(state): State<RouterState>,
     Query(q): Query<ProviderIdParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     if state
         .settings
         .setting_delete(&provider_setting_key(&q.provider_id))
@@ -1723,7 +1736,7 @@ async fn ui_layout_set(
     State(state): State<RouterState>,
     WireJson(layout): WireJson<WorkbenchLayout>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     state
         .settings
         .workbench_set(&layout)
@@ -1739,7 +1752,7 @@ async fn ui_layout_set(
 async fn ui_layout_reset(
     State(state): State<RouterState>,
 ) -> Result<Json<bool>, SettingsHttpError> {
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     Ok(Json(state.settings.workbench_reset().await?))
 }
 
@@ -1874,7 +1887,7 @@ async fn workflow_upsert(
         ))
     })?;
     // The shape 400 above stays lock-free.
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     def.persist(&state.settings)
         .await
         .map_err(workflow_http_error)?;
@@ -2011,7 +2024,7 @@ async fn routes_set(
     WireJson(wire): WireJson<AgentRouteWire>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let row = wire.into_row(&state.harness_ts_donor);
-    let _write = state.write_lock.lock().await;
+    let _write = state.settings_write.lock().await;
     state.settings.routes_set(&row).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2610,7 +2623,8 @@ mod tests {
             ))),
             settings: Arc::new(db),
             harness_ts_donor: Arc::new(donor),
-            write_lock: Arc::new(Mutex::new(())),
+            corpus_write: Arc::new(Mutex::new(())),
+            settings_write: Arc::new(Mutex::new(())),
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
@@ -2694,7 +2708,8 @@ mod tests {
             ))),
             settings: Arc::new(db),
             harness_ts_donor: Arc::new(donor),
-            write_lock: Arc::new(Mutex::new(())),
+            corpus_write: Arc::new(Mutex::new(())),
+            settings_write: Arc::new(Mutex::new(())),
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
@@ -3559,6 +3574,100 @@ mod tests {
             .expect("tail");
         let tail_ids: Vec<_> = tail.items.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(tail_ids, ["c"]);
+    }
+
+    /// Parks an ingest inside its declaration read until released, so a test
+    /// can hold an ingest open for as long as a language server would.
+    struct ParkedGate {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::api::PromptProfileGate for ParkedGate {
+        async fn ingest_declaration(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<crate::api::IngestDeclared, FeError> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Err(FeError::IngestDeclarationUnavailable)
+        }
+        async fn record_prompt_set(&self, _: &ArtifactRef, _: &str) -> Result<(), FeError> {
+            Ok(())
+        }
+        async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, FeError> {
+            Err(FeError::IngestDeclarationUnavailable)
+        }
+        async fn set_type_default(&self, _: &str, _: Option<&str>) -> Result<(), FeError> {
+            Ok(())
+        }
+    }
+
+    /// An ingest runs for seconds against the corpus; a settings save touches a
+    /// different database and must not queue behind it. Parallel e2e specs
+    /// ingest while another saves a setting, and a save held for the length of
+    /// an ingest reads as a form that never closes.
+    #[tokio::test]
+    async fn a_settings_write_does_not_wait_for_an_ingest_in_flight() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let api: Arc<dyn FeApi> = Arc::new(
+            LiveFeApi::new(Arc::new(
+                LibsqlStorage::open_in_memory().await.expect("corpus"),
+            ))
+            .with_prompt_profile_gate(Arc::new(ParkedGate {
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            })),
+        );
+        let state = RouterState::new(api, db, empty_work().await)
+            .await
+            .expect("state");
+
+        let ingest = tokio::spawn(ingest_start(
+            State(state.clone()),
+            Json(IngestRequest {
+                repo: Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                artifact: ArtifactRef::new("hylla-fixture/parked", "main").expect("artifact"),
+                version: "0.0.1".to_owned(),
+                artifact_type: "code".to_owned(),
+                prompt_profile: "code".to_owned(),
+                ignore: Vec::new(),
+            }),
+        ));
+        entered.notified().await;
+
+        let save = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            model_settings_upsert(
+                State(state.clone()),
+                Query(ModelSettingWriteParams::default()),
+                WireJson(ModelSettingWire {
+                    algo_id: "summary".into(),
+                    setting: model_setting("openrouter/z-ai/glm-5.3-flash"),
+                    updated_at: 0,
+                }),
+            ),
+        )
+        .await;
+        release.notify_one();
+        let ingested = ingest.await.expect("ingest task");
+
+        assert_eq!(
+            save.expect("the save queued behind the ingest")
+                .expect("save")
+                .into_response()
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(
+            matches!(ingested, Err(FeError::IngestDeclarationUnavailable)),
+            "the parked ingest must end with its own refusal"
+        );
     }
 
     /// A `RouterState` over a REAL in-memory `settings.db` (seeded, so the
