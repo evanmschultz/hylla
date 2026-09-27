@@ -31,7 +31,7 @@
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   exact-pins deny a dependency requirement that admits more than one version, in the
 //!              Cargo tree AND the package.json tree
-//!   doc-counts HYLLA.md §10's crate table must match the real workspace (DL-203)
+//!   doc-counts the §10 crate table (docs/constitution/crates.md) must match the workspace (DL-203)
 //!   doc-foundation
 //!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
