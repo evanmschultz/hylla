@@ -1599,12 +1599,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "diff"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56254986775e3233ffa9c4d7d3faaf6d36a2c09d30b20687e9f88bc8bafc16c8"
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3723,7 +3717,6 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "globset",
- "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "hylla-cli",
@@ -3878,7 +3871,6 @@ dependencies = [
  "smol_str",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -3893,7 +3885,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
  "toml 1.1.2+spec-1.1.0",
- "tracing",
  "url",
 ]
 
@@ -3901,7 +3892,6 @@ dependencies = [
 name = "hylla-deps"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "camino",
  "futures",
  "hylla-findings",
@@ -3910,28 +3900,22 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
  "toml 1.1.2+spec-1.1.0",
- "tracing",
 ]
 
 [[package]]
 name = "hylla-doc"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "camino",
  "hylla-blob-fs",
- "hylla-config",
  "hylla-model",
  "hylla-storage",
  "image",
  "lopdf",
  "pdfium-render",
- "serde",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -3939,18 +3923,14 @@ name = "hylla-enrich"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "camino",
  "futures",
  "hylla-llm",
  "hylla-model",
  "hylla-storage",
  "petgraph",
- "serde",
- "serde_json",
  "smol_str",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -3964,7 +3944,6 @@ dependencies = [
  "hylla-audit",
  "hylla-concept",
  "hylla-config",
- "hylla-enrich",
  "hylla-ingest",
  "hylla-llm",
  "hylla-log",
@@ -3989,7 +3968,6 @@ name = "hylla-findings"
 version = "0.0.1"
 dependencies = [
  "camino",
- "hylla-model",
  "serde",
  "serde-sarif",
  "serde_json",
@@ -4064,9 +4042,7 @@ dependencies = [
  "smol_str",
  "thiserror 2.0.20",
  "tokio",
- "toml 1.1.2+spec-1.1.0",
  "tracing",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -4205,10 +4181,8 @@ dependencies = [
  "hylla-model",
  "hylla-storage",
  "serde",
- "serde_json",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4268,7 +4242,6 @@ dependencies = [
  "hylla-model",
  "hylla-storage",
  "libsql",
- "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
@@ -4278,16 +4251,12 @@ dependencies = [
 name = "hylla-test-support"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "futures",
  "hylla-model",
  "hylla-storage",
- "pretty_assertions",
- "serde",
  "serde_json",
  "smol_str",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -6325,16 +6294,6 @@ name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
-
-[[package]]
-name = "pretty_assertions"
-version = "1.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ae130e2f271fbc2ac3a40fb1d07180839cdbbe443c7a27e1e3c13c5cac0116d"
-dependencies = [
- "diff",
- "yansi",
-]
 
 [[package]]
 name = "prettyplease"
@@ -10647,12 +10606,6 @@ name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
-
-[[package]]
-name = "yansi"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfe53a6657fd280eaa890a3bc59152892ffa3e30101319d168b781ed6529b049"
 
 [[package]]
 name = "yoke"
