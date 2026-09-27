@@ -19,9 +19,9 @@
 //! `version_start`, so it would resurrect retired nodes and sum one weight per
 //! re-stated edge; it is refused, never answered.
 //!
-//! A self-edge (a recursive `calls`) has no flow meaning the detector will
-//! invent, so the declaration also says how to treat one
-//! ([`SelfLinkTreatment`]), with no default.
+//! A self-edge (a recursive `calls`) is always dropped and counted, whatever
+//! its label: mapeq refuses self links, and a self link carries no community
+//! signal. The stored graph keeps it; only this projection leaves it out.
 //!
 //! Every row left out is counted by reason ([`DroppedRows`]), so a small
 //! result can never pass for a small graph.
@@ -86,49 +86,21 @@ pub enum CommunityError {
         /// Greater endpoint id.
         b: NodeId,
     },
-    /// Self-edges under [`SelfLinkTreatment::Refuse`].
-    #[error("self-edges refused by the declaration: {links:?}")]
-    SelfLinks {
-        /// Every distinct node and edge kind, ascending.
-        links: Vec<SelfLink>,
-    },
     /// The storage read failed.
     #[error(transparent)]
     Search(#[from] SearchError),
 }
 
-/// One refused self-edge: the node and the edge kind it carries.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub struct SelfLink {
-    /// The node linking to itself.
-    pub node: NodeId,
-    /// The edge kind of the self row.
-    pub label: String,
-}
-
-/// What a self-edge means to the projection. Declared, never defaulted: the
-/// detector refuses self links, so any choice here is the user's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SelfLinkTreatment {
-    /// Fail the projection, naming every self-edge.
-    Refuse,
-    /// Leave self-edges out and count them in [`DroppedRows::self_link`].
-    Drop,
-}
-
 /// A user declaration: edge label ([`hylla_model::Edge::label`], the key
-/// `graph_stats` reports under `edges_by_kind`) to weight, plus the
-/// self-edge treatment.
+/// `graph_stats` reports under `edges_by_kind`) to weight.
 ///
 /// No `Default`, no public field, and every serde field required:
-/// [`EdgeKindWeights::new`] is the only route in, so an invalid weight or a
-/// missing treatment cannot reach a projection.
+/// [`EdgeKindWeights::new`] is the only route in, so an invalid weight cannot
+/// reach a projection.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "Declaration")]
 pub struct EdgeKindWeights {
     by_label: BTreeMap<String, f64>,
-    self_links: SelfLinkTreatment,
 }
 
 /// Wire shape of [`EdgeKindWeights`]; routes parsing through validation.
@@ -136,14 +108,13 @@ pub struct EdgeKindWeights {
 #[serde(deny_unknown_fields)]
 struct Declaration {
     weights: BTreeMap<String, f64>,
-    self_links: SelfLinkTreatment,
 }
 
 impl TryFrom<Declaration> for EdgeKindWeights {
     type Error = CommunityError;
 
     fn try_from(d: Declaration) -> Result<Self, Self::Error> {
-        Self::new(d.weights, d.self_links)
+        Self::new(d.weights)
     }
 }
 
@@ -153,10 +124,7 @@ impl EdgeKindWeights {
     /// # Errors
     /// [`CommunityError::InvalidWeight`] naming every negative or non-finite
     /// entry.
-    pub fn new(
-        declared: BTreeMap<String, f64>,
-        self_links: SelfLinkTreatment,
-    ) -> Result<Self, CommunityError> {
+    pub fn new(declared: BTreeMap<String, f64>) -> Result<Self, CommunityError> {
         let labels: Vec<String> = declared
             .iter()
             .filter(|(_, w)| !w.is_finite() || **w < 0.0)
@@ -165,10 +133,7 @@ impl EdgeKindWeights {
         if !labels.is_empty() {
             return Err(CommunityError::InvalidWeight { labels });
         }
-        Ok(Self {
-            by_label: declared,
-            self_links,
-        })
+        Ok(Self { by_label: declared })
     }
 
     /// The declared weight, or `None` when the label was not declared — never
@@ -176,12 +141,6 @@ impl EdgeKindWeights {
     #[must_use]
     pub fn weight(&self, label: &str) -> Option<f64> {
         self.by_label.get(label).copied()
-    }
-
-    /// The declared self-edge treatment.
-    #[must_use]
-    pub fn self_links(&self) -> SelfLinkTreatment {
-        self.self_links
     }
 }
 
@@ -196,7 +155,7 @@ pub struct DroppedRows {
     /// An endpoint is no open node in the queried scope: retired, in another
     /// scope, or never minted (a dangling alias).
     pub endpoint_not_open: u64,
-    /// Both endpoints are one member, under [`SelfLinkTreatment::Drop`].
+    /// Both endpoints are one member.
     pub self_link: u64,
     /// The row's pair sums to zero declared weight.
     pub zero_weight: u64,
@@ -246,9 +205,7 @@ struct Row {
 ///
 /// # Errors
 /// [`CommunityError::RangePin`] before any read when `at` is a range
-/// comparator; [`CommunityError::SelfLinks`] when a member carries a self-edge
-/// under [`SelfLinkTreatment::Refuse`];
-/// [`CommunityError::UndeclaredEdgeKinds`] when an eligible row's
+/// comparator; [`CommunityError::UndeclaredEdgeKinds`] when an eligible row's
 /// label is not declared; [`CommunityError::NonFiniteWeight`] when a pair's
 /// sum overflows; [`CommunityError::Search`] on a storage failure.
 pub async fn community_projection(
@@ -324,26 +281,11 @@ fn project(
     }
     rows.sort_unstable();
 
-    // Before weight lookup: a self-edge is settled by its treatment, so its
-    // label needs no declared weight.
-    let (self_rows, rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.from == r.to);
-    if !self_rows.is_empty() {
-        match weights.self_links() {
-            SelfLinkTreatment::Drop => dropped.self_link += self_rows.len() as u64,
-            SelfLinkTreatment::Refuse => {
-                let links: BTreeSet<SelfLink> = self_rows
-                    .into_iter()
-                    .map(|r| SelfLink {
-                        node: r.from,
-                        label: r.label,
-                    })
-                    .collect();
-                return Err(CommunityError::SelfLinks {
-                    links: links.into_iter().collect(),
-                });
-            }
-        }
-    }
+    // Before weight lookup: a self row never enters, so its label needs no
+    // declared weight.
+    let before = rows.len();
+    rows.retain(|r| r.from != r.to);
+    dropped.self_link += (before - rows.len()) as u64;
 
     let mut undeclared = BTreeSet::new();
     let mut sums: BTreeMap<(NodeId, NodeId), (f64, u64)> = BTreeMap::new();
@@ -453,15 +395,8 @@ mod tests {
     }
 
     fn weights(pairs: &[(&str, f64)]) -> EdgeKindWeights {
-        weights_with(pairs, SelfLinkTreatment::Refuse)
-    }
-
-    fn weights_with(pairs: &[(&str, f64)], self_links: SelfLinkTreatment) -> EdgeKindWeights {
-        EdgeKindWeights::new(
-            pairs.iter().map(|(l, w)| ((*l).to_owned(), *w)).collect(),
-            self_links,
-        )
-        .expect("valid declaration")
+        EdgeKindWeights::new(pairs.iter().map(|(l, w)| ((*l).to_owned(), *w)).collect())
+            .expect("valid declaration")
     }
 
     fn declared() -> EdgeKindWeights {
@@ -667,18 +602,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drop_leaves_the_self_edge_out_and_counts_every_reason() {
+    async fn a_self_edge_is_dropped_and_counted_with_every_reason() {
         let f = fixture_with_self_call().await;
-        let w = weights_with(
-            &[
-                ("calls", 2.0),
-                ("contains", 5.0),
-                ("imports", 1.0),
-                ("references", 0.0),
-            ],
-            SelfLinkTreatment::Drop,
-        );
-        let got = community_projection(&f.storage, Some(f.scope.clone()), None, &w)
+        let got = community_projection(&f.storage, Some(f.scope.clone()), None, &declared())
             .await
             .expect("projection");
         assert_eq!(got.edges, vec![we(&f.a, &f.b, 5.0)]);
@@ -693,31 +619,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn refuse_names_the_self_edge() {
-        let f = fixture_with_self_call().await;
-        let err = community_projection(&f.storage, Some(f.scope.clone()), None, &declared())
-            .await
-            .expect_err("a self-edge must refuse");
-        match err {
-            CommunityError::SelfLinks { links } => assert_eq!(
-                links,
-                vec![SelfLink {
-                    node: f.a.core.id.clone(),
-                    label: "calls".to_owned(),
-                }]
-            ),
-            other => panic!("expected SelfLinks, got {other:?}"),
-        }
-    }
-
-    /// Every self row is named once per (node, kind), ascending, even under a
-    /// label with no declared weight.
+    /// A self row under a label with no declared weight never enters the
+    /// projection, so it is counted rather than tripping the undeclared-kind
+    /// refusal. Every self row counts, duplicates included.
     #[test]
-    fn refuse_names_every_distinct_self_edge() {
+    fn a_self_edge_with_an_undeclared_label_is_dropped_not_refused() {
         let w = weights(&[("calls", 1.0)]);
         let nodes: BTreeSet<NodeId> = ["m", "n"].iter().map(|s| id(s)).collect();
-        let err = project(
+        let got = project(
             nodes,
             vec![
                 row("n", "n", "calls"),
@@ -729,42 +638,45 @@ mod tests {
             &w,
             DroppedRows::default(),
         )
-        .expect_err("self-edges must refuse");
-        let link = |n: &str, l: &str| SelfLink {
-            node: id(n),
-            label: l.to_owned(),
-        };
-        match err {
-            CommunityError::SelfLinks { links } => assert_eq!(
-                links,
-                vec![link("m", "calls"), link("m", "recurse"), link("n", "calls")]
-            ),
-            other => panic!("expected SelfLinks, got {other:?}"),
-        }
+        .expect("self rows must drop, not refuse");
+        assert_eq!(
+            got.edges,
+            vec![WeightedEdge {
+                a: id("m").min(id("n")),
+                b: id("m").max(id("n")),
+                weight: 1.0,
+            }]
+        );
+        assert_eq!(
+            got.dropped,
+            DroppedRows {
+                self_link: 4,
+                ..DroppedRows::default()
+            }
+        );
     }
 
     #[test]
-    fn a_declaration_without_a_self_link_treatment_is_refused() {
-        let err = serde_json::from_str::<EdgeKindWeights>(r#"{"weights":{"calls":1.0}}"#)
-            .expect_err("missing treatment must refuse");
-        assert!(
-            err.to_string().contains("missing field `self_links`"),
-            "{err}"
-        );
-
+    fn a_declaration_parses_through_weight_validation() {
         let parsed: EdgeKindWeights =
-            serde_json::from_str(r#"{"weights":{"calls":1.0},"self_links":"drop"}"#)
-                .expect("complete declaration");
-        assert_eq!(
-            parsed,
-            weights_with(&[("calls", 1.0)], SelfLinkTreatment::Drop)
-        );
+            serde_json::from_str(r#"{"weights":{"calls":1.0}}"#).expect("complete declaration");
+        assert_eq!(parsed, weights(&[("calls", 1.0)]));
 
-        let err = serde_json::from_str::<EdgeKindWeights>(
-            r#"{"weights":{"calls":-1.0},"self_links":"refuse"}"#,
-        )
-        .expect_err("parse runs weight validation");
+        let err = serde_json::from_str::<EdgeKindWeights>(r#"{"weights":{"calls":-1.0}}"#)
+            .expect_err("parse runs weight validation");
         assert!(err.to_string().contains("calls"), "{err}");
+    }
+
+    #[test]
+    fn a_declaration_carrying_self_links_is_refused_as_unknown() {
+        for treatment in ["drop", "refuse"] {
+            let err = serde_json::from_str::<EdgeKindWeights>(&format!(
+                r#"{{"weights":{{"calls":1.0}},"self_links":"{treatment}"}}"#
+            ))
+            .expect_err("self_links is not a declaration field");
+            let msg = err.to_string();
+            assert!(msg.contains("unknown field `self_links`"), "{msg}");
+        }
     }
 
     #[tokio::test]
@@ -899,10 +811,7 @@ mod tests {
     #[test]
     fn output_does_not_depend_on_row_order() {
         assert_ne!((0.1_f64 + 0.2) + 0.3, 0.1_f64 + (0.2 + 0.3), "precondition");
-        let w = weights_with(
-            &[("p", 0.1), ("q", 0.2), ("r", 0.3)],
-            SelfLinkTreatment::Drop,
-        );
+        let w = weights(&[("p", 0.1), ("q", 0.2), ("r", 0.3)]);
         let nodes: BTreeSet<NodeId> = ["m", "n", "o"].iter().map(|s| id(s)).collect();
         let rows = vec![
             row("m", "n", "p"),
@@ -970,7 +879,7 @@ mod tests {
     #[test]
     fn a_declaration_with_an_unknown_key_is_refused_naming_it() {
         let err = serde_json::from_str::<EdgeKindWeights>(
-            r#"{"weights":{"calls":1.0},"self_links":"drop","weight_floor":0.5}"#,
+            r#"{"weights":{"calls":1.0},"weight_floor":0.5}"#,
         )
         .expect_err("unknown key must refuse");
         let msg = err.to_string();
@@ -991,7 +900,7 @@ mod tests {
         .into_iter()
         .map(|(l, w)| (l.to_owned(), w))
         .collect();
-        match EdgeKindWeights::new(declared, SelfLinkTreatment::Refuse) {
+        match EdgeKindWeights::new(declared) {
             Err(CommunityError::InvalidWeight { labels }) => {
                 assert_eq!(labels, vec!["a", "c", "d", "f"]);
             }
