@@ -73,7 +73,8 @@ pub use git::{
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
-    DetectedServer, LanguageServerMissing, LanguageServers, ServerCandidate, UnrunnableServer,
+    DetectedServer, LanguageServerMissing, LanguageServers, ReadyFailure, ReadySignal,
+    ServerCandidate, UnrunnableServer,
 };
 pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
 pub use lsp::session::{

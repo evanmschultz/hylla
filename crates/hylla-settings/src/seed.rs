@@ -198,6 +198,11 @@ pub struct ShippedSeedReport {
 }
 
 impl ShippedSeedReport {
+    /// Rows written: inserted plus moved to a newer shipped body.
+    pub fn written(&self) -> usize {
+        self.inserted.len() + self.updated.len()
+    }
+
     /// Files `key` under `verdict`.
     pub(crate) fn note(&mut self, key: String, verdict: Conffile) {
         match verdict {
