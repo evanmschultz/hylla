@@ -27,6 +27,11 @@ DENIED = [
     "echo hi; git worktree add x",
     "/usr/bin/git worktree add x",
     "git --no-pager worktree add x",
+    "echo hi\ngit worktree add x",
+    "(git worktree add x)",
+    "true&&git worktree add x",
+    "bash -c 'git worktree add x'",
+    "sh -c \"cd /r && git -C . worktree add x\"",
 ]
 
 ALLOWED = [
@@ -36,6 +41,8 @@ ALLOWED = [
     "git -C ../lanes/wt-x status --short",
     "rg -n 'worktree add' .claude/tools",
     "git log --oneline -1",
+    "board.py comment abc --body \"lanes made with a bare 'git worktree add' built cold\"",
+    "git commit -m 'refuse git worktree add'",
 ]
 
 

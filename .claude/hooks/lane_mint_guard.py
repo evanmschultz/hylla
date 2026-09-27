@@ -14,26 +14,37 @@ import re
 import shlex
 import sys
 
-SPLIT = re.compile(r"&&|\|\||[;|\n]")
 # git options that take a separate value, so the value is not read as the subcommand.
 VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+OPERATOR = re.compile(r"^[;&|()<>]+$")
 
 
 def adds_worktree(command: str) -> bool:
-    for part in SPLIT.split(command):
-        try:
-            tokens = shlex.split(part)
-        except ValueError:
-            return "worktree" in part and "add" in part
-        for i, token in enumerate(tokens):
-            if token != "git" and not token.endswith("/git"):
-                continue
-            rest = tokens[i + 1 :]
-            j = 0
-            while j < len(rest) and rest[j].startswith("-"):
-                j += 2 if rest[j] in VALUED else 1
-            if rest[j : j + 2] == ["worktree", "add"]:
-                return True
+    # Quoted text stays one token, so a message that merely names the command passes;
+    # every bare `git` token is checked wherever it sits, so a newline or operator
+    # cannot hide one.
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return "worktree" in command and "add" in command
+    for i, token in enumerate(tokens):
+        # A shell's `-c` argument is a command line of its own.
+        if i > 0 and tokens[i - 1] == "-c" and adds_worktree(token):
+            return True
+        if token != "git" and not token.endswith("/git"):
+            continue
+        rest = []
+        for t in tokens[i + 1 :]:
+            if OPERATOR.match(t):
+                break
+            rest.append(t)
+        j = 0
+        while j < len(rest) and rest[j].startswith("-"):
+            j += 2 if rest[j] in VALUED else 1
+        if rest[j : j + 2] == ["worktree", "add"]:
+            return True
     return False
 
 
