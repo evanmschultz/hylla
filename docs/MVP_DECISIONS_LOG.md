@@ -15166,3 +15166,20 @@ could create a `.env` through GDD, and the file and its secrets would then enter
 2. `.env.example` is unaffected and stays ingestible (DL-386 item 4).
 
 Broken if: any GDD route writes a `.env` file or node; `.env.example` refused.
+
+## DL-406 · BOARD: SHORT STATUS NAMES, A SEPARATE THREE-LEVEL ATTENTION BADGE (dev-ruled 2026-09-27)
+
+Board question 9054c581 on the Board UX card; the developer accepted the recommendation.
+
+1. **Status says where a card is.** Shipped display labels: Backlog · Ready · Running · Blocked ·
+   Needs you · Done · Skipped · Failed. "Needs you" replaces `waiting_on_human` on screen. The
+   declared status names stay; labels are defaults the user can edit.
+2. **Attention says how urgent, as a badge, three levels:** Blocking (other work waits on this; shows
+   how many), Question (a question awaits an answer), Notice (information, no action). "Needs you"
+   sorts Blocking, then Question, then Notice.
+3. **Blocking is derived** from the card dependency links, never set by hand.
+4. Every level carries a word and an icon, never colour alone. More levels are not added: they stop
+   meaning anything.
+
+Broken if: status and urgency share one field; a hand-set Blocking; a level shown by colour alone;
+a status renamed underneath instead of labelled.
