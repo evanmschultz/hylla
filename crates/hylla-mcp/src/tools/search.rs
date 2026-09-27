@@ -121,12 +121,17 @@ impl From<ToolError> for rmcp::ErrorData {
                 Some(serde_json::json!({ "hylla_error": "empty-query-embedding" })),
             ),
             ToolError::QuerySetting(
-                inner @ (crate::query_settings::QuerySettingError::UnknownKey { .. }
-                | crate::query_settings::QuerySettingError::OutOfDomain { .. }),
-            ) => rmcp::ErrorData::invalid_params(
-                inner.to_string(),
-                Some(serde_json::json!({ "hylla_error": "invalid-query-setting" })),
-            ),
+                ref inner @ (crate::query_settings::QuerySettingError::UnknownKey {
+                    ref key, ..
+                }
+                | crate::query_settings::QuerySettingError::OutOfDomain {
+                    ref key, ..
+                }),
+            ) => {
+                let data =
+                    serde_json::json!({ "hylla_error": "invalid-query-setting", "key": key });
+                rmcp::ErrorData::invalid_params(inner.to_string(), Some(data))
+            }
             err @ ToolError::QueryInvalid { .. } => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-query" })),
