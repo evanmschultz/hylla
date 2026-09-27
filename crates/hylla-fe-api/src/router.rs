@@ -226,6 +226,8 @@ pub fn router(state: RouterState) -> Router {
             "/routes",
             get(routes_list).post(routes_set).delete(routes_delete),
         )
+        .route("/shipped_differences", get(shipped_differences))
+        .route("/shipped_reset", post(shipped_reset))
         .route("/workflow", get(workflow_list).post(workflow_upsert))
         .route("/workflow_def", get(workflow_get))
         .route("/workflow_events", get(workflow_events))
@@ -661,7 +663,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidLagomAsset { .. }
                     | SettingsError::UnknownLagomAsset { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
-                    | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
+                    | SettingsError::LspNotRegistered { .. }
+                    | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
                     // resource state refuses — distinct from a malformed 400 or
                     // an absent-row 404. RFC 9110 15.5.10 says a conflict MIGHT
@@ -1116,6 +1119,55 @@ async fn harness_delete(
             q.name
         )))
     }
+}
+
+/// A seeding failure behind a review or reset: a settings refusal keeps its own status, and a
+/// malformed shipped asset is a build defect the caller cannot correct.
+impl From<hylla_workflow::SeedError> for SettingsHttpError {
+    fn from(e: hylla_workflow::SeedError) -> Self {
+        match e {
+            hylla_workflow::SeedError::Settings(e) => SettingsHttpError::Settings(e),
+            other => SettingsHttpError::Internal(other.to_string()),
+        }
+    }
+}
+
+/// A refused reset: a settings refusal keeps its own status, [`SettingsError::NotShipped`] a 404.
+impl From<hylla_workflow::ResetError> for SettingsHttpError {
+    fn from(e: hylla_workflow::ResetError) -> Self {
+        match e {
+            hylla_workflow::ResetError::Settings(e) => SettingsHttpError::Settings(e),
+            hylla_workflow::ResetError::Shipped(e) => e.into(),
+        }
+    }
+}
+
+/// `GET /shipped_differences`: every seeded row holding something other than what this
+/// release ships, with both sides.
+async fn shipped_differences(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<hylla_settings::ShippedDifference>>, SettingsHttpError> {
+    Ok(Json(
+        hylla_workflow::shipped_differences(&state.settings).await?,
+    ))
+}
+
+/// Body of `POST /shipped_reset`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShippedResetBody {
+    id: String,
+}
+
+/// `POST /shipped_reset {"id": "<set>/<key>"}`: 204 once the row holds the shipped default,
+/// 404 when nothing ships under `id`.
+async fn shipped_reset(
+    State(state): State<RouterState>,
+    WireJson(body): WireJson<ShippedResetBody>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    hylla_workflow::reset_to_shipped(&state.settings, &body.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `?agent_type=<k>` for `DELETE /routes`. The key is the `agent_routes`
@@ -3144,6 +3196,82 @@ mod tests {
         assert_eq!(rows.len(), 1, "got {listed}");
         assert_eq!(rows[0]["provider_id"], "openrouter");
         assert_eq!(rows[0]["setting"], declared["setting"]);
+    }
+
+    /// Through `router()`: a kept edit is listed with both sides, a reset takes the shipped
+    /// row back and empties the list, and a row nothing ships is a 404.
+    #[tokio::test]
+    async fn router_reviews_and_resets_a_kept_edit_over_http() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        settings
+            .lsp_set(&hylla_settings::LspServer {
+                language: "rust".into(),
+                command: "rust-analyzer".into(),
+                args: vec![],
+                root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+                install_hint: None,
+            })
+            .await
+            .expect("edit");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let list = || {
+            axum::http::Request::get("/shipped_differences")
+                .body(Body::empty())
+                .expect("request")
+        };
+        let reset = |id: &str| {
+            axum::http::Request::post("/shipped_reset")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({ "id": id }).to_string()))
+                .expect("request")
+        };
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+                .await
+                .expect("body");
+            serde_json::from_slice::<serde_json::Value>(&bytes).expect("json")
+        };
+
+        let response = oneshot(app.clone(), list()).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK);
+        let listed = body(response).await;
+        assert_eq!(listed[0]["id"], "lsp_servers/rust", "{listed}");
+        assert_eq!(
+            listed[0]["yours"]["root_markers"],
+            serde_json::json!(["Cargo.toml", "Cargo.lock"])
+        );
+
+        let response = oneshot(app.clone(), reset("lsp_servers/rust"))
+            .await
+            .expect("infallible");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let listed = body(oneshot(app.clone(), list()).await.expect("infallible")).await;
+        assert_eq!(listed, serde_json::json!([]));
+
+        let response = oneshot(app, reset("lsp_servers/zig"))
+            .await
+            .expect("infallible");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body(response).await["error"],
+            "`lsp_servers/zig` has no shipped default to reset to; \
+             `hylla settings review` lists settings you can reset"
+        );
     }
 
     /// `store_model_setting` + `fetch_model_settings` against a REAL in-memory

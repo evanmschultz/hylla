@@ -27,7 +27,10 @@ use thiserror::Error;
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::execute_with_lock_retry;
-use crate::seed::{Conffile, ShippedSeedReport, canonical_hash, conffile_verdict};
+use crate::seed::{
+    Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
+    record_shipped, shipped_row_id, unreadable,
+};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -282,7 +285,7 @@ impl LspDeclaration {
 const SEED_LSP_SERVERS: &str = include_str!("../seed/lsp_servers.json");
 
 /// The `shipped_seed_rows` set the shipped declarations are recorded under.
-const LSP_SEED_SET: &str = "lsp_servers";
+pub(crate) const LSP_SEED_SET: &str = "lsp_servers";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -508,6 +511,58 @@ impl SettingsDb {
         }
         commit_migration_tx(tx).await?;
         Ok(report)
+    }
+
+    /// Every shipped language whose stored row is not this release's declaration. A language
+    /// the user removed is not listed: removing it was their choice.
+    pub(crate) async fn lsp_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for ShippedLsp { decl, .. } in seed_declarations()? {
+            let shipped = declared_json(&decl);
+            let yours = match self.lsp_declaration(decl.language()).await {
+                Ok(stored) => declared_json(&stored),
+                Err(SettingsError::LspNotRegistered { .. }) => continue,
+                Err(e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_))) => unreadable(&e),
+                Err(e) => return Err(e),
+            };
+            if canonical_hash(&yours)? != canonical_hash(&shipped)? {
+                out.push(ShippedDifference::new(
+                    LSP_SEED_SET,
+                    decl.language(),
+                    yours,
+                    shipped,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes this release's declaration for `language` over the stored row, bringing back one
+    /// the user removed, and records it as shipped so the next release moves it again.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped declaration names `language`; seed,
+    /// timestamp or driver failures.
+    pub async fn lsp_reset_to_shipped(&self, language: &str) -> Result<(), SettingsError> {
+        let key = language.to_ascii_lowercase();
+        let decl = seed_declarations()?
+            .into_iter()
+            .map(|s| s.decl)
+            .find(|d| d.language() == key)
+            .ok_or_else(|| SettingsError::NotShipped {
+                id: shipped_row_id(LSP_SEED_SET, &key),
+            })?;
+        let hash = canonical_hash(&declared_json(&decl))?;
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        tx.execute(DECLARATION_UPSERT, declaration_params(&decl, now.clone())?)
+            .await
+            .seal()?;
+        record_shipped(&tx, LSP_SEED_SET, &key, &hash, &now).await?;
+        commit_migration_tx(tx).await?;
+        Ok(())
     }
 
     /// Fetches the full declaration for `language`.
@@ -1013,6 +1068,39 @@ mod tests {
             db.lsp_get("rust").await,
             Err(SettingsError::LspNotRegistered { .. })
         ));
+    }
+
+    /// A reset row follows the NEXT release too: the reset records the shipped hash, so a
+    /// changed shipped body replaces it instead of reading it as the user's edit.
+    #[tokio::test]
+    async fn a_reset_row_moves_with_the_next_release() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_set(&LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+            install_hint: None,
+        })
+        .await
+        .expect("a row from before any seed");
+        let kept = db.seed_default_lsp_servers().await.expect("seed");
+        assert_eq!(kept.edited_kept, ["rust"]);
+
+        db.lsp_reset_to_shipped("rust").await.expect("reset");
+        let next: Vec<ShippedLsp> = seed_declarations()
+            .expect("seed")
+            .into_iter()
+            .map(|mut s| {
+                if s.decl.language() == "rust" {
+                    s.decl.candidates[0].args = vec!["--next-release".into()];
+                }
+                s
+            })
+            .collect();
+        let report = db.seed_lsp_servers_from(next).await.expect("next release");
+        assert_eq!(report.updated, ["rust"], "{report:?}");
+        assert!(report.edited_kept.is_empty(), "{report:?}");
     }
 
     /// A language a newer seed adds is inserted on upgrade; one removed under

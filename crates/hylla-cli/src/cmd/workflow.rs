@@ -217,12 +217,8 @@ pub async fn run(
         .seed_default_agent_routes()
         .await
         .context("seed the shipped default harness profiles and agent routes")?;
-    for key in &seeded.edited_kept {
-        tracing::warn!(
-            row = %key,
-            "stored row differs from the shipped default and was kept as edited; \
-             a newer shipped declaration is available"
-        );
+    for row in &seeded.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
     let definition = WorkflowDefinition::load_stored(&db, &id)
         .await

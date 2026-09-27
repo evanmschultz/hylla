@@ -346,6 +346,10 @@ impl Report {
                         "no such registration"
                     }
                 ),
+                LspReport::Reset(e) => format!(
+                    "reset {} to the shipped default -> {} args={:?} root_markers={:?}",
+                    e.language, e.command, e.args, e.root_markers
+                ),
             },
             Report::Settings(r) => r.human(),
             Report::Routes(r) => match r {

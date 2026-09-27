@@ -76,8 +76,9 @@ pub use def::{
     definition_json_schema, executable_node_kinds, input_hash,
 };
 pub use defaults::{
-    SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt, seed_shipped_defaults,
-    shipped_default_definitions, shipped_delivered_prompts, shipped_prompt_seeds, shipped_prompts,
+    ResetError, SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt,
+    reset_to_shipped, seed_shipped_defaults, shipped_default_definitions,
+    shipped_delivered_prompts, shipped_differences, shipped_prompt_seeds, shipped_prompts,
     shipped_rendered_prompts,
 };
 pub use engine::{

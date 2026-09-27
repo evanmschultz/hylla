@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { collectConsoleErrors } from "./console-collectors";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import {
+  installTauriShellBridge,
+  SHIPPED_DEFAULTS_ROUTES,
+} from "./tauri-shell-bridge";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
@@ -140,7 +143,7 @@ test.describe("the keychain speaks only when it fails", () => {
   test("Settings says the keys could not be read, and offers a retry", async ({
     page,
   }, testInfo) => {
-    await installTauriShellBridge(page, BACKEND, {});
+    await installTauriShellBridge(page, BACKEND, SHIPPED_DEFAULTS_ROUTES);
     await breakTheKeychain(page);
     await page.goto("/settings.html?tab=models", { waitUntil: "load" });
 
