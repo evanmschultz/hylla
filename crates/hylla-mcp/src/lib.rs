@@ -3875,10 +3875,10 @@ mod tests {
 /// Three legs:
 ///   1. [`tests_conformance::every_live_read_tool_is_routed_and_mandates_the_authority_contract`]
 ///      — SCHEMA leg (generic, straight off the live combined router): every
-///      live `R`/`RProjection` entry IS routed AND its wire schema mandates the
-///      `artifact_id`+`branch`+`version_pin` triple (missing-authority →
-///      deserialization rejection) with `additionalProperties:false` (unknown
-///      extra field → rejection).
+///      live `R`/`RProjection` entry IS routed AND its wire schema mandates
+///      `artifact_id`+`branch` (missing-authority → deserialization rejection),
+///      offers an OPTIONAL `version_pin` (absent = latest, DL-257), and sets
+///      `additionalProperties:false` (unknown extra field → rejection).
 ///   2. [`tests_conformance::bound_server_refuses_every_read_class_off_scope_with_zero_graph_data`]
 ///      — BEHAVIORAL leg (real in-memory libsql, two branches, secret content
 ///      on `dev`, server bound to `main`): for EACH swept name the shared
@@ -4026,7 +4026,7 @@ mod tests_conformance {
         what: &str,
     ) -> McpError {
         match server
-            .resolve_authority(artifact_id.to_string(), branch.to_string(), pin, None)
+            .resolve_authority(artifact_id.to_string(), branch.to_string(), Some(pin), None)
             .await
         {
             Ok(_) => panic!("{name}: {what} must be refused, but resolve_authority succeeded"),
@@ -4089,21 +4089,33 @@ mod tests_conformance {
                  extra wire field is rejected, not silently ignored"
             );
 
-            // AC1a: the authority triple is schema-mandatory, so a request that
-            // omits any of it fails deserialization before any handler/storage.
+            // AC1a: artifact + branch are schema-mandatory, so a request that
+            // omits either fails deserialization before any handler/storage.
             let required = schema
                 .get("required")
                 .and_then(Value::as_array)
                 .unwrap_or_else(|| {
                     panic!("{name} schema has no `required` array — authority is not mandatory")
                 });
-            for field in ["artifact_id", "branch", "version_pin"] {
+            for field in ["artifact_id", "branch"] {
                 assert!(
                     required.iter().any(|v| v.as_str() == Some(field)),
                     "{name} must make `{field}` mandatory (schema `required`) so a \
                      missing-authority call is rejected at deserialization"
                 );
             }
+            // DL-257: the pin is offered and optional — absent means latest.
+            assert!(
+                schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|props| props.contains_key("version_pin")),
+                "{name} must offer `version_pin`"
+            );
+            assert!(
+                !required.iter().any(|v| v.as_str() == Some("version_pin")),
+                "{name} must not require `version_pin`: a query with no pin asks for the latest"
+            );
         }
     }
 
@@ -4196,7 +4208,7 @@ mod tests_conformance {
                 .resolve_authority(
                     main.artifact_id.to_string(),
                     "main".into(),
-                    "snapshot:1000000",
+                    Some("snapshot:1000000"),
                     None,
                 )
                 .await
@@ -4243,5 +4255,70 @@ mod tests_conformance {
             );
             assert_tagged_and_leak_free(name, err, "authority-missing", &secrets);
         }
+    }
+
+    /// DL-257 at the shared funnel: an absent pin resolves to HEAD exactly as
+    /// an explicit `@LATEST` does, and a bound spawn whose ceiling sits behind
+    /// HEAD refuses it with the stable tag rather than answering from HEAD.
+    #[tokio::test]
+    async fn an_absent_pin_is_latest_and_a_bound_ceiling_still_refuses_it() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let main = main_ref();
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+        for (seg, snap) in [("one.rs", one), ("two.rs", two)] {
+            storage
+                .apply(changeset(
+                    Scope::Artifact(main.clone()),
+                    vec![plain_node(&main, seg, "code.Function", seg, snap)],
+                ))
+                .await
+                .expect("apply band");
+        }
+        let storage = Arc::new(storage);
+
+        let unbound = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let absent = unbound
+            .resolve_authority(main.artifact_id.to_string(), "main".into(), None, None)
+            .await
+            .expect("an absent pin resolves");
+        let latest = unbound
+            .resolve_authority(
+                main.artifact_id.to_string(),
+                "main".into(),
+                Some("@LATEST"),
+                None,
+            )
+            .await
+            .expect("@LATEST resolves");
+        assert_eq!(absent, latest);
+        assert_eq!(absent.at, SnapshotPredicate::At(two));
+
+        let binding = AuthorityBinding {
+            artifact: main.clone(),
+            version_pin: VersionPin::Snapshot(one),
+            version_range: None,
+            identity: None,
+        };
+        let bound = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            storage,
+        );
+        let err = match bound
+            .resolve_authority(main.artifact_id.to_string(), "main".into(), None, None)
+            .await
+        {
+            Err(ToolError::Scope(err)) => err,
+            other => panic!("an absent pin past the ceiling must refuse, got {other:?}"),
+        };
+        assert_eq!(
+            err,
+            McpError::SnapshotBoundExceeded {
+                requested: two.value(),
+                ceiling: one.value(),
+            }
+        );
+        assert_tagged_and_leak_free("absent pin", err, "snapshot-bound-exceeded", &[]);
     }
 }

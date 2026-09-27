@@ -71,8 +71,9 @@ pub struct GraphNavParams {
     pub branch: String,
     /// The snapshot pin the whole traversal reads AS OF, in canonical wire
     /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
-    /// `git_hash:<hash>`).
-    pub version_pin: String,
+    /// `git_hash:<hash>`). Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
     /// never exceed the pin (AC3).
     #[serde(default)]
@@ -118,8 +119,9 @@ pub struct ImportsFindParams {
     pub branch: String,
     /// The snapshot pin the reverse lookup reads AS OF, in canonical wire
     /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
-    /// `git_hash:<hash>`).
-    pub version_pin: String,
+    /// `git_hash:<hash>`). Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
     /// never exceed the pin (AC3).
     #[serde(default)]
@@ -180,7 +182,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -258,7 +260,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -318,13 +320,13 @@ mod tests {
         ArtifactRef::new("github.com/hylla-io/mcp-link-fixture", "main").unwrap()
     }
 
-    /// Full-authority `graph_nav` params pinned to `@LATEST` with `max_hops`.
+    /// `graph_nav` params pinned to `@LATEST` with `max_hops`.
     fn nav_params(start: &str, artifact: &ArtifactRef, max_hops: u32) -> GraphNavParams {
         GraphNavParams {
             start: start.into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: "@LATEST".into(),
+            version_pin: Some("@LATEST".into()),
             version_range: None,
             max_hops,
             edge_kinds: Vec::new(),
@@ -484,7 +486,7 @@ mod tests {
                 import_name: "glamour".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
             })
             .await
@@ -541,18 +543,67 @@ mod tests {
         );
     }
 
-    /// AC6: `graph_nav` request missing the mandatory pin is rejected at
-    /// deserialization.
-    #[test]
-    fn hylla_graph_nav_request_missing_version_pin_fails_deserialization() {
-        let err = serde_json::from_value::<GraphNavParams>(serde_json::json!({
-            "start": "x",
-            "artifact_id": "github.com/me/foo",
-            "branch": "main",
+    /// DL-257: a `graph_nav` with no pin walks the latest band. The only edge
+    /// to `late` opens at band 2, so reaching it proves the walk ran at HEAD,
+    /// and the band-1 pin control proves it would not have otherwise.
+    #[tokio::test]
+    async fn hylla_graph_nav_without_a_pin_walks_the_latest() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let start = node(&artifact, "start.rs", "code.Function", "start");
+        let late = node_at(
+            &artifact,
+            "late.rs",
+            "code.Function",
+            "late",
+            Snapshot::committed(2).unwrap(),
+        );
+        let mut late_edge = edge(scope.clone(), &start, &late, "calls");
+        late_edge.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        for (nodes, edges) in [
+            (vec![start.clone()], Vec::new()),
+            (vec![late.clone()], vec![late_edge]),
+        ] {
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes,
+                    edges,
+                })
+                .await
+                .expect("apply");
+        }
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let params = serde_json::from_value::<GraphNavParams>(serde_json::json!({
+            "start": start.core.id.to_string(),
+            "artifact_id": artifact.artifact_id.to_string(),
+            "branch": artifact.branch.to_string(),
             "max_hops": 2,
         }))
-        .expect_err("a missing version_pin must fail the schema");
-        assert!(err.to_string().contains("version_pin"));
+        .expect("version_pin is optional");
+        let ids = |out: GraphNavOutput| -> Vec<String> {
+            out.visited.into_iter().map(|h| h.id).collect()
+        };
+        assert_eq!(
+            ids(server.run_graph_nav(params).await.expect("unpinned nav")),
+            vec![start.core.id.to_string(), late.core.id.to_string()]
+        );
+        assert_eq!(
+            ids(server
+                .run_graph_nav(GraphNavParams {
+                    version_pin: Some("snapshot:1000000".into()),
+                    ..nav_params(&start.core.id.to_string(), &artifact, 2)
+                })
+                .await
+                .expect("band-1 nav")),
+            vec![start.core.id.to_string()],
+            "control: a band-1 pin never reaches the band-2 edge"
+        );
     }
 
     /// AC6: an `imports_find` pinned at band N returns the importer's band-N
@@ -607,9 +658,26 @@ mod tests {
             import_name: "glamour".into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
         };
+
+        let unpinned = server
+            .run_imports_find(ImportsFindParams {
+                version_pin: None,
+                ..params("snapshot:1000000")
+            })
+            .await
+            .expect("imports_find unpinned");
+        assert_eq!(
+            unpinned
+                .items
+                .iter()
+                .map(|h| h.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["newimporter"],
+            "no pin reads the latest, never the closed band-1 name"
+        );
 
         let at_1 = server
             .run_imports_find(params("snapshot:1000000"))
@@ -680,7 +748,7 @@ mod tests {
                 import_name: "glamour".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
             })
             .await
@@ -734,7 +802,7 @@ mod tests {
                 import_name: "glamour".into(),
                 artifact_id: main.artifact_id.to_string(),
                 branch: main.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
             })
             .await

@@ -15267,7 +15267,7 @@ mod tests {
             id: node.to_string(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: format!("snapshot:{}", snap.value()),
+            version_pin: Some(format!("snapshot:{}", snap.value())),
             version_range: None,
         };
         let at2 = server

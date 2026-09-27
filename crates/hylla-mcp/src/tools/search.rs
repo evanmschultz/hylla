@@ -127,24 +127,31 @@ impl From<ToolError> for rmcp::ErrorData {
 /// NOT (its schema derive would live in `authority.rs`, outside this unit's
 /// file scope); the `FromStr` spelling is the SAME contract lagom mints a pin
 /// from. A malformed spelling is a fail-loud [`crate::McpError::AuthorityMissing`]
-/// BEFORE any storage touch (AC6). The full artifact+branch+pin triple is
-/// schema-mandatory on every request struct, so a partial tuple is rejected at
-/// deserialization; `resolve_bounded_read` then enforces empty-id / unresolvable
-/// -pin / range-over-pin / binding-mismatch (AC1–AC5).
+/// BEFORE any storage touch (AC6). `artifact_id` + `branch` are schema-mandatory
+/// on every request struct; `resolve_bounded_read` then enforces empty-id /
+/// unresolvable-pin / range-over-pin / binding-mismatch (AC1–AC5).
+///
+/// An ABSENT pin is `@LATEST` (DL-257): a query carrying no temporal
+/// information asks for the open windows, and needs no field to say so. It is
+/// resolved exactly like an explicit `@LATEST`, so a bound spawn whose ceiling
+/// sits behind HEAD still refuses it by name rather than answering from HEAD.
 impl HyllaServer {
     pub(crate) async fn resolve_authority(
         &self,
         artifact_id: String,
         branch: String,
-        version_pin: &str,
+        version_pin: Option<&str>,
         version_range: Option<&str>,
     ) -> Result<crate::BoundedRead, ToolError> {
         let pin =
-            version_pin
-                .parse::<VersionPin>()
-                .map_err(|e| crate::McpError::AuthorityMissing {
-                    detail: e.to_string(),
-                })?;
+            match version_pin {
+                None => VersionPin::Latest,
+                Some(spelled) => spelled.parse::<VersionPin>().map_err(|e| {
+                    crate::McpError::AuthorityMissing {
+                        detail: e.to_string(),
+                    }
+                })?,
+            };
         let range = version_range
             .map(str::parse::<VersionRange>)
             .transpose()
@@ -376,7 +383,9 @@ pub struct SearchParams {
     /// The snapshot pin this read is fixed at, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`) —
     /// resolved to a concrete committed snapshot BEFORE storage (AC1/AC2).
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>` in `version_pin`
     /// spellings); its resolved upper may never exceed the pin (AC3).
     #[serde(default)]
@@ -486,7 +495,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -521,7 +530,7 @@ impl HyllaServer {
                 // `@LATEST` through the one authority path, so a pin that already
                 // names HEAD (every lagom-pinned spawn) still succeeds.
                 let head = self
-                    .resolve_authority(artifact_id, branch, "@LATEST", None)
+                    .resolve_authority(artifact_id, branch, None, None)
                     .await?;
                 if head.at != bounded.at {
                     return Err(ToolError::VectorModeUnsupported {
@@ -664,7 +673,7 @@ mod tests {
             reinforce: true,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
             cursor: None,
             mode: None,
@@ -1666,17 +1675,92 @@ mod tests {
         );
     }
 
-    /// AC1/AC6: a request missing the mandatory authority triple is rejected at
-    /// deserialization — it can never reach `run_search`/storage.
-    #[test]
-    fn hylla_search_request_missing_version_pin_fails_deserialization_before_storage() {
-        let err = serde_json::from_value::<SearchParams>(serde_json::json!({
-            "query": "anything",
-            "artifact_id": "github.com/me/foo",
-            "branch": "main",
-        }))
-        .expect_err("a missing version_pin must fail the schema, never default to HEAD");
-        assert!(err.to_string().contains("version_pin"));
+    /// DL-257: no pin reads the latest. The band-1 row the band-2 ingest
+    /// closed is absent, exactly as under an explicit `@LATEST`, while an
+    /// explicit historical pin still answers from its band.
+    #[tokio::test]
+    async fn hylla_search_without_a_pin_reads_only_open_windows() {
+        let artifact = artifact();
+        let old = node_at(
+            &artifact,
+            "same.rs",
+            "code.Function",
+            "unpinnedprobeold",
+            Snapshot::committed(1).unwrap(),
+        );
+        let new = node_at(
+            &artifact,
+            "same.rs",
+            "code.Function",
+            "unpinnedprobenew",
+            Snapshot::committed(2).unwrap(),
+        );
+        let server = server_with_bands(vec![old, new], ScopeBinding::unrestricted()).await;
+        let unpinned = |query: &str| {
+            serde_json::from_value::<SearchParams>(serde_json::json!({
+                "query": query,
+                "artifact_id": artifact.artifact_id.to_string(),
+                "branch": artifact.branch.to_string(),
+            }))
+            .expect("version_pin is optional")
+        };
+
+        let names =
+            |out: SearchOutput| -> Vec<String> { out.items.into_iter().map(|h| h.name).collect() };
+        assert_eq!(
+            names(
+                server
+                    .run_search(unpinned("unpinnedprobenew"))
+                    .await
+                    .unwrap()
+            ),
+            vec!["unpinnedprobenew".to_owned()]
+        );
+        assert!(
+            names(
+                server
+                    .run_search(unpinned("unpinnedprobeold"))
+                    .await
+                    .unwrap()
+            )
+            .is_empty(),
+            "a closed window never answers an unpinned query"
+        );
+        assert_eq!(
+            names(
+                server
+                    .run_search(params_at("unpinnedprobeold", &artifact, "snapshot:1000000"))
+                    .await
+                    .unwrap()
+            ),
+            vec!["unpinnedprobeold".to_owned()],
+            "an explicit pin still reads its band"
+        );
+    }
+
+    /// Vector mode is HEAD-only, so an absent pin passes the pin gate and
+    /// reaches storage — here a vector-less corpus, whose typed refusal proves
+    /// the call got past the gate.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_without_a_pin_passes_the_pin_gate() {
+        let artifact = artifact();
+        let target = node(&artifact, "v.rs", "code.Function", "vectorunpinned");
+        let server = server_with(vec![target], ScopeBinding::unrestricted()).await;
+        let err = server
+            .run_search(SearchParams {
+                version_pin: None,
+                mode: Some(VectorMode { k: 1 }),
+                ..params_at("vectorunpinned", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("vector-less corpus");
+        assert!(
+            matches!(
+                err,
+                ToolError::Search(hylla_search::SearchError::VectorUnavailable)
+            ),
+            "an absent pin is HEAD, never a pin refusal: {err:?}"
+        );
     }
 
     /// AC6: an empty `artifact_id` (schema-present but invalid) is a typed
