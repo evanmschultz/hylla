@@ -7,9 +7,10 @@ const OSC_MAX: usize = 2048;
 
 const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini"];
 
-// OSC 777 marker our agent hooks emit. Legacy 3-field `notify;Terax;<event>`
-// (Claude) or 4-field `notify;Terax;<agent>;<event>` (Codex/Gemini).
-const TERAX_MARKER: &[u8] = b"notify;Terax;";
+// OSC 777 marker our agent hooks emit: 3-field `<marker><event>` (Claude) or
+// 4-field `<marker><agent>;<event>` (Codex/Gemini). One source with the hook
+// writer, so what is installed is what is parsed.
+const HOOK_MARKER: &[u8] = crate::modules::agent::MARKER.as_bytes();
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -179,7 +180,7 @@ impl AgentDetector {
     }
 
     fn handle_osc777<F: FnMut(Transition)>(&mut self, pt: &[u8], emit: &mut F) {
-        if let Some(tail) = pt.strip_prefix(TERAX_MARKER) {
+        if let Some(tail) = pt.strip_prefix(HOOK_MARKER) {
             // PTY output is untrusted: only self-arm for known agents.
             let (agent, event) = match tail.iter().position(|&c| c == b';') {
                 Some(i) => {
@@ -351,30 +352,47 @@ mod tests {
     }
 
     #[test]
-    fn terax_marker_drives_status() {
+    fn hook_marker_drives_status() {
         let mut d = AgentDetector::new();
         run(&mut d, &osc("133;C;claude"));
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;attention")),
+            run(&mut d, &osc("777;notify;Hylla;attention")),
             vec![Transition::Attention]
         );
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;working")),
+            run(&mut d, &osc("777;notify;Hylla;working")),
             vec![Transition::Working]
         );
-        assert!(run(&mut d, &osc("777;notify;Terax;working")).is_empty());
+        assert!(run(&mut d, &osc("777;notify;Hylla;working")).is_empty());
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;finished")),
+            run(&mut d, &osc("777;notify;Hylla;finished")),
             vec![Transition::Finished]
         );
     }
 
     #[test]
-    fn terax_marker_auto_arms_without_preexec() {
+    fn hook_marker_auto_arms_without_preexec() {
         let mut d = AgentDetector::new();
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;attention")),
+            run(&mut d, &osc("777;notify;Hylla;attention")),
             vec![started("claude"), Transition::Attention]
+        );
+    }
+
+    #[test]
+    fn the_forked_marker_is_not_a_second_spelling() {
+        let mut d = AgentDetector::new();
+        assert!(run(&mut d, &osc("777;notify;Terax;attention")).is_empty());
+        assert!(run(&mut d, &osc("777;notify;Terax;codex;working")).is_empty());
+    }
+
+    #[test]
+    fn detector_parses_exactly_what_the_hooks_emit() {
+        let mut d = AgentDetector::new();
+        let emitted = format!("777;{}gemini;finished", crate::modules::agent::MARKER);
+        assert_eq!(
+            run(&mut d, &osc(&emitted)),
+            vec![started("gemini"), Transition::Finished]
         );
     }
 
@@ -383,12 +401,12 @@ mod tests {
         // Fresh arm already implies Working, so `working` emits only Started.
         let mut d = AgentDetector::new();
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;codex;working")),
+            run(&mut d, &osc("777;notify;Hylla;codex;working")),
             vec![started("codex")]
         );
         let mut g = AgentDetector::new();
         assert_eq!(
-            run(&mut g, &osc("777;notify;Terax;gemini;finished")),
+            run(&mut g, &osc("777;notify;Hylla;gemini;finished")),
             vec![started("gemini"), Transition::Finished]
         );
     }
@@ -396,10 +414,10 @@ mod tests {
     #[test]
     fn four_field_marker_ignores_unknown_agent() {
         let mut d = AgentDetector::new();
-        assert!(run(&mut d, &osc("777;notify;Terax;evil;attention")).is_empty());
+        assert!(run(&mut d, &osc("777;notify;Hylla;evil;attention")).is_empty());
         // A known agent in the same chunk still works.
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;codex;attention")),
+            run(&mut d, &osc("777;notify;Hylla;codex;attention")),
             vec![started("codex"), Transition::Attention]
         );
     }
@@ -409,15 +427,15 @@ mod tests {
         let mut d = AgentDetector::new();
         run(&mut d, &osc("133;C;gemini"));
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;gemini;attention")),
+            run(&mut d, &osc("777;notify;Hylla;gemini;attention")),
             vec![Transition::Attention]
         );
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;gemini;working")),
+            run(&mut d, &osc("777;notify;Hylla;gemini;working")),
             vec![Transition::Working]
         );
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;gemini;finished")),
+            run(&mut d, &osc("777;notify;Hylla;gemini;finished")),
             vec![Transition::Finished]
         );
     }
@@ -487,7 +505,7 @@ mod tests {
         seq.extend_from_slice(&[ESC, ST_FINAL]);
         assert!(run(&mut d, &seq).is_empty());
         assert_eq!(
-            run(&mut d, &osc("777;notify;Terax;attention")),
+            run(&mut d, &osc("777;notify;Hylla;attention")),
             vec![Transition::Attention]
         );
     }

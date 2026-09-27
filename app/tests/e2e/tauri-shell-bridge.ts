@@ -51,9 +51,9 @@ export async function savedLayout(page: Page): Promise<unknown> {
   }, PAGE_LAYOUT_KEY);
 }
 
-/** A store file the page reads at launch, as the store plugin would hold it. */
+/** An app store (`src/lib/appStore.ts`) the page reads at launch, as settings.db would hold it. */
 export interface SeededStore {
-  readonly path: string;
+  readonly store: string;
   readonly entries: ReadonlyArray<readonly [string, unknown]>;
 }
 
@@ -178,41 +178,32 @@ export async function installTauriShellBridge(
       (w as unknown as Record<string, unknown>).__hyllaWindowRequests =
         windowRequests;
 
-      // The seeded store answers under its own resource id; the rest keep the
-      // null id every other store gets, and stay empty.
-      const SEEDED_RID = 7_700_001;
-      const seededValues = new Map<string, unknown>(seeded?.entries ?? []);
+      // Every app store the page opens starts empty, except the seeded one.
+      // Writes to the seeded store are recorded so a spec can read them back.
+      const appStores = new Map<string, Map<string, unknown>>();
+      if (seeded !== null) appStores.set(seeded.store, new Map(seeded.entries));
       const storeWrites: Array<{ key: string; value: unknown }> = [];
       (w as unknown as Record<string, unknown>).__e2eStoreWrites = storeWrites;
-      const seededStore = (cmd: string, args: Record<string, unknown>) => {
-        if (seeded === null) return undefined;
-        if (cmd === "plugin:store|load" || cmd === "plugin:store|get_store")
-          return args.path === seeded.path ? SEEDED_RID : undefined;
-        if (args.rid !== SEEDED_RID) return undefined;
+      const appStore = (cmd: string, args: Record<string, unknown>) => {
+        if (!cmd.startsWith("hylla_app_store_")) return undefined;
+        const name = args.store as string;
+        const values = appStores.get(name) ?? new Map<string, unknown>();
+        appStores.set(name, values);
+        const key = args.key as string;
         switch (cmd) {
-          case "plugin:store|entries":
-            return [...seededValues.entries()];
-          case "plugin:store|keys":
-            return [...seededValues.keys()];
-          case "plugin:store|values":
-            return [...seededValues.values()];
-          case "plugin:store|get":
-            return [
-              seededValues.get(args.key as string) ?? null,
-              seededValues.has(args.key as string),
-            ];
-          case "plugin:store|has":
-            return seededValues.has(args.key as string);
-          case "plugin:store|length":
-            return seededValues.size;
-          case "plugin:store|set":
-            seededValues.set(args.key as string, args.value);
-            storeWrites.push({ key: args.key as string, value: args.value });
+          case "hylla_app_store_entries":
+            return [...values.entries()];
+          case "hylla_app_store_get":
+            return values.get(key) ?? null;
+          case "hylla_app_store_set":
+            values.set(key, args.value);
+            if (name === seeded?.store)
+              storeWrites.push({ key, value: args.value });
             return null;
-          case "plugin:store|delete":
-            return seededValues.delete(args.key as string);
+          case "hylla_app_store_delete":
+            return values.delete(key);
           default:
-            return null;
+            return undefined;
         }
       };
 
@@ -223,19 +214,9 @@ export async function installTauriShellBridge(
       ) => {
         const spec = table[cmd];
         if (spec !== undefined) return call(spec, args ?? {});
-        const fromSeeded = seededStore(cmd, args ?? {});
-        if (fromSeeded !== undefined) return fromSeeded;
+        const fromStore = appStore(cmd, args ?? {});
+        if (fromStore !== undefined) return fromStore;
         switch (cmd) {
-          case "plugin:store|entries":
-          case "plugin:store|keys":
-          case "plugin:store|values":
-            return [];
-          case "plugin:store|get":
-            return [null, false];
-          case "plugin:store|length":
-            return 0;
-          case "plugin:store|has":
-            return false;
           // A browser has no keychain, so every slot is genuinely absent. The
           // bare `null` the default arm returns is a DIFFERENT answer — not
           // "no key" but "no answer" — and the frontend rightly rejects it.
