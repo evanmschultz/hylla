@@ -168,7 +168,16 @@ fn migrate_config(mut root: Value, spec: &AgentSpec) -> Result<Option<Value>, St
         if !arr.iter().any(is_legacy) {
             continue;
         }
-        arr.retain(|group| !is_ours(group) && !is_empty_group(group));
+        // This runs unasked at startup, so it removes only the commands it
+        // installed: a user's command sharing a group with ours stays put.
+        arr.retain_mut(|group| {
+            let Some(hs) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = hs.len();
+            hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(owns));
+            before == hs.len() || !hs.is_empty()
+        });
         arr.push(hook_group(spec, marker)?);
         rewritten = true;
     }
@@ -246,6 +255,16 @@ fn read_config(path: &std::path::Path) -> Result<Option<Value>, String> {
 
 fn write_config(path: &std::path::Path, root: &Value) -> Result<(), String> {
     let out = serde_json::to_string_pretty(root).map_err(|e| e.to_string())?;
+    // A dotfiles-managed config is a symlink: renaming onto the link would
+    // replace it with a detached copy, so the write lands at its target. A
+    // dangling link errors here rather than being overwritten.
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let target = if is_link {
+        std::fs::canonicalize(path).map_err(|e| format!("resolve {}: {e}", path.display()))?
+    } else {
+        path.to_path_buf()
+    };
+    let path = target.as_path();
     // Sibling temp file then rename: a crash mid-write cannot leave a
     // truncated config.
     let tmp = path.with_extension("hylla-tmp");
@@ -590,6 +609,38 @@ mod tests {
         std::fs::write(&path, &unreadable).unwrap();
         assert!(migrate_hooks_at(&path, spec("claude")).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
+    }
+
+    /// A user who added their own command beside ours in one group keeps it:
+    /// the startup rewrite runs unasked, so it may drop only what it installed.
+    #[test]
+    fn migration_keeps_a_user_command_sharing_a_group_with_a_legacy_hook() {
+        let mut config = forked_install("claude");
+        let legacy = command(&config, "Stop", 1).to_string();
+        config["hooks"]["Stop"] = json!([ { "hooks": [
+            { "type": "command", "command": "say mine" },
+            { "type": "command", "command": legacy }
+        ] } ]);
+        let out = migrate_config(config, spec("claude")).unwrap().unwrap();
+        assert!(out.to_string().contains("say mine"), "{out}");
+    }
+
+    /// A dotfiles-managed config is a symlink; the rewrite must land in the
+    /// file it points at, never replace the link with a detached copy.
+    #[cfg(unix)]
+    #[test]
+    fn migration_writes_through_a_symlinked_config() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let real = dir.path().join("dotfiles-settings.json");
+        let link = dir.path().join("settings.json");
+        std::fs::write(&real, forked_install("claude").to_string()).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(migrate_hooks_at(&link, spec("claude")).unwrap());
+        assert!(
+            std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(),
+            "the link was replaced by a regular file"
+        );
+        assert!(!carries_legacy(&std::fs::read_to_string(&real).unwrap()));
     }
 
     #[test]
