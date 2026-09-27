@@ -25,7 +25,10 @@
  *  - at `sm`+ the pane is 20rem wide from x=280, which ends left of the node
  *    inspector's right dock (`md:w-80`, x=960 at 1280) and right of the HUD
  *    column (x ends 224) — so neither can be covered at any height.
- *  - below `sm` the HUD IS underneath, so the height is capped to clear it.
+ *  - below `sm` the HUD IS underneath, and its height moves (a running layout
+ *    adds a row, its disclosure opens in flow). So below `sm` the pane is NOT
+ *    positioned here: GraphCanvas stacks it above the HUD in one flex column,
+ *    and `shrink min-h-0` lets it yield the space the HUD takes.
  * At rest the top edge clears the search pane by 2px, which is enough for a
  * box whose idle height is fixed — but a search that RETURNS RESULTS grows
  * down into this space. Hence `z-10` against the search pane's `z-20`: results
@@ -109,7 +112,7 @@ export function ConceptPane({
       // line that stops every row being read as "these call each other" — at
       // 375x667 the cap is ~147px, so that line leaves the screen immediately.
       // `min-h-0` is what lets the list actually shrink inside the flex column.
-      className="pointer-events-auto absolute left-3 right-3 top-28 z-10 flex max-h-[22dvh] flex-col gap-1 overflow-hidden rounded-md border bg-background/90 px-3 py-2 text-xs shadow-sm backdrop-blur sm:right-auto sm:left-[17.5rem] sm:max-h-[60dvh] sm:w-80"
+      className="pointer-events-auto relative z-10 flex max-h-[22dvh] min-h-0 shrink flex-col gap-1 overflow-hidden rounded-md border bg-background/90 px-3 py-2 text-xs shadow-sm backdrop-blur sm:absolute sm:top-28 sm:left-[17.5rem] sm:max-h-[60dvh] sm:w-80"
       aria-label="Concepts"
       data-testid="concept-pane"
     >
