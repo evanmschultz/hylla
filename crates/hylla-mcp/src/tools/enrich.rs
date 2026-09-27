@@ -435,7 +435,8 @@ pub struct EnrichmentContextOutput {
     /// [`hylla_submit_summary`](HyllaServer::hylla_submit_summary_tool)
     /// re-checks needs to ground a summary of `node_id`.
     pub children: Vec<ChildStatusDto>,
-    /// Its direct DEPENDENCIES — imports, calls, references — each with the
+    /// Its direct DEPENDENCIES — what it imports, calls, references,
+    /// implements and re-exports — each with the
     /// same resolved state `children` carries. The ready frontier held this
     /// target back until every one of these was summarized, so withholding
     /// their summaries here would spend the wait and deliver nothing. Kept

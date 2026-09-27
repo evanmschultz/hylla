@@ -253,6 +253,13 @@
       ],
       "why": "every JavaScript unit is a function body that makes calls"
     },
+    "re_exports": {
+      "statements": ["export_statement"],
+      "requires_child": "from",
+      "names": ["identifier", "string_fragment"],
+      "sources": ["from"],
+      "why": "only `export … from` forwards names from another module; `export default \"x\"` and `export { local }` export this module's own. The source after `from` is where the names come from, so it is placed only for `export *`, which names nothing else"
+    },
     "why": {
       "unit": "functions and methods are the function-level units a summary describes",
       "container": "classes hold methods, and a file holds the units declared in it: both are summarized from what they hold, and their bytes are already held by those units",
@@ -349,6 +356,15 @@
       "kinds": ["function_definition"],
       "why": "the function is Python's only unit, and it makes calls"
     },
+    "re_exports": {
+      "statements": ["import_from_statement"],
+      "names": ["identifier"],
+      "separators": ["."],
+      "sources": ["from"],
+      "skip": ["function_definition", "class_definition"],
+      "files": ["__init__.py"],
+      "why": "a package's `__init__.py` is its facade: `from .x import y` there exposes `y` as the package's, used or not. Elsewhere a from-import the module uses is already an `imports` edge. Only the imported names are placed — the module after `from` is placed only for `import *` — and an import inside a function or class binds a local"
+    },
     "above_file": {
       "kind": "package",
       "scope": "directory",
@@ -417,6 +433,14 @@
     "call_hierarchy": {
       "kinds": ["function_item", "function_signature_item"],
       "why": "functions and trait method signatures are the callables; rust-analyzer names no call hierarchy for a type, const, static or macro"
+    },
+    "re_exports": {
+      "statements": ["use_declaration"],
+      "requires_child": "visibility_modifier",
+      "names": ["identifier", "self"],
+      "separators": ["::"],
+      "skip": ["visibility_modifier"],
+      "why": "a `use` with a visibility makes the name reachable through this module; one without only binds it here, and each use of it carries its own edge. A path places its last segment: the modules it passes through are where the name lives, and `pub(in path)` exposes nothing. `self` in a list exposes the module its path names, so it is a name too"
     },
     "why": {
       "unit": "functions and type-level items are the function-level units a summary describes",
@@ -519,6 +543,13 @@
       ],
       "why": "functions, methods and their signatures are the callables; enum and type alias units name none"
     },
+    "re_exports": {
+      "statements": ["export_statement"],
+      "requires_child": "from",
+      "names": ["identifier", "string_fragment"],
+      "sources": ["from"],
+      "why": "only `export … from` forwards names from another module; `export default \"x\"` and `export { local }` export this module's own. The source after `from` is where the names come from, so it is placed only for `export *`, which names nothing else"
+    },
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces, modules and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
@@ -592,6 +623,13 @@
         "method_signature"
       ],
       "why": "functions, methods and their signatures are the callables; enum and type alias units name none"
+    },
+    "re_exports": {
+      "statements": ["export_statement"],
+      "requires_child": "from",
+      "names": ["identifier", "string_fragment"],
+      "sources": ["from"],
+      "why": "only `export … from` forwards names from another module; `export default \"x\"` and `export { local }` export this module's own. The source after `from` is where the names come from, so it is placed only for `export *`, which names nothing else"
     },
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",

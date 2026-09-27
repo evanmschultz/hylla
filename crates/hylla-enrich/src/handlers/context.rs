@@ -454,8 +454,8 @@ pub struct EnrichmentContext {
     /// Its direct containment children, each with resolved eligibility +
     /// enrichment state.
     pub children: Vec<ChildStatus>,
-    /// Its direct [`is_dependency_edge`] dependencies — imports, calls,
-    /// references — resolved at the same pin. The ready frontier holds this
+    /// Its direct [`is_dependency_edge`] dependencies — every
+    /// [`hylla_model::DEPENDENCY_VERBS`] verb — resolved at the same pin. The ready frontier holds this
     /// target back until each of these is satisfied, so withholding their
     /// summaries here would spend the wait and deliver nothing. Kept SEPARATE
     /// from `children`: [`gate_inputs`] feeds the containment-completeness
@@ -765,6 +765,56 @@ mod tests {
         );
         let (gate_ids, gate_summaries, _) = gate_inputs(&ctx.children);
         assert!(gate_ids.is_empty() && gate_summaries.is_empty());
+    }
+
+    /// What a type implements and what a barrel re-exports are waited on, so
+    /// their summaries are handed over as grounding (DL-398).
+    #[tokio::test]
+    async fn enrichment_context_carries_what_is_implemented_and_re_exported() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = fixture_policy();
+
+        let square = node(&artifact, "Square", "code.Function", 1);
+        let mut shape = node(&artifact, "Shape", "code.Function", 1);
+        shape.enrichment = Some(enriched("Shape is anything with an area"));
+        let barrel = node(&artifact, "index", "code.Function", 1);
+        let mut area = node(&artifact, "area", "code.Function", 1);
+        area.enrichment = Some(enriched("area multiplies width by height"));
+        let verb = |from: &str, to: &str, verb: &str| Edge {
+            relation_kind: Some(verb.into()),
+            ..import_edge(&artifact, from, to, 1)
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![square.clone(), shape, barrel.clone(), area],
+                edges: vec![
+                    verb("Square", "Shape", "implements"),
+                    verb("index", "area", "re-exports"),
+                ],
+            })
+            .await
+            .expect("apply");
+
+        for (target, expected) in [
+            (&square, "Shape is anything with an area"),
+            (&barrel, "area multiplies width by height"),
+        ] {
+            let ctx = enrichment_context(&storage, &policy, &scope, &target.core.id, pin1())
+                .await
+                .expect("enrichment_context");
+            let grounding: Vec<&str> = ctx
+                .dependencies
+                .iter()
+                .filter_map(|d| d.enrichment.as_ref())
+                .map(|e| e.summary.as_str())
+                .collect();
+            assert_eq!(grounding, [expected], "{}", target.core.id);
+            assert!(ctx.children.is_empty(), "never a containment child");
+        }
     }
 
     #[tokio::test]

@@ -12,9 +12,9 @@
 //! at lookup ([`hylla_model::UnitRuleError::UndeclaredKind`]), so a new grammar
 //! kind can never be embedded or summarized by accident.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use hylla_model::{ContainerScope, LanguageContainer, UnitClass, UnitRules};
+use hylla_model::{ContainerScope, LanguageContainer, ReExportRule, UnitClass, UnitRules};
 use libsql::{Row, Value};
 
 use crate::retry::execute_with_lock_retry;
@@ -50,8 +50,35 @@ struct SeedLanguage {
     /// server about nothing and drop every call edge without a word.
     #[serde(default)]
     call_hierarchy: Option<SeedCallHierarchy>,
+    /// Absent for a language with no re-export a server can place.
+    #[serde(default)]
+    re_exports: Option<SeedReExports>,
     #[serde(flatten)]
     classes: BTreeMap<String, Vec<String>>,
+}
+
+/// Where a language re-exports, with why, contestable where it is made.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedReExports {
+    statements: BTreeSet<String>,
+    #[serde(default)]
+    requires_child: Option<String>,
+    names: BTreeSet<String>,
+    #[serde(default)]
+    separators: BTreeSet<String>,
+    #[serde(default)]
+    sources: BTreeSet<String>,
+    #[serde(default)]
+    skip: BTreeSet<String>,
+    #[serde(default)]
+    files: BTreeSet<String>,
+    why: String,
+}
+
+/// The `settings` key holding `language`'s re-export rule.
+fn re_exports_key(language: &str) -> String {
+    format!("unit_rules.re_exports.{language}")
 }
 
 /// The unit kinds a language's call hierarchy is asked about.
@@ -155,9 +182,26 @@ fn parse_seed(src: &str) -> Result<Vec<SeedDeclaration>, SettingsError> {
             }
             None => Vec::new(),
         };
+        let re_exports = match declared.re_exports {
+            Some(r) if r.why.trim().is_empty() => {
+                return Err(corrupt(format!("{language} re_exports has no `why`")));
+            }
+            Some(r) => Some(ReExportRule {
+                statements: r.statements,
+                requires_child: r.requires_child,
+                names: r.names,
+                separators: r.separators,
+                sources: r.sources,
+                skip: r.skip,
+                files: r.files,
+            }),
+            None => None,
+        };
         let rules = UnitRules::new(language.to_ascii_lowercase(), pairs)
             .map_err(|e| SettingsError::CorruptRow(format!("shipped unit-rule seed: {e}")))?
-            .with_call_hierarchy(call_kinds);
+            .with_call_hierarchy(call_kinds)
+            .with_re_exports(re_exports)
+            .map_err(|e| corrupt(format!("{e}")))?;
         rules
             .check_call_hierarchy()
             .map_err(|e| corrupt(format!("{e}")))?;
@@ -263,10 +307,64 @@ impl SettingsDb {
             pairs.push(row_to_pair(&row)?);
         }
         drop(rows);
+        self.assemble(language, pairs).await
+    }
+
+    /// One language's rows joined with its call-hierarchy and re-export rows.
+    async fn assemble(
+        &self,
+        language: String,
+        pairs: Vec<(String, UnitClass)>,
+    ) -> Result<UnitRules, SettingsError> {
         let calls = self.unit_call_hierarchy(&language).await?;
-        Ok(UnitRules::new(language, pairs)
+        let re_exports = self.unit_re_exports(&language).await?;
+        let key = re_exports_key(&language);
+        UnitRules::new(language, pairs)
             .map_err(|e| SettingsError::CorruptRow(format!("unit_kind_rules: {e}")))?
-            .with_call_hierarchy(calls))
+            .with_call_hierarchy(calls)
+            .with_re_exports(re_exports)
+            .map_err(|e| SettingsError::CorruptRow(format!("settings `{key}`: {e}")))
+    }
+
+    /// `language`'s declared re-export rule; `None` when no row declares one.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a row that is not a rule; driver
+    /// failures.
+    pub async fn unit_re_exports(
+        &self,
+        language: &str,
+    ) -> Result<Option<ReExportRule>, SettingsError> {
+        let key = re_exports_key(&language.to_ascii_lowercase());
+        let Some(entry) = self.setting_get(&key).await? else {
+            return Ok(None);
+        };
+        serde_json::from_value(entry.value)
+            .map(Some)
+            .map_err(|e| SettingsError::CorruptRow(format!("settings `{key}`: {e}")))
+    }
+
+    /// Declares where `language` re-exports, replacing any earlier rule;
+    /// `None` removes it, so nothing of the language is asked about.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a rule naming no statement or no name
+    /// kind; serialization, timestamp, or driver failures.
+    pub async fn unit_re_exports_set(
+        &self,
+        language: &str,
+        rule: Option<&ReExportRule>,
+    ) -> Result<(), SettingsError> {
+        let language = language.to_ascii_lowercase();
+        let key = re_exports_key(&language);
+        match rule {
+            Some(rule) => {
+                rule.check(&language)
+                    .map_err(|e| SettingsError::CorruptRow(format!("unit re-exports: {e}")))?;
+                self.setting_set(&key, &serde_json::to_value(rule)?).await
+            }
+            None => self.setting_delete(&key).await.map(|_| ()),
+        }
     }
 
     /// `language`'s declared call-hierarchy kinds; empty when no row declares
@@ -336,12 +434,7 @@ impl SettingsDb {
         drop(rows);
         let mut out = Vec::with_capacity(by_language.len());
         for (language, pairs) in by_language {
-            let calls = self.unit_call_hierarchy(&language).await?;
-            out.push(
-                UnitRules::new(language, pairs)
-                    .map_err(|e| SettingsError::CorruptRow(format!("unit_kind_rules: {e}")))?
-                    .with_call_hierarchy(calls),
-            );
+            out.push(self.assemble(language, pairs).await?);
         }
         Ok(out)
     }
@@ -556,32 +649,41 @@ impl SettingsDb {
             &now,
         )
         .await?;
-        let mut call_rows = Vec::new();
+        let setting_row = |key: String, value: String| SeedRow {
+            key: key.clone(),
+            params: vec![
+                Value::Text(key),
+                Value::Text(value),
+                Value::Text(now.clone()),
+            ],
+        };
+        let mut setting_rows = Vec::new();
         for declared in &seed {
-            let kinds: Vec<&str> = declared.rules.call_hierarchy_kinds().collect();
-            if kinds.is_empty() {
-                continue;
+            let rules = &declared.rules;
+            let kinds: Vec<&str> = rules.call_hierarchy_kinds().collect();
+            if !kinds.is_empty() {
+                setting_rows.push(setting_row(
+                    call_hierarchy_key(rules.language()),
+                    serde_json::to_string(&kinds)?,
+                ));
             }
-            let key = call_hierarchy_key(declared.rules.language());
-            call_rows.push(SeedRow {
-                key: key.clone(),
-                params: vec![
-                    Value::Text(key),
-                    Value::Text(serde_json::to_string(&kinds)?),
-                    Value::Text(now.clone()),
-                ],
-            });
+            if let Some(rule) = rules.re_exports() {
+                setting_rows.push(setting_row(
+                    re_exports_key(rules.language()),
+                    serde_json::to_string(rule)?,
+                ));
+            }
         }
-        let calls = seed_set(
+        let settings = seed_set(
             self.conn(),
             "settings",
             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO NOTHING",
-            call_rows,
+            setting_rows,
             &now,
         )
         .await?;
-        Ok(kinds + languages + calls)
+        Ok(kinds + languages + settings)
     }
 
     /// Seeds every shipped declaration ingest and enrichment read — unit rules,
@@ -917,6 +1019,83 @@ mod tests {
             db.unit_call_hierarchy_set("go", &["file.Source".to_owned()]).await,
             Err(SettingsError::CorruptRow(m)) if m.contains("file.Source")
         ));
+    }
+
+    /// The languages with a syntax that forwards a name from another module
+    /// ship a rule for it; Go has no re-export, so it ships none.
+    #[tokio::test]
+    async fn re_exporting_languages_ship_a_rule_and_an_edit_survives_reseed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        let declared: Vec<String> = db
+            .unit_rules_all()
+            .await
+            .expect("load all")
+            .into_iter()
+            .filter(|r| r.re_exports().is_some())
+            .map(|r| r.language().to_owned())
+            .collect();
+        assert_eq!(
+            declared,
+            ["javascript", "python", "rust", "tsx", "typescript"]
+        );
+        let rust = db
+            .unit_re_exports("rust")
+            .await
+            .expect("load")
+            .expect("rust");
+        assert_eq!(rust.requires_child.as_deref(), Some("visibility_modifier"));
+
+        let edited = ReExportRule {
+            statements: ["use_declaration".to_owned()].into(),
+            names: ["identifier".to_owned()].into(),
+            files: ["lib.rs".to_owned()].into(),
+            ..ReExportRule::default()
+        };
+        db.unit_re_exports_set("rust", Some(&edited))
+            .await
+            .expect("edit");
+        db.unit_re_exports_set("python", None).await.expect("rm");
+        assert_eq!(db.seed_default_unit_rules().await.expect("re-seed"), 0);
+        assert_eq!(
+            db.unit_rules("rust").await.expect("load").re_exports(),
+            Some(&edited)
+        );
+        assert_eq!(db.unit_re_exports("python").await.expect("load"), None);
+
+        let empty = ReExportRule {
+            names: BTreeSet::new(),
+            ..edited
+        };
+        assert!(matches!(
+            db.unit_re_exports_set("rust", Some(&empty)).await,
+            Err(SettingsError::CorruptRow(m)) if m.contains("name")
+        ));
+    }
+
+    /// A re-export rule with no reason, or one naming no statement, is a
+    /// malformed seed.
+    #[test]
+    fn seed_re_export_rule_without_why_or_kinds_is_refused() {
+        let with = |re_exports: &str| {
+            parse_seed(&format!(
+                r#"{{"text": {{"requires_server": false, "why": {{"graph_only": "x"}},
+                    "re_exports": {re_exports}, "graph_only": ["line"]}}}}"#
+            ))
+        };
+        assert!(matches!(
+            with(r#"{"statements": ["s"], "names": ["n"], "why": " "}"#),
+            Err(SettingsError::CorruptRow(m)) if m.contains("re_exports")
+        ));
+        assert!(matches!(
+            with(r#"{"statements": [], "names": ["n"], "why": "w"}"#),
+            Err(SettingsError::CorruptRow(m)) if m.contains("statement")
+        ));
+        assert!(matches!(
+            with(r#"{"statements": ["s"], "names": ["n"], "why": "w", "extra": 1}"#),
+            Err(SettingsError::Json(_))
+        ));
+        assert!(with(r#"{"statements": ["s"], "names": ["n"], "why": "w"}"#).is_ok());
     }
 
     /// A language requiring a server with no call-hierarchy declaration is a

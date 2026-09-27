@@ -61,6 +61,7 @@ use crate::lsp::detect::{
 use crate::lsp::implements::{self as lsp_implements, ImplementsEdgeError};
 use crate::lsp::imports::{self as lsp_imports, ImportEdgeError};
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
+use crate::lsp::re_exports::{self as lsp_re_exports, ReExportError};
 use crate::lsp::session::LanguageServerSessionError;
 use crate::lsp::symbols::{ContainmentDepth, first_import_uses};
 use crate::parser::{FileFacts, FileParser};
@@ -478,6 +479,10 @@ where
     /// body is, so the edge grounding its summary cannot be built.
     #[error("build declared-body `references` edges from the language servers: {0}")]
     DeclaredBodyEdges(#[from] DeclaredBodyError),
+    /// A ready server could not say where a re-exported name is defined, so
+    /// the edge grounding the re-exporter's summary cannot be built.
+    #[error("build `re-exports` edges from the language servers: {0}")]
+    ReExportEdges(#[from] ReExportError),
     /// The lockfile build-surface walk failed (unreadable lockfile, malformed
     /// dependency surface). Fail-loud: a swallowed lockfile
     /// error would silently drop the within-corpus `deps.Package`/`depends_on`
@@ -1461,11 +1466,13 @@ where
         if !bage.is_empty() {
             let workers = concurrency.max(1).min(bage.len());
             let queue = Arc::new(std::sync::Mutex::new(bage.into_iter()));
+            let units = Arc::new(self.embedding_units.clone());
             let mut set: JoinSet<Vec<BageWorkerItem>> = JoinSet::new();
             for _ in 0..workers {
                 let queue = Arc::clone(&queue);
                 let reader = Arc::clone(&reader);
                 let parser = Arc::clone(&self.parser);
+                let units = Arc::clone(&units);
                 let artifact = artifact.clone();
                 let cancel = cancel.clone();
                 let source = Arc::clone(&source);
@@ -1504,10 +1511,11 @@ where
                                     source,
                                 })
                                 .and_then(|src| {
-                                    parser.extract_linkage_bytes(
+                                    parser.extract_linkage_declared(
                                         &file.path,
                                         &src,
                                         out.file_raw_hash.as_ref(),
+                                        |language| units.re_export_rule(language),
                                     )
                                 }),
                             Err(_) => Ok(None),
@@ -1779,6 +1787,7 @@ where
         // so the edges are part of what a checkpoint authenticates.
         let mut implements_gaps = Vec::new();
         let mut declared_body_gaps = Vec::new();
+        let mut re_export_gaps = Vec::new();
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
@@ -1887,6 +1896,41 @@ where
             }
             implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
+
+            let phase = PhaseClock::start(&artifact, "lsp.re_exports");
+            let re_exports = lsp_re_exports::build(
+                lease.sessions(),
+                &root,
+                parallelism,
+                &self.embedding_units,
+                &source,
+                &facts,
+                &import_uses,
+                &artifact,
+                version,
+                &cs.nodes,
+                &depth,
+            )
+            .await?;
+            phase.finish(re_exports.edges.len());
+            if !re_exports.external.is_empty() {
+                tracing::info!(
+                    artifact = %artifact,
+                    external = ?re_exports.external,
+                    "re-exports: names defined outside the ingested tree carry no edge"
+                );
+            }
+            // Warn, not info: each gap is a node summarised without what it
+            // exposes.
+            if !re_exports.gaps.is_empty() {
+                tracing::warn!(
+                    artifact = %artifact,
+                    gaps = ?re_exports.gaps,
+                    "re-exports: statements left with no edge to what they expose"
+                );
+            }
+            re_export_gaps = re_exports.gaps;
+            cs.edges.extend(re_exports.edges);
 
             let phase = PhaseClock::start(&artifact, "lsp.declared_bodies");
             let bodies = lsp_bodies::build(
@@ -2124,6 +2168,7 @@ where
             unserved_languages,
             implements_gaps,
             declared_body_gaps,
+            re_export_gaps,
             lockfile_dependencies,
             skip_list: SkipListReport {
                 declared: Some(Box::new(self.skip_list.clone())),

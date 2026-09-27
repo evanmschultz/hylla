@@ -421,6 +421,23 @@ mod tests {
         );
     }
 
+    /// A changed trait re-summarises its implementor, and a changed exposed
+    /// name the barrel re-exporting it, though neither dependant's bytes moved
+    /// (DL-398 item 3, DL-348 item 3).
+    #[test]
+    fn a_changed_trait_or_re_exported_name_re_summarises_its_dependant() {
+        for verb in ["implements", "re-exports"] {
+            let previous = previous_of(vec![
+                summarized("used", "old"),
+                summarized("user", "user body"),
+            ]);
+            let mut candidate = vec![node("used", "new"), node("user", "user body")];
+            let edges = vec![edge("user", "used", EdgeFamily::DependsOn, Some(verb))];
+            carry_summaries(&previous, &mut candidate, &edges);
+            assert_eq!(summary_of(&candidate, "user"), None, "{verb}");
+        }
+    }
+
     /// Mutual recursion is a cycle in the dependency graph: it must settle,
     /// and both members must go stale when one of them changes.
     #[test]

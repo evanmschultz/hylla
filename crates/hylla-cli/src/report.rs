@@ -29,7 +29,8 @@ use crate::cmd::workflow::WorkflowRunReport;
 pub enum Report {
     /// `hylla ingest`'s result — the real, non-zero counts an ingest run
     /// produced, plus any reported-not-fatal `--doi` bind failure (DL-46).
-    Ingest(IngestRunReport),
+    /// Boxed: it outweighs every other variant several times over.
+    Ingest(Box<IngestRunReport>),
     /// `hylla skill`'s result.
     Skill(SkillReport),
     /// `hylla config show`'s result.
@@ -195,6 +196,35 @@ impl Report {
                     line.push_str(&format!(
                         "; WARNING: NO body found for declaration(s), summaries above them are \
                          ungrounded: {}",
+                        unlinked.join(", ")
+                    ));
+                }
+                // A re-export with no edge is summarised without what it exposes.
+                if !r.ingest.re_export_gaps.is_empty() {
+                    let unlinked: Vec<String> = r
+                        .ingest
+                        .re_export_gaps
+                        .iter()
+                        .map(|g| {
+                            let why = match g.reason {
+                                hylla_ingest::ReExportGapReason::ServerPlacedNowhere => {
+                                    "server placed it nowhere"
+                                }
+                                hylla_ingest::ReExportGapReason::NoNameToPlace => {
+                                    "no name to place"
+                                }
+                                hylla_ingest::ReExportGapReason::ReExportsItself => {
+                                    "re-exports itself"
+                                }
+                            };
+                            match &g.name {
+                                Some(name) => format!("{}:{} `{name}` ({why})", g.path, g.line),
+                                None => format!("{}:{} ({why})", g.path, g.line),
+                            }
+                        })
+                        .collect();
+                    line.push_str(&format!(
+                        "; WARNING: re-export(s) not linked to what they expose: {}",
                         unlinked.join(", ")
                     ));
                 }
@@ -540,6 +570,10 @@ fn skip_list_line(report: &hylla_ingest::skiplist::SkipListReport) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ingest_report(r: IngestRunReport) -> Report {
+        Report::Ingest(Box::new(r))
+    }
 
     #[test]
     fn the_human_line_names_a_changed_list_only() {
@@ -1025,7 +1059,7 @@ mod tests {
     /// reconcile clause when nothing was removed.
     #[test]
     fn clean_ingest_human_line_omits_the_reconcile_clause() {
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 1,
                 nodes_written: 2,
@@ -1049,7 +1083,7 @@ mod tests {
             hylla_ingest::NotReadReason::NeverIngested,
             camino::Utf8PathBuf::from(".env"),
         );
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 not_read,
                 ..Default::default()
@@ -1070,7 +1104,7 @@ mod tests {
     /// removals + reopened HEAD + any band-ahead signal (NO SILENT CAP).
     #[test]
     fn dirty_ingest_human_line_surfaces_reconcile_removals() {
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 1,
                 reconcile: hylla_storage::ReconcileReport {
@@ -1100,7 +1134,7 @@ mod tests {
     /// signal outside --json.
     #[test]
     fn dirty_ingest_human_line_surfaces_reopen_anomalies() {
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 1,
                 reconcile: hylla_storage::ReconcileReport {
@@ -1125,7 +1159,7 @@ mod tests {
     /// file count — the absence of cross-file edges is otherwise invisible.
     #[test]
     fn ingest_human_line_surfaces_unserved_languages() {
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 2,
                 unserved_languages: vec![hylla_ingest::UnservedLanguage {
@@ -1153,7 +1187,7 @@ mod tests {
                 .segment(segment)
                 .build()
         };
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 1,
                 content_splits: hylla_ingest::ContentSplitReport {
@@ -1178,7 +1212,7 @@ mod tests {
     /// Nothing over size → the clause is absent (quiet common case).
     #[test]
     fn ingest_human_line_omits_the_split_clause_when_nothing_split() {
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 1,
                 ..Default::default()
@@ -1191,7 +1225,7 @@ mod tests {
     #[test]
     fn ingest_human_line_surfaces_carried_summary_vectors_only_when_written() {
         let line = |carried| {
-            Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest_report(crate::cmd::ingest::IngestRunReport {
                 ingest: hylla_ingest::IngestReport {
                     files_ingested: 1,
                     carried_summary_vectors: carried,
@@ -1212,7 +1246,7 @@ mod tests {
     /// Every language served → the clause is absent (quiet common case).
     #[test]
     fn ingest_human_line_omits_unserved_clause_when_none() {
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 1,
                 ..Default::default()
@@ -1230,7 +1264,7 @@ mod tests {
     /// Go's missing `implements` edges reach the human line with the reason.
     #[test]
     fn ingest_human_line_surfaces_implements_gaps() {
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 implements_gaps: vec![hylla_ingest::ImplementsGap {
                     language: "go".to_string(),
@@ -1250,7 +1284,7 @@ mod tests {
     /// A `mod x;` the server placed nowhere reaches the human line as a warning, named.
     #[test]
     fn ingest_human_line_warns_on_declared_body_gaps() {
-        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 declared_body_gaps: vec![hylla_ingest::DeclaredBodyGap {
                     node_id: "x@main::src/lib.rs/report".to_string(),
@@ -1264,6 +1298,41 @@ mod tests {
         assert!(line.contains("WARNING: NO body found"), "{line}");
         assert!(
             line.contains("x@main::src/lib.rs/report (server placed it nowhere)"),
+            "{line}"
+        );
+    }
+
+    /// A re-export left unlinked reaches the human line by file and line.
+    #[test]
+    fn ingest_human_line_warns_on_re_export_gaps() {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                re_export_gaps: vec![
+                    hylla_ingest::ReExportGap {
+                        node_id: "x@main::src/lib.rs".to_string(),
+                        path: "src/lib.rs".to_string(),
+                        line: 4,
+                        name: None,
+                        reason: hylla_ingest::ReExportGapReason::NoNameToPlace,
+                    },
+                    hylla_ingest::ReExportGap {
+                        node_id: "x@main::index.ts".to_string(),
+                        path: "index.ts".to_string(),
+                        line: 1,
+                        name: Some("./index".to_string()),
+                        reason: hylla_ingest::ReExportGapReason::ReExportsItself,
+                    },
+                ],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains(
+                "WARNING: re-export(s) not linked to what they expose: src/lib.rs:4 (no name to \
+                 place), index.ts:1 `./index` (re-exports itself)"
+            ),
             "{line}"
         );
     }

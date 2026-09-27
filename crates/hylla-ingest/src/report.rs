@@ -1277,6 +1277,44 @@ pub struct DeclaredBodyGap {
     pub reason: DeclaredBodyGapReason,
 }
 
+/// Why a re-exporting statement has no edge to what it exposes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReExportGapReason {
+    /// The server named no definition, in the tree or outside it, for this
+    /// name — an answer on the statement itself names none: tsserver places a
+    /// name its module does not export there. Judged per name, so one bad
+    /// name beside good ones is still reported. A server refusing
+    /// go-to-definition fails the ingest instead: bage sends `definition`
+    /// unchecked, so the server's own refusal is the error.
+    ServerPlacedNowhere,
+    /// The statement holds no node of a declared name kind, so there was no
+    /// position to ask at: Rust's `pub use super::*` names only keywords.
+    NoNameToPlace,
+    /// The server placed the name only at the re-exporting node itself —
+    /// `export * from "./index"` inside `index.ts` — so it exposes nothing
+    /// that node does not already hold.
+    ReExportsItself,
+}
+
+/// One exposed name, or a statement with none, left with no edge to what it
+/// exposes. The node holding it is summarised without what it forwards, so
+/// the gap is named rather than read as "re-exports nothing".
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ReExportGap {
+    /// The re-exporting node's id.
+    pub node_id: String,
+    /// Root-relative path of the file holding the statement.
+    pub path: String,
+    /// One-based line of the name, or of the statement when it has none.
+    pub line: u32,
+    /// The name's source text; `None` when the statement has no name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Why no edge was built.
+    pub reason: ReExportGapReason,
+}
+
 /// The result of one `IngestPipeline::ingest` call.
 ///
 /// Every count describes THIS call only, matching the same "no folded-in
@@ -1339,6 +1377,10 @@ pub struct IngestReport {
     /// rather than read as a complete graph. Sorted by node id.
     #[serde(default)]
     pub declared_body_gaps: Vec<DeclaredBodyGap>,
+    /// Re-exporting statements left with no edge to what they expose, and
+    /// why. Sorted by path, then line.
+    #[serde(default)]
+    pub re_export_gaps: Vec<ReExportGap>,
     /// Per-lockfile within-corpus dependency-graph materialization results (S4)
     /// — one entry per discovered `Cargo.lock`/`package-lock.json` whose
     /// `deps.Package`/`depends_on` graph was folded into THIS ingest's atomic
@@ -1875,6 +1917,13 @@ mod tests {
             declared_body_gaps: vec![DeclaredBodyGap {
                 node_id: "example/foo@main::src/lib.rs/report".to_string(),
                 reason: DeclaredBodyGapReason::ServerPlacedNowhere,
+            }],
+            re_export_gaps: vec![ReExportGap {
+                node_id: "example/foo@main::src/lib.rs".to_string(),
+                path: "src/lib.rs".to_string(),
+                line: 3,
+                name: None,
+                reason: ReExportGapReason::NoNameToPlace,
             }],
             lockfile_dependencies: vec![LockfileDependencyReport {
                 path: Utf8PathBuf::from("Cargo.lock"),

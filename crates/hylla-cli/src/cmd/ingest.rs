@@ -2128,7 +2128,7 @@ mod tests {
         // Wrapped in the Report seam: it still exits NON-ZERO (fail-loud) even
         // though the report prints, and the `--json` shape carries BOTH the
         // committed counts AND `doi_bind_error`.
-        let wrapped = crate::report::Report::Ingest(report);
+        let wrapped = crate::report::Report::Ingest(Box::new(report));
         assert_eq!(
             format!("{:?}", wrapped.exit_code()),
             format!("{:?}", std::process::ExitCode::FAILURE),
