@@ -742,7 +742,7 @@ pub mod run {
     impl DeclaredRunHost {
         /// A host over the process's open stores. `author` is who the board records as writing
         /// each projected row; `gate` is this process's own Hylla binary, which every spawned
-        /// agent's MCP entry launches.
+        /// agent's MCP entry launches as its gate and a `{hylla}` route launches as its server.
         pub fn new(
             settings: SettingsDb,
             audit: AuditDb,
@@ -868,6 +868,7 @@ pub mod run {
             &host.cascade,
             &admitted.record().artifact_id,
             &admitted.record().branch,
+            host.gate.clone(),
         )
         .await?;
         let route_inputs = crate::step::probe_route_inputs(
@@ -1637,6 +1638,20 @@ pub enum RuntimeError {
         /// The flag the run binds.
         flag: &'static str,
     },
+    /// A route's `{hylla}` upstream does not start with `serve`. The desktop app answers only that
+    /// argv as a server; anything else opens a second app window under the probe, which then
+    /// waits on a server that never answers.
+    #[error(
+        "route {agent_type:?}: upstream_command `{{hylla}}` runs this Hylla host, which serves MCP \
+         only when upstream_args starts with `serve` (put options after it: `serve --config \
+         <path>`); they start with {first:?}"
+    )]
+    HostUpstreamNotServe {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The declared first argument, `None` for no arguments.
+        first: Option<String>,
+    },
     /// A profile's declared `output_mode` and its argv disagree: the parser the mode selects
     /// would read output the argv never asks the harness to write, so every run would fail
     /// after spending its tokens, or pass on a misread stream.
@@ -1757,7 +1772,7 @@ pub enum RuntimeError {
     /// Probing a declared upstream for its live tool definitions failed. Carries the declared
     /// PROGRAM only — never `env`, whose values are secrets (DL-164) — plus the typed stage that
     /// broke, so an operator sees whether the server was missing, silent, or malformed.
-    #[error("upstream probe {command:?} failed")]
+    #[error("upstream probe {command:?} failed{}", host_hint(.command, .fault))]
     UpstreamProbe {
         /// The declared executable that was probed. `argv` is stored as declared and never
         /// content-screened (DL-289), so the program name is safe to render.
@@ -1766,6 +1781,20 @@ pub enum RuntimeError {
         #[source]
         fault: crate::upstream::UpstreamProbeFault,
     },
+}
+
+/// The fix for a route that still names a bare `hylla` no `PATH` holds: a route edited before the
+/// placeholder shipped keeps its old value, and a desktop-only install has no `hylla` to find.
+fn host_hint(command: &str, fault: &crate::upstream::UpstreamProbeFault) -> &'static str {
+    match fault {
+        crate::upstream::UpstreamProbeFault::Spawn(err)
+            if command == "hylla" && err.kind() == std::io::ErrorKind::NotFound =>
+        {
+            "; no `hylla` is on PATH — to run the Hylla starting this run, set the route's \
+             upstream_command to `{hylla}`"
+        }
+        _ => "",
+    }
 }
 
 /// ` gate "<key>"` when a gate is named, nothing otherwise.

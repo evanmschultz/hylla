@@ -2,17 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const stored = vi.hoisted(() => ({ entries: [] as [string, unknown][] }));
 
-vi.mock("@tauri-apps/plugin-store", () => ({
-  LazyStore: class {
-    async set() {}
-    async save() {}
+vi.mock("@/lib/appStore", () => ({
+  appStore: () => ({
+    async set() {},
+    async save() {},
     async entries() {
       return stored.entries;
-    }
-    async onChange() {
-      return () => {};
-    }
-  },
+    },
+  }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   emit: async () => {},

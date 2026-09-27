@@ -408,8 +408,18 @@ to skip that. Ranking settings (config file or environment):
 
 Setting `veracity_weight` below 1 weakens how far a retracted node is pushed down.
 
-Other read tools: `hylla_node_full` (one node), `hylla_graph_nav` (`max_hops` required;
-`edge_kinds` optional), `hylla_imports_find`, `hylla_shortest_path` (fewest hops, directed),
+**`hylla_query`** mixes parts in one call: `keyword`, `vector` and `graph`, any or all.
+Every asked part comes back, including the graph part's nodes and edges.
+`weights` (0 to 1 per part) set the ranking; each item also carries every part's own score.
+Omitted weights, `k` and graph bounds use declared settings, listed in `declared`.
+They are defaults, not tuned values. Change them with `hylla_settings_query_set` (orchestrator only).
+No `version_pin` means latest. A vector part needs latest. Every cut is counted.
+
+**`hylla_graph_nav`** returns a neighbourhood in one call: nodes and the edges between them.
+`max_hops` is required. `direction` is `out` (default), `in` or `both`; `edge_kinds` filters.
+No `version_pin` means latest. The hop limit, `max_nodes` and scope-hidden nodes are reported.
+
+Other read tools: `hylla_node_full` (one node), `hylla_imports_find`, `hylla_shortest_path` (fewest hops, directed),
 `hylla_god_nodes` (`limit` required), `hylla_graph_stats`, and `hylla_concept_group` (concept-sense
 membership — not topological communities, which are not built yet).
 

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -65,16 +65,11 @@ async function installTauriMock(page: Page): Promise<void> {
           if (!res.ok) throw `${res.status} ${await res.text()}`;
           return res.json();
         }
-        case "plugin:store|entries":
-        case "plugin:store|keys":
-        case "plugin:store|values":
+        // General, where Settings opens, lists these on mount.
+        case "hylla_app_store_entries":
+        case "pty_list_shells":
+        case "wsl_list_distros":
           return [];
-        case "plugin:store|get":
-          return [null, false];
-        case "plugin:store|length":
-          return 0;
-        case "plugin:store|has":
-          return false;
         default:
           return null;
       }
@@ -100,6 +95,60 @@ async function installTauriMock(page: Page): Promise<void> {
 }
 
 test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => {
+  // The refusals and the popup name this tab, so Settings opened the normal
+  // way (on General) must show it without scrolling the tab row.
+  test("every tab is in view when Settings opens on General", async ({
+    page,
+  }, testInfo) => {
+    await installTauriMock(page);
+    await page.goto("/settings.html");
+    const general = page.getByRole("tab", { name: "General" });
+    await expect(general).toHaveAttribute("aria-selected", "true", {
+      timeout: 30_000,
+    });
+    // Inter swaps in (`font-display: swap`) wider than the fallback, and at
+    // 375 px that adds a tab row. Measure the settled layout, and all of it in
+    // one frame, so header and tabs come from the same layout pass.
+    const layout = await page.evaluate(async () => {
+      await document.fonts.load('11.5px "Inter Variable"');
+      await document.fonts.ready;
+      const rect = (el: Element | null) => {
+        const r = el?.getBoundingClientRect();
+        return r ? { x: r.x, y: r.y, right: r.right, bottom: r.bottom } : null;
+      };
+      return {
+        list: rect(document.querySelector('[role="tablist"]')),
+        header: rect(document.querySelector("header")),
+        width: window.innerWidth,
+        tabs: [...document.querySelectorAll('[role="tab"]')].map((t) => ({
+          name: t.textContent ?? "",
+          box: rect(t),
+        })),
+      };
+    });
+    const { list, header, width } = layout;
+    expect(list).not.toBeNull();
+    expect(header).not.toBeNull();
+    expect(layout.tabs).toHaveLength(11);
+    for (const { name, box } of layout.tabs) {
+      expect(box, `${name} has a box`).not.toBeNull();
+      if (!box || !list || !header) continue;
+      expect(box.x, `${name} left edge`).toBeGreaterThanOrEqual(list.x - 0.5);
+      expect(box.right, `${name} right edge`).toBeLessThanOrEqual(
+        Math.min(list.right, width) + 0.5,
+      );
+      // Inside the header, never painted over the section below it.
+      expect(box.bottom, `${name} bottom edge`).toBeLessThanOrEqual(
+        header.bottom + 0.5,
+      );
+    }
+    await page.screenshot({
+      path: `.playwright-mcp/settings-general-tabs-${testInfo.project.name}.png`,
+    });
+    await page.getByRole("tab", { name: "Trusted folders" }).click();
+    await expect(page.getByTestId("trusted-folders")).toBeVisible();
+  });
+
   test("lists a stored denial and Remove undoes it", async ({
     page,
   }, testInfo) => {
@@ -127,7 +176,9 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
       fullPage: true,
     });
 
-    await row.getByRole("button", { name: `Remove decision for ${path}` }).click();
+    await row
+      .getByRole("button", { name: `Remove decision for ${path}` })
+      .click();
     await expect(row).toHaveCount(0);
     const check = await page.request.post(`http://${BACKEND}/trust_check`, {
       data: { path },

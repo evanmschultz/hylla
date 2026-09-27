@@ -7,7 +7,7 @@
     "base_policy_ref": "summary",
     "deny_set_ref": "claude-summary",
     "effort": "low",
-    "upstream_command": "hylla",
+    "upstream_command": "{hylla}",
     "upstream_args": ["serve"],
     "upstream_env_names": ["PATH", "HOME"]
   }

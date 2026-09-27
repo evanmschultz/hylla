@@ -155,8 +155,8 @@ export function SettingsApp({
     void init();
   }, [init]);
 
-  // The tab strip scrolls when the window is narrower than it, so a tab opened
-  // by name (a refusal pointing at "Trusted folders") must be brought into view.
+  // The phone sheet's tab strip scrolls, so a tab opened by name must be
+  // brought into view.
   useEffect(() => {
     document
       .querySelector(`[data-settings-tab="${active}"]`)
@@ -220,7 +220,7 @@ export function SettingsApp({
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground select-none">
       <header
         data-tauri-drag-region
-        className={`flex h-11 shrink-0 items-center border-b border-border/60 bg-card/60 ${
+        className={`flex min-h-11 shrink-0 items-center border-b border-border/60 bg-card/60 py-1.5 ${
           IS_MAC ? "pr-3 pl-22" : "pr-0 pl-3"
         }`}
       >
@@ -231,7 +231,8 @@ export function SettingsApp({
           className="min-w-0 flex-1 items-center"
           data-tauri-drag-region
         >
-          <TabsList className="mx-auto h-7 max-w-full justify-start overflow-x-auto bg-muted/40 px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {/* Wraps rather than scrolls: a tab off the edge is a tab nobody finds. */}
+          <TabsList className="mx-auto h-auto max-w-full flex-wrap justify-center gap-y-0.5 rounded-xl bg-muted/40 px-2 group-data-horizontal/tabs:h-auto">
             {VISIBLE_TABS.map((t) => (
               <TabsTrigger
                 key={t.id}

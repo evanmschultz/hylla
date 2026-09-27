@@ -216,7 +216,11 @@ async fn composition(
             run_root: format!("{base}/runs-{slot}"),
             route_inputs: inputs,
             spawn_concurrency: 1,
-            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            serve: hylla_runtime::serve_binding::RunServe::new(
+                format!("{base}/data"),
+                None,
+                hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+            ),
             gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
@@ -741,7 +745,11 @@ async fn an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run() {
             run_root: format!("{base}/runs-unroutable"),
             route_inputs: spawn_inputs(),
             spawn_concurrency: 1,
-            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            serve: hylla_runtime::serve_binding::RunServe::new(
+                format!("{base}/data"),
+                None,
+                hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+            ),
             gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
