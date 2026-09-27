@@ -21,6 +21,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type JSX, lazy, Suspense, useEffect, useState } from "react";
+import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
 import { EditorSection } from "./sections/EditorSection";
@@ -210,6 +211,7 @@ export function SettingsApp({
           </Tabs>
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
+          <ShippedDefaultsNotice />
           {ActiveSection && <ActiveSection />}
         </main>
       </div>
@@ -251,6 +253,7 @@ export function SettingsApp({
 
       <main className="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div className="mx-auto w-full max-w-160">
+          <ShippedDefaultsNotice />
           {ActiveSection && <ActiveSection />}
         </div>
       </main>

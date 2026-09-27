@@ -441,6 +441,20 @@ export interface EnrichmentCoverage {
 export type HarnessOutputMode = "json" | "jsonl" | "text";
 
 /**
+ * One seeded settings row that holds something other than what this release
+ * ships — `hylla_settings::ShippedDifference`. `id` is `<set>/<key>`, the same
+ * name the startup warning and `hylla settings reset` use. `yours` is
+ * `{ unreadable: string }` for a row that fails to read.
+ */
+export interface ShippedDifference {
+  id: string;
+  set: string;
+  key: string;
+  yours: unknown;
+  shipped: unknown;
+}
+
+/**
  * How a spawned harness authenticates — `hylla_settings::ApiAuthMode` on-disk
  * tokens. `"api_key"` ⇒ {@link HarnessProfile.api_key_env_var} names the env var
  * a run reads its key from; `"subscription"` ⇒ no key (harness OAuth); `"none"`

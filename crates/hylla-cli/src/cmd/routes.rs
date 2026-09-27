@@ -135,9 +135,19 @@ pub async fn run(config_path: Option<&Utf8Path>, args: RoutesArgs) -> anyhow::Re
     // A route names a `harness_profiles` row, which is a live foreign key: a
     // fresh data root has none, so the referent must exist before the probe
     // below can distinguish "never declared" from "not seeded yet".
-    db.seed_default_harness_profiles()
+    let seeded = db
+        .seed_default_harness_profiles()
         .await
         .context("seed the shipped harness profiles a route can name")?;
+    for name in &seeded.edited_kept {
+        tracing::warn!(
+            "{}",
+            hylla_settings::kept_edit_warning(&hylla_settings::shipped_row_id(
+                hylla_settings::PROFILE_SEED_SET,
+                name
+            ))
+        );
+    }
     dispatch(&db, args.action).await
 }
 

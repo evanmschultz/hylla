@@ -28,7 +28,10 @@ use time::OffsetDateTime;
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::execute_with_lock_retry;
-use crate::seed::{Conffile, ShippedSeedReport, canonical_hash, conffile_verdict};
+use crate::seed::{
+    Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
+    record_shipped, shipped_row_id, unreadable,
+};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -399,6 +402,65 @@ impl SettingsDb {
         commit_migration_tx(tx).await?;
         Ok(report)
     }
+
+    /// Every shipped profile whose stored row is not this release's declaration. A profile the
+    /// user deleted is not listed: deleting it was their choice.
+    pub(crate) async fn harness_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for seed in shipped_profiles()? {
+            let name = &seed.profile.name;
+            let shipped = declared_json(&seed.profile);
+            let yours = match self.harness_get(name).await {
+                Ok(Some(stored)) => declared_json(&stored),
+                Ok(None) => continue,
+                Err(
+                    e @ (SettingsError::CorruptRow(_)
+                    | SettingsError::Json(_)
+                    | SettingsError::StoredApiKeyEnvVarInvalid { .. }),
+                ) => unreadable(&e),
+                Err(e) => return Err(e),
+            };
+            if canonical_hash(&yours)? != canonical_hash(&shipped)? {
+                out.push(ShippedDifference::new(
+                    PROFILE_SEED_SET,
+                    name,
+                    yours,
+                    shipped,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes this release's profile `name` over the stored row, bringing back one the user
+    /// deleted, and records it as shipped so the next release moves it again.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped profile is named `name`; the seed's own
+    /// guards, timestamp or driver failures.
+    pub async fn harness_reset_to_shipped(&self, name: &str) -> Result<(), SettingsError> {
+        let profile = shipped_profiles()?
+            .into_iter()
+            .map(|s| s.profile)
+            .find(|p| p.name == name)
+            .ok_or_else(|| SettingsError::NotShipped {
+                id: shipped_row_id(PROFILE_SEED_SET, name),
+            })?;
+        reject_env_values(&profile)?;
+        reject_non_name_key_var(&profile)?;
+        reject_non_name_env_names(&profile)?;
+        let hash = canonical_hash(&declared_json(&profile))?;
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        tx.execute(PROFILE_UPSERT_SQL, profile_params(&profile, &now)?)
+            .await
+            .seal()?;
+        record_shipped(&tx, PROFILE_SEED_SET, name, &hash, &now).await?;
+        commit_migration_tx(tx).await?;
+        Ok(())
+    }
 }
 
 /// The shipped default profiles: ordinary rows the user edits or removes like any other.
@@ -406,7 +468,8 @@ impl SettingsDb {
 /// placement are this file's declaration, never a compiled value.
 pub const SEED_HARNESS_PROFILES: &str = include_str!("../seed/harness_profiles.json");
 
-const PROFILE_SEED_SET: &str = "harness_profiles";
+/// The set a shipped profile's `<set>/<key>` id names.
+pub const PROFILE_SEED_SET: &str = "harness_profiles";
 
 /// One shipped profile as [`SEED_HARNESS_PROFILES`] writes it. `deny_unknown_fields`, so a
 /// misspelled key refuses the seed rather than shipping a profile missing a declaration.

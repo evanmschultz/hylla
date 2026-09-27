@@ -56,6 +56,7 @@ mod routes;
 mod seed;
 mod session;
 mod settings;
+mod shipped_review;
 mod skills;
 mod skip_list;
 mod trust;
@@ -70,7 +71,7 @@ pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_p
 pub use artifact_type::{
     ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
 };
-pub use composite::{CompositeRow, CompositeSeedReport};
+pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
@@ -84,8 +85,8 @@ pub use event_log::EventRow;
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{
-    ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, SEED_HARNESS_PROFILES,
-    shipped_harness_profiles,
+    ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, PROFILE_SEED_SET,
+    SEED_HARNESS_PROFILES, shipped_harness_profiles,
 };
 pub use lagom_assets::{
     AssetListing, AssetOrigin, CorruptAsset, DENY_SET_PREFIX, DenySetDocument, DenySetEntry,
@@ -121,14 +122,14 @@ pub use prompt_seed::{
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use retry::OpenLockBudget;
 pub use routes::{AgentRouteRow, HYLLA_PLACEHOLDER, shipped_agent_routes};
-pub use seed::ShippedSeedReport;
+pub use seed::{ShippedDifference, ShippedSeedReport, kept_edit_warning, shipped_row_id};
 pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use trust_request::TrustRequest;
-pub use unit_rules::{shipped_language_requirements, shipped_unit_rules};
+pub use unit_rules::{IngestSeedReport, shipped_language_requirements, shipped_unit_rules};
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
 pub use workbench::{

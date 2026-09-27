@@ -89,6 +89,12 @@ pub enum LspAction {
         /// Language key (matched case-insensitively).
         language: String,
     },
+    /// Replaces a language's registration with the one Hylla ships, bringing
+    /// it back if it was removed.
+    Reset {
+        /// Language key (matched case-insensitively).
+        language: String,
+    },
 }
 
 /// One listed registration, flattened for `--json` ([`LspDeclaration`] carries
@@ -137,6 +143,8 @@ pub enum LspReport {
         /// True iff a registration was removed.
         removed: bool,
     },
+    /// `lsp reset` — the shipped registration now stored.
+    Reset(Box<LspEntry>),
 }
 
 /// Runs an `lsp` action against the `settings.db` resolved from `config_path`.
@@ -154,9 +162,13 @@ pub async fn run(config_path: Option<&Utf8Path>, args: LspArgs) -> anyhow::Resul
     }
     let db = common::open_settings_at(&common::build_cascade(config_path)?, &settings.path).await?;
     // A listing on a fresh data dir must show what ingest will use.
-    db.seed_default_ingest_declarations()
+    let seeded = db
+        .seed_default_ingest_declarations()
         .await
         .context("seed the shipped unit rules and language servers")?;
+    for id in &seeded.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(id));
+    }
     dispatch(&db, args.action).await
 }
 
@@ -242,6 +254,16 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                 .await
                 .with_context(|| format!("lsp_remove {language}"))?;
             Ok(LspReport::Removed { language, removed })
+        }
+        LspAction::Reset { language } => {
+            db.lsp_reset_to_shipped(&language)
+                .await
+                .map_err(|e| common::reset_refusal(e, &language))?;
+            Ok(LspReport::Reset(Box::new(to_entry(
+                &db.lsp_declaration(&language)
+                    .await
+                    .with_context(|| format!("lsp_declaration {language}"))?,
+            ))))
         }
     }
 }
@@ -346,6 +368,81 @@ mod tests {
             .expect("remove2"),
             LspReport::Removed { removed: false, .. }
         ));
+    }
+
+    /// The developer's own state: a hand-added rust row the seed keeps as an edit. `lsp reset`
+    /// is the way back to the shipped row and its ready signals, including after a removal,
+    /// which on its own stays removed.
+    #[tokio::test]
+    async fn reset_restores_the_shipped_row_over_an_edit_and_after_a_removal() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_ingest_declarations().await.expect("seed");
+        let shipped = db.lsp_declaration("rust").await.expect("shipped");
+        let add = Cli::parse_from([
+            "hylla",
+            "lsp",
+            "add",
+            "rust",
+            "--command",
+            "rust-analyzer",
+            "--arg",
+            "--root-marker",
+            "Cargo.toml",
+            "--root-marker",
+            "Cargo.lock",
+        ]);
+        let Commands::Lsp(LspArgs { action }) = add.command else {
+            panic!("expected lsp");
+        };
+        dispatch(&db, action).await.expect("add");
+        let kept = db
+            .seed_default_ingest_declarations()
+            .await
+            .expect("re-seed");
+        assert_eq!(kept.edited_kept, ["lsp_servers/rust"]);
+
+        let reset = |language: &str| LspAction::Reset {
+            language: language.into(),
+        };
+        let LspReport::Reset(entry) = dispatch(&db, reset("Rust")).await.expect("reset") else {
+            panic!("expected Reset");
+        };
+        assert!(!entry.ready_signals.is_empty(), "{entry:?}");
+        assert_eq!(db.lsp_declaration("rust").await.expect("rust"), shipped);
+        let kept = db
+            .seed_default_ingest_declarations()
+            .await
+            .expect("re-seed");
+        assert!(kept.edited_kept.is_empty(), "{kept:?}");
+
+        dispatch(
+            &db,
+            LspAction::Remove {
+                language: "rust".into(),
+            },
+        )
+        .await
+        .expect("remove");
+        db.seed_default_ingest_declarations()
+            .await
+            .expect("re-seed");
+        assert!(
+            db.lsp_get("rust").await.is_err(),
+            "a removal survives a seed"
+        );
+        dispatch(&db, reset("rust")).await.expect("reset");
+        assert_eq!(db.lsp_declaration("rust").await.expect("rust"), shipped);
+
+        let err = dispatch(&db, reset("zig"))
+            .await
+            .expect_err("nothing shipped for zig");
+        assert!(
+            matches!(
+                err.downcast_ref::<SettingsError>(),
+                Some(SettingsError::NotShipped { id }) if id == "lsp_servers/zig"
+            ),
+            "{err:?}"
+        );
     }
 
     /// The handshake members are declarable through the operator door and read

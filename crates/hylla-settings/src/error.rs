@@ -266,6 +266,17 @@ pub enum SettingsError {
         language: String,
     },
 
+    /// A reset named a row this release ships no default for, so there is
+    /// nothing to reset it to.
+    #[error(
+        "`{id}` has no shipped default to reset to; `hylla settings review` lists settings you \
+         can reset"
+    )]
+    NotShipped {
+        /// The `<set>/<key>` the caller named.
+        id: String,
+    },
+
     /// A caller tried to persist a [`crate::HarnessProfile`] carrying a
     /// non-empty `env`. Resolved env VALUES are secrets and must never reach
     /// disk (HYLLA.md §12: key NAMES persist, values stay in the environment
@@ -596,6 +607,7 @@ impl SettingsError {
             | Self::TrustReserveLost { .. }
             | Self::TrustReleaseNotHeld { .. }
             | Self::LspNotRegistered { .. }
+            | Self::NotShipped { .. }
             | Self::StoredApiKeyEnvVarInvalid { .. }
             | Self::SecureDeleteUnavailable { .. }
             | Self::ForeignKeysUnavailable { .. }

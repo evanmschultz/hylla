@@ -50,6 +50,7 @@ import type {
   Scope,
   SearchHit,
   SearchQuery,
+  ShippedDifference,
   StorableTrustDecision,
   TrustDecision,
   TrustDecisionEnvelope,
@@ -366,6 +367,10 @@ export interface HyllaClient {
   harnessUpsert(profile: HarnessProfile): Promise<void>;
   /** Deletes the profile called `name` (idempotent from the FE's view). */
   harnessDelete(name: string): Promise<void>;
+  /** Every seeded row that differs from what this release ships, both sides. */
+  shippedDifferences(): Promise<ShippedDifference[]>;
+  /** Puts the shipped default back into row `id` (`<set>/<key>`). */
+  shippedReset(id: string): Promise<void>;
   /**
    * EVERY group's prompt templates, `(prompt_group, node_type, action)`-ordered
    * + fully drained (SPEC §14.3).
@@ -718,6 +723,22 @@ class HyllaTransportClient implements HyllaClient {
       method: "DELETE",
       query: { name },
     });
+  }
+
+  async shippedDifferences(): Promise<ShippedDifference[]> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<ShippedDifference[]>("hylla_shipped_differences")
+      : httpRequest<ShippedDifference[]>(t.baseUrl, "/shipped_differences");
+  }
+
+  async shippedReset(id: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      await tauriInvoke("hylla_shipped_reset", { id });
+      return;
+    }
+    await httpRequest<null>(t.baseUrl, "/shipped_reset", { body: { id } });
   }
 
   async promptList(): Promise<PromptTemplate[]> {

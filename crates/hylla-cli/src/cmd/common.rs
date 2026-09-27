@@ -417,16 +417,30 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     let db = open_settings_at(&cascade, path).await?;
     // Seeded here, not per command: every CLI path that reads unit rules or
     // server declarations opens through this function, so a fresh data dir can
-    // never be read empty. Insert-if-absent, so a user's edit survives.
-    db.seed_default_ingest_declarations()
+    // never be read empty. A user's edit survives, and is named at WARN: it may be holding
+    // back a fix the new default carries.
+    let seeded = db
+        .seed_default_ingest_declarations()
         .await
         .with_context(|| format!("seed the shipped unit rules and language servers into {path}"))?;
+    for id in &seeded.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(id));
+    }
     // From the root's flavor, not this binary's: a debug `hylla` writing to the
     // installed app's root still sends links that open the stable phone app.
     db.seed_question_link(dirs.flavor())
         .await
         .with_context(|| format!("seed the question link into {path}"))?;
     Ok(db)
+}
+
+/// A refused reset of `id`. A name nothing ships is its own whole sentence; any other refusal
+/// is told it wrote nothing.
+pub fn reset_refusal(e: hylla_settings::SettingsError, id: &str) -> anyhow::Error {
+    match e {
+        e @ hylla_settings::SettingsError::NotShipped { .. } => anyhow::Error::new(e),
+        e => anyhow::Error::new(e).context(format!("refused to reset `{id}`; nothing was written")),
+    }
 }
 
 /// The production `settings.db` for a READ, opened only when it exists. With no file there, an
