@@ -951,6 +951,32 @@ mod tests {
         }
     }
 
+    /// Two zero-weight rows on one pair: the count is per row, not per pair.
+    #[test]
+    fn every_zero_weight_row_on_a_pair_is_counted() {
+        let w = weights(&[("references", 0.0), ("cites", 0.0)]);
+        let nodes: BTreeSet<NodeId> = ["m", "n"].iter().map(|s| id(s)).collect();
+        let got = project(
+            nodes,
+            vec![row("m", "n", "references"), row("n", "m", "cites")],
+            &w,
+            DroppedRows::default(),
+        )
+        .expect("projection");
+        assert!(got.edges.is_empty());
+        assert_eq!(got.dropped.zero_weight, 2);
+    }
+
+    #[test]
+    fn a_declaration_with_an_unknown_key_is_refused_naming_it() {
+        let err = serde_json::from_str::<EdgeKindWeights>(
+            r#"{"weights":{"calls":1.0},"self_links":"drop","weight_floor":0.5}"#,
+        )
+        .expect_err("unknown key must refuse");
+        let msg = err.to_string();
+        assert!(msg.contains("unknown field `weight_floor`"), "{msg}");
+    }
+
     #[test]
     fn a_declaration_refuses_every_negative_or_non_finite_weight() {
         let declared: BTreeMap<String, f64> = [
