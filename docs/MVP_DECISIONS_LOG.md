@@ -15062,3 +15062,20 @@ headless deployment that needs a display.
 
 Broken if: a size goal raised without the measured numbers; a `rust-version` older than the
 toolchain.
+
+## DL-401 · SIZE IS REPORTED, NEVER A GATE; UNUSED AND DUPLICATE DEPENDENCIES FAIL (dev-ruled 2026-09-26)
+
+**Supersedes the size goals of DL-314 and DL-400 item 1** as gates. His words: "the size cap doesn't
+really matter. We just don't want bloat or spaghetti nasty code or deps we don't need."
+
+1. **Binary size is REPORTED on every gate run — the size and the biggest growth — and never fails a
+   gate.** The number is information, not a veto (DL-111 stands).
+2. **What actually fails:** a dependency declared but unused, and two versions of the same crate in one
+   build, each unless an entry records why (a `WHY` beside it). New dependencies still need approval
+   (DL-382).
+3. A research pass measures the release app and CLI piece by piece, checks release-build settings,
+   lists unused and duplicate dependencies, and compares with Tauri apps carrying similar engines.
+   Nothing is cut without the developer.
+
+Broken if: a gate failing on binary size alone; an unused or duplicated dependency passing a gate
+with no recorded reason.
