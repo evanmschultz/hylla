@@ -2071,6 +2071,51 @@ mod tests {
         ));
     }
 
+    /// Vector search is HEAD-only, so its HEAD check must ask for `@LATEST`
+    /// explicitly: an absent pin resolves to a bound spawn's own ceiling, which
+    /// would always "match" and let a spawn bound behind HEAD read past it.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_refuses_a_bound_spawn_behind_head_with_no_pin() {
+        let artifact = artifact();
+        let old = node_at(
+            &artifact,
+            "old.rs",
+            "code.Function",
+            "ceilingprobe",
+            Snapshot::committed(1).unwrap(),
+        );
+        let new = node_at(
+            &artifact,
+            "new.rs",
+            "code.Function",
+            "ceilingprobe",
+            Snapshot::committed(2).unwrap(),
+        );
+        let binding = AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+            version_range: None,
+            identity: None,
+        };
+        let scope = ScopeBinding::unrestricted().with_authority(Some(binding));
+        let err = server_with_bands(vec![old, new], scope)
+            .await
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 4 }),
+                version_pin: None,
+                ..params_at("ceilingprobe", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("a spawn bound behind HEAD must never reach the HEAD vector index");
+        assert!(
+            matches!(
+                err,
+                ToolError::Scope(crate::McpError::SnapshotBoundExceeded { .. })
+            ),
+            "expected the ceiling refusal, got {err:?}"
+        );
+    }
+
     #[test]
     fn parse_node_id_round_trips_a_raw_string() {
         let artifact = artifact();

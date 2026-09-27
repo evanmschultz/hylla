@@ -879,6 +879,46 @@ mod tests {
         assert!(names(&latest).contains(&f.caller.core.name.to_string()));
     }
 
+    /// `reads_head` must ask for `@LATEST` explicitly: an absent pin resolves to
+    /// a bound spawn's own ceiling, which would always "read HEAD" and let a
+    /// spawn bound behind HEAD reach the HEAD-only vector index.
+    #[tokio::test]
+    async fn a_vector_part_from_a_spawn_bound_behind_head_with_no_pin_is_refused() {
+        let f = fixture().await;
+        f.storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![node("later.rs", "code.Function", "parse_tokens_v2", 2)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("band 2");
+        let binding =
+            ScopeBinding::unrestricted().with_authority(Some(crate::authority::AuthorityBinding {
+                artifact: artifact(),
+                version_pin: crate::authority::VersionPin::Snapshot(
+                    Snapshot::committed(1).unwrap(),
+                ),
+                version_range: None,
+                identity: None,
+            }));
+
+        let refused = server(&f, binding)
+            .run_query(params(json!({"vector": {"text": "tokenize"}})))
+            .await
+            .expect_err("a spawn bound behind HEAD must never reach the HEAD vector index");
+        assert!(
+            matches!(
+                refused,
+                ToolError::VectorModeUnsupported {
+                    refusal: VectorRefusal::VersionPin
+                }
+            ),
+            "expected the version-pin refusal, got {refused:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_query_with_no_part_is_refused() {
         let f = fixture().await;
