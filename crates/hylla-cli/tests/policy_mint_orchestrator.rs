@@ -27,7 +27,7 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 14] = [
+const KEPT: [&str; 15] = [
     "hylla_board_get",
     "hylla_card_archive",
     "hylla_card_move",
@@ -38,6 +38,7 @@ const KEPT: [&str; 14] = [
     "hylla_graph_stats",
     "hylla_imports_find",
     "hylla_node_full",
+    "hylla_query",
     "hylla_search",
     "hylla_shortest_path",
     "hylla_skill_list",
@@ -676,6 +677,57 @@ async fn a_pair_tool_call_naming_a_version_pin_is_refused_by_lagom() {
     assert_eq!(
         args["branch"], BRANCH,
         "the server saw the pinned branch: {args}"
+    );
+}
+
+/// DL-358 and DL-359 over the real `hylla serve`, through the gate: `hylla_graph_nav` and
+/// `hylla_query` answer in one call on the pinned branch, and a foreign-branch node never
+/// reaches either answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_query_surface_answers_in_one_call_on_the_pinned_branch() {
+    let fixture = Fixture::new().await;
+    let entry = fixture.minted_entry("orch-query");
+    let mut session = Proxied::start(&entry);
+
+    let nav = session.call(
+        "hylla_graph_nav",
+        json!({"start": node_id(BRANCH, "on_main.rs"), "max_hops": 1, "direction": "both"}),
+    );
+    assert!(nav.get("error").is_none(), "{nav}");
+    let nav = &nav["result"]["structuredContent"];
+    assert_eq!(
+        nav["nodes"][0]["id"],
+        node_id(BRANCH, "on_main.rs"),
+        "{nav}"
+    );
+    assert!(
+        nav["edges"].as_array().is_some(),
+        "edges ride the same answer: {nav}"
+    );
+    assert_eq!(nav["truncation"]["depth_limited"], false, "{nav}");
+
+    let query = session.call(
+        "hylla_query",
+        json!({"keyword": {"text": "on_main.rs"}, "graph": {"direction": "both"}}),
+    );
+    assert!(query.get("error").is_none(), "{query}");
+    let query = &query["result"]["structuredContent"];
+    let ids: Vec<&str> = query["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|i| i["id"].as_str().expect("id"))
+        .collect();
+    let main_id = node_id(BRANCH, "on_main.rs");
+    assert_eq!(ids, [main_id.as_str()], "{query}");
+    assert!(
+        !query.to_string().contains("on_feature"),
+        "the foreign branch never reaches the answer: {query}"
+    );
+    let declared = query["declared"].as_array().expect("declared");
+    assert!(
+        declared.iter().all(|d| d["source"] == "default"),
+        "every weight says it is the shipped default: {query}"
     );
 }
 

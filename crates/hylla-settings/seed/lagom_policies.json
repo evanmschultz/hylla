@@ -59,7 +59,7 @@
         "hylla_graph_nav": {
           "presence": "keep",
           "description": {
-            "override": "Multi-hop, cross-artifact graph navigation (read-only)."
+            "override": "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
           }
         },
         "hylla_ingest": {
@@ -159,7 +159,7 @@
         "hylla_graph_nav": {
           "presence": "keep",
           "description": {
-            "override": "Multi-hop graph navigation (read-only)."
+            "override": "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
           }
         },
         "hylla_graph_stats": {
@@ -182,6 +182,12 @@
           "presence": "keep",
           "description": {
             "override": "Full detail for a single node (read-only)."
+          }
+        },
+        "hylla_query": {
+          "presence": "keep",
+          "description": {
+            "override": "One query mixing keyword, vector and graph parts under declared weights (read-only)."
           }
         },
         "hylla_search": {
@@ -246,7 +252,7 @@
         "hylla_graph_nav": {
           "presence": "keep",
           "description": {
-            "override": "Multi-hop, cross-artifact graph navigation (read-only)."
+            "override": "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
           }
         },
         "hylla_graph_stats": {
@@ -269,6 +275,12 @@
           "presence": "keep",
           "description": {
             "override": "Full detail for a single node (read-only)."
+          }
+        },
+        "hylla_query": {
+          "presence": "keep",
+          "description": {
+            "override": "One query mixing keyword, vector and graph parts under declared weights (read-only)."
           }
         },
         "hylla_search": {
