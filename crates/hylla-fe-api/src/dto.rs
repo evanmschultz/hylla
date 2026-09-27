@@ -178,6 +178,13 @@ pub enum FeError {
     /// The skip-list row could not be read at all. Raised before any write.
     #[error("read the declared ingest skip list: {0}")]
     SkipListRead(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The declared `ingest.wait` is malformed or out of range: the operator's
+    /// to fix, and the message names the key.
+    #[error("read the declared ingest wait: {0}")]
+    IngestWaitDeclaration(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The `ingest.wait` row could not be read at all.
+    #[error("read the declared ingest wait: {0}")]
+    IngestWaitRead(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The profile this artifact is summarized under cannot serve it — an
     /// undeclared profile, or one holding no body at a coordinate the taxonomy
     /// requires. Raised BEFORE any write, because a body discovered missing
@@ -714,6 +721,9 @@ pub struct IngestChoices {
     pub artifact_types: Vec<ArtifactTypeChoice>,
     /// Every prompt set, ascending.
     pub prompt_sets: Vec<PromptSetChoice>,
+    /// How long the app waits for one ingest to answer, ms — the declared
+    /// `ingest.wait`. An ingest outlasts a read's deadline, so it gets its own.
+    pub wait_timeout_ms: u64,
 }
 
 /// Saves (or clears) the user's prompt set for one type.
