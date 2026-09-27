@@ -166,7 +166,7 @@ fn canonical_confidence(confidence: f32) -> f32 {
 fn is_pk_unique_violation(err: &LibsqlError) -> bool {
     matches!(
         err,
-        LibsqlError::Backend(libsql::Error::SqliteFailure(code, _)) if *code == 1555 || *code == 2067
+        LibsqlError::Backend(source) if matches!(source.sqlite_code(), Some(1555 | 2067))
     )
 }
 
@@ -3807,13 +3807,13 @@ mod tests {
     /// mapping logic the raced-path fallback relies on.
     #[test]
     fn pk_unique_violation_predicate_matches_only_constraint_codes() {
-        assert!(is_pk_unique_violation(&LibsqlError::Backend(
+        assert!(is_pk_unique_violation(&LibsqlError::from(
             libsql::Error::SqliteFailure(1555, "PK".into())
         )));
-        assert!(is_pk_unique_violation(&LibsqlError::Backend(
+        assert!(is_pk_unique_violation(&LibsqlError::from(
             libsql::Error::SqliteFailure(2067, "UNIQUE".into())
         )));
-        assert!(!is_pk_unique_violation(&LibsqlError::Backend(
+        assert!(!is_pk_unique_violation(&LibsqlError::from(
             libsql::Error::SqliteFailure(5, "BUSY".into())
         )));
         assert!(!is_pk_unique_violation(

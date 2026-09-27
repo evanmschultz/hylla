@@ -320,18 +320,38 @@ pub struct OpenLockBudget {
     max_attempts: NonZeroU32,
     base_backoff: Duration,
     max_backoff: Duration,
+    busy_timeout: Duration,
 }
 
 impl OpenLockBudget {
     /// Sleep before attempt `n + 1` is `base_backoff * 2^(n - 1)`, never above
-    /// `max_backoff`.
+    /// `max_backoff`. No in-statement lock wait until
+    /// [`with_busy_timeout`](Self::with_busy_timeout) declares one.
     #[must_use]
     pub fn new(max_attempts: NonZeroU32, base_backoff: Duration, max_backoff: Duration) -> Self {
         Self {
             max_attempts,
             base_backoff,
             max_backoff,
+            busy_timeout: Duration::ZERO,
         }
+    }
+
+    /// SQLite's own wait on a rival's lock, set on the handle's connection so
+    /// every statement it runs after the open, seeding included, waits rather
+    /// than refusing at once.
+    #[must_use]
+    pub fn with_busy_timeout(self, busy_timeout: Duration) -> Self {
+        Self {
+            busy_timeout,
+            ..self
+        }
+    }
+
+    /// The in-statement lock wait; zero waits not at all.
+    #[must_use]
+    pub fn busy_timeout(&self) -> Duration {
+        self.busy_timeout
     }
 
     /// The budget the resolved `storage.write.*` declaration names.
@@ -351,7 +371,10 @@ impl OpenLockBudget {
             max_attempts,
             Duration::from_millis(declared.base_backoff_ms.value),
             Duration::from_millis(declared.max_backoff_ms.value),
-        ))
+        )
+        .with_busy_timeout(Duration::from_millis(u64::from(
+            declared.busy_timeout_ms.value,
+        ))))
     }
 
     /// Attempts, the first included.
@@ -892,6 +915,39 @@ mod tests {
         for needle in ["locked", "storage.write", "3 attempts", "15 ms"] {
             assert!(shown.contains(needle), "{needle:?} missing from {shown:?}");
         }
+    }
+
+    /// A declared in-statement wait must not stretch the OPEN: SQLite's wait
+    /// blocks the thread, so it would cost `max_attempts` times itself before
+    /// the typed refusal. The refusal spends the declared sleeps only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_declared_busy_timeout_does_not_stretch_the_open_budget() {
+        let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
+        let started = std::time::Instant::now();
+
+        let outcome = SettingsDb::open_with_lock_budget(
+            &path,
+            budget(3, 5, 10).with_busy_timeout(Duration::from_secs(10)),
+        )
+        .await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the open waited on SQLite's busy timeout: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(
+                outcome,
+                Err(SettingsError::OpenLockContended {
+                    attempts: 3,
+                    waited_ms: 15,
+                    ..
+                })
+            ),
+            "expected OpenLockContended after the declared budget, got {:?}",
+            outcome.err()
+        );
     }
 
     /// Contention alone is retried: a failure a fresh open cannot clear —

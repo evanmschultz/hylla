@@ -272,7 +272,10 @@ describe("modelSettings client seam (offline)", () => {
 
   const wire: ModelSettingWire = {
     algo_id: "summary",
-    setting: { model: "openai/gpt-x", reasoning_effort: "low" },
+    setting: {
+      model: "openrouter/z-ai/glm-5.3-flash",
+      reasoning_effort: "low",
+    },
     updated_at: 0,
   };
 
@@ -512,6 +515,7 @@ describe("harness v11 wire seam (offline)", () => {
     name: "claude",
     argv: ["claude", "-p", "two words"],
     env: {},
+    env_names: ["PATH", "HOME"],
     cwd: null,
     config_dir: "/tmp/cfg",
     mcp_seed: null,
@@ -534,6 +538,7 @@ describe("harness v11 wire seam (offline)", () => {
     });
 
     await expect(client.harnessUpsert(profile)).resolves.toBeUndefined();
+    expect((body as HarnessProfile).env_names).toEqual(["PATH", "HOME"]);
     const sent = (body as HarnessProfile).argv;
     expect(sent).toEqual(["claude", "-p", "two words"]);
     expect(sent).toHaveLength(3);
@@ -573,6 +578,7 @@ describe("harness auth-mode decode", () => {
     name: "ollama",
     argv: ["ollama", "run"],
     env: {},
+    env_names: ["PATH"],
     cwd: null,
     config_dir: "/tmp/cfg",
     mcp_seed: null,
@@ -607,6 +613,14 @@ describe("harness auth-mode decode", () => {
     const client = createHyllaClient({ transport: { kind: "tauri" } });
 
     await expect(client.harnessList()).rejects.toThrow(/"none"/);
+  });
+
+  it("refuses a row carrying no env_names list, naming the row", async () => {
+    const { env_names: _dropped, ...bare } = row("none");
+    invokeMock.mockResolvedValue([bare]);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(client.harnessList()).rejects.toThrow(/"ollama".*env_names/);
   });
 });
 

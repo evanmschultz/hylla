@@ -2,6 +2,11 @@
 
 import type { HyllaClient, KanbanBoard } from "@/lib/hylla";
 import {
+  pendingQuestion,
+  requestQuestion,
+  settleQuestion,
+} from "@/lib/questionLink";
+import {
   act,
   cleanup,
   fireEvent,
@@ -225,6 +230,93 @@ describe("KanbanPage board card", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("kanban-waiting")).toBeNull(),
     );
+  });
+});
+
+const BOARD_Q2 = "hylla.work@main/question/k1-q2";
+
+/** The board card holding a second open question, below the first. */
+function twoQuestions(): KanbanBoard {
+  const b = boardOnly(false);
+  b.free_cards[0].questions.push({
+    id: BOARD_Q2,
+    author: "orchestrator",
+    title: "Ship it tonight?",
+    body: "The build is green.",
+    caused_by: null,
+    answers: [],
+  });
+  return b;
+}
+
+function linkClient(kanbanBoard: () => Promise<KanbanBoard>): HyllaClient {
+  return {
+    kanbanBoard: vi.fn(kanbanBoard),
+    kanbanCardAnswer: vi.fn(),
+    workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
+  } as unknown as HyllaClient;
+}
+
+describe("KanbanPage linked question", () => {
+  afterEach(() => {
+    const left = pendingQuestion();
+    if (left !== null) settleQuestion(left);
+  });
+
+  it("opens the card a tapped question is on, on that question's box", async () => {
+    requestQuestion(BOARD_Q2);
+    render(<KanbanPage client={linkClient(async () => twoQuestions())} />);
+
+    await screen.findByRole("dialog", { name: "Release name" });
+    // Not the card's first open question: the one the push named.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByLabelText("Your answer to: Ship it tonight?"),
+      ),
+    );
+    expect(
+      document
+        .querySelector("[data-question-linked]")
+        ?.getAttribute("data-question-id"),
+    ).toBe(BOARD_Q2);
+    expect(pendingQuestion()).toBeNull();
+  });
+
+  it("re-reads a board older than the tap before deciding", async () => {
+    let reads = 0;
+    const client = linkClient(async () => {
+      reads += 1;
+      const b = twoQuestions();
+      if (reads === 1) b.free_cards[0].questions.pop();
+      return b;
+    });
+    render(<KanbanPage client={client} />);
+    await screen.findByRole("button", {
+      name: "Open Release name, 1 open question",
+    });
+
+    act(() => requestQuestion(BOARD_Q2));
+
+    // Inside the poll interval, so only the tap's own re-read can open it.
+    await screen.findByRole(
+      "dialog",
+      { name: "Release name" },
+      { timeout: POLL_INTERVAL_MS / 4 },
+    );
+    expect(screen.queryByTestId("kanban-link-missed")).toBeNull();
+  });
+
+  it("says so when a board read after the tap lacks the question", async () => {
+    requestQuestion("hylla.work@main/question/gone");
+    render(<KanbanPage client={linkClient(async () => boardOnly(false))} />);
+
+    const missed = await screen.findByTestId("kanban-link-missed");
+    expect(missed.getAttribute("role")).toBe("alert");
+    expect(missed.textContent).toContain("That question isn't on the board.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(pendingQuestion()).toBeNull();
+    fireEvent.click(within(missed).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("kanban-link-missed")).toBeNull();
   });
 });
 

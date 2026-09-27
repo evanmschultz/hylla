@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
-import { grantSweepBudget, sweepForNode } from "./hover-sweep";
-import { makeStandaloneRepo } from "./standalone-repo";
+import { pickCandidateNode } from "./hover-sweep";
+import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE1e — the DURABLE graph e2e suite: locks the full FE1a–d lifecycle end to
@@ -171,7 +171,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     if (!rootBox) return;
     // A container node (hasChildren) guarantees `contains` outgoing edges → the
     // edge-row nav sub-assertion has rows to click.
-    const pick = await sweepForNode(page, rootBox, grantSweepBudget(), true);
+    const pick = await pickCandidateNode(page, "foldable");
     expect(
       pick,
       "corpus must expose a hoverable container node",
@@ -257,16 +257,8 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     });
     await awaitCosmosReady(page);
 
-    const root = page.getByTestId("graph-canvas-root");
-    const rootBox = await root.boundingBox();
-    expect(rootBox).not.toBeNull();
-    if (!rootBox) return;
-    const foldable = await sweepForNode(
-      page,
-      rootBox,
-      grantSweepBudget(),
-      true,
-    );
+    await expect(page.getByTestId("graph-canvas-root")).toBeVisible();
+    const foldable = await pickCandidateNode(page, "foldable");
     expect(
       foldable,
       "corpus must contain a foldable (hasChildren) node",
@@ -315,6 +307,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     async function ingestGrowth(): Promise<number> {
       const res = await request.post(`http://${BACKEND}/ingest`, {
         data: {
+          ...CODE_DECLARATION,
           repo: growthRepo.path,
           artifact: GROWTH_ARTIFACT,
           version: `0.1.${Date.now() % 100_000}`,

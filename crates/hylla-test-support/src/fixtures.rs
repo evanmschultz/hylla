@@ -163,6 +163,37 @@ pub fn embed_content_declaration(base_url: &str) -> String {
     )
 }
 
+/// [`embed_content_declaration`] as the two `settings.db` rows `hylla settings
+/// set` stores: `(key, JSON object)` for `models.embed_content` and
+/// `providers.fixture`. Same values, so a file-free fixture declares the same
+/// route.
+pub fn embed_content_rows(base_url: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "models.embed_content",
+            serde_json::json!({
+                "model": "fixture/text-embedding-fixture",
+                "embedding_dim": FIXTURE_EMBEDDING_DIM,
+                "max_input_tokens": FIXTURE_MAX_INPUT_TOKENS,
+                "margin": 0,
+                "tokenizer": "cl100k_base",
+                "fallback_policy": "split",
+            })
+            .to_string(),
+        ),
+        (
+            "providers.fixture",
+            serde_json::json!({
+                "base_url": base_url,
+                "auth_mode": "none",
+                "timeout_ms": 30000,
+                "connect_timeout_ms": 5000,
+            })
+            .to_string(),
+        ),
+    ]
+}
+
 /// The file [`write_rust_crate`] writes beside `lib.rs`, so a caller counting
 /// walked files can name both.
 pub const RUST_CRATE_MANIFEST: &str = "Cargo.toml";

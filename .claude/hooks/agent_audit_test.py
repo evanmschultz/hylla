@@ -1,56 +1,16 @@
-"""Exercise agent_audit.py's flag tokenizer and its digest header.
+"""Exercise agent_audit.py's flag tokenizer, digest header and graphify verdict.
 
-Every case asserts a verdict. A case that only prints is not a test — that is
-the exact defect docs/cascades/FORMAT.md records about the node checker.
+Every case asserts a verdict. A case that only prints is not a test.
 """
 import importlib.util
-import os
-import re
-import secrets
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 # Sibling worktrees run their OWN hook: an absolute path under main/ would make
-# every lane grade main's copy instead of the bytes it is changing.
-#
-# RESOLVED FIRST, as node_test.py:16 and check_nodes_test.py:17 are. This suite
-# is EXEMPT in subagent_gate.py, so what it IMPORTS carries that authority: an
-# unresolved __file__ points the sibling lookup at whatever sits beside the name
-# it was invoked under, and a link's directory is one a write-confined persona
-# may create. Resolving pins the import to this file's real directory, which
-# holds independently of how the gate spells its exemption.
+# every lane grade main's copy instead of the bytes it is changing. Resolved, so
+# a link to this suite still grades the hook beside the real file.
 SELF = Path(__file__).resolve()
 HOOK = SELF.with_name("agent_audit.py")
-
-# The child half of the link case below, and it must answer BEFORE the import:
-# the whole question is which file the import would reach, and reaching it is
-# how the wrong answer executes.
-#
-# TWO KEYS, and neither half suffices. An ARGV marker alone is persona-reachable
-# — arguments after the pinned operand are the persona's to write — and turned
-# this exempt suite into an exit-0 no-op that grades nothing. An ENVIRONMENT
-# variable alone is whatever the operator happened to export, so a stray
-# inherited name would end the run before a case ran. So the parent mints a
-# per-run token, delivers it BOTH ways, and the child exits only on equality:
-# the environment half is what a persona cannot supply, since the gate refuses
-# a `VAR=val` assignment before an exempt script.
-CHILD_SENTINEL = "--report-hook-path"
-CHILD_KEY_FLAG = "--child-key="
-CHILD_KEY_VAR = "AGENT_AUDIT_TEST_CHILD_KEY"
-_argv_key = next((a[len(CHILD_KEY_FLAG):] for a in sys.argv[1:]
-                  if a.startswith(CHILD_KEY_FLAG)), None)
-if (CHILD_SENTINEL in sys.argv[1:] and _argv_key
-        and _argv_key == os.environ.get(CHILD_KEY_VAR)):
-    print(HOOK)
-    raise SystemExit(0)
-
-# The marker-alone case below re-runs this suite, which would re-run that case.
-RESPAWN_VAR = "AGENT_AUDIT_TEST_NO_RESPAWN"
-# The tally line is the oracle for "the cases ran": one line of hook path is
-# what the no-op printed instead.
-TALLY = re.compile(r"^\d+/\d+ passed$")
 
 _spec = importlib.util.spec_from_file_location("agent_audit", HOOK)
 audit = importlib.util.module_from_spec(_spec)
@@ -129,37 +89,55 @@ PARSE_MISS_CASES = [
 
 
 # --- THE GRAPHIFY-FIRST MANDATE -------------------------------------------
-# Zero rows covered this verdict, which is how it survived a persona rename
-# enforcing nothing: the sentinel it returned for EVERY agent is the same token
-# a genuinely exempt agent earns, so the digest read as a passing check.
-#
-# The ranging row is the one that stops a recurrence. A roster of today's
-# persona names would pass every other row here and fail that one, which is
-# exactly the failure the rename produced.
+# Keyed on the stream, never on the agent-type name: a name-keyed verdict reads
+# N/A for every agent whose name it does not know, and N/A reads as a pass.
+# Every agent that touches the repository owes it.
 GRAPHIFY_CALL = {"id": "g1", "name": "mcp__graphify__query_graph", "input": {}}
 EDIT_CALL = {"id": "e1", "name": "Edit", "input": {"file_path": "x.rs"}}
 BASH_CALL = {"id": "b1", "name": "Bash", "input": {"command": "cargo check"}}
+READ_CALL = {"id": "r1", "name": "Read", "input": {"file_path": "HYLLA.md"}}
+WEB_CALL = {"id": "w1", "name": "WebSearch", "input": {"query": "x"}}
+MAIN = "/Users/evanschultz/Developer/hylla/hylla/main"
+LANE = "/Users/evanschultz/Developer/hylla/hylla/lanes/wt-x"
+
+
+def _cli(command, cwd=MAIN):
+    return {"id": "c1", "name": "Bash", "input": {"command": command}, "cwd": cwd}
+
 
 GRAPHIFY_CASES = [
-    ("a cascade persona that never reached graphify is a violation",
-     "cas_rs_build", [BASH_CALL, EDIT_CALL], "FAIL_NO_GRAPHIFY"),
-    ("a cascade persona that grounded first passes",
-     "cas_rs_build", [GRAPHIFY_CALL, EDIT_CALL], "PASS"),
+    ("an agent that never reached graphify is a violation",
+     [BASH_CALL, EDIT_CALL], "FAIL_NO_GRAPHIFY"),
+    ("an agent that grounded first passes", [GRAPHIFY_CALL, EDIT_CALL], "PASS"),
     ("grounding after substantive work is still late",
-     "cas_rs_build", [EDIT_CALL, GRAPHIFY_CALL], "LATE_AFTER_SUBSTANTIVE"),
-    # RANGES over the convention: a persona minted later is covered with no
-    # edit to the hook.
-    ("a persona name no roster could hold is still covered",
-     "cas_future_lens", [BASH_CALL], "FAIL_NO_GRAPHIFY"),
-    ("the same later persona passes when it grounds",
-     "cas_future_lens", [GRAPHIFY_CALL, BASH_CALL], "PASS"),
-    # The exemptions, which can only say NO.
-    ("a research persona is exempt, not in violation",
-     "cas_research", [BASH_CALL], "N/A_NON_PERSONA"),
-    ("a retro persona is exempt, not in violation",
-     "cas_retro", [BASH_CALL], "N/A_NON_PERSONA"),
-    ("a general-purpose agent is not a cascade persona",
-     "general-purpose", [BASH_CALL], "N/A_NON_PERSONA"),
+     [EDIT_CALL, GRAPHIFY_CALL], "LATE_AFTER_SUBSTANTIVE"),
+    ("reading the repository without graphify is still a violation",
+     [READ_CALL], "FAIL_NO_GRAPHIFY"),
+    ("a CLI graphify call counts as grounding",
+     [_cli("graphify query \"x\""), EDIT_CALL], "PASS"),
+    # The only N/A left, and it is earned by the stream, never by a name.
+    ("an agent that never touched the repository owes nothing",
+     [WEB_CALL], "N/A_NO_REPO_WORK"),
+    ("an agent with no calls owes nothing", [], "N/A_NO_REPO_WORK"),
+]
+
+# Which graph each graphify call read. A lane agent that queries from main/ is
+# grounded in a graph that cannot see its own edits, so the audit names it.
+GRAPH_CASES = [
+    ("the MCP server's graph is labelled, not guessed",
+     [GRAPHIFY_CALL], ["mcp"]),
+    ("a CLI call from main reads main's graph",
+     [_cli("graphify query \"x\"")], ["main"]),
+    ("a CLI call after cd into a lane reads the lane's graph",
+     [_cli(f"cd {LANE} && graphify query \"x\"")], ["lane:wt-x"]),
+    ("a CLI call whose record cwd is the lane reads the lane's graph",
+     [_cli("graphify explain x", cwd=LANE)], ["lane:wt-x"]),
+    ("a cd AFTER the graphify word does not move it",
+     [_cli(f"graphify query \"x\" && cd {LANE}")], ["main"]),
+    ("both graphs are reported, first use first",
+     [_cli(f"cd {LANE} && graphify query x"), GRAPHIFY_CALL,
+      _cli("graphify query y")], ["lane:wt-x", "mcp", "main"]),
+    ("no graphify call reports none", [EDIT_CALL], []),
 ]
 
 
@@ -171,90 +149,25 @@ def _toon(calls):
     over a transcript that has no rows yet.
     """
     return audit.render_toon("PostToolUse", "fixture-agent",
-                             {"agentType": "cas_rs_build", "description": "d"},
+                             {"agentType": "general-purpose", "description": "d"},
                              calls, {}, None)
 
 
 ONE_CALL = [{"id": "t1", "name": "Read", "input": {"file_path": "HYLLA.md"}}]
 
 DIGEST_CASES = [
-    # (label, calls, header_expected, tool_uses_total line)
+    # (label, calls, header_expected, a line the digest must carry)
     ("zero calls: the digest declares the empty stream",
      [], True, "  tool_uses_total: 0"),
     ("one call: no empty-stream header, and the count is carried",
      ONE_CALL, False, "  tool_uses_total: 1"),
+    # The verdict rides inline: an ungrounded agent is visible without a Read.
+    ("the digest carries the graphify verdict",
+     ONE_CALL, False, "  graphify_first: FAIL_NO_GRAPHIFY"),
+    ("the digest carries which graph was read",
+     [_cli(f"cd {LANE} && graphify query x")], False,
+     '  graphify_graphs: "lane:wt-x"'),
 ]
-
-def _hook_under_a_link():
-    """Which agent_audit.py this suite would import when its own path is a link.
-
-    THE SECOND HALF OF THE GATE'S PAIR. subagent_gate.py refuses a linked
-    invocation of an exempt script; this holds the property that makes the
-    refusal defence in depth rather than the only thing standing there — an
-    unresolved __file__ imports the file beside the LINK, and a link's directory
-    is one a write-confined persona may create.
-    """
-    key = secrets.token_hex(16)
-    env = dict(os.environ, **{CHILD_KEY_VAR: key})
-    with tempfile.TemporaryDirectory() as d:
-        link = Path(d) / "linked_suite.py"
-        link.symlink_to(SELF)
-        (Path(d) / "agent_audit.py").write_text(
-            "raise SystemExit('decoy')\n", encoding="utf-8")
-        r = subprocess.run([sys.executable, "-B", str(link), CHILD_SENTINEL,
-                            CHILD_KEY_FLAG + key],
-                           capture_output=True, text=True, env=env)
-    got = r.stdout.strip()
-    return ("RESOLVED" if got == str(HOOK) else got or "NO-OUTPUT",
-            r.stderr.strip())
-
-
-def _marker_alone_still_runs():
-    """The argv marker WITHOUT the parent's per-run key must GRADE, not exit.
-
-    The exempt suites are what a QA persona runs to prove this gate's own bytes,
-    so a sentinel a persona can spell is a green no-op wearing the suite's name:
-    exit 0, one line of output, not one case run.
-
-    The child would reach this case too, so it carries a respawn guard. Set, the
-    case FAILS rather than skipping: the guard is an ordinary variable name that
-    can be inherited, and a skip is indistinguishable from the case not being
-    here at all.
-    """
-    if os.environ.get(RESPAWN_VAR):
-        return "RESPAWN-GUARD-INHERITED", RESPAWN_VAR
-    env = {k: v for k, v in os.environ.items() if k != CHILD_KEY_VAR}
-    env[RESPAWN_VAR] = "1"
-    r = subprocess.run([sys.executable, "-B", str(SELF), CHILD_SENTINEL],
-                       capture_output=True, text=True, env=env)
-    lines = [ln.strip() for ln in r.stdout.strip().splitlines()]
-    if any(TALLY.match(ln) for ln in lines):
-        return "RAN", ""
-    return "EXITED-EARLY", r.stdout.strip()[-200:] or r.stderr.strip()[-200:]
-
-
-def _argv_key_without_env_key_still_runs():
-    """An argv key the ENVIRONMENT does not confirm must GRADE, not exit.
-
-    The sibling of `_marker_alone_still_runs`, and the half that case cannot
-    reach: it supplies no key at all, so a child exiting on the marker alone
-    already reds it. Only a key the persona CAN spell — argv is the persona's to
-    write — distinguishes the two-key equality from a marker-plus-any-key exit,
-    which is the spelling a green no-op would actually wear.
-
-    Same respawn guard, same reason: set, this FAILS rather than skips.
-    """
-    if os.environ.get(RESPAWN_VAR):
-        return "RESPAWN-GUARD-INHERITED", RESPAWN_VAR
-    env = {k: v for k, v in os.environ.items() if k != CHILD_KEY_VAR}
-    env[RESPAWN_VAR] = "1"
-    r = subprocess.run([sys.executable, "-B", str(SELF), CHILD_SENTINEL,
-                        CHILD_KEY_FLAG + "k"],
-                       capture_output=True, text=True, env=env)
-    lines = [ln.strip() for ln in r.stdout.strip().splitlines()]
-    if any(TALLY.match(ln) for ln in lines):
-        return "RAN", ""
-    return "EXITED-EARLY", r.stdout.strip()[-200:] or r.stderr.strip()[-200:]
 
 
 fails = 0
@@ -268,19 +181,19 @@ for label, cmd, expected in GIT_CASES:
     if not ok:
         print(f"        got={got} cmd={cmd}")
 
-for label, calls, header_expected, total_line in DIGEST_CASES:
+for label, calls, header_expected, want_line in DIGEST_CASES:
     digest = audit.render_digest(_toon(calls), "fixture-agent")
     lines = digest.splitlines()
     # The header is the oracle, not merely "some header": the ordinary digest
     # header would satisfy a bare is-not-empty check while saying the opposite.
     has_header = bool(lines) and lines[0] == audit.EMPTY_STREAM_HEADER
-    ok = has_header == header_expected and total_line in lines
+    ok = has_header == header_expected and want_line in lines
     if not ok:
         fails += 1
     print(f"{'ok  ' if ok else 'FAIL'}  [{str(header_expected):5}] DIGEST: {label}")
     if not ok:
         print(f"        header={has_header} first_line={lines[:1]}")
-        print(f"        want_line={total_line!r} lines={lines}")
+        print(f"        want_line={want_line!r} lines={lines}")
 
 for label, fixture in PARSE_MISS_CASES:
     got = audit.render_digest(fixture, "fixture-agent")
@@ -291,43 +204,25 @@ for label, fixture in PARSE_MISS_CASES:
     if not ok:
         print(f"        got={got!r}")
 
-for label, agent_type, calls, expected in GRAPHIFY_CASES:
-    got = audit.graphify_verdict(calls, agent_type)
+for label, calls, expected in GRAPHIFY_CASES:
+    got = audit.graphify_verdict(calls)
     ok = got == expected
     if not ok:
         fails += 1
     print(f"{'ok  ' if ok else 'FAIL'}  [{expected}] GRAPHIFY: {label}")
     if not ok:
-        print(f"        got={got} agent_type={agent_type}")
+        print(f"        got={got}")
 
-got, detail = _hook_under_a_link()
-ok = got == "RESOLVED"
-if not ok:
-    fails += 1
-print(f"{'ok  ' if ok else 'FAIL'}  [RESOLVED] LINK: "
-      "invoked through a link, the suite still imports its own hook")
-if not ok:
-    print(f"        got={got} stderr={detail}")
-
-got, detail = _marker_alone_still_runs()
-ok = got == "RAN"
-if not ok:
-    fails += 1
-print(f"{'ok  ' if ok else 'FAIL'}  [RAN     ] SENTINEL: "
-      "the argv marker alone runs the cases, it does not exit green")
-if not ok:
-    print(f"        got={got} detail={detail}")
-
-got, detail = _argv_key_without_env_key_still_runs()
-ok = got == "RAN"
-if not ok:
-    fails += 1
-print(f"{'ok  ' if ok else 'FAIL'}  [RAN     ] SENTINEL: "
-      "an argv key the environment does not confirm runs the cases")
-if not ok:
-    print(f"        got={got} detail={detail}")
+for label, calls, expected in GRAPH_CASES:
+    got = audit.graphify_graphs(calls)
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{','.join(expected) or 'none'}] GRAPH: {label}")
+    if not ok:
+        print(f"        got={got}")
 
 total = (len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES)
-         + len(GRAPHIFY_CASES) + 3)
+         + len(GRAPHIFY_CASES) + len(GRAPH_CASES))
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

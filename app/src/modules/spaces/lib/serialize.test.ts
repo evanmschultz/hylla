@@ -1,3 +1,4 @@
+import { VIEW_NAME } from "@/lib/viewNames";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import type { PaneNode } from "@/modules/terminal/lib/panes";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
@@ -29,7 +30,7 @@ describe("relaunch keeps phone tabs", () => {
   it("restore_keeps_graph_and_kanban_tabs", () => {
     const tabs: Tab[] = [
       { id: 1, kind: "graph", spaceId: "s1", title: "Graph" },
-      { id: 2, kind: "kanban", spaceId: "s1", title: "Kanban" },
+      { id: 2, kind: "kanban", spaceId: "s1", title: "Board" },
     ];
     const saved = serializeTabs(tabs);
     expect(saved).toEqual([
@@ -38,8 +39,8 @@ describe("relaunch keeps phone tabs", () => {
     ]);
     const back = hydrateTabs(saved, "s1", counter());
     expect(back.map((t) => [t.kind, t.title, t.cold])).toEqual([
-      ["graph", "Graph", true],
-      ["kanban", "Kanban", true],
+      ["graph", VIEW_NAME.graph, true],
+      ["kanban", VIEW_NAME.kanban, true],
     ]);
   });
 

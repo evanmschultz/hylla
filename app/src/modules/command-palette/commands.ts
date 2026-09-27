@@ -1,3 +1,4 @@
+import { VIEW_NAME } from "@/lib/viewNames";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import type { SearchTarget } from "@/modules/header";
 import { MAX_PANES_PER_TAB, type Tab } from "@/modules/tabs";
@@ -257,7 +258,7 @@ export function createCommandItems(
     },
     {
       id: "hylla.graph",
-      title: "Open the graph",
+      title: `Open the ${VIEW_NAME.graph.toLowerCase()}`,
       group: "Hylla",
       keywords: ["hylla", "graph", "knowledge", "nodes", "corpus", "code map"],
       icon: HierarchyCircle01Icon,
@@ -265,7 +266,7 @@ export function createCommandItems(
     },
     {
       id: "hylla.kanban",
-      title: "Open the board",
+      title: `Open the ${VIEW_NAME.kanban.toLowerCase()}`,
       group: "Hylla",
       keywords: ["hylla", "kanban", "board", "cards", "runs", "work"],
       icon: KanbanIcon,

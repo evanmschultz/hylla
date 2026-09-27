@@ -156,18 +156,6 @@ impl DesktopSettings {
         &self.path
     }
 
-    /// `Some("remote_terminal")` when the file still carries that table. The
-    /// phone link is declared in settings.db only, so the table is named to
-    /// the operator rather than silently read or silently ignored.
-    pub fn remote_terminal_table(&self) -> Option<&'static str> {
-        const TABLE: &str = "remote_terminal";
-        self.file
-            .as_ref()?
-            .keys()
-            .any(|key| key.split('.').next() == Some(TABLE))
-            .then_some(TABLE)
-    }
-
     /// The file, then `env` above it: per-launch input outranks what is on disk.
     pub fn push_with_env(&self, cascade: &mut Cascade, env: Layer) {
         if let Some(file) = &self.file {

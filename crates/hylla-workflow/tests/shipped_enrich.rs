@@ -15,9 +15,8 @@ use hylla_workflow::{
 /// The id an operator types. Load-bearing as a literal: it is the whole entry point.
 const ENRICH_ID: &str = "enrich";
 
-/// The agent kind the enrichment lagom projection is declared for
-/// (`packaging/lagom/enrichment.toml`): the step must name THAT kind, or the
-/// sealed enrichment ceiling never reaches the spawn.
+/// The agent kind the shipped `enrichment` route is declared for: the step
+/// must name THAT kind, or the route's sealed ceiling never reaches the spawn.
 const ENRICH_AGENT_TYPE: &str = "enrichment";
 
 async fn fresh_db(dir: &tempfile::TempDir) -> SettingsDb {
@@ -81,10 +80,32 @@ async fn the_enrichment_step_prompt_resolves() {
         .find(|d| d.id == ENRICH_ID)
         .expect("an enrichment definition ships");
 
+    let mut steps = 0;
     for node in &def.graph.nodes {
-        let Node::Agent { prompt, .. } = node else {
+        let Node::Agent {
+            prompt, for_each, ..
+        } = node
+        else {
             continue;
         };
+        steps += 1;
+        // DL-387 item 1: Hylla drains the feed and hands each agent ONE node. The
+        // tools are the definition's, never the engine's (DL-311).
+        assert_eq!(
+            for_each.as_deref(),
+            Some(&hylla_workflow::ForEach {
+                feed_tool: "hylla_enrichment_ready".into(),
+                context_tool: "hylla_enrichment_context".into(),
+                bind: "node_id".into(),
+                // DL-311 item 3: a node whose agent finished without an accepted
+                // submit is tried again, a bounded number of times, then routed
+                // as declared.
+                retry: Some(hylla_workflow::ItemRetry {
+                    max_retries: 2,
+                    on_exhausted: hylla_workflow::ItemExhausted::FailStep,
+                }),
+            })
+        );
         let group = ProfileName::parse(&prompt.group).expect("usable group");
         db.group_get(&group).await.expect("group registered");
         let body = db
@@ -93,19 +114,21 @@ async fn the_enrichment_step_prompt_resolves() {
             .expect("the step's prompt resolves")
             .template;
 
-        // The agent drains the ready feed; a body that never names the wire
-        // methods would spawn an agent that summarizes nothing.
-        for tool in [
-            "hylla_enrichment_ready",
-            "hylla_enrichment_context",
-            "hylla_submit_summary",
-        ] {
+        // The agent's one tool is the write; a body that never names it spawns
+        // an agent that submits nothing.
+        assert!(
+            body.contains("hylla_submit_summary"),
+            "the enrichment prompt never names its write: {body}"
+        );
+        // Naming a tool the agent cannot call sends it looking for one.
+        for unreachable in ["hylla_enrichment_ready", "hylla_enrichment_context"] {
             assert!(
-                body.contains(tool),
-                "the enrichment prompt never names {tool}: {body}"
+                !body.contains(unreachable),
+                "the one-node prompt names {unreachable}, which its ceiling drops: {body}"
             );
         }
     }
+    assert_eq!(steps, 1, "the enrichment definition is one agent step");
 }
 
 /// A user's own row WINS: re-seeding an edited definition never reverts it, so

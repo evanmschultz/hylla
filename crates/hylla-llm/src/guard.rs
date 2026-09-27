@@ -1636,10 +1636,15 @@ mod tests {
                 e @ (LlmError::Status { .. }
                 | LlmError::Decode(_)
                 | LlmError::EmptyResult(_)
+                | LlmError::WidthMismatch { .. }
                 | LlmError::Prompt(_)
                 | LlmError::UnknownTokenizer { .. }
                 | LlmError::UnparseableResponseFormat { .. }
-                | LlmError::NonObjectResponseFormat { .. }),
+                | LlmError::NonObjectResponseFormat { .. }
+                | LlmError::UnparseableRequestExtra { .. }
+                | LlmError::NonObjectRequestExtra { .. }
+                | LlmError::RequestExtraCollision { .. }
+                | LlmError::NoContent { .. }),
             ) => panic!("live embed against {endpoint} failed with a NON-transport error: {e}"),
         };
         assert_eq!(out.len(), 3);

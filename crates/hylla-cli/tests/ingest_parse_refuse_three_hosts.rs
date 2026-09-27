@@ -1,0 +1,824 @@
+//! Parse-or-refuse and the declared artifact type (DL-383 item 3, SPEC
+//! INV-218), put to all three ingest hosts: the CLI binary, `hylla_ingest` over
+//! the real `hylla serve` stdio binary, and the FE contract crate's
+//! `ingest_start`, over one on-disk corpus and one settings.db.
+//!
+//! Every refusal is checked twice: each host's answer carries the pipeline's
+//! own message, and the corpus, the settings.db pin and the blob dir are READ
+//! BACK afterwards to show nothing was written.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use camino::{Utf8Path, Utf8PathBuf};
+use hylla_fe_api::{FeApi, FeError, IngestRequest, LiveFeApi, SettingsPromptGate};
+use hylla_model::ArtifactRef;
+use hylla_settings::{LspServer, ProfileName, SettingsDb};
+use serde_json::{Value, json};
+
+const ABSENT_SERVER: &str = "hylla-absent-rust-analyzer";
+const INSTALL_HINT: &str = "cargo install hylla-absent-rust-analyzer";
+
+struct World {
+    _root: tempfile::TempDir,
+    config: Utf8PathBuf,
+    data_dir: Utf8PathBuf,
+    corpus: Utf8PathBuf,
+    blobs: Utf8PathBuf,
+    repo: Utf8PathBuf,
+}
+
+/// The call every host makes: one repo, one artifact, one declaration.
+#[derive(Clone)]
+struct Call<'a> {
+    artifact: &'a str,
+    artifact_type: &'a str,
+    prompt_set: &'a str,
+    ignore: &'a [&'a str],
+}
+
+impl<'a> Call<'a> {
+    fn code(artifact: &'a str) -> Self {
+        Self {
+            artifact,
+            artifact_type: "code",
+            prompt_set: "default",
+            ignore: &[],
+        }
+    }
+}
+
+/// A repo holding `files`, and a data dir seeded the way a fresh install is.
+async fn world(files: &[(&str, &str)]) -> World {
+    let root = tempfile::tempdir().expect("tempdir");
+    let base = Utf8PathBuf::from_path_buf(root.path().to_path_buf()).expect("utf8 tempdir");
+    let data_dir = base.join("state");
+    let corpus = base.join("corpus.db");
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    for (path, body) in files {
+        let path = repo.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("repo dir");
+        std::fs::write(path, body).expect("write repo file");
+    }
+    let config = base.join("hylla.toml");
+    let embed = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
+        hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
+    );
+    std::fs::write(
+        &config,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = {:?}\n\n{}",
+            data_dir.as_str(),
+            corpus.as_str(),
+            hylla_test_support::embed_content_declaration(&format!("{embed}/v1")),
+        ),
+    )
+    .expect("write config");
+    // The CLI's own opening seeds the shipped declarations and artifact types.
+    let seeded = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .args(["--config", config.as_str(), "--json", "lsp", "list"])
+        .output()
+        .expect("spawn hylla lsp list");
+    assert!(
+        seeded.status.success(),
+        "setup: {}",
+        String::from_utf8_lossy(&seeded.stderr)
+    );
+    hylla_workflow::seed_shipped_defaults(&settings(&data_dir).await)
+        .await
+        .expect("seed the shipped prompt sets");
+    World {
+        blobs: base.join("mcp-blobs"),
+        _root: root,
+        config,
+        data_dir,
+        corpus,
+        repo,
+    }
+}
+
+async fn settings(data_dir: &Utf8Path) -> SettingsDb {
+    SettingsDb::open(&data_dir.join("settings.db"))
+        .await
+        .expect("open settings.db")
+}
+
+/// The CLI binary: exit status, stdout, stderr.
+fn cli(w: &World, call: &Call<'_>) -> (bool, String, String) {
+    let mut args = vec![
+        "--config",
+        w.config.as_str(),
+        "--json",
+        "ingest",
+        "repo",
+        w.repo.as_str(),
+        "--artifact-id",
+        call.artifact,
+        "--mode",
+        "embeddings",
+        "--type",
+        call.artifact_type,
+        "--prompt-profile",
+        call.prompt_set,
+    ];
+    for pattern in call.ignore {
+        args.extend(["--ignore", pattern]);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .args(&args)
+        .output()
+        .expect("spawn hylla ingest");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `hylla_ingest` over `hylla serve`: the JSON-RPC response.
+fn mcp_raw(w: &World, arguments: Value) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .args(["--config", w.config.as_str(), "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hylla serve");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {"name": "parse-refuse", "version": "0.1.0"},
+    }});
+    writeln!(stdin, "{init}").expect("initialize");
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .expect("initialized");
+    let request = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "hylla_ingest",
+        "arguments": arguments,
+    }});
+    writeln!(stdin, "{request}").expect("tools/call");
+    stdin.flush().expect("flush");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut response = None;
+    for line in BufReader::new(stdout).lines() {
+        let value: Value = serde_json::from_str(&line.expect("line")).expect("JSON-RPC line");
+        if value.get("id") == Some(&json!(2)) {
+            response = Some(value);
+            break;
+        }
+    }
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for serve");
+    response.unwrap_or_else(|| {
+        panic!(
+            "no answer; stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+fn mcp_arguments(w: &World, call: &Call<'_>) -> Value {
+    json!({
+        "repo": w.repo.as_str(),
+        "artifact_id": call.artifact,
+        "branch": "main",
+        "version": "0.0.1",
+        "mode": "embeddings",
+        "blob_root": w.blobs.as_str(),
+        "artifact_type": call.artifact_type,
+        "prompt_profile": call.prompt_set,
+        "ignore": call.ignore,
+    })
+}
+
+fn mcp(w: &World, call: &Call<'_>) -> Value {
+    mcp_raw(w, mcp_arguments(w, call))
+}
+
+/// The refusal an MCP response carries, checked as the caller's (-32602).
+fn mcp_refusal(response: &Value) -> String {
+    let error = response
+        .get("error")
+        .unwrap_or_else(|| panic!("the MCP ingest did not refuse: {response}"));
+    assert_eq!(
+        error["code"], -32602,
+        "a refusal is the caller's: {response}"
+    );
+    error["message"].as_str().expect("message").to_owned()
+}
+
+/// The FE host the desktop app and the devserver build, over the same corpus
+/// file and settings.db.
+async fn fe_api(w: &World) -> LiveFeApi {
+    let (storage, cascade, dim) = hylla_cli::cmd::common::open_corpus_with_cascade(Some(&w.config))
+        .await
+        .expect("open the corpus the CLI wrote");
+    let runtime =
+        hylla_ingest::resolve_content_embedding_runtime(&cascade, &dim.expect("a declared width"));
+    let settings = settings(&w.data_dir).await;
+    LiveFeApi::new(Arc::new(storage))
+        .with_content_embedding(runtime)
+        .with_language_server_source(Arc::new(settings.clone()))
+        .with_lsp_workspace_root(w.data_dir.join("lsp-workspaces"))
+        .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(
+            settings,
+            Some(w.config.clone()),
+        )))
+}
+
+async fn fe(w: &World, call: &Call<'_>) -> Result<hylla_fe_api::IngestSummary, FeError> {
+    fe_api(w)
+        .await
+        .ingest_start(IngestRequest {
+            repo: w.repo.clone(),
+            artifact: ArtifactRef::new(call.artifact, "main").expect("ref"),
+            version: "0.0.1".into(),
+            artifact_type: call.artifact_type.into(),
+            prompt_profile: call.prompt_set.into(),
+            ignore: call.ignore.iter().map(|p| (*p).to_owned()).collect(),
+        })
+        .await
+}
+
+/// One count over the corpus file, keyed on a real column (never `count(*)`).
+/// A corpus whose `table` was never created holds no row of it: a refusal ahead
+/// of the corpus open is the strongest form of writing nothing.
+async fn count(w: &World, table: &str, sql: &str, artifact: &str) -> i64 {
+    let conn = libsql::Builder::new_local(w.corpus.as_std_path())
+        .build()
+        .await
+        .expect("open corpus file")
+        .connect()
+        .expect("connect");
+    let mut exists = conn
+        .query(
+            "SELECT count(name) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+        )
+        .await
+        .expect("sqlite_master");
+    let present: i64 = exists
+        .next()
+        .await
+        .expect("row")
+        .expect("one row")
+        .get(0)
+        .expect("count");
+    drop(exists);
+    if present == 0 {
+        return 0;
+    }
+    let mut rows = conn.query(sql, [artifact]).await.expect("query");
+    rows.next()
+        .await
+        .expect("row")
+        .expect("one row")
+        .get(0)
+        .expect("count")
+}
+
+/// Everything an ingest of `artifact` could have written, read back.
+async fn assert_nothing_written(w: &World, artifact: &str, host: &str) {
+    for (table, sql) in [
+        (
+            "nodes",
+            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1",
+        ),
+        (
+            "artifacts",
+            "SELECT count(artifact_id) FROM artifacts WHERE artifact_id = ?1",
+        ),
+        (
+            "snapshot_versions",
+            "SELECT count(artifact_id) FROM snapshot_versions WHERE artifact_id = ?1",
+        ),
+        (
+            "ingest_checkpoints",
+            "SELECT count(artifact_id) FROM ingest_checkpoints WHERE artifact_id = ?1",
+        ),
+    ] {
+        assert_eq!(
+            count(w, table, sql, artifact).await,
+            0,
+            "{host}: a refused ingest wrote {table} rows"
+        );
+    }
+    assert_eq!(
+        settings(&w.data_dir)
+            .await
+            .artifact_prompt_profile_get(artifact, "main")
+            .await
+            .expect("read the pin"),
+        None,
+        "{host}: a refused ingest recorded a prompt set"
+    );
+    for blobs in [w.data_dir.join("blobs"), w.blobs.clone()] {
+        let stored = std::fs::read_dir(&blobs).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(
+            stored, 0,
+            "{host}: a refused ingest stored blobs in {blobs}"
+        );
+    }
+}
+
+/// Every open node's file of `artifact`, read from the corpus file.
+async fn node_files(w: &World, artifact: &str) -> Vec<String> {
+    let conn = libsql::Builder::new_local(w.corpus.as_std_path())
+        .build()
+        .await
+        .expect("open corpus file")
+        .connect()
+        .expect("connect");
+    let mut rows = conn
+        .query(
+            "SELECT DISTINCT file_path FROM nodes \
+             WHERE artifact_id = ?1 AND version_end IS NULL AND file_path IS NOT NULL",
+            [artifact],
+        )
+        .await
+        .expect("query");
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await.expect("row") {
+        if let Ok(path) = row.get::<String>(0) {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+const JULIA_REPO: &[(&str, &str)] = &[
+    ("README.md", "# Solver\n\nSolves things.\n"),
+    ("data.json", "{\n  \"n\": 1\n}\n"),
+    ("solver.jl", "solve(x) = x + 1\n"),
+];
+
+/// The oracle every host must repeat: the pipeline's own refusal for this walk.
+fn julia_oracle() -> String {
+    hylla_ingest::Unparseable::from_files(&[Utf8PathBuf::from("solver.jl")], &[])
+        .expect("a refusal")
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_three_hosts_refuse_an_unsupported_file_with_one_answer_and_write_nothing() {
+    let w = world(JULIA_REPO).await;
+    let expected = julia_oracle();
+    for part in [
+        "solver.jl",
+        ".jl",
+        "Not supported",
+        "ignore",
+        "Open an issue",
+    ] {
+        assert!(expected.contains(part), "{part:?} unnamed in {expected}");
+    }
+
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/refuse-cli"));
+    assert!(!ok, "the CLI ingested a .jl file: {stdout}");
+    assert!(stderr.contains(&expected), "cli: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
+    assert_eq!(json["error"]["type"], "unparseable", "{json}");
+    assert_eq!(
+        json["error"]["formats"][0]["files"][0], "solver.jl",
+        "{json}"
+    );
+    assert_nothing_written(&w, "github.com/hylla-io/refuse-cli", "cli").await;
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/refuse-mcp"));
+    assert!(
+        mcp_refusal(&response).contains(&expected),
+        "mcp: {response}"
+    );
+    assert_eq!(
+        response["error"]["data"]["type"], "unparseable",
+        "{response}"
+    );
+    assert_nothing_written(&w, "github.com/hylla-io/refuse-mcp", "mcp").await;
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/refuse-fe"))
+        .await
+        .expect_err("the FE ingested a .jl file");
+    assert!(matches!(error, FeError::Unparseable(_)), "{error:?}");
+    assert!(error.to_string().contains(&expected), "fe: {error}");
+    assert_nothing_written(&w, "github.com/hylla-io/refuse-fe", "fe").await;
+}
+
+/// Files Hylla leaves out before routing: every one lands in the walk's
+/// not-read list, none is parsed, none is silently dropped.
+const LEFT_OUT_REPO: &[(&str, &str)] = &[
+    ("README.md", "# Solver\n\nSolves things.\n"),
+    ("control.jl", "solve(x) = x + 1\n"),
+    ("vendor/solver.jl", "f(x) = x\n"),
+    ("dist/app.jl", "g() = 1\n"),
+    (".config/tool.jl", "h() = 2\n"),
+    ("logo.png", ""),
+    ("archive.zip", ""),
+    (".env", "KEY=secret\n"),
+    ("build/notes.md", "# notes\n"),
+    (
+        "Cargo.lock",
+        "version = 3\n\n[[package]]\nname = \"solver\"\nversion = \"0.1.0\"\n",
+    ),
+];
+
+fn left_out_oracle() -> hylla_ingest::NotRead {
+    use hylla_ingest::NotReadReason::{DependencyData, Hidden, NeverIngested, SkipList};
+    let mut not_read = hylla_ingest::NotRead::default();
+    for (reason, path) in [
+        (DependencyData, "Cargo.lock"),
+        (NeverIngested, ".env"),
+        (SkipList, "vendor/solver.jl"),
+        (SkipList, "dist/app.jl"),
+        (SkipList, "logo.png"),
+        (SkipList, "archive.zip"),
+        (SkipList, "build/notes.md"),
+        (Hidden, ".config/tool.jl"),
+    ] {
+        not_read.push(reason, Utf8PathBuf::from(path));
+    }
+    not_read
+}
+
+/// Every file the walk leaves out before routing is named on every host: in
+/// the refusal when the ingest refuses, in the report when it lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_left_out_before_routing_are_named_on_every_host() {
+    let w = world(LEFT_OUT_REPO).await;
+    let oracle = left_out_oracle();
+    let expected = hylla_ingest::Unparseable::from_files(&[Utf8PathBuf::from("control.jl")], &[])
+        .expect("a refusal")
+        .with_not_read(oracle.clone())
+        .to_string();
+    for part in [
+        "Not read: 7 files.",
+        "`.env`",
+        "and 1 more",
+        "`build/notes.md`",
+        "Read another way: 1 file.",
+        "As dependency data: 1 file: `Cargo.lock`.",
+    ] {
+        assert!(expected.contains(part), "{part:?} unnamed in {expected}");
+    }
+    let groups = serde_json::to_value(&oracle.groups).expect("serializes");
+
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/left-out-cli"));
+    assert!(!ok, "the CLI ingested a .jl file: {stdout}");
+    assert!(stderr.contains(&expected), "cli: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
+    assert_eq!(json["error"]["not_read"]["groups"], groups, "{json}");
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/left-out-mcp"));
+    assert!(
+        mcp_refusal(&response).contains(&expected),
+        "mcp: {response}"
+    );
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/left-out-fe"))
+        .await
+        .expect_err("the FE ingested a .jl file");
+    assert_eq!(
+        error.wire_body()["unparseable"]["not_read"]["groups"],
+        groups
+    );
+
+    let ignore = ["control.jl"];
+    let with = |artifact| Call {
+        ignore: &ignore,
+        ..Call::code(artifact)
+    };
+    let (ok, stdout, stderr) = cli(&w, &with("github.com/hylla-io/left-out-cli"));
+    assert!(ok, "cli: {stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("--json report");
+    let report = report.get("ingest").unwrap_or(&report);
+    assert_eq!(report["not_read"]["groups"], groups, "{report}");
+    // Reported as read another way, and read: the lockfile has a node.
+    assert!(
+        count(
+            &w,
+            "nodes",
+            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 AND file_path = 'Cargo.lock'",
+            "github.com/hylla-io/left-out-cli",
+        )
+        .await
+            > 0,
+        "Cargo.lock reported as read but has no node"
+    );
+
+    let response = mcp(&w, &with("github.com/hylla-io/left-out-mcp"));
+    let out = response
+        .pointer("/result/structuredContent")
+        .unwrap_or_else(|| panic!("mcp did not ingest: {response}"));
+    let named: Vec<(&str, &str)> = out["not_read"]
+        .as_array()
+        .expect("not_read list")
+        .iter()
+        .flat_map(|g| {
+            let reason = g["reason"].as_str().expect("reason");
+            g["files"]
+                .as_array()
+                .expect("files")
+                .iter()
+                .map(move |f| (reason, f.as_str().expect("path")))
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("never_ingested", ".env"),
+            ("skip_list", "archive.zip"),
+            ("skip_list", "build/notes.md"),
+            ("skip_list", "dist/app.jl"),
+            ("skip_list", "logo.png"),
+            ("skip_list", "vendor/solver.jl"),
+            ("hidden", ".config/tool.jl"),
+            ("dependency_data", "Cargo.lock"),
+        ],
+        "{out}"
+    );
+    let read_another_way: Vec<bool> = out["not_read"]
+        .as_array()
+        .expect("not_read list")
+        .iter()
+        .map(|g| g["read_another_way"].as_bool().expect("flag"))
+        .collect();
+    assert_eq!(read_another_way.last(), Some(&true), "{out}");
+    assert!(
+        read_another_way[..read_another_way.len() - 1]
+            .iter()
+            .all(|r| !r),
+        "{out}"
+    );
+
+    let summary = fe(&w, &with("github.com/hylla-io/left-out-fe"))
+        .await
+        .expect("fe ingests with the file ignored");
+    assert_eq!(summary.not_read, oracle);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_per_call_ignore_makes_the_same_call_pass_on_every_host() {
+    let w = world(JULIA_REPO).await;
+    let ignore = ["*.jl"];
+    let with = |artifact| Call {
+        ignore: &ignore,
+        ..Call::code(artifact)
+    };
+
+    let (ok, stdout, stderr) = cli(&w, &with("github.com/hylla-io/ignore-cli"));
+    assert!(ok, "cli: {stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("--json report");
+    let report = report.get("ingest").unwrap_or(&report);
+    assert_eq!(report["files_ignored_by_call"], 1, "{report}");
+    assert_eq!(report["ignore_patterns"], json!(["*.jl"]), "{report}");
+
+    let response = mcp(&w, &with("github.com/hylla-io/ignore-mcp"));
+    let out = response
+        .pointer("/result/structuredContent")
+        .unwrap_or_else(|| panic!("mcp did not ingest: {response}"));
+    assert_eq!(out["files_ignored_by_call"], 1, "{out}");
+    assert_eq!(out["ignore_patterns"], json!(["*.jl"]), "{out}");
+
+    let summary = fe(&w, &with("github.com/hylla-io/ignore-fe"))
+        .await
+        .expect("fe ingests with the file ignored");
+    assert_eq!(summary.files_ignored_by_call, 1);
+    assert_eq!(summary.ignore_patterns, ["*.jl"]);
+
+    for artifact in [
+        "github.com/hylla-io/ignore-cli",
+        "github.com/hylla-io/ignore-mcp",
+        "github.com/hylla-io/ignore-fe",
+    ] {
+        assert_eq!(
+            node_files(&w, artifact).await,
+            ["README.md", "data.json"],
+            "{artifact}: the graph must hold the kept files and nothing of the ignored one"
+        );
+        assert_eq!(
+            settings(&w.data_dir)
+                .await
+                .artifact_prompt_profile_get(artifact, "main")
+                .await
+                .expect("read the pin")
+                .map(|p| p.as_str().to_owned()),
+            Some("default".to_owned()),
+            "{artifact}: the declared prompt set was not recorded"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_server_names_it_says_to_install_and_run_again_on_every_host() {
+    let w = world(&[]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    settings(&w.data_dir)
+        .await
+        .lsp_set(&LspServer {
+            language: "rust".to_owned(),
+            command: ABSENT_SERVER.to_owned(),
+            args: vec![],
+            root_markers: None,
+            install_hint: Some(INSTALL_HINT.to_owned()),
+        })
+        .await
+        .expect("declare an absent rust server");
+    let named = |host: &str, text: &str| {
+        for part in [ABSENT_SERVER, INSTALL_HINT, "again"] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+
+    let (ok, _, stderr) = cli(&w, &Call::code("github.com/hylla-io/server-cli"));
+    assert!(!ok, "cli ingested with no runnable server");
+    named("cli", &stderr);
+    assert_nothing_written(&w, "github.com/hylla-io/server-cli", "cli").await;
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/server-mcp"));
+    named("mcp", &mcp_refusal(&response));
+    assert_nothing_written(&w, "github.com/hylla-io/server-mcp", "mcp").await;
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/server-fe"))
+        .await
+        .expect_err("fe ingested with no runnable server");
+    assert!(
+        matches!(error, FeError::LanguageServerMissing(_)),
+        "{error:?}"
+    );
+    named("fe", &error.to_string());
+    assert_nothing_written(&w, "github.com/hylla-io/server-fe", "fe").await;
+}
+
+/// A prompt set that serves only `ebook`, named on a `code` ingest, refuses on
+/// every host naming the set, the type and what the set does serve.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_type_prompt_set_refuses_on_every_host() {
+    let w = world(&[("README.md", "# Notes\n\nIntro.\n")]).await;
+    let db = settings(&w.data_dir).await;
+    let books = ProfileName::parse("books").expect("name");
+    db.group_create(&books).await.expect("books");
+    db.prompt_group_types_set(&books, &[ProfileName::parse("ebook").expect("type")])
+        .await
+        .expect("books serves ebook");
+    let call = |artifact| Call {
+        prompt_set: "books",
+        ..Call::code(artifact)
+    };
+    let refused = |host: &str, text: &str| {
+        for part in ["\"books\"", "\"code\"", "It serves: ebook"] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+
+    let (ok, _, stderr) = cli(&w, &call("github.com/hylla-io/wrong-cli"));
+    assert!(!ok);
+    refused("cli", &stderr);
+    assert_nothing_written(&w, "github.com/hylla-io/wrong-cli", "cli").await;
+
+    let response = mcp(&w, &call("github.com/hylla-io/wrong-mcp"));
+    refused("mcp", &mcp_refusal(&response));
+    assert_nothing_written(&w, "github.com/hylla-io/wrong-mcp", "mcp").await;
+
+    let error = fe(&w, &call("github.com/hylla-io/wrong-fe"))
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, FeError::PromptProfile(_)), "{error:?}");
+    refused("fe", &error.to_string());
+    assert_nothing_written(&w, "github.com/hylla-io/wrong-fe", "fe").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undeclared_type_refuses_naming_the_declared_ones_on_every_host() {
+    let w = world(&[("README.md", "# Notes\n\nIntro.\n")]).await;
+    let call = |artifact| Call {
+        artifact_type: "novel",
+        ..Call::code(artifact)
+    };
+    let refused = |host: &str, text: &str| {
+        for part in ["\"novel\"", "not declared", "code, docs, ebook, paper"] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+    let (ok, _, stderr) = cli(&w, &call("github.com/hylla-io/novel-cli"));
+    assert!(!ok);
+    refused("cli", &stderr);
+    refused(
+        "mcp",
+        &mcp_refusal(&mcp(&w, &call("github.com/hylla-io/novel-mcp"))),
+    );
+    let error = fe(&w, &call("github.com/hylla-io/novel-fe"))
+        .await
+        .expect_err("refused");
+    refused("fe", &error.to_string());
+    for artifact in ["novel-cli", "novel-mcp", "novel-fe"] {
+        assert_nothing_written(&w, &format!("github.com/hylla-io/{artifact}"), artifact).await;
+    }
+}
+
+/// Neither declaration is ever filled in: a call leaving one out is refused at
+/// each host's own boundary, naming what is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_type_or_prompt_set_is_refused_on_every_host() {
+    let w = world(&[("README.md", "# Notes\n\nIntro.\n")]).await;
+    for (field, flag) in [
+        ("artifact_type", "--type"),
+        ("prompt_profile", "--prompt-profile"),
+    ] {
+        let mut args = vec![
+            "--config",
+            w.config.as_str(),
+            "ingest",
+            "repo",
+            w.repo.as_str(),
+            "--artifact-id",
+            "github.com/hylla-io/missing",
+            "--mode",
+            "embeddings",
+        ];
+        if flag != "--type" {
+            args.extend(["--type", "code"]);
+        }
+        if flag != "--prompt-profile" {
+            args.extend(["--prompt-profile", "default"]);
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+            .args(&args)
+            .output()
+            .expect("spawn");
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(flag),
+            "cli did not name {flag}"
+        );
+
+        // rmcp answers a parameter it cannot deserialize as a tool error, before
+        // the handler runs.
+        let mut arguments = mcp_arguments(&w, &Call::code("github.com/hylla-io/missing"));
+        arguments.as_object_mut().expect("object").remove(field);
+        let response = mcp_raw(&w, arguments);
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(&format!("missing field `{field}`"))),
+            "mcp did not name {field}: {response}"
+        );
+
+        let mut wire = json!({
+            "repo": w.repo.as_str(),
+            "artifact": {"artifact_id": "github.com/hylla-io/missing", "branch": "main"},
+            "version": "0.0.1",
+            "artifact_type": "code",
+            "prompt_profile": "default",
+        });
+        wire.as_object_mut().expect("object").remove(field);
+        let err = serde_json::from_value::<IngestRequest>(wire)
+            .expect_err("the FE wire refuses a missing declaration");
+        assert!(
+            err.to_string().contains(field),
+            "fe did not name {field}: {err}"
+        );
+    }
+    assert_nothing_written(&w, "github.com/hylla-io/missing", "all").await;
+}
+
+/// A `paper` type over a Markdown file refuses naming the kind and the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_type_that_does_not_cover_a_walked_format_refuses_naming_files() {
+    let w = world(&[("README.md", "# Notes\n\nIntro.\n")]).await;
+    let call = |artifact| Call {
+        artifact_type: "paper",
+        ..Call::code(artifact)
+    };
+    let refused = |host: &str, text: &str| {
+        for part in ["\"paper\"", "markdown", "README.md", "ignore list"] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+    let (ok, stdout, stderr) = cli(&w, &call("github.com/hylla-io/cover-cli"));
+    assert!(!ok);
+    refused("cli", &stderr);
+    let json: Value = serde_json::from_str(&stdout).expect("--json failure");
+    assert_eq!(json["error"]["type"], "type_does_not_cover", "{json}");
+    let response = mcp(&w, &call("github.com/hylla-io/cover-mcp"));
+    refused("mcp", &mcp_refusal(&response));
+    assert_eq!(response["error"]["data"]["type"], "type_does_not_cover");
+    let error = fe(&w, &call("github.com/hylla-io/cover-fe"))
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, FeError::TypeDoesNotCover(_)), "{error:?}");
+    refused("fe", &error.to_string());
+    for artifact in ["cover-cli", "cover-mcp", "cover-fe"] {
+        assert_nothing_written(&w, &format!("github.com/hylla-io/{artifact}"), artifact).await;
+    }
+}

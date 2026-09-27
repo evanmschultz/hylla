@@ -20,6 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPreparationReport, IneligibleEmbedding, InvalidUtf8Embedding};
+use crate::skiplist::SkipListReport;
 use crate::split::SplitUnit;
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
@@ -1138,13 +1139,9 @@ impl EmbeddingRunReport {
 /// `hylla_storage::StorageError`'s own doc comment describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SkipReason {
-    /// The file routed to the non-byte-addressable document pipeline
-    /// ([`crate::router::Route::Doc`]), but this `IngestPipeline` was built
-    /// with no `DocLoader` configured (see [`crate::runner::run_file`]'s
-    /// doc). Skipping — rather than failing the whole ingest — lets a
-    /// caller ingest a purely-code repo without binding the native pdfium
-    /// library; the skip is still reported explicitly here rather than
-    /// silently dropping the file (SPEC §1.1.22 NO SILENT CAPS).
+    /// A paged document with no reader. No ingest writes this now: such a file
+    /// refuses the ingest (`crate::unparseable::Unparseable`). The variant
+    /// stays so a stored report still reads.
     NoDocLoaderConfigured,
 }
 
@@ -1236,6 +1233,88 @@ pub struct UnservedLanguage {
     pub files: u64,
 }
 
+/// Why a served language has no `implements` edges that could be read as
+/// evidence about its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImplementsGapReason {
+    /// Its server does not advertise `implementationProvider`, so it was never
+    /// asked.
+    ServerCannotAnswer,
+    /// Its declared rules class no declaration as implementable, so there was
+    /// nothing to ask about. Go ships this way: its types are declared `unit`.
+    NothingDeclaredImplementable,
+}
+
+/// One served language whose `implements` edges were never asked for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ImplementsGap {
+    /// Parser language name, lowercase.
+    pub language: String,
+    /// Why nothing was asked.
+    pub reason: ImplementsGapReason,
+}
+
+/// Why a body-less container declaration has no edge to its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclaredBodyGapReason {
+    /// The server placed its body nowhere inside the ingested tree.
+    ServerPlacedNowhere,
+    /// Its name does not occur in its own span, so there was no position to
+    /// ask the server at.
+    NameAbsentFromSpan,
+}
+
+/// One body-less container declaration — Rust's `mod x;` — with no edge to its
+/// body. It is offered for a summary with nothing below it, so its summary and
+/// every summary above it are grounded in nothing the body says.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DeclaredBodyGap {
+    /// The declaration's node id.
+    pub node_id: String,
+    /// Why no edge was built.
+    pub reason: DeclaredBodyGapReason,
+}
+
+/// Why a re-exporting statement has no edge to what it exposes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReExportGapReason {
+    /// The server named no definition, in the tree or outside it, for this
+    /// name — an answer on the statement itself names none: tsserver places a
+    /// name its module does not export there. Judged per name, so one bad
+    /// name beside good ones is still reported. A server refusing
+    /// go-to-definition fails the ingest instead: bage sends `definition`
+    /// unchecked, so the server's own refusal is the error.
+    ServerPlacedNowhere,
+    /// The statement holds no node of a declared name kind, so there was no
+    /// position to ask at: Rust's `pub use super::*` names only keywords.
+    NoNameToPlace,
+    /// The server placed the name only at the re-exporting node itself —
+    /// `export * from "./index"` inside `index.ts` — so it exposes nothing
+    /// that node does not already hold.
+    ReExportsItself,
+}
+
+/// One exposed name, or a statement with none, left with no edge to what it
+/// exposes. The node holding it is summarised without what it forwards, so
+/// the gap is named rather than read as "re-exports nothing".
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ReExportGap {
+    /// The re-exporting node's id.
+    pub node_id: String,
+    /// Root-relative path of the file holding the statement.
+    pub path: String,
+    /// One-based line of the name, or of the statement when it has none.
+    pub line: u32,
+    /// The name's source text; `None` when the statement has no name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Why no edge was built.
+    pub reason: ReExportGapReason,
+}
+
 /// The result of one `IngestPipeline::ingest` call.
 ///
 /// Every count describes THIS call only, matching the same "no folded-in
@@ -1248,9 +1327,8 @@ pub struct IngestReport {
     pub files_walked: u64,
     /// Files actually built into nodes/edges and applied to storage.
     pub files_ingested: u64,
-    /// Files the walk yielded but were NOT built — always
-    /// `skipped.len() as u64`. See [`Self::skipped`] for the reason behind
-    /// each one; never a bare count standing in for silently-dropped detail.
+    /// Always `skipped.len() as u64`, and zero from any current ingest: a
+    /// walked file that cannot be built refuses the ingest instead.
     pub files_skipped: u64,
     /// Every skipped file with its reason.
     pub skipped: Vec<SkippedFile>,
@@ -1286,6 +1364,23 @@ pub struct IngestReport {
     /// language that did.
     #[serde(default)]
     pub unserved_languages: Vec<UnservedLanguage>,
+    /// Served languages whose `implements` edges were never asked for, and why.
+    ///
+    /// Zero `implements` edges looks the same whether nothing implements
+    /// anything or nobody asked, and a summary built on the graph cannot tell
+    /// the two apart — so the second case is named here. Sorted by language.
+    #[serde(default)]
+    pub implements_gaps: Vec<ImplementsGap>,
+    /// Body-less container declarations left with no edge to their body, and
+    /// why. Each is offered for a summary grounded in nothing, and every
+    /// container above it waits on that summary, so the gap is named here
+    /// rather than read as a complete graph. Sorted by node id.
+    #[serde(default)]
+    pub declared_body_gaps: Vec<DeclaredBodyGap>,
+    /// Re-exporting statements left with no edge to what they expose, and
+    /// why. Sorted by path, then line.
+    #[serde(default)]
+    pub re_export_gaps: Vec<ReExportGap>,
     /// Per-lockfile within-corpus dependency-graph materialization results (S4)
     /// — one entry per discovered `Cargo.lock`/`package-lock.json` whose
     /// `deps.Package`/`depends_on` graph was folded into THIS ingest's atomic
@@ -1295,6 +1390,12 @@ pub struct IngestReport {
     /// dropped (SPEC §1.1.22 NO SILENT CAPS). Empty on a repo with no lockfile.
     #[serde(default)]
     pub lockfile_dependencies: Vec<LockfileDependencyReport>,
+    /// The declared skip list this ingest applied, each list with its layer.
+    /// The files it kept out are named once, in [`Self::not_read`] under
+    /// "On the skip list". Older wire reports deserialize as "no list
+    /// recorded".
+    #[serde(default)]
+    pub skip_list: SkipListReport,
     /// Value-only content-embedding result for this ingest call. It never
     /// contains source text, embedding vectors, provider internals, or
     /// credentials. Older wire reports without this field deserialize as the
@@ -1311,6 +1412,26 @@ pub struct IngestReport {
     /// without the transform did.
     #[serde(default)]
     pub content_splits: ContentSplitReport,
+    /// Summary vectors written for summaries this ingest carried forward. Not
+    /// part of [`Self::embedding`], which partitions CONTENT inputs; without
+    /// it a reader cannot tell a carried summary was re-embedded. Older wire
+    /// reports deserialize as zero, which is what they wrote.
+    #[serde(default)]
+    pub carried_summary_vectors: u64,
+    /// The ignore patterns this call declared beyond `.gitignore`. A re-ingest
+    /// without one refuses again on what it named; a file ignored now that an
+    /// earlier ingest built is evicted like any file gone from the walk.
+    #[serde(default)]
+    pub ignore_patterns: Vec<String>,
+    /// Files those patterns removed from this ingest. Not counted in
+    /// [`Self::files_walked`].
+    #[serde(default)]
+    pub files_ignored_by_call: u64,
+    /// Files Hylla itself left out before routing — the skip list, dot
+    /// paths, build surfaces, `.env` — each named. Not counted in
+    /// [`Self::files_walked`].
+    #[serde(default)]
+    pub not_read: crate::not_read::NotRead,
 }
 
 #[cfg(test)]
@@ -1789,6 +1910,21 @@ mod tests {
                 language: "ruby".to_string(),
                 files: 3,
             }],
+            implements_gaps: vec![ImplementsGap {
+                language: "go".to_string(),
+                reason: ImplementsGapReason::NothingDeclaredImplementable,
+            }],
+            declared_body_gaps: vec![DeclaredBodyGap {
+                node_id: "example/foo@main::src/lib.rs/report".to_string(),
+                reason: DeclaredBodyGapReason::ServerPlacedNowhere,
+            }],
+            re_export_gaps: vec![ReExportGap {
+                node_id: "example/foo@main::src/lib.rs".to_string(),
+                path: "src/lib.rs".to_string(),
+                line: 3,
+                name: None,
+                reason: ReExportGapReason::NoNameToPlace,
+            }],
             lockfile_dependencies: vec![LockfileDependencyReport {
                 path: Utf8PathBuf::from("Cargo.lock"),
                 ecosystem: "cargo".to_string(),
@@ -1799,6 +1935,13 @@ mod tests {
                     edges_self_referential: 1,
                 },
             }],
+            skip_list: SkipListReport {
+                declared: Some(Box::new(crate::skiplist::SkipList::from_literals(
+                    &[],
+                    &["vendor"],
+                    &["png"],
+                ))),
+            },
             embedding: completed_embedding_report(),
             content_splits: ContentSplitReport {
                 limit_chars: Some(4000),
@@ -1808,6 +1951,17 @@ mod tests {
                     chars: 7000,
                 }],
             },
+            carried_summary_vectors: 2,
+            ignore_patterns: vec!["*.jl".to_owned()],
+            files_ignored_by_call: 1,
+            not_read: {
+                let mut not_read = crate::not_read::NotRead::default();
+                not_read.push(
+                    crate::not_read::NotReadReason::SkipList,
+                    Utf8PathBuf::from("vendor/a.jl"),
+                );
+                not_read
+            },
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();
@@ -1816,7 +1970,9 @@ mod tests {
         let mut old_wire = serde_json::to_value(&report).unwrap();
         old_wire.as_object_mut().unwrap().remove("embedding");
         old_wire.as_object_mut().unwrap().remove("content_splits");
+        old_wire.as_object_mut().unwrap().remove("skip_list");
         let old: IngestReport = serde_json::from_value(old_wire).unwrap();
+        assert_eq!(old.skip_list, SkipListReport::default());
         assert_eq!(old.embedding, EmbeddingRunReport::default());
         assert!(
             old.content_splits.is_empty() && old.content_splits.limit_chars.is_none(),

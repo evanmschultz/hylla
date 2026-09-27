@@ -2,8 +2,8 @@
 //!
 //! A compiled constant a user cannot override is a HYLLA.md §1 violation even
 //! when its value is the one we want, so the floor arrives as data: the route's
-//! `deny_set_ref` names an editable asset under `packaging/`, the resolve layer
-//! loads it, and the adapter stamps exactly what it was handed.
+//! `deny_set_ref` names an editable deny set in `settings.db`, the resolve layer
+//! reads it, and the adapter stamps exactly what it was handed.
 //!
 //! DL-197 splits what a deny set buys. CONTEXT MINIMALITY needs the adapter to
 //! actually REMOVE the tool from the advertised set; AUTHORITY GATING is the
@@ -160,9 +160,9 @@ impl BuiltinDenySet {
     }
 }
 
-/// The on-disk asset shape: one TOML document under `packaging/lagom/deny/`,
-/// git-tracked and editable beside the lagom policies it accompanies (DL-301,
-/// DL-304 item 1b).
+/// The declared floor as the resolve layer hands it over. The stored form and
+/// its write-time rules belong to `settings.db`; this crate reads no settings,
+/// so the caller builds one of these from what it resolved.
 ///
 /// `deny_unknown_fields` so a misspelled key is a refusal rather than a document
 /// that parses to an EMPTY floor — silently handing an agent the full builtin
@@ -196,18 +196,110 @@ pub struct DenySetDocument {
     pub config_allow: Vec<String>,
 }
 
-/// A shipped `packaging/lagom/deny/*.toml`, parsed through the production
-/// deserializer.
-///
-/// WHY A TEST MAY NOT RESTATE ONE: a hand copy does not move when the asset
-/// moves, so every negative arm keeps passing while the vouch list the gate is
-/// made of grows. Measured — adding `--dangerously-skip-permissions` to the
-/// claude asset left the whole crate green.
+/// The shipped deny sets, as `hylla-settings` compiles them in.
 #[cfg(test)]
-pub(crate) fn shipped_floor(asset: &str) -> BuiltinDenySet {
-    toml::from_str::<DenySetDocument>(asset)
-        .expect("a shipped floor asset parses")
-        .into()
+const SHIPPED_DENY_SETS: &str = include_str!("../../hylla-settings/seed/deny_sets.json");
+
+/// The shipped deny set `name`, parsed through the production deserializer.
+///
+/// WHY A TEST MAY NOT RESTATE ONE: a hand copy does not move when the shipped
+/// set moves, so every negative arm keeps passing while the vouch list the gate
+/// is made of grows. Measured — adding `--dangerously-skip-permissions` to the
+/// claude floor left the whole crate green.
+#[cfg(test)]
+pub(crate) fn shipped_floor(name: &str) -> BuiltinDenySet {
+    let seeds: Vec<Value> =
+        serde_json::from_str(SHIPPED_DENY_SETS).expect("the shipped deny sets parse");
+    let entry = seeds
+        .into_iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("no shipped deny set {name:?}"));
+    let floor: BuiltinDenySet =
+        serde_json::from_value::<DenySetDocument>(entry["deny_set"].clone())
+            .expect("a shipped floor parses")
+            .into();
+    floor
+        .check_env()
+        .expect("a shipped floor declares only listed env switches");
+    floor
+}
+
+/// The env switches a floor's `[settings.env]` may set (DL-387 item 4, amending
+/// DL-164 for these names only). Each turns a harness feature OFF and carries no
+/// secret, so its value may live in a tracked file. Every other name stays
+/// refused: a declared env value has its home in the environment, never on disk.
+///
+/// Each is Claude Code's own variable (code.claude.com/docs/en/env-vars).
+pub const FLOOR_ENV_SWITCHES: [&str; 5] = [
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+    "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS",
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+    "CLAUDE_CODE_DISABLE_CRON",
+];
+
+/// The one value a listed switch may carry. A free value would let a listed name
+/// carry arbitrary bytes to disk, which is the thing the refusal exists to stop.
+pub const FLOOR_ENV_SWITCH_ON: &str = "1";
+
+/// Why a floor's `[settings.env]` was refused. Names the VARIABLE and never its
+/// value, which is the half that may be a secret.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FloorEnvError {
+    /// `env` is present but is not a table of name = value pairs.
+    #[error("floor `[settings.env]` must be a table of NAME = \"1\" switches")]
+    NotATable,
+    /// A name off [`FLOOR_ENV_SWITCHES`].
+    #[error(
+        "floor `[settings.env]` sets `{name}`, which is not a listed non-secret switch; a declared \
+         env value is refused unless its name is one of: {allowed}"
+    )]
+    UnlistedName {
+        /// The refused variable name.
+        name: String,
+        /// The listed names, comma-joined.
+        allowed: String,
+    },
+    /// A listed name carrying anything but [`FLOOR_ENV_SWITCH_ON`].
+    #[error("floor `[settings.env]` `{name}` must be the string \"1\"")]
+    UnsupportedValue {
+        /// The variable whose value was refused.
+        name: String,
+    },
+}
+
+impl BuiltinDenySet {
+    /// Refuses any `[settings.env]` entry that is not a listed switch set to `"1"`.
+    /// Run by the loader, so a bad asset fails before a route resolves, and again
+    /// by every adapter that writes `settings`, so a floor built any other way
+    /// cannot carry a value to disk either.
+    ///
+    /// # Errors
+    /// [`FloorEnvError`] naming the first offending variable.
+    pub fn check_env(&self) -> Result<(), FloorEnvError> {
+        check_floor_env(&self.settings)
+    }
+}
+
+fn check_floor_env(settings: &Map<String, Value>) -> Result<(), FloorEnvError> {
+    let Some(env) = settings.get("env") else {
+        return Ok(());
+    };
+    let Value::Object(env) = env else {
+        return Err(FloorEnvError::NotATable);
+    };
+    for (name, value) in env {
+        if !FLOOR_ENV_SWITCHES.contains(&name.as_str()) {
+            return Err(FloorEnvError::UnlistedName {
+                name: name.clone(),
+                allowed: FLOOR_ENV_SWITCHES.join(", "),
+            });
+        }
+        if value.as_str() != Some(FLOOR_ENV_SWITCH_ON) {
+            return Err(FloorEnvError::UnsupportedValue { name: name.clone() });
+        }
+    }
+    Ok(())
 }
 
 impl From<DenySetDocument> for BuiltinDenySet {
@@ -220,5 +312,68 @@ impl From<DenySetDocument> for BuiltinDenySet {
             argv_allow: doc.argv_allow,
             config_allow: doc.config_allow,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(body: &str) -> Result<BuiltinDenySet, FloorEnvError> {
+        let floor: BuiltinDenySet = toml::from_str::<DenySetDocument>(body)
+            .expect("the document parses")
+            .into();
+        floor.check_env().map(|()| floor)
+    }
+
+    #[test]
+    fn every_listed_switch_set_to_one_is_accepted() {
+        let body = FLOOR_ENV_SWITCHES
+            .iter()
+            .map(|name| format!("{name} = \"1\"\n"))
+            .collect::<String>();
+        let floor = parse(&format!("deny = []\n[settings.env]\n{body}")).expect("listed");
+        assert_eq!(
+            floor.settings()["env"]
+                .as_object()
+                .expect("env table")
+                .len(),
+            FLOOR_ENV_SWITCHES.len()
+        );
+    }
+
+    /// The refusal names the variable and never echoes its value.
+    #[test]
+    fn a_name_off_the_list_is_refused_naming_the_variable_only() {
+        let err = parse("deny = []\n[settings.env]\nANTHROPIC_API_KEY = \"sk-floor-leak\"\n")
+            .expect_err("an unlisted name must refuse");
+        let rendered = format!("{err} {err:?}");
+        assert!(rendered.contains("ANTHROPIC_API_KEY"), "{rendered}");
+        assert!(!rendered.contains("sk-floor-leak"), "{rendered}");
+        assert!(matches!(err, FloorEnvError::UnlistedName { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_listed_switch_with_any_other_value_is_refused() {
+        for value in ["\"0\"", "\"true\"", "\"sk-x\"", "1", "true"] {
+            let err = parse(&format!(
+                "deny = []\n[settings.env]\nCLAUDE_CODE_DISABLE_CRON = {value}\n"
+            ))
+            .expect_err("only \"1\" is accepted");
+            assert_eq!(
+                err,
+                FloorEnvError::UnsupportedValue {
+                    name: "CLAUDE_CODE_DISABLE_CRON".to_owned()
+                },
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_env_that_is_not_a_table_is_refused() {
+        let err = parse("deny = []\n[settings]\nenv = \"CLAUDE_CODE_DISABLE_CRON=1\"\n")
+            .expect_err("env must be a table");
+        assert_eq!(err, FloorEnvError::NotATable);
     }
 }

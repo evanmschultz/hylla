@@ -35,7 +35,10 @@ pub use blob::{BlobError, BlobRef};
 pub use changeset::{ChangeSet, ChangeSetError};
 pub use cursor::Cursor;
 pub use drift::{DriftFinding, DriftKind};
-pub use edge::{ConfidenceTier, ContainsSpan, DEPENDENCY_VERBS, Edge, EdgeError, EdgeFamily};
+pub use edge::{
+    ConfidenceTier, ContainsSpan, DEPENDENCY_VERBS, Edge, EdgeError, EdgeFamily, IMPLEMENTS_VERB,
+    RE_EXPORTS_VERB,
+};
 pub use enrichment::{Enrichment, EnrichmentStatus};
 pub use ids::{NodeId, NodeIdBuilder};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
@@ -57,7 +60,8 @@ pub use search_types::{
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
 pub use unit_rules::{
-    ContainerScope, LanguageContainer, UnitClass, UnitRuleError, UnitRules, declared_spelling,
+    ContainerScope, LanguageContainer, ReExportRule, UnitClass, UnitRuleError, UnitRules,
+    declared_spelling,
 };
 pub use veracity::{Veracity, VeracityOutOfRange};
 pub use weights::{

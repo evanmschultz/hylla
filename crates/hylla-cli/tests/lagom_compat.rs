@@ -1,6 +1,5 @@
 //! Proves the real `hylla serve` binary tolerates lagom's DOUBLE-initialize
-//! handshake shape (see `packaging/lagom/README.md`'s caveats section and
-//! `scratchpad/preflight/lagom_digest.md` § 5): lagom completes its OWN
+//! handshake shape (`scratchpad/preflight/lagom_digest.md` § 5): lagom completes its OWN
 //! `initialize` → `notifications/initialized` → `tools/list` drift probe
 //! against the upstream at spawn time, then forwards the harness's own
 //! LATER `initialize` verbatim on the same stdio session. An rmcp server

@@ -10,7 +10,7 @@
 //! call from state, never cached across writes (the same "cheaply
 //! recomputed from enrichment_status counts" note the plan sketch makes).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope, SnapshotPredicate};
@@ -42,6 +42,10 @@ pub struct AuthorizationReadySnapshot {
     /// Every committed node core from the single pinned node stream used to
     /// derive this snapshot. Missing edge endpoints are never inserted.
     pub node_cores: BTreeMap<NodeId, NodeCore>,
+    /// Every node the policy owes a summary at this pin, summarised or not.
+    pub summarizable: BTreeSet<NodeId>,
+    /// The members of [`Self::summarizable`] already carrying a summary.
+    pub summarized: BTreeSet<NodeId>,
 }
 
 /// Store-backed logic for `hylla_enrichment_ready`: streams every node plus
@@ -85,6 +89,8 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     let mut node_cores: BTreeMap<NodeId, NodeCore> = BTreeMap::new();
     let mut state = EnrichState::new();
     let mut never_summarized: HashSet<NodeId> = HashSet::new();
+    let mut summarizable: BTreeSet<NodeId> = BTreeSet::new();
+    let mut summarized: BTreeSet<NodeId> = BTreeSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
         // Skip in-flight working rows: a bounded frontier is over committed
@@ -106,6 +112,11 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         // node does carry one, so it keeps its step.
         if ineligible {
             never_summarized.insert(node.core.id.clone());
+        } else {
+            summarizable.insert(node.core.id.clone());
+            if enriched {
+                summarized.insert(node.core.id.clone());
+            }
         }
         node_cores.insert(node.core.id.clone(), node.core.clone());
         cores.push(node.core);
@@ -178,6 +189,8 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     Ok(AuthorizationReadySnapshot {
         candidates,
         node_cores,
+        summarizable,
+        summarized,
     })
 }
 
@@ -279,6 +292,153 @@ mod tests {
             span: None,
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
+    }
+
+    fn verb_edge(artifact: &ArtifactRef, from: &str, to: &str, verb: &str) -> Edge {
+        Edge {
+            relation_kind: Some(verb.into()),
+            algo_provenance: "lsp.definition@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            ..import_edge(artifact, from, to, 1)
+        }
+    }
+
+    fn enriched(mut node: Node) -> Node {
+        node.enrichment = Some(Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: format!("summary of {}", node.core.name),
+        });
+        node
+    }
+
+    async fn offered(storage: &LibsqlStorage, scope: &Scope) -> StdHashSet<NodeId> {
+        enrichment_ready(storage, &fixture_policy(), scope, pin1())
+            .await
+            .expect("ready")
+            .units
+            .into_iter()
+            .flat_map(|u| u.node_ids)
+            .collect()
+    }
+
+    /// A type is offered only once the trait it implements carries a summary,
+    /// and a barrel only once the name it re-exports does (DL-398).
+    #[tokio::test]
+    async fn implements_and_re_exports_hold_the_dependant_back() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let shape = node(&artifact, "Shape", "code.Function", 1);
+        let square = node(&artifact, "Square", "code.Function", 1);
+        let exposed = node(&artifact, "area", "code.Function", 1);
+        let barrel = node(&artifact, "index", "code.Function", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    shape.clone(),
+                    square.clone(),
+                    exposed.clone(),
+                    barrel.clone(),
+                ],
+                edges: vec![
+                    verb_edge(&artifact, "Square", "Shape", "implements"),
+                    verb_edge(&artifact, "index", "area", "re-exports"),
+                ],
+            })
+            .await
+            .expect("apply fixture");
+        assert_eq!(
+            offered(&storage, &scope).await,
+            StdHashSet::from([shape.core.id.clone(), exposed.core.id.clone()])
+        );
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![enriched(shape), enriched(exposed)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("summarise the depended-on nodes");
+        assert_eq!(
+            offered(&storage, &scope).await,
+            StdHashSet::from([square.core.id.clone(), barrel.core.id.clone()])
+        );
+    }
+
+    /// Two barrels re-exporting each other, and a trait whose default method
+    /// names its implementor, are cycles: each collapses into ONE unit offered
+    /// whole, and once its members carry summaries the file above them is
+    /// offered — the frontier drains instead of waiting forever.
+    #[tokio::test]
+    async fn re_export_and_implements_cycles_do_not_deadlock_the_frontier() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let a = node(&artifact, "a", "code.Function", 1);
+        let b = node(&artifact, "b", "code.Function", 1);
+        let tr = node(&artifact, "Trait", "code.Function", 1);
+        let ty = node(&artifact, "Type", "code.Function", 1);
+        let file = node(&artifact, "file", "file.Source", 1);
+        let all = [&a, &b, &tr, &ty];
+        let mut edges = vec![
+            verb_edge(&artifact, "a", "b", "re-exports"),
+            verb_edge(&artifact, "b", "a", "re-exports"),
+            verb_edge(&artifact, "Type", "Trait", "implements"),
+            verb_edge(&artifact, "Trait", "Type", "references"),
+        ];
+        edges.extend(
+            all.iter()
+                .map(|n| contains_edge(&artifact, "file", n.core.name.as_str(), 1)),
+        );
+        let mut nodes: Vec<Node> = all.iter().map(|n| (*n).clone()).collect();
+        nodes.push(file.clone());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges,
+            })
+            .await
+            .expect("apply fixture");
+
+        let units: Vec<StdHashSet<NodeId>> =
+            enrichment_ready(&storage, &fixture_policy(), &scope, pin1())
+                .await
+                .expect("ready")
+                .units
+                .into_iter()
+                .map(|u| u.node_ids.into_iter().collect())
+                .collect();
+        let as_set = |nodes: &[&Node]| -> StdHashSet<NodeId> {
+            nodes.iter().map(|n| n.core.id.clone()).collect()
+        };
+        assert_eq!(units.len(), 2, "one unit per cycle: {units:?}");
+        assert!(units.contains(&as_set(&[&a, &b])), "{units:?}");
+        assert!(units.contains(&as_set(&[&tr, &ty])), "{units:?}");
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: all.iter().map(|n| enriched((*n).clone())).collect(),
+                edges: Vec::new(),
+            })
+            .await
+            .expect("summarise both cycles");
+        assert_eq!(
+            offered(&storage, &scope).await,
+            StdHashSet::from([file.core.id.clone()])
+        );
     }
 
     #[derive(Debug)]
@@ -635,6 +795,43 @@ mod tests {
 
         assert_eq!(snapshot.candidates.len(), 1);
         assert_eq!(store.node_calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The snapshot names every node a summary is owed for and which of them carry one, so a
+    /// caller counts the work rather than deriving it; an ineligible node is in neither.
+    #[tokio::test]
+    async fn the_snapshot_names_what_is_owed_and_what_is_done() {
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = fixture_policy();
+        let parent = node(&artifact, "parent", "file.Source", 1);
+        let mut child = node(&artifact, "child", "code.Function", 1);
+        child.enrichment = Some(Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: "a summary".to_string(),
+        });
+        let block = node(&artifact, "block_0", "code.Block", 1);
+        let store = RecorderStore::new(
+            vec![parent.clone(), child.clone(), block],
+            vec![
+                contains_edge(&artifact, "parent", "child", 1),
+                contains_edge(&artifact, "parent", "block_0", 1),
+            ],
+        );
+
+        let snapshot = enrichment_ready_snapshot(&store, &policy, &scope, pin1())
+            .await
+            .expect("snapshot");
+        assert_eq!(
+            snapshot.summarizable,
+            BTreeSet::from([parent.core.id.clone(), child.core.id.clone()])
+        );
+        assert_eq!(snapshot.summarized, BTreeSet::from([child.core.id.clone()]));
     }
 
     #[tokio::test]

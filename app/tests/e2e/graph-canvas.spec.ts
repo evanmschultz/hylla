@@ -5,7 +5,7 @@ import {
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
-import { awaitHoverPick, grantSweepBudget, sweepForNode } from "./hover-sweep";
+import { awaitHoverPick, pickCandidateNode } from "./hover-sweep";
 
 /**
  * FE1c — GraphCanvas render + nav vs the LIVE devserver's exact 65,275-
@@ -111,41 +111,6 @@ async function livePointInvariant(
   }, id);
 }
 
-/** Uses the live renderer's public coordinate transform for one connected pick. */
-async function pickSeamNode(
-  page: Page,
-  requirement: "connected" | "foldable",
-): Promise<{ id: string; sx: number; sy: number } | null> {
-  const candidates = await page.evaluate(
-    (needed) =>
-      (
-        window as unknown as CosmosWindow
-      ).__hyllaCosmos?.getVisiblePointCandidates(needed) ?? [],
-    requirement,
-  );
-  for (const target of candidates) {
-    await page.mouse.move(target.x, target.y);
-    await awaitHoverPick(page);
-    const hovered = await page.evaluate(
-      () =>
-        (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
-        null,
-    );
-    if (hovered === null) continue;
-    const matches = await page.evaluate(
-      ({ id, needed }) => {
-        const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
-        return needed === "foldable"
-          ? (seam?.hasChildren(id) ?? false)
-          : (seam?.hasVisibleNeighbor(id) ?? false);
-      },
-      { id: hovered, needed: requirement },
-    );
-    if (matches) return { id: hovered, sx: target.x, sy: target.y };
-  }
-  return null;
-}
-
 // Serial within each project worker: the desktop-only nav tests otherwise
 // fetch the 65,275-declaration hylla@main graph_view concurrently and saturate the single-conn
 // devserver, tipping the 30s per-test budget (ENV-2 lineage). Cross-project
@@ -207,7 +172,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     const rootBox = await root.boundingBox();
     expect(rootBox).not.toBeNull();
     if (!rootBox) return;
-    const pick = await pickSeamNode(page, "connected");
+    const pick = await pickCandidateNode(page, "connected");
     expect(
       pick,
       "a hoverable node with an immediate neighbor must be found",
@@ -451,7 +416,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     await awaitCosmosReady(page);
 
     await expect(page.getByTestId("graph-canvas-root")).toBeVisible();
-    const foldable = await pickSeamNode(page, "foldable");
+    const foldable = await pickCandidateNode(page, "foldable");
     expect(
       foldable,
       "corpus must contain a foldable (hasChildren) node",
@@ -555,7 +520,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     });
     await awaitCosmosReady(page);
 
-    const foldable = await pickSeamNode(page, "foldable");
+    const foldable = await pickCandidateNode(page, "foldable");
     expect(
       foldable,
       "the live corpus must expose a Cosmos-picked foldable node",
@@ -665,7 +630,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     const rootBox = await root.boundingBox();
     expect(rootBox).not.toBeNull();
     if (!rootBox) return;
-    const foldable = await pickSeamNode(page, "foldable");
+    const foldable = await pickCandidateNode(page, "foldable");
     expect(
       foldable,
       "corpus must expose a foldable node in the left canvas",
@@ -732,8 +697,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     const rootBox = await root.boundingBox();
     expect(rootBox).not.toBeNull();
     if (!rootBox) return;
-    const leftBox = { ...rootBox, width: rootBox.width * 0.72 };
-    const node = await sweepForNode(page, leftBox, grantSweepBudget());
+    const node = await pickCandidateNode(page, "connected");
     expect(node, "corpus must expose a selectable node").not.toBeNull();
     if (!node) return;
 

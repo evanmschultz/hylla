@@ -34,7 +34,8 @@
 # subcommands and seven variadic flags, so a bare word after a flag is
 # undecidable, and undecidable must deny.
 #
-# These are what `default_claude` launches with:
+# These are what the shipped `claude` profile (hylla-settings
+# `seed/harness_profiles.json`) launches with:
 #   claude            the program. Name a wrapper or an absolute path here if
 #                     your route launches one; nothing else may run.
 #   -p                print mode. A route spelling it `--print` vouches that.

@@ -519,6 +519,7 @@ mod tests {
             usage_json: "{}".to_owned(),
             transcript_xxh64: "0".to_owned(),
             applied_deny_json: None,
+            failure_detail: None,
         }
     }
 

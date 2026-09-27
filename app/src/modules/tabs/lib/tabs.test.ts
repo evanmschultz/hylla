@@ -13,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Transform the graph the specs re-import while collecting, where no test
 // timeout runs. Cold, it costs seconds under load inside the first spec's 5 s,
 // and a spec timed out inside `act` leaves React's act queue open for the next.
-import "./openFeature";
 import "./useTabs";
 import "@/modules/sidebar/DesktopSessions";
 import "@/modules/sidebar/lib/desktopSession";
@@ -36,22 +35,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async () => () => {},
-}));
-
-const constructed = vi.fn();
-// Hoisted: the mock's static field reads it when the warm-up imports load.
-const getByLabel = vi.hoisted(() => vi.fn(async (_label: string) => null));
-vi.mock("@tauri-apps/api/webviewWindow", () => ({
-  WebviewWindow: class {
-    static getByLabel = getByLabel;
-    constructor(label: string, options: unknown) {
-      constructed(label, options);
-    }
-    once(event: string, fn: (e: unknown) => void) {
-      if (event === "tauri://created") fn({});
-      return Promise.resolve(() => {});
-    }
-  },
 }));
 
 function viewport(compact: boolean): void {
@@ -81,14 +64,11 @@ function tauriRuntime(): void {
 
 async function load() {
   vi.resetModules();
-  const { openFeature } = await import("./openFeature");
   const { useTabs } = await import("./useTabs");
-  return { openFeature, useTabs };
+  return { useTabs };
 }
 
 beforeEach(() => {
-  constructed.mockClear();
-  getByLabel.mockClear();
   invoke.mockReset();
   callbacks.clear();
 });
@@ -99,98 +79,48 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("graph and kanban open as tabs on the phone", () => {
-  it("the desktop build at phone width opens a window and adds no tab", async () => {
-    viewport(true);
-    tauriRuntime();
-    const { openFeature, useTabs } = await load();
-    const { result } = renderHook(() => useTabs());
+/**
+ * One app: the desktop, the phone and the browser all open the graph and the
+ * board as tabs in the window the user is already in. That no window is asked
+ * for is locked end to end by `kanban-reachable.spec.ts` and
+ * `graph-reachable.spec.ts`, which record every window request.
+ */
+describe("graph and kanban open as tabs in the one window", () => {
+  const builds = [
+    { name: "desktop app", setup: () => tauriRuntime() },
+    { name: "phone app", setup: () => vi.stubEnv("MODE", "mobile") },
+    { name: "plain browser", setup: () => {} },
+  ];
 
-    await act(() => openFeature("graph", result.current.openFeatureTab));
-    expect(constructed).toHaveBeenCalledWith(
-      "graph",
-      expect.objectContaining({ url: "graph.html" }),
-    );
-    expect(result.current.tabs.some((t) => t.kind === "graph")).toBe(false);
-  });
+  for (const build of builds) {
+    it(`${build.name}: one tab per kind, active, reused on reopen`, async () => {
+      viewport(false);
+      build.setup();
+      const { useTabs } = await load();
+      const { result } = renderHook(() => useTabs());
 
-  it("phone: open graph adds a graph tab and never constructs a WebviewWindow", async () => {
-    viewport(true);
-    vi.stubEnv("MODE", "mobile");
-    const { openFeature, useTabs } = await load();
-    const { result } = renderHook(() => useTabs());
+      act(() => {
+        result.current.openFeatureTab("kanban");
+      });
+      const kanban = result.current.tabs.filter((t) => t.kind === "kanban");
+      expect(kanban).toHaveLength(1);
+      expect(result.current.activeId).toBe(kanban[0].id);
 
-    await act(() => openFeature("graph", result.current.openFeatureTab));
-    const graph = result.current.tabs.filter((t) => t.kind === "graph");
-    expect(graph).toHaveLength(1);
-    expect(result.current.activeId).toBe(graph[0].id);
-
-    await act(() => openFeature("graph", result.current.openFeatureTab));
-    expect(result.current.tabs.filter((t) => t.kind === "graph")).toHaveLength(
-      1,
-    );
-    expect(constructed).not.toHaveBeenCalled();
-    expect(getByLabel).not.toHaveBeenCalled();
-  });
-
-  it("phone: open kanban adds a kanban tab and never constructs a WebviewWindow", async () => {
-    viewport(true);
-    vi.stubEnv("MODE", "mobile");
-    const { openFeature, useTabs } = await load();
-    const { result } = renderHook(() => useTabs());
-
-    await act(() => openFeature("kanban", result.current.openFeatureTab));
-    const kanban = result.current.tabs.filter((t) => t.kind === "kanban");
-    expect(kanban).toHaveLength(1);
-    expect(result.current.activeId).toBe(kanban[0].id);
-    expect(constructed).not.toHaveBeenCalled();
-  });
-
-  it("the phone build opens a tab even at desktop width", async () => {
-    viewport(false);
-    vi.stubEnv("MODE", "mobile");
-    const { openFeature, useTabs } = await load();
-    const { result } = renderHook(() => useTabs());
-
-    await act(() => openFeature("graph", result.current.openFeatureTab));
-    expect(result.current.tabs.some((t) => t.kind === "graph")).toBe(true);
-    expect(constructed).not.toHaveBeenCalled();
-  });
-
-  it("desktop width keeps the separate window and adds no tab", async () => {
-    viewport(false);
-    tauriRuntime();
-    const { openFeature, useTabs } = await load();
-    const { result } = renderHook(() => useTabs());
-
-    await act(() => openFeature("kanban", result.current.openFeatureTab));
-    expect(constructed).toHaveBeenCalledWith(
-      "kanban",
-      expect.objectContaining({ url: "kanban.html" }),
-    );
-    expect(result.current.tabs.some((t) => t.kind === "kanban")).toBe(false);
-  });
-
-  /**
-   * The browser build — the devserver, and the only build Playwright can drive — has no
-   * WebviewWindow to construct. Without the tab arm the feature is unreachable there rather than
-   * merely unwindowed, so this locks REACHABILITY, not a preference about windows.
-   *
-   * Its control is the test above: the same call at the same width WITH the runtime present still
-   * opens a window and adds no tab, so a starter that always tabbed would fail there.
-   */
-  it("a plain browser at desktop width opens a tab, because it has no window to open", async () => {
-    viewport(false);
-    const { openFeature, useTabs } = await load();
-    const { result } = renderHook(() => useTabs());
-
-    await act(() => openFeature("kanban", result.current.openFeatureTab));
-    expect(result.current.tabs.filter((t) => t.kind === "kanban")).toHaveLength(
-      1,
-    );
-    expect(constructed).not.toHaveBeenCalled();
-    expect(getByLabel).not.toHaveBeenCalled();
-  });
+      act(() => {
+        result.current.openFeatureTab("graph");
+      });
+      act(() => {
+        result.current.openFeatureTab("kanban");
+      });
+      expect(
+        result.current.tabs.filter((t) => t.kind === "kanban"),
+      ).toHaveLength(1);
+      expect(
+        result.current.tabs.filter((t) => t.kind === "graph"),
+      ).toHaveLength(1);
+      expect(result.current.activeId).toBe(kanban[0].id);
+    });
+  }
 });
 
 /**

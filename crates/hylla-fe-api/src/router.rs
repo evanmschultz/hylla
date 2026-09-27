@@ -28,8 +28,8 @@ use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
     NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
-    TrustDecision, TrustKind, model_setting_key, provider_setting_key, strip_model_setting_prefix,
-    strip_provider_setting_prefix,
+    TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
+    provider_setting_key, strip_model_setting_prefix, strip_provider_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
@@ -180,6 +180,8 @@ pub fn router(state: RouterState) -> Router {
         .route("/graph_head", get(graph_head))
         .route("/enrichment_coverage", get(enrichment_coverage))
         .route("/ingest", post(ingest_start))
+        .route("/ingest_choices", get(ingest_choices))
+        .route("/ingest_type_default", post(ingest_type_default_set))
         .route("/trust_check", post(trust_check))
         .route("/trust_set", post(trust_set))
         .route("/trust_list", get(trust_list))
@@ -206,6 +208,12 @@ pub fn router(state: RouterState) -> Router {
             get(provider_settings_list)
                 .post(provider_settings_upsert)
                 .delete(provider_settings_delete),
+        )
+        .route(
+            "/ui_layout",
+            get(ui_layout_get)
+                .post(ui_layout_set)
+                .delete(ui_layout_reset),
         )
         .route(
             "/routes",
@@ -451,6 +459,25 @@ async fn ingest_start(
     Ok(Json(state.api.ingest_start(req).await?))
 }
 
+/// `GET /ingest_choices`: every artifact type and prompt set an ingest may
+/// declare, with the user's saved prompt set per type.
+async fn ingest_choices(
+    State(state): State<RouterState>,
+) -> Result<Json<crate::dto::IngestChoices>, FeError> {
+    Ok(Json(state.api.ingest_choices().await?))
+}
+
+/// `POST /ingest_type_default`: saves or clears the user's prompt set for one
+/// type.
+async fn ingest_type_default_set(
+    State(state): State<RouterState>,
+    Json(req): Json<crate::dto::IngestTypeDefaultRequest>,
+) -> Result<StatusCode, FeError> {
+    let _write = state.write_lock.lock().await;
+    state.api.ingest_type_default_set(req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ---------------------------------------------------------------------------
 // Trust / harness / prompt HTTP shims: `hylla-settings`' typed CRUD over JSON,
 // so a browser-context FE reaches the same doors the desktop IPC does.
@@ -605,6 +632,10 @@ impl IntoResponse for SettingsHttpError {
                     // position and the rule only — the rejected element may BE
                     // the pasted secret, so `e.to_string()` cannot echo it.
                     | SettingsError::InvalidRouteEnvName { .. }
+                    // The same refusal for a profile's passed variable NAMES.
+                    | SettingsError::InvalidProfileEnvName { .. }
+                    // A blank or whitespace effort: the caller's level to fix.
+                    | SettingsError::InvalidRouteEffort { .. }
                     // The caller declared a node type with a blank half, which
                     // only the caller can correct. The variant carries the raw
                     // kind the caller itself sent and a `&'static str` naming
@@ -615,7 +646,13 @@ impl IntoResponse for SettingsHttpError {
                     // caller's to correct. Each variant carries the key the
                     // caller itself sent and never the rejected body.
                     | SettingsError::BlankPromptTemplate { .. }
-                    | SettingsError::UnservablePromptTemplate { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::UnservablePromptTemplate { .. }
+                    // A lagom ceiling or deny set the caller declared breaks the
+                    // write rule, or a route the caller declared names one that
+                    // does not exist: both the caller's to fix. The variants
+                    // name the variable of a refused env entry, never its value.
+                    | SettingsError::InvalidLagomAsset { .. }
+                    | SettingsError::UnknownLagomAsset { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
@@ -643,7 +680,10 @@ impl IntoResponse for SettingsHttpError {
                     // resubmits the same request.
                     // The variant carries the referencing keys only, so
                     // `e.to_string()` echoes no other declared column.
-                    | SettingsError::ProfileInUse { .. } => StatusCode::CONFLICT,
+                    | SettingsError::ProfileInUse { .. }
+                    // The same shape for a custom lagom ceiling or deny set a
+                    // route still names.
+                    | SettingsError::LagomAssetInUse { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     | SettingsError::Backend(_)
@@ -886,6 +926,10 @@ struct HarnessWire {
     argv: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// Variable NAMES the spawn passes from its environment. Required: the
+    /// write replaces the row, so an omitted field would silently clear the
+    /// pass-through and break the next spawn far from the edit.
+    env_names: Vec<String>,
     #[serde(default)]
     cwd: Option<String>,
     config_dir: String,
@@ -909,6 +953,7 @@ impl HarnessWire {
             name: p.name,
             argv: p.argv,
             env: p.env,
+            env_names: p.env_names,
             cwd: p.cwd.map(|c| c.into_string()),
             config_dir: p.config_dir.into_string(),
             mcp_seed: p.mcp_seed,
@@ -929,6 +974,7 @@ impl HarnessWire {
             name: self.name,
             argv: self.argv,
             env: self.env,
+            env_names: self.env_names,
             cwd: self.cwd.map(Utf8PathBuf::from),
             config_dir: Utf8PathBuf::from(self.config_dir),
             mcp_seed: self.mcp_seed,
@@ -1528,6 +1574,44 @@ async fn provider_settings_delete(
 }
 
 // ---------------------------------------------------------------------------
+// The desktop layout row, mirroring the Tauri `hylla_ui_layout_*` commands so
+// Playwright drives the same store the app does.
+// ---------------------------------------------------------------------------
+
+/// `GET /ui_layout`: the saved layout, or `null` when none is saved. A row that
+/// is not a valid layout is a loud 500, never read as absent.
+async fn ui_layout_get(
+    State(state): State<RouterState>,
+) -> Result<Json<Option<WorkbenchLayout>>, SettingsHttpError> {
+    Ok(Json(state.settings.workbench().await?))
+}
+
+/// `POST /ui_layout`: saves the layout whole. Invalid = 400 with nothing written.
+async fn ui_layout_set(
+    State(state): State<RouterState>,
+    WireJson(layout): WireJson<WorkbenchLayout>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .workbench_set(&layout)
+        .await
+        .map_err(|e| match e {
+            WorkbenchError::Invalid(_) => SettingsHttpError::Bad(e.to_string()),
+            WorkbenchError::Settings(e) => SettingsHttpError::Settings(e),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /ui_layout`: forgets the saved layout; the body says whether one existed.
+async fn ui_layout_reset(
+    State(state): State<RouterState>,
+) -> Result<Json<bool>, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    Ok(Json(state.settings.workbench_reset().await?))
+}
+
+// ---------------------------------------------------------------------------
 // Declaration doors — workflow definitions + agent routes.
 //
 // Mirrors the Tauri `hylla_workflow_*` / `hylla_routes_*` commands so a browser
@@ -1715,10 +1799,19 @@ struct AgentRouteWire {
     model: String,
     base_policy_ref: String,
     upstream_command: String,
-    #[serde(default)]
+    /// Required, as every declared column below: the write replaces the row, so
+    /// a default would silently strip what is stored.
     upstream_args: Vec<String>,
-    #[serde(default)]
     upstream_env_names: Vec<String>,
+    /// Required key, nullable value: `null` is no declaration, `""` names the
+    /// empty-named asset, and an omitted key is refused rather than read as
+    /// either.
+    #[serde(deserialize_with = "Option::deserialize")]
+    deny_set_ref: Option<String>,
+    /// Required key, nullable value: `null` declares no effort; an omitted key is refused so a
+    /// write cannot silently drop a stored one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    effort: Option<String>,
     #[serde(default)]
     updated_at: i64,
 }
@@ -1735,6 +1828,8 @@ impl AgentRouteWire {
             upstream_command: r.upstream_command,
             upstream_args: r.upstream_args,
             upstream_env_names: r.upstream_env_names,
+            deny_set_ref: r.deny_set_ref,
+            effort: r.effort,
             updated_at: r.updated_at.unix_timestamp(),
         }
     }
@@ -1753,9 +1848,8 @@ impl AgentRouteWire {
             upstream_args: self.upstream_args,
             upstream_env_names: self.upstream_env_names,
             updated_at: donor.updated_at,
-            // The wire carries no deny-set field yet, so there is nothing to
-            // declare here and ABSENT is the only honest value.
-            deny_set_ref: None,
+            deny_set_ref: self.deny_set_ref,
+            effort: self.effort,
         }
     }
 }
@@ -1843,6 +1937,76 @@ mod tests {
         let board: KanbanBoard = serde_json::from_slice(&bytes).expect("board json");
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"triage"), "{names:?}");
+    }
+
+    /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
+    /// with a 400 that leaves the saved one standing, and reset forgets it.
+    #[tokio::test]
+    async fn ui_layout_route_saves_refuses_and_resets_the_row() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let send = |method: &str, body: Option<serde_json::Value>| {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri("/ui_layout")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+                .expect("request");
+            oneshot(app.clone(), request)
+        };
+        let read = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        };
+        let layout = serde_json::json!({
+            "version": 1,
+            "primarySide": "right",
+            "regions": { "primary": ["explorer"], "secondary": ["board"], "main": ["terminal", "board"] },
+            "active": { "primary": "explorer", "secondary": null },
+            "minimized": [],
+            "sizes": { "primary": 300.0 }
+        });
+
+        let (status, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!((status, body), (StatusCode::OK, serde_json::Value::Null));
+
+        let saved = send("POST", Some(layout.clone())).await.expect("post");
+        assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+        let (status, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!((status, body), (StatusCode::OK, layout.clone()));
+
+        let mut bad = layout.clone();
+        bad["minimized"] = serde_json::json!(["graph"]);
+        let (status, body) = read(send("POST", Some(bad)).await.expect("post")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.to_string().contains("graph"), "{body}");
+        let (_, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!(body, layout, "a refused write leaves the saved layout");
+
+        let (status, body) = read(send("DELETE", None).await.expect("delete")).await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, serde_json::Value::Bool(true))
+        );
+        let (_, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!(body, serde_json::Value::Null);
     }
 
     /// `POST /card_answer` on a host with no runner is a typed 501 naming why, never a 200 for an
@@ -1996,8 +2160,8 @@ mod tests {
             ),
             (
                 "config",
-                CardAnswerError::Config(Arc::new(hylla_config::ConfigError::MissingPolicyRoot {
-                    key: "lagom.policy_root".into(),
+                CardAnswerError::Config(Arc::new(hylla_config::ConfigError::EmptyPathValue {
+                    key: "data_dir".into(),
                 })),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
@@ -2298,12 +2462,13 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: profile.to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: stamp,
             deny_set_ref: None,
+            effort: None,
         };
         db.routes_set(&route("claude")).await.expect("route");
 
@@ -2334,12 +2499,7 @@ mod tests {
             .expect("body");
         let text = String::from_utf8(body.to_vec()).expect("utf8 body");
         assert!(text.contains("enricher"), "no referencing key: {text}");
-        for leaked in [
-            "--ARGV-SENTINEL",
-            "ENV_NAME_SENTINEL",
-            "packaging/lagom",
-            "opus",
-        ] {
+        for leaked in ["--ARGV-SENTINEL", "ENV_NAME_SENTINEL", "researcher", "opus"] {
             assert!(
                 !text.contains(leaked),
                 "409 body leaked a non-key column {leaked:?}: {text}"
@@ -2385,12 +2545,13 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: "claude".to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: donor.updated_at,
             deny_set_ref: None,
+            effort: None,
         })
         .await
         .expect("route");
@@ -2487,12 +2648,13 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: donor.name.clone(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned(), placeholder.to_owned()],
             updated_at: donor.updated_at,
             deny_set_ref: None,
+            effort: None,
         };
 
         let err = db.routes_set(&route).await.expect_err("must refuse");
@@ -2520,6 +2682,225 @@ mod tests {
         );
     }
 
+    /// A blank or whitespace effort is the caller's to fix: a 400 naming the column, and the
+    /// stored row keeps its declared effort.
+    #[tokio::test]
+    async fn route_blank_effort_is_a_400_and_keeps_the_row() {
+        for bad in ["", "lo w"] {
+            let (app, db) = harness_app().await;
+            let stored = seeded_route(&db).await;
+            let mut body =
+                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("json");
+            body["effort"] = serde_json::Value::from(bad);
+            let response = oneshot(app, route_post(&body)).await.expect("infallible");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad:?}");
+            let text = String::from_utf8(
+                axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body")
+                    .to_vec(),
+            )
+            .expect("utf8");
+            assert!(text.contains("agent_routes.effort"), "{bad:?}: {text}");
+            let after = db
+                .routes_get(&stored.agent_type)
+                .await
+                .expect("get")
+                .expect("row");
+            assert_eq!(after.effort, stored.effort, "{bad:?}");
+        }
+    }
+
+    /// A router over a seeded settings db, plus a handle to read that db back.
+    async fn harness_app() -> (Router, Arc<SettingsDb>) {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let state = RouterState::new(api, settings, empty_work().await)
+            .await
+            .expect("state");
+        let db = Arc::clone(&state.settings);
+        (router(state), db)
+    }
+
+    /// `POST /harness` with `body` as JSON.
+    fn harness_post(body: &serde_json::Value) -> Request {
+        axum::http::Request::post("/harness")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    /// A seeded profile rendered as the wire body a client would send.
+    async fn seeded_wire(db: &SettingsDb, name: &str) -> serde_json::Value {
+        let row = db
+            .harness_get(name)
+            .await
+            .expect("get")
+            .expect("seeded row");
+        serde_json::to_value(HarnessWire::from_profile(row)).expect("wire json")
+    }
+
+    /// A profile declaring a non-NAME `env_names` element is a 400 through the
+    /// REAL handler, locating the element without echoing it (it may be a
+    /// pasted secret), and the stored row is untouched.
+    #[tokio::test]
+    async fn harness_env_name_refusal_is_a_400_locating_the_element_without_echoing_it() {
+        let placeholder = "QZSYNTHETICPLACEHOLDERVALUE9X4TVB8";
+        let (app, db) = harness_app().await;
+        let before = db.harness_get("claude").await.expect("get").expect("row");
+        let mut body = seeded_wire(&db, "claude").await;
+        body["env_names"] = serde_json::json!(["PATH", placeholder]);
+
+        let response = oneshot(app, harness_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(text.contains("env_names"), "no column: {text}");
+        assert!(text.contains("element 1"), "no position: {text}");
+        assert!(!text.contains(placeholder), "echoed the element: {text}");
+        let after = db.harness_get("claude").await.expect("get").expect("row");
+        assert_eq!(after.env_names, before.env_names);
+    }
+
+    /// An update that omits `env_names` is refused, not read as "none": the
+    /// write replaces the row, so a default would silently strip the declared
+    /// pass-through and fail the next spawn far from this edit.
+    #[tokio::test]
+    async fn harness_post_without_env_names_is_refused_and_keeps_the_row() {
+        let (app, db) = harness_app().await;
+        let before = db.harness_get("claude").await.expect("get").expect("row");
+        assert!(
+            !before.env_names.is_empty(),
+            "precondition: the seeded row declares names"
+        );
+        let mut body = seeded_wire(&db, "claude").await;
+        body.as_object_mut()
+            .expect("object")
+            .remove("env_names")
+            .expect("wire carries env_names");
+
+        let response = oneshot(app, harness_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(
+            text.contains("env_names"),
+            "refusal does not name it: {text}"
+        );
+        let after = db.harness_get("claude").await.expect("get").expect("row");
+        assert_eq!(after.env_names, before.env_names);
+    }
+
+    /// A stored route whose every declared column is non-default, so a write
+    /// that dropped any one of them is visible in the read-back.
+    async fn seeded_route(db: &SettingsDb) -> AgentRouteRow {
+        let donor = db.harness_get("claude").await.expect("get").expect("row");
+        let stored = AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: donor.name.clone(),
+            model: "opus".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            updated_at: donor.updated_at,
+            deny_set_ref: Some("claude-default".to_owned()),
+            effort: Some("low".to_owned()),
+        };
+        db.routes_set(&stored).await.expect("seed route");
+        db.routes_get("enricher").await.expect("get").expect("row")
+    }
+
+    fn route_post(body: &serde_json::Value) -> axum::http::Request<Body> {
+        axum::http::Request::post("/routes")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    /// Posting back exactly what was listed leaves every declared column as
+    /// stored: an edit that re-sends the row must never wipe a column the
+    /// wire failed to carry.
+    #[tokio::test]
+    async fn route_post_of_the_listed_row_keeps_every_declared_column() {
+        let (app, db) = harness_app().await;
+        let stored = seeded_route(&db).await;
+        let body = serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+
+        let response = oneshot(app, route_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.upstream_args, stored.upstream_args);
+        assert_eq!(after.upstream_env_names, stored.upstream_env_names);
+        assert_eq!(after.deny_set_ref, stored.deny_set_ref);
+        assert_eq!(after.effort, stored.effort);
+    }
+
+    /// A route update omitting any declared column is refused, not read as
+    /// "none": the write replaces the row, so a default would silently strip
+    /// what is stored. `deny_set_ref: null` stays a valid explicit absence.
+    #[tokio::test]
+    async fn route_post_omitting_a_declared_column_is_refused_and_keeps_the_row() {
+        for field in [
+            "upstream_args",
+            "upstream_env_names",
+            "deny_set_ref",
+            "effort",
+        ] {
+            let (app, db) = harness_app().await;
+            let stored = seeded_route(&db).await;
+            let mut body =
+                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+            body.as_object_mut()
+                .expect("object")
+                .remove(field)
+                .unwrap_or_else(|| panic!("wire carries {field}"));
+
+            let response = oneshot(app, route_post(&body)).await.expect("infallible");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+            assert!(
+                text.contains(field),
+                "refusal does not name {field}: {text}"
+            );
+            let after = db.routes_get("enricher").await.expect("get").expect("row");
+            assert_eq!(after.upstream_args, stored.upstream_args, "{field}");
+            assert_eq!(
+                after.upstream_env_names, stored.upstream_env_names,
+                "{field}"
+            );
+            assert_eq!(after.deny_set_ref, stored.deny_set_ref, "{field}");
+            assert_eq!(after.effort, stored.effort, "{field}");
+        }
+
+        let (app, db) = harness_app().await;
+        let stored = seeded_route(&db).await;
+        let mut body = serde_json::to_value(AgentRouteWire::from_row(stored)).expect("wire");
+        body["deny_set_ref"] = serde_json::Value::Null;
+        let response = oneshot(app, route_post(&body)).await.expect("infallible");
+        assert_eq!(
+            response.status(),
+            StatusCode::NO_CONTENT,
+            "null is a declaration"
+        );
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.deny_set_ref, None);
+    }
+
     /// A minimal valid model-setting payload (model id only).
     fn model_setting(model: &str) -> AlgoModelSetting {
         AlgoModelSetting {
@@ -2527,7 +2908,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -2543,6 +2927,7 @@ mod tests {
             timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
             response_format: None,
+            request_extra: None,
         }
     }
 
@@ -2689,7 +3074,7 @@ mod tests {
     async fn model_settings_crud_validation_and_no_leak() {
         let db = SettingsDb::open_in_memory().await.expect("open");
 
-        let mut s = model_setting("openai/gpt-x");
+        let mut s = model_setting("openrouter/z-ai/glm-5.3-flash");
         s.max_input_tokens = Some(8000);
         store_model_setting(
             &db,
@@ -2706,7 +3091,7 @@ mod tests {
         let listed = fetch_model_settings(&db).await.expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].algo_id, "summary");
-        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.model, "openrouter/z-ai/glm-5.3-flash");
         assert_eq!(listed[0].setting.max_input_tokens, Some(8000));
         assert!(listed[0].updated_at > 0);
 
@@ -2791,7 +3176,7 @@ mod tests {
             &db,
             &ModelSettingWire {
                 algo_id: "summary".into(),
-                setting: model_setting("openai/gpt-x"),
+                setting: model_setting("openrouter/z-ai/glm-5.3-flash"),
                 updated_at: 0,
             },
             false,
@@ -3092,11 +3477,13 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: profile_name.to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             // "b c" holds an embedded space: a join/split round trip would tear it.
             upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            deny_set_ref: Some("claude-default".to_owned()),
+            effort: None,
             updated_at: 0,
         }
     }

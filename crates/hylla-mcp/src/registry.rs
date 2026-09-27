@@ -370,6 +370,62 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_admin_artifact_type_list",
+        summary: "Orch-only: lists every artifact type an ingest may declare, with what each covers and the user's prompt set for it.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_artifact_type_get",
+        summary: "Orch-only: fetches one artifact type.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_artifact_type_create",
+        summary: "Orch-only: declares a new artifact type with a description and the languages and formats it covers.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_artifact_type_update",
+        summary: "Orch-only: replaces one artifact type's description and what it covers.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_artifact_type_delete",
+        summary: "Orch-only: deletes one artifact type when no prompt set serves it.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_prompt_set_types_set",
+        summary: "Orch-only: declares which artifact types one prompt set serves, replacing the list.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_artifact_type_default_set",
+        summary: "Orch-only: declares the prompt set the app shows pre-filled for one artifact type, or clears it. No ingest reads it.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_admin_workflow_upsert",
         summary: "Orch-only: validates and upserts a caller-supplied workflow declaration.",
         category: ToolCategory::Settings,
@@ -434,10 +490,10 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     // The phone link's settings.db row: the same declaration the desktop app's
-    // Settings > Phone link writes, through the same validated write.
+    // Settings > Pairing writes, through the same validated write.
     ToolSpec {
         wire_name: "hylla_admin_phone_link_get",
-        summary: "Orch-only: reads the phone link settings (on/off, listen address, commands).",
+        summary: "Orch-only: reads the Pairing settings (on/off, listen address, commands).",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -445,7 +501,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_phone_link_set",
-        summary: "Orch-only: validates and saves the phone link settings; a running desktop applies them without a relaunch.",
+        summary: "Orch-only: validates and saves the Pairing settings; a running desktop applies them without a relaunch.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -489,9 +545,63 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists every kanban card with its comments, open questions and outcomes.",
+        summary: "Orch-only: lists every kanban card with its comments, open questions and outcomes. Archived cards are left out unless include_archived is true.",
         category: ToolCategory::Work,
         mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // The orchestrator's own board writes. `Sm`: an unpinned serve only, since
+    // the author is a free argument rather than a pin.
+    ToolSpec {
+        wire_name: "hylla_card_create",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Board state writes. `Sm` like create: they take the card as a free
+    // argument, so an agent's card-pinned serve reaches none of them, not even
+    // for its own card. Archive is the one way a card leaves the board; there
+    // is no delete.
+    ToolSpec {
+        wire_name: "hylla_card_move",
+        summary: "Orch-only: moves a board card to a declared column. Refuses an undeclared column.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_archive",
+        summary: "Orch-only: archives a board card. It leaves the default board read; the card, its history and its thread stay stored and readable with include_archived.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_unarchive",
+        summary: "Orch-only: returns an archived board card to the default board read.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_question_ask",
+        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_question_answer",
+        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open.",
+        category: ToolCategory::Work,
+        mutating: true,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -706,6 +816,8 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Privileged: ingests an artifact into the graph (full tier only). \
                   WARNING: ingestion runs language servers, which EXECUTE code from the \
                   ingested source. Ingest only trusted code. \
+                  Every call names artifact_type and prompt_profile. A file Hylla cannot \
+                  parse refuses the whole ingest before any write; leave it out with ignore. \
                   Hylla does not check language project-config files such as tsconfig.json: \
                   a malformed one neither fails this call nor appears in its result, and the \
                   language server's own complaint about it is not relayed.",
@@ -947,6 +1059,13 @@ mod tests {
             "hylla_admin_group_get",
             "hylla_admin_group_list",
             "hylla_admin_group_delete",
+            "hylla_admin_artifact_type_list",
+            "hylla_admin_artifact_type_get",
+            "hylla_admin_artifact_type_create",
+            "hylla_admin_artifact_type_update",
+            "hylla_admin_artifact_type_delete",
+            "hylla_admin_prompt_set_types_set",
+            "hylla_admin_artifact_type_default_set",
             "hylla_admin_workflow_upsert",
             "hylla_admin_workflow_get",
             "hylla_admin_workflow_list",
@@ -958,6 +1077,12 @@ mod tests {
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
             "hylla_board_get",
+            "hylla_card_create",
+            "hylla_card_move",
+            "hylla_card_archive",
+            "hylla_card_unarchive",
+            "hylla_question_ask",
+            "hylla_question_answer",
             "hylla_workflow_run",
             "hylla_workflow_resume",
         ]
@@ -1068,6 +1193,13 @@ mod tests {
             ("hylla_admin_group_get", Sm),
             ("hylla_admin_group_list", Sm),
             ("hylla_admin_group_delete", Sm),
+            ("hylla_admin_artifact_type_list", Sm),
+            ("hylla_admin_artifact_type_get", Sm),
+            ("hylla_admin_artifact_type_create", Sm),
+            ("hylla_admin_artifact_type_update", Sm),
+            ("hylla_admin_artifact_type_delete", Sm),
+            ("hylla_admin_prompt_set_types_set", Sm),
+            ("hylla_admin_artifact_type_default_set", Sm),
             ("hylla_admin_workflow_upsert", Sm),
             ("hylla_admin_workflow_get", Sm),
             ("hylla_admin_workflow_list", Sm),
@@ -1083,6 +1215,12 @@ mod tests {
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
             ("hylla_board_get", Sm),
+            ("hylla_card_create", Sm),
+            ("hylla_card_move", Sm),
+            ("hylla_card_archive", Sm),
+            ("hylla_card_unarchive", Sm),
+            ("hylla_question_ask", Sm),
+            ("hylla_question_answer", Sm),
             ("hylla_workflow_run", Sm),
             ("hylla_workflow_resume", Sm),
             ("hylla_enrichment_context", R),

@@ -31,6 +31,9 @@ pub struct RoutesArgs {
 }
 
 /// `hylla routes` actions — thin projections of the route repo.
+///
+/// Parsed once per process, so `Set`'s size costs nothing a box would buy back.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, clap::Subcommand)]
 pub enum RoutesAction {
     /// Lists every declared route (drained; `--limit` reports truncation).
@@ -52,7 +55,7 @@ pub enum RoutesAction {
         /// Model id handed to the harness.
         #[arg(long)]
         model: String,
-        /// Reference to the sealed lagom base-policy asset.
+        /// Name of the sealed lagom ceiling (`hylla settings list` shows the declared names).
         #[arg(long = "base-policy-ref")]
         base_policy_ref: String,
         /// `argv[0]` of the upstream command.
@@ -68,14 +71,16 @@ pub enum RoutesAction {
         /// value is refused by the store.
         #[arg(long = "env-name", required = true, num_args = 0..=1)]
         env_names: Vec<String>,
-        /// Reference to the builtin-tool deny-set asset, relative to the lagom
-        /// policy root (`packaging/lagom/deny/claude-default.toml` ships one per
-        /// harness). OMITTING it is ABSENCE — no declaration at all — while
-        /// `--deny-set-ref ''` declares the empty-named asset (DL-304); the two
-        /// must stay distinguishable. A route with no declaration is REFUSED at
-        /// spawn, never given a compiled default.
+        /// Name of the builtin-tool deny set (`claude-default` ships one per
+        /// harness). OMITTING it is ABSENCE — no declaration at all — and a route
+        /// with no declaration is REFUSED at spawn, never given a compiled
+        /// default. A name nothing declares is refused at the write.
         #[arg(long = "deny-set-ref")]
         deny_set_ref: Option<String>,
+        /// Reasoning effort the harness is launched at, in its own vocabulary (`low`, `high`,
+        /// …). Omit to declare none: the harness runs its own default.
+        #[arg(long)]
+        effort: Option<String>,
     },
 }
 
@@ -91,7 +96,7 @@ pub struct RouteEntry {
     pub profile_name: String,
     /// Model id handed to the harness.
     pub model: String,
-    /// Reference to the sealed base-policy asset.
+    /// Name of the sealed lagom ceiling.
     pub base_policy_ref: String,
     /// Upstream executable.
     pub upstream_command: String,
@@ -99,9 +104,10 @@ pub struct RouteEntry {
     pub upstream_args: Vec<String>,
     /// Environment variable NAMES, never their values.
     pub upstream_env_names: Vec<String>,
-    /// Reference to the deny-set asset; `null` is ABSENT, `""` is the
-    /// empty-named asset.
+    /// Name of the deny set; `null` is ABSENT.
     pub deny_set_ref: Option<String>,
+    /// Declared reasoning effort; `null` is none declared.
+    pub effort: Option<String>,
     /// Last-write time the repo stamped, RFC 3339.
     pub updated_at: String,
 }
@@ -158,6 +164,7 @@ async fn dispatch(db: &SettingsDb, action: RoutesAction) -> anyhow::Result<Route
             args,
             env_names,
             deny_set_ref,
+            effort,
         } => {
             let route = AgentRouteRow {
                 agent_type,
@@ -172,6 +179,7 @@ async fn dispatch(db: &SettingsDb, action: RoutesAction) -> anyhow::Result<Route
                 // write, so a caller cannot backdate a declaration through here.
                 updated_at: OffsetDateTime::UNIX_EPOCH,
                 deny_set_ref,
+                effort,
             };
             // The probe does not REPLACE the foreign key and is not claimed to:
             // a profile retired between the probe and the write still fails the
@@ -214,6 +222,7 @@ fn to_entry(row: AgentRouteRow) -> RouteEntry {
         upstream_args: row.upstream_args,
         upstream_env_names: row.upstream_env_names,
         deny_set_ref: row.deny_set_ref,
+        effort: row.effort,
         updated_at: row
             .updated_at
             .format(&time::format_description::well_known::Rfc3339)
@@ -243,13 +252,14 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: profile.to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             args: vec!["-p".to_owned()],
             // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
             // credential appears here.
             env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
-            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+            deny_set_ref: Some("claude-default".to_owned()),
+            effort: Some("low".to_owned()),
         }
     }
 
@@ -273,10 +283,8 @@ mod tests {
                     e.upstream_env_names,
                     vec!["SYNTHETIC_TOKEN_NAME".to_string()]
                 );
-                assert_eq!(
-                    e.deny_set_ref.as_deref(),
-                    Some("packaging/lagom/deny/researcher.toml")
-                );
+                assert_eq!(e.deny_set_ref.as_deref(), Some("claude-default"));
+                assert_eq!(e.effort.as_deref(), Some("low"));
             }
             other => panic!("expected Declared, got {other:?}"),
         }
@@ -344,10 +352,36 @@ mod tests {
         assert_eq!(db.routes_list(None).await.expect("list").items.len(), 1);
     }
 
-    /// ABSENT and EMPTY stay different declarations across the CLI seam: omitted
-    /// `--deny-set-ref` reads back `null`, `--deny-set-ref ''` reads back `""`.
+    /// A blank or whitespace effort is refused at the write, naming the column, and writes
+    /// nothing; the control lands a well-formed level straight afterwards.
     #[tokio::test]
-    async fn absent_deny_set_ref_stays_distinct_from_the_empty_named_asset() {
+    async fn a_blank_or_whitespace_effort_is_refused_and_writes_nothing() {
+        let db = open_seeded().await;
+        for bad in ["", " ", "lo w", "low\n"] {
+            let mut action = set("enrichment", "claude");
+            if let RoutesAction::Set { effort, .. } = &mut action {
+                *effort = Some(bad.to_owned());
+            }
+            let err = dispatch(&db, action).await.expect_err("must refuse");
+            assert!(
+                format!("{err:#}").contains("agent_routes.effort"),
+                "{bad:?}: {err:#}"
+            );
+            assert!(
+                db.routes_list(None).await.expect("list").items.is_empty(),
+                "{bad:?} left a row"
+            );
+        }
+        dispatch(&db, set("enrichment", "claude"))
+            .await
+            .expect("control");
+    }
+
+    /// ABSENCE persists as `null` across the CLI seam, while `--deny-set-ref ''` or a
+    /// path to an old asset file names no deny set and is refused, naming the column,
+    /// writing nothing.
+    #[tokio::test]
+    async fn absent_deny_set_ref_persists_and_an_undeclared_name_is_refused() {
         let db = open_seeded().await;
         let declared = |agent_type: &str, deny: Option<String>| {
             let mut action = set(agent_type, "claude");
@@ -359,22 +393,24 @@ mod tests {
         dispatch(&db, declared("absent", None))
             .await
             .expect("absent");
-        dispatch(&db, declared("empty", Some(String::new())))
-            .await
-            .expect("empty");
-
-        let read = |key: &'static str| {
-            let db = &db;
-            async move {
-                db.routes_get(key)
-                    .await
-                    .expect("get")
-                    .expect("route present")
-                    .deny_set_ref
-            }
-        };
-        assert_eq!(read("absent").await, None);
-        assert_eq!(read("empty").await.as_deref(), Some(""));
+        for (key, bad) in [
+            ("empty", ""),
+            ("path", "packaging/lagom/deny/claude-default.toml"),
+        ] {
+            let err = dispatch(&db, declared(key, Some(bad.to_owned())))
+                .await
+                .expect_err("an undeclared deny set must refuse");
+            assert!(format!("{err:#}").contains("deny_set_ref"), "{err:#}");
+            assert_eq!(db.routes_get(key).await.expect("get"), None, "{bad:?}");
+        }
+        assert_eq!(
+            db.routes_get("absent")
+                .await
+                .expect("get")
+                .expect("route present")
+                .deny_set_ref,
+            None
+        );
     }
 
     /// An explicit `--limit` TRUNCATES and the truncation is REPORTED, never
@@ -425,12 +461,14 @@ mod tests {
             "--model",
             "opus",
             "--base-policy-ref",
-            "packaging/lagom/researcher.toml",
+            "researcher",
             "--upstream-command",
             "claude",
             "--arg=-p",
             "--env-name",
             "SYNTHETIC_TOKEN_NAME",
+            "--effort",
+            "low",
         ]);
         match cli.command {
             Commands::Routes(RoutesArgs {
@@ -445,13 +483,15 @@ mod tests {
                         args,
                         env_names,
                         deny_set_ref,
+                        effort,
                     },
             }) => {
+                assert_eq!(effort.as_deref(), Some("low"));
                 assert_eq!(agent_type, "enrichment");
                 assert_eq!(kind, "claude-code");
                 assert_eq!(profile_name, "claude");
                 assert_eq!(model, "opus");
-                assert_eq!(base_policy_ref, "packaging/lagom/researcher.toml");
+                assert_eq!(base_policy_ref, "researcher");
                 assert_eq!(upstream_command, "claude");
                 assert_eq!(args, vec!["-p".to_string()]);
                 assert_eq!(env_names, vec!["SYNTHETIC_TOKEN_NAME".to_string()]);

@@ -1,6 +1,10 @@
 import { ConnectionError, type WebSocketLike } from "@/lib/remote/connection";
 import { type CloseInfo, decodeClose } from "@/lib/remote/frames";
-import { openNativeLink, PhoneLinkError } from "@/lib/remote/nativeLink";
+import {
+  LocalNetworkBlocked,
+  openNativeLink,
+  PhoneLinkError,
+} from "@/lib/remote/nativeLink";
 import { createRpcClient, type RpcClient } from "@/lib/remote/rpcClient";
 
 /** The desktop's command endpoint; the sealed handshake binds it. */
@@ -25,6 +29,9 @@ export class PhoneDialError extends ConnectionError {
   }
 }
 
+/** A desktop not reached because iOS blocked the LAN dial; see {@link LocalNetworkBlocked}. */
+export class LocalNetworkDialError extends ConnectionError {}
+
 /**
  * Opens the pinned desktop's `/rpc` over the native sealed link. The handshake
  * is the admission, so the client is live as soon as the link opens; a link
@@ -44,8 +51,10 @@ export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
     let opened = false;
     // The link reports its own refusal here, before the close it then emits.
     let phone: PhoneLinkError | null = null;
+    let blocked: LocalNetworkBlocked | null = null;
     socket.addEventListener("error", (e) => {
       if (e instanceof PhoneLinkError) phone = e;
+      if (e instanceof LocalNetworkBlocked) blocked = e;
     });
     socket.addEventListener("open", () => {
       opened = true;
@@ -59,6 +68,16 @@ export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
     socket.addEventListener("close", (ev) => {
       if (opened) return;
       const close = decodeClose(ev.code, ev.reason);
+      if (blocked !== null) {
+        reject(
+          new LocalNetworkDialError(
+            "closed-before-auth",
+            blocked.message,
+            close,
+          ),
+        );
+        return;
+      }
       reject(
         phone === null
           ? new ConnectionError(

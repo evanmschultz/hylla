@@ -4,7 +4,7 @@
 //! Every path is tempdir-rooted: nothing here may reach the operator's real state.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::TryStreamExt;
@@ -41,10 +41,6 @@ const ARTIFACT: &str = "github.com/hylla/work-projection";
 const BRANCH: &str = "main";
 const SNAPSHOT: i64 = 7;
 const PROMPT_GROUP: &str = "work-projection-prompts";
-
-fn policy_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn cascade(root: &str) -> Cascade {
     let mut cascade = Cascade::new();
@@ -91,14 +87,17 @@ fn pin_tools() -> Vec<ToolDef> {
     .collect()
 }
 
-/// A floor vouching the stub program below, named by absolute path (an absolute `deny_set_ref`
-/// replaces the policy root it is joined onto). The SHIPPED asset vouches `claude` and nothing
-/// else, so a probe running its own binary declares its own floor.
-fn stub_floor(base: &str) -> String {
-    let path = format!("{base}/claude-stub-floor.toml");
-    std::fs::write(&path, "deny = [\"Bash\"]\nargv_allow = [\"/bin/echo\"]\n")
-        .expect("write the stub floor");
-    path
+/// Declares a floor vouching the stub program below and returns its name. The SHIPPED floor
+/// vouches `claude` and nothing else, so a probe running its own binary declares its own floor.
+async fn stub_floor(settings: &SettingsDb) -> String {
+    settings
+        .deny_set_set(
+            "claude-stub-floor",
+            r#"{"deny":["Bash"],"argv_allow":["/bin/echo","--model"]}"#,
+        )
+        .await
+        .expect("declare the stub floor");
+    "claude-stub-floor".to_string()
 }
 
 /// The stub route: `/bin/echo` stands in for a harness, so each step completes without a model.
@@ -115,8 +114,12 @@ async fn declared_settings(base: &str) -> SettingsDb {
     settings
         .harness_upsert(&DeclaredProfile {
             name: PROFILE.to_string(),
-            argv: vec!["/bin/echo".to_string()],
+            argv: vec![
+                "/bin/echo".to_string(),
+                format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+            ],
             env: BTreeMap::new(),
+            env_names: Vec::new(),
             cwd: None,
             config_dir: RunDir::new(base, "cfg").workspace(),
             mcp_seed: Some(json!({ "mcpServers": {} })),
@@ -135,12 +138,13 @@ async fn declared_settings(base: &str) -> SettingsDb {
             kind: "claude".to_string(),
             profile_name: PROFILE.to_string(),
             model: "projection-model".to_string(),
-            base_policy_ref: "packaging/lagom/enrichment.toml".to_string(),
+            base_policy_ref: "enrichment".to_string(),
             upstream_command: "hylla".to_string(),
             upstream_args: vec!["serve".to_string()],
             upstream_env_names: Vec::new(),
             updated_at: OffsetDateTime::UNIX_EPOCH,
-            deny_set_ref: Some(stub_floor(base)),
+            deny_set_ref: Some(stub_floor(&settings).await),
+            effort: None,
         })
         .await
         .expect("route row");
@@ -167,6 +171,7 @@ fn definition_over(steps: &[&str]) -> WorkflowDefinition {
                     prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 })
                 .collect(),
             edges: steps
@@ -227,6 +232,7 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     let spawner = resolve_spawner(
@@ -235,10 +241,11 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
             settings: settings.clone(),
             prompts,
             audit,
-            policy_root: policy_root(),
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
+            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
     .await
@@ -390,6 +397,7 @@ async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     let spawner = resolve_spawner(
@@ -398,10 +406,11 @@ async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
             settings: settings.clone(),
             prompts,
             audit,
-            policy_root: policy_root(),
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
+            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
     .await

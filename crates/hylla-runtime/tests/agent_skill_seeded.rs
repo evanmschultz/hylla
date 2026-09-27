@@ -16,7 +16,7 @@
 //! copy finds no file, so the capture is absent.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -61,7 +61,7 @@ const SEEDED_AT: &str = ".hylla/agent-protocol.md";
 /// compiled in.
 const ADVERTISED: &str = "advertised by this run's declared upstream";
 
-/// The tools this route pins, and therefore the exact set the skill may name.
+/// The tools the declared upstream advertises, which this run pins against.
 const PINNED: [&str; 5] = [
     "hylla_enrichment_context",
     "hylla_submit_summary",
@@ -70,14 +70,17 @@ const PINNED: [&str; 5] = [
     "hylla_node_full",
 ];
 
+/// The pinned tools `enrichment.toml` keeps: the only ones the skill may name.
+const KEPT: [&str; 3] = [
+    "hylla_enrichment_context",
+    "hylla_submit_summary",
+    "hylla_enrichment_ready",
+];
+
 /// A tool inside the sealed ceiling but NOT pinned by this run — the discriminator for
 /// spawn-filtering. Its presence in a rendered skill would mean the body came from a compiled
 /// list rather than from this spawn's inventory.
 const UNPINNED: &str = "hylla_gdd_commit";
-
-fn policy_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn pin_tools() -> Vec<ToolDef> {
     PINNED
@@ -133,8 +136,12 @@ fn write_capture_script(dir: &str, capture: &str, argv_capture: &str) -> String 
 fn declared_profile(base: &str, argv0: &str) -> DeclaredProfile {
     DeclaredProfile {
         name: PROFILE.to_string(),
-        argv: vec![argv0.to_string()],
+        argv: vec![
+            argv0.to_string(),
+            format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+        ],
         env: BTreeMap::new(),
+        env_names: Vec::new(),
         cwd: None,
         config_dir: RunDir::new(base, "cfg").workspace(),
         mcp_seed: Some(json!({ "mcpServers": {} })),
@@ -147,18 +154,18 @@ fn declared_profile(base: &str, argv0: &str) -> DeclaredProfile {
     }
 }
 
-/// A floor vouching the capture script this probe runs instead of a real `claude`, named by
-/// absolute path (an absolute `deny_set_ref` replaces the policy root it is joined onto). The
-/// SHIPPED asset vouches `claude` and nothing else, so a probe running its own binary declares its
-/// own floor rather than widening the shipped one.
-fn stub_floor(dir: &str, argv0: &str) -> String {
-    let path = format!("{dir}/claude-stub-floor.toml");
-    std::fs::write(
-        &path,
-        format!("deny = [\"Bash\"]\nargv_allow = [\"{argv0}\"]\n"),
-    )
-    .expect("write the stub floor");
-    path
+/// Declares a floor vouching the capture script this probe runs instead of a real `claude`, and
+/// returns its name. The SHIPPED floor vouches `claude` and nothing else, so a probe running its
+/// own binary declares its own floor rather than widening the shipped one.
+async fn stub_floor(settings: &SettingsDb, argv0: &str) -> String {
+    settings
+        .deny_set_set(
+            "claude-stub-floor",
+            &json!({ "deny": ["Bash"], "argv_allow": [argv0, "--model"] }).to_string(),
+        )
+        .await
+        .expect("declare the stub floor");
+    "claude-stub-floor".to_string()
 }
 
 fn declared_route(deny_set_ref: String) -> AgentRouteRow {
@@ -167,12 +174,13 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         kind: HARNESS.to_string(),
         profile_name: PROFILE.to_string(),
         model: MODEL.to_string(),
-        base_policy_ref: "packaging/lagom/enrichment.toml".to_string(),
+        base_policy_ref: "enrichment".to_string(),
         upstream_command: "hylla".to_string(),
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny_set_ref),
+        effort: None,
     }
 }
 
@@ -188,6 +196,7 @@ fn definition() -> WorkflowDefinition {
                 prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                 inputs: Inputs::new(),
                 gate: None,
+                for_each: None,
             }],
             edges: Vec::new(),
         },
@@ -220,7 +229,7 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
         .await
         .expect("persist the harness row");
     settings
-        .routes_set(&declared_route(stub_floor(&base, &argv0)))
+        .routes_set(&declared_route(stub_floor(&settings, &argv0).await))
         .await
         .expect("persist the route row");
     let audit = AuditDb::open(format!("{base}/audit.db").as_str())
@@ -254,6 +263,7 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
             // The route declares NO extra files of its own: the skill must arrive because the
             // spawner seeds it, never because this test handed it over.
             extra_seed_files: Vec::new(),
+            driver: None,
         },
     );
     let spawner = resolve_spawner(
@@ -262,10 +272,11 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
             settings: settings.clone(),
             prompts,
             audit,
-            policy_root: policy_root(),
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
+            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
     .await
@@ -316,12 +327,19 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
         "the seeded file is not the rendered protocol skill: {seeded:?}"
     );
 
-    // GENERATED FROM THE PINNED INVENTORY, not from a list compiled in here: every pinned tool
-    // appears carrying the summary the declared upstream advertised.
-    for name in PINNED {
+    // GENERATED FROM THE PINNED INVENTORY, not from a list compiled in here: every pinned tool the
+    // ceiling keeps appears carrying the summary the declared upstream advertised…
+    for name in KEPT {
         assert!(
             seeded.contains(&format!("- `{name}` — {ADVERTISED}")),
             "the generated block omits {name} or did not render the advertised summary"
+        );
+    }
+    // …and one the upstream advertises but the ceiling drops is never named to the agent.
+    for name in PINNED.iter().filter(|name| !KEPT.contains(name)) {
+        assert!(
+            !seeded.contains(name),
+            "{name} was named to an agent its ceiling keeps it from calling"
         );
     }
 

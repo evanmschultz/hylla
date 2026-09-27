@@ -139,10 +139,11 @@ pub(crate) fn eligibility_policy() -> hylla_enrich::DeclaredEligibilityPolicy {
         .expect("one language")
 }
 
-/// A settings.db holding the shipped unit declaration, for a server whose
-/// ingest embeds real parser output. Every language is then declared as NOT
-/// requiring a language server and no server row is seeded, so a fixture
-/// ingest never depends on a server installed on the test host.
+/// A settings.db holding the shipped unit declaration, artifact types and
+/// prompt sets, for a server whose ingest embeds real parser output. Every
+/// language is then declared as NOT requiring a language server and no server
+/// row is seeded, so a fixture ingest never depends on a server installed on
+/// the test host.
 pub(crate) async fn unit_declared_settings() -> hylla_settings::SettingsDb {
     let settings = hylla_settings::SettingsDb::open_in_memory()
         .await
@@ -151,6 +152,13 @@ pub(crate) async fn unit_declared_settings() -> hylla_settings::SettingsDb {
         .seed_default_unit_rules()
         .await
         .expect("shipped unit-rule seed");
+    settings
+        .seed_default_artifact_types()
+        .await
+        .expect("shipped artifact types");
+    hylla_workflow::seed_shipped_defaults(&settings)
+        .await
+        .expect("shipped prompt sets");
     let languages = settings
         .unit_language_requirements()
         .await
@@ -180,6 +188,56 @@ pub(crate) fn pairing_units() -> hylla_checks::DeclaredUnits {
     let rules = UnitRules::new("fixture", [("function_item".to_string(), UnitClass::Unit)])
         .expect("fixture kinds are distinct");
     hylla_checks::DeclaredUnits::new([rules], |_| Some("fixture")).expect("one language")
+}
+
+/// The `hylla-storage` bytes that DEFINE the trait, bound at COMPILE time.
+///
+/// WHY A SOURCE SCAN IS THE INSTRUMENT: Rust exposes no reflection over a
+/// trait's item set — a `dyn Storage` vtable is not introspectable, and no
+/// macro in THIS crate can enumerate a FOREIGN crate's trait items. The
+/// defining bytes are the only thing holding the whole set, and
+/// `include_str!` makes them a BUILD input, so a method added over there
+/// rebuilds every guard reading them rather than waiting for a reader to
+/// notice a count went stale.
+pub(crate) const STORAGE_TRAIT_SRC: &str = include_str!("../../hylla-storage/src/traits.rs");
+
+/// Names declared at the TOP level of the block whose header line starts
+/// with `header`. Indentation is the block test: a trait item and an impl
+/// item both sit one level in, anything deeper belongs to a default body,
+/// and a column-0 `}` closes the block. A header that matches nothing
+/// returns the empty set, which every guard's set equality then fails on.
+pub(crate) fn method_names_in_block(src: &str, header: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut inside = false;
+    for line in src.lines() {
+        if !inside {
+            inside = line.starts_with(header);
+            continue;
+        }
+        if line == "}" {
+            break;
+        }
+        let Some(item) = line.strip_prefix("    ") else {
+            continue;
+        };
+        let item = item.strip_prefix("async ").unwrap_or(item);
+        let Some(sig) = item.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = sig
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() {
+            names.insert(name);
+        }
+    }
+    names
+}
+
+/// The [`hylla_storage::Storage`] methods, scanned from the trait's bytes.
+pub(crate) fn storage_trait_methods() -> std::collections::BTreeSet<String> {
+    method_names_in_block(STORAGE_TRAIT_SRC, "pub trait Storage")
 }
 
 #[cfg(test)]

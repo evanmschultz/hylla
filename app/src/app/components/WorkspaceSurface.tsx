@@ -191,8 +191,9 @@ export function WorkspaceSurface({
         </div>
       ) : null}
       {FEATURE_KINDS.map((feature) => {
+        // The desktop opens these as views beside the tabs, never as tabs.
         // Mounted only while its tab exists, so a closed tab stops its polling.
-        if (!tabs.some((t) => t.kind === feature)) return null;
+        if (!compact || !tabs.some((t) => t.kind === feature)) return null;
         const shown = kind === feature;
         return (
           <div
@@ -203,7 +204,7 @@ export function WorkspaceSurface({
             )}
             aria-hidden={!shown}
           >
-            <FeatureSurface kind={feature} />
+            <FeatureSurface kind={feature} focusKey={shown ? 1 : null} />
           </div>
         );
       })}

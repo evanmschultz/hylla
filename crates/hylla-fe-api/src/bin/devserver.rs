@@ -360,9 +360,8 @@ fn live_api(
         ))))
 }
 
-/// The ONE algorithm id whose configured vector width bootstraps the devserver
-/// corpus index.
-const EMBED_CONTENT_ALGO: &str = "embed_content";
+// The corpus index's width comes from the same declaration every server resolves.
+use hylla_config::EMBED_CONTENT_ALGO;
 
 /// Opens the devserver corpus DIMENSION-FIRST from the shared `cascade`:
 /// `Some(path)` = the persistent `--db` target, `None` = the in-memory default.
@@ -582,6 +581,10 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
             repo,
             artifact: seed_fixture_artifact(),
             version: "0.0.1".into(),
+            // A Rust crate under the shipped prompt set, named as a user would.
+            artifact_type: "code".into(),
+            prompt_profile: hylla_settings::DEFAULT_PROFILE.as_str().to_owned(),
+            ignore: Vec::new(),
         })
         .await?;
     tracing::info!(
@@ -593,8 +596,31 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// This binary, as the gate every agent it spawns launches.
+fn own_gate() -> Result<hylla_fe_api::GateProgram, BoxError> {
+    let exe = std::env::current_exe()?;
+    let exe = camino::Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| format!("devserver binary path is not UTF-8: {}", p.display()))?;
+    Ok(hylla_fe_api::GateProgram::new(exe)?)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
+    // First, before logging: a spawned agent's MCP entry launched this binary as its gate, and
+    // stdout is that agent's JSON-RPC channel from the first byte.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(invocation) = hylla_fe_api::gate_invocation(&argv) {
+        let served = match invocation {
+            Ok(invocation) => hylla_fe_api::serve_gate(invocation).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = served {
+            eprintln!("hylla gate: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     // Not `?`: `Termination` renders a returned `Err` with `Debug`, which prints
     // the variant name and hides the refusal the operator has to act on.
     if let Err(e) = hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Capture) {
@@ -631,12 +657,21 @@ async fn main() -> Result<(), BoxError> {
     // Opened before the api so every ingest, the fixture seed included, is
     // checked against the declared language servers.
     let dirs = declared_data_dirs(&cascade)?;
-    // Default harness profiles are seeded idempotently so the FE harness list
-    // is never empty and the router state has its `updated_at` donor.
+    // Default harness profiles are seeded so the FE harness list is never empty
+    // and the router state has its `updated_at` donor.
     let settings = open_settings(dirs.as_ref(), &cascade).await?;
-    settings.seed_default_harness_profiles().await?;
-    // Insert-if-absent: a user's edit to a shipped default survives every restart.
     hylla_workflow::seed_shipped_defaults(&settings).await?;
+    // Conffile rule: an unedited shipped row moves to a newer shipped
+    // declaration, an edited one is kept and named, so the operator learns a
+    // fix exists that their edit is holding back.
+    let seeded = settings.seed_default_agent_routes().await?;
+    for key in &seeded.edited_kept {
+        tracing::warn!(
+            row = %key,
+            "stored row differs from the shipped default and was kept as edited; \
+             a newer shipped declaration is available"
+        );
+    }
     settings.seed_default_ingest_declarations().await?;
 
     let api = live_api(&cascade, storage, &settings)?.with_content_embedding(Ok(content_embedding));
@@ -677,21 +712,29 @@ async fn main() -> Result<(), BoxError> {
     }
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;
-    // The policy root and run bounds are NOT required here: the runner refuses an answer naming
-    // whichever is undeclared, so a devserver serving only the board still starts.
+    // The run bounds are NOT required here: the runner refuses an answer naming whichever is
+    // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {
         Some(dirs) => {
             let audit = AuditDb::open(&dirs.audit_db().path).await?;
+            let gate = own_gate()?;
             let starter = WorkflowStarter::new(
                 settings.clone(),
                 audit.clone(),
                 dirs.clone(),
                 cascade.clone(),
                 Author::new(DEVELOPER)?,
+                gate.clone(),
             );
-            let runner =
-                CardAnswerRunner::open(settings, audit, dirs, cascade, Author::new(DEVELOPER)?)
-                    .await?;
+            let runner = CardAnswerRunner::open(
+                settings,
+                audit,
+                dirs,
+                cascade,
+                Author::new(DEVELOPER)?,
+                gate,
+            )
+            .await?;
             state.with_card_answer(runner).with_workflow_start(starter)
         }
         None => {

@@ -276,6 +276,17 @@ fn every_command_this_crate_defines_is_registered_in_the_shipped_handler() {
     );
 }
 
+/// The Pairing panel's address choices fall back to typing on any failure, so
+/// an unregistered lookup would look like a machine with no network.
+#[test]
+fn the_pairing_address_lookup_is_registered() {
+    let registered = registered(&read(&crate_root().join("src/lib.rs")));
+    assert!(
+        registered.iter().any(|c| c == "remote_link_addresses"),
+        "{registered:?}"
+    );
+}
+
 #[test]
 fn the_shipped_handler_holds_what_the_desktop_and_the_phone_call_and_names_the_rest() {
     let root = crate_root();

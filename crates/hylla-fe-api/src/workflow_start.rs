@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, ConfigError, DataDirs};
+use hylla_runtime::GateProgram;
 /// Re-exported so a host branches on the runtime's refusal without a second dep edge to it.
 pub use hylla_runtime::run::DeclaredRunError;
 use hylla_runtime::run::{DeclaredRunHost, run_declared};
@@ -42,14 +43,15 @@ pub enum WorkflowStartError {
 /// The host's runner for developer-started workflows.
 pub struct WorkflowStarter {
     host: DeclaredRunHost,
-    /// Why every start would fail on a declaration, `None` when none would. Resolved at
+    /// Why every start would fail on a run bound, `None` when none would. Resolved at
     /// construction because a cascade's layers are fixed when it is built, so the start-time value
     /// is the same; shared because every refused start returns it.
     undeclared: Option<Arc<ConfigError>>,
 }
 
 impl WorkflowStarter {
-    /// Binds the host's stores. `author` authors the board rows a started run projects.
+    /// Binds the host's stores. `author` authors the board rows a started run projects; `gate`
+    /// is the host's own binary, which every spawned agent's MCP entry launches.
     #[must_use]
     pub fn new(
         settings: SettingsDb,
@@ -57,14 +59,14 @@ impl WorkflowStarter {
         dirs: DataDirs,
         cascade: Cascade,
         author: Author,
+        gate: GateProgram,
     ) -> Self {
         // Not a refusal to construct: a host nobody starts a run on needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
-            .and_then(|_| hylla_config::resolve_policy_root(&cascade))
             .err()
             .map(Arc::new);
         Self {
-            host: DeclaredRunHost::new(settings, audit, dirs, cascade, author),
+            host: DeclaredRunHost::new(settings, audit, dirs, cascade, author, gate),
             undeclared,
         }
     }

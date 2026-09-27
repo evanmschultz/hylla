@@ -224,6 +224,78 @@ pub struct Arm {
     pub body: Graph,
 }
 
+/// A declared fan-out: one agent per item a feed tool yields, until it yields
+/// none it has not already tried. The engine knows no tool and no process; every
+/// name here is the definition's (DL-311).
+///
+/// Each item's agent is handed the prompt `context_tool` renders for it, and its
+/// mint pins `bind` to that item, so the agent writes that item only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForEach {
+    /// The tool whose answer yields the items.
+    pub feed_tool: String,
+    /// The tool that renders one item's prompt, called with `bind` set to it.
+    pub context_tool: String,
+    /// The argument that carries the item: passed to `context_tool` and pinned
+    /// on the spawned agent's tools.
+    pub bind: String,
+    /// How often an item whose agent failed is tried again, and where it goes
+    /// once those tries are spent. Absent declares no retry: one attempt, and a
+    /// failed item fails the step. Omitted from the wire when absent, so an
+    /// existing step's content hash is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<ItemRetry>,
+}
+
+/// A fan-out's per-item retry (DL-311 item 3). An item fails when its agent
+/// fails, or finishes while the feed still offers the item — nothing it wrote
+/// was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ItemRetry {
+    /// Attempts after the first. `0` tries each item once.
+    pub max_retries: u32,
+    /// Where an item goes when its last attempt fails.
+    pub on_exhausted: ItemExhausted,
+}
+
+impl ItemRetry {
+    /// Every attempt an item gets: the first plus the declared retries. `None`
+    /// when that count does not fit the attempt counter; validation refuses
+    /// such a declaration, and the drive refuses it again rather than wrap.
+    #[must_use]
+    pub fn max_attempts(&self) -> Option<u32> {
+        self.max_retries.checked_add(1)
+    }
+}
+
+/// Where an item whose every attempt failed goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemExhausted {
+    /// The step fails, naming every exhausted item.
+    FailStep,
+    /// The item is handed back to the feed and reported, and the step goes on to
+    /// complete.
+    Release,
+}
+
+impl ForEach {
+    /// The first field left blank, if any. A blank name would call or pin nothing.
+    #[must_use]
+    pub fn blank_field(&self) -> Option<&'static str> {
+        [
+            ("feed_tool", &self.feed_tool),
+            ("context_tool", &self.context_tool),
+            ("bind", &self.bind),
+        ]
+        .into_iter()
+        .find(|(_, v)| v.trim().is_empty())
+        .map(|(k, _)| k)
+    }
+}
+
 /// The FIVE executable node primitives, internally tagged by `kind` (INV-209).
 /// The leaf kind (`agent`) carries `inputs` [`Selector`]s; container kinds carry
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
@@ -254,6 +326,11 @@ pub enum Node {
         /// with them its content hash and run-cache keys, are unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gate: Option<Gate>,
+        /// A declared fan-out; `None` runs one agent. Omitted from the wire when
+        /// absent, so an existing step's content hash is unchanged. Boxed: most
+        /// steps declare none, and inline it would size every node for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        for_each: Option<Box<ForEach>>,
     },
     /// Concurrent fan-out over `body` (bounded map at run time).
     Parallel {
@@ -1172,6 +1249,7 @@ mod tests {
                         prompt: key("enrichment"),
                         inputs: Inputs::new(),
                         gate: None,
+                        for_each: None,
                     },
                     Node::Loop {
                         id: "l".into(),
@@ -1188,6 +1266,7 @@ mod tests {
                                     },
                                 )]),
                                 gate: None,
+                                for_each: None,
                             }],
                             edges: vec![],
                         },

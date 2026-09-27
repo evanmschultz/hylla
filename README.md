@@ -145,13 +145,35 @@ embedder once, at startup; saving a setting does not change a running server.
 | `agent-runs/`, `step-cache/` | In the data directory | Follow `data_dir`. |
 | MCP ingest `blob_root` | `.hylla/blobs`, relative to the server's working directory | Pass `blob_root` on each `hylla_ingest` call. Set it to the CLI's blob directory to keep one store. |
 | `gdd.wal_dir` | `.hylla/gdd-wal`, relative to the working directory | Config or env. Use an absolute path for a predictable crash-recovery location. |
-| `lagom.policy_root` | none — required for workflow runs | Config or env. |
 | `RUST_LOG` | `info` | Environment. A blank value warns and uses `info`; an invalid value is an error. |
 
 `hylla data migrate` copies a legacy `.hylla/db.sqlite3` and its blobs into the resolved data
 directory and leaves the source in place. It refuses when the source is missing or the destination
 already exists. A `settings.db` from an older version upgrades automatically; a newer schema, or an
 ambiguous legacy harness command, is refused rather than dropping your data.
+
+### Agent tool limits
+
+Each agent route names two limits, both kept in `settings.db`:
+
+- a **lagom policy** (`lagom.policy.<name>`): which Hylla tools the agent sees, and how;
+- a **deny set** (`deny_set.<name>`): which of the harness's own tools it loses.
+
+Hylla ships defaults (`summary`, `concept`, `orchestrator`, `claude-summary`, …). A name with no
+saved row uses the shipped default. No file is read.
+
+```sh
+hylla settings list                            # every name, default or changed
+hylla settings get lagom.policy.summary        # the whole document
+hylla settings set lagom.policy.summary '<JSON document>'
+hylla settings reset lagom.policy.summary      # back to the shipped default
+```
+
+A policy is a lagom policy document: `{"lagom_policy": 1, "default_presence": "drop", "tools":
+{…}}`. It must drop every tool it does not name. A spawn only ever narrows it.
+
+lagom is built into `hylla`. There is nothing else to install: each agent's MCP entry runs
+`hylla lagom-gate`, by absolute path.
 
 ### Embedding provider and model
 
@@ -202,6 +224,7 @@ connect_timeout_ms = 5000
 | `providers.<p>.timeout_ms` | Total request timeout, milliseconds | none — required |
 | `providers.<p>.connect_timeout_ms` | Connection timeout, milliseconds | none — required |
 | `providers.<p>.response_format` | Your structured-output constraint as JSON text. Hylla picks no schema; a value that is not a JSON object is refused when the client is built. See the note under this table for where it is read. | none — the request carries no schema |
+| `providers.<p>.request_extra` | Extra JSON fields for a chat request body, such as OpenRouter's `provider` pin. Must be a JSON object and may not set a key Hylla sets itself. See the note under this table. | none — the body carries nothing extra |
 
 Algorithm ids use lowercase ASCII letters, digits and single underscores. The desktop app's model
 settings and the operator-only MCP tools `hylla_settings_model_set` / `_get` / `_list` edit every
@@ -215,6 +238,32 @@ it. A value declared here, or in the desktop app, or through `hylla_settings_mod
 and goes no further today. Every other key above is read from this file. Where a declared tier
 should reach a spawned CLI agent is still open (`docs/DEFERRED.md` AF59).
 
+**`request_extra` is validated but not yet sent by `hylla_link_corpus`.** A declared value is parsed
+and checked, and the judge's request goes out without it.
+
+**The chat route Hylla's own dev and live test tiers declare** is GLM 5.3 Flash through OpenRouter,
+pinned to Together AI. It is our choice for our own runs, never a default Hylla picks for you:
+
+```toml
+[models.analogy_judge]
+model = "openrouter/z-ai/glm-5.3-flash"
+
+[providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+auth_mode = "api_key"
+key_env_var = "OPENROUTER_API_KEY"
+timeout_ms = 30000
+connect_timeout_ms = 5000
+request_extra = '{"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true}}'
+```
+
+The live chat tiers read the same values from `hylla_test_support::dev_route`. They are ignored by
+default and spend money; run them with `OPENROUTER_API_KEY` set:
+
+```sh
+cargo nextest run -p hylla-llm -p hylla-concept --run-ignored ignored-only declared_dev_route
+```
+
 **A provider failure stops the run.** A provider that errors or times out fails the ingest or query
 loudly. The one case that does not stop is an input over the model's cap with `fallback_policy`
 `reject`: that item is left unembedded and reported, and the rest continue. Put your key in the environment, never in the
@@ -225,18 +274,15 @@ config file: `key_env_var` holds a variable name, not a key.
 When the orchestrator asks you a question, Hylla can push an alert to your phone. Off by default.
 
 Today the sink is [ntfy](https://docs.ntfy.sh): Hylla POSTs to a topic URL, and the ntfy iPhone app
-shows the alert. The alert carries only the question's one-line title and a tap link — never the
-full explanation.
+shows the alert. The alert carries only the question's one-line title — never the full
+explanation. Tapping it opens the ntfy app, not Hylla: the apps have no link to open yet.
+Setup, step by step: [`docs/BOARD_SETUP.md`](docs/BOARD_SETUP.md).
 
-```toml
-[notify]
-enabled = true
-kind = "ntfy"
-url = "https://ntfy.your-tailnet.ts.net/hylla-questions"
-token_env_var = "NTFY_TOKEN"   # optional
-timeout_ms = 5000
-connect_timeout_ms = 2000
+```sh
+hylla settings set notify '{"enabled":true,"kind":"ntfy","url":"https://ntfy.your-tailnet.ts.net/hylla-questions","timeout_ms":5000,"connect_timeout_ms":2000}'
 ```
+
+Add `"token_env_var":"NTFY_TOKEN"` if the sink needs a token. A wrong value is refused and nothing is saved.
 
 | Key | What it does | Default |
 | --- | --- | --- |
@@ -273,9 +319,15 @@ language-server-assisted ingest is still being built.)
 
 ```sh
 ./target/debug/hylla --config /path/hylla.toml ingest repo /path/project \
-  --artifact-id my-project --branch main --mode embeddings
+  --artifact-id my-project --branch main --mode embeddings \
+  --type code --prompt-profile default
 ```
 
+- **`--type`** says what the artifact is: `code`, `docs`, `paper`, `ebook`, or a type you declared.
+  Every kind of file found must be one the type covers. Required.
+- **`--prompt-profile`** names the prompt set, which must serve that type. Required, every time.
+- **Files Hylla cannot parse** refuse the whole ingest before anything is written. Each is named.
+  Leave them out with **`--ignore PATTERN`** (gitignore syntax, repeatable, not saved).
 - **`--artifact-id`** names the artifact; **`--branch`** names its line of development (default
   `main`). The same source under a different artifact id gets its own history and its own embedding
   work.
@@ -287,8 +339,9 @@ language-server-assisted ingest is still being built.)
 - **`--doi`** attaches a DOI to a single document root. A DOI error can be reported after the
   structural ingest committed, so read the whole report.
 - **MCP ingest** (`hylla_ingest`) takes `repo`, `artifact_id`, `branch`, a bare semver `version`,
-  an optional `mode` (`full`, `embeddings`, `structural`) and an optional `blob_root`. It has no
-  dirty-tree or git-history option.
+  `artifact_type`, `prompt_profile`, an optional `ignore` list, an optional `mode` (`full`,
+  `embeddings`, `structural`) and an optional `blob_root`. It has no dirty-tree or git-history
+  option.
 
 **What gets included.** The walker honours `.gitignore`, `.ignore` and your global git excludes,
 then skips a built-in list: lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`,
@@ -430,7 +483,9 @@ the scientific literature.
 **Harness profiles** (desktop app, stored in `settings.db`) describe how to launch your own agent
 CLI: a name, one `argv` list, working directory, config directory, MCP seed, output mode (`json`,
 `jsonl` or `text`), timeout, and API settings. Seed profiles exist for Claude Code and Codex
-(subscription) and omp (API key via OpenRouter), with a 120,000 ms timeout; edit or replace them.
+(subscription) and omp (API key via OpenRouter); omp and Codex pass `--model={model}`, filled from
+the agent route that uses the profile. Edit or replace them. On upgrade, a seeded row you never
+edited takes the new seed; a row you edited is kept and reported.
 **Store environment-variable names, never secret values** — a declared value is refused. `argv` is
 stored exactly as you write it, so a secret typed into `argv` is stored in plain text.
 

@@ -471,14 +471,14 @@ pub enum ContentFallback {
 }
 
 impl ContentFallback {
-    fn policy_token(self) -> &'static str {
+    pub(crate) fn policy_token(self) -> &'static str {
         match self {
             Self::Split => FallbackPolicy::Split.as_str(),
             Self::Reject => FallbackPolicy::Reject.as_str(),
         }
     }
 
-    fn action(self) -> FallbackAction {
+    pub(crate) fn action(self) -> FallbackAction {
         match self {
             Self::Split => FallbackAction::Split,
             Self::Reject => FallbackAction::Reject,
@@ -811,6 +811,18 @@ pub enum EmbeddingLowerError {
         /// Every over-cap input, named by node.
         events: Vec<FallbackEvent>,
     },
+    /// A carried summary no longer fits the declared model. No content
+    /// fallback applies: an accepted summary is neither split nor parked
+    /// vectorless, so the ingest stops whatever policy was declared.
+    #[error(
+        "carried summary over the embedding model's cap; declare a model with a larger input cap: {}",
+        over_cap_summary(.events)
+    )]
+    CarriedSummaryOverCap {
+        /// Every over-cap carried summary, named by node, under the declared
+        /// policy.
+        events: Vec<FallbackEvent>,
+    },
 }
 
 /// Counts, the largest known size, and every offending node — the operator
@@ -880,7 +892,9 @@ impl EmbeddingLowerError {
     #[must_use]
     pub fn fallback_events(&self) -> Option<&[FallbackEvent]> {
         match self {
-            Self::SplitDeferred { events } | Self::OverCapRefused { events } => Some(events),
+            Self::SplitDeferred { events }
+            | Self::OverCapRefused { events }
+            | Self::CarriedSummaryOverCap { events } => Some(events),
             Self::OutcomeCountMismatch { .. }
             | Self::VectorDimensionMismatch { .. }
             | Self::BlankModel
@@ -1093,6 +1107,11 @@ impl EmbeddingUnits {
         self.rules.get(language)
     }
 
+    /// Where `language` re-exports, as declared; `None` asks nothing.
+    pub fn re_export_rule(&self, language: &str) -> Option<&hylla_model::ReExportRule> {
+        self.rules.get(language).and_then(UnitRules::re_exports)
+    }
+
     /// The declared rule for every language in `languages`, for the report.
     ///
     /// # Errors
@@ -1198,26 +1217,8 @@ impl EmbeddingUnits {
     /// whose units live inside the file declare it a `container` — never a
     /// class compiled here.
     fn class_of(&self, node: &NodeCore) -> Result<Option<UnitClass>, EmbeddingPlanError> {
-        let kind = node.kind.as_str();
-        let (spelling, language) = if kind == SOURCE_FILE_KIND {
-            let language = file_holder_language(node).ok_or_else(|| {
-                EmbeddingPlanError::UnroutableUnitKind {
-                    node_id: node.id.clone(),
-                    kind: node.kind.clone(),
-                }
-            })?;
-            (SOURCE_FILE_KIND.to_string(), language)
-        } else {
-            let Some(parser_kind) = kind.strip_prefix("code.") else {
-                return Ok(None);
-            };
-            let language = crate::router::node_language(node).ok_or_else(|| {
-                EmbeddingPlanError::UnroutableUnitKind {
-                    node_id: node.id.clone(),
-                    kind: node.kind.clone(),
-                }
-            })?;
-            (declared_spelling(parser_kind), language)
+        let Some((spelling, language)) = declared_name(node)? else {
+            return Ok(None);
         };
         let found = match self.rules.get(language) {
             Some(rules) => rules.classify(&spelling),
@@ -1234,13 +1235,55 @@ impl EmbeddingUnits {
                 source,
             })
     }
+
+    /// Whether `node` is a `unit` of a kind its language declares a language
+    /// server's call hierarchy is asked about.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::class_of`].
+    pub(crate) fn asks_call_hierarchy(&self, node: &NodeCore) -> Result<bool, EmbeddingPlanError> {
+        if !self.is_unit(node)? {
+            return Ok(false);
+        }
+        Ok(declared_name(node)?.is_some_and(|(spelling, language)| {
+            self.rules
+                .get(language)
+                .is_some_and(|rules| rules.asks_call_hierarchy(&spelling))
+        }))
+    }
+
+    /// Whether `language` declares any kind its call hierarchy is asked about.
+    pub(crate) fn declares_call_hierarchy(&self, language: &str) -> bool {
+        self.rules
+            .get(language)
+            .is_some_and(|rules| rules.call_hierarchy_kinds().next().is_some())
+    }
+}
+
+/// The spelling a declaration names `node`'s kind by, and the language whose
+/// declaration speaks for it; `None` for a kind no language declares.
+fn declared_name(node: &NodeCore) -> Result<Option<(String, &'static str)>, EmbeddingPlanError> {
+    let kind = node.kind.as_str();
+    let unroutable = || EmbeddingPlanError::UnroutableUnitKind {
+        node_id: node.id.clone(),
+        kind: node.kind.clone(),
+    };
+    if kind == SOURCE_FILE_KIND {
+        let language = file_holder_language(node).ok_or_else(unroutable)?;
+        return Ok(Some((SOURCE_FILE_KIND.to_string(), language)));
+    }
+    let Some(parser_kind) = kind.strip_prefix("code.") else {
+        return Ok(None);
+    };
+    let language = crate::router::node_language(node).ok_or_else(unroutable)?;
+    Ok(Some((declared_spelling(parser_kind), language)))
 }
 
 /// The parser language a file holder was ingested as. The holder carries no
 /// locator — it IS the file — so its path is its name, routed exactly as the
 /// walker routed it.
 fn file_holder_language(node: &NodeCore) -> Option<&'static str> {
-    match crate::router::route(camino::Utf8Path::new(node.name.as_str())) {
+    match crate::router::route(camino::Utf8Path::new(node.name.as_str()))? {
         crate::router::Route::Bage(lang) => Some(lang.name()),
         crate::router::Route::Doc => None,
     }
@@ -1938,6 +1981,10 @@ mod tests {
             None,
             Duration::from_millis(30_000),
             Duration::from_millis(5_000),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(8).unwrap(),
+                request: false,
+            },
         )
         .unwrap();
         let from_production = ContentEmbeddingRuntime::new(
@@ -2042,7 +2089,7 @@ mod tests {
 
     fn text_units_with(line: UnitClass, file: UnitClass) -> EmbeddingUnits {
         EmbeddingUnits::new([UnitRules::new(
-            "text",
+            "toml",
             [
                 ("line".to_string(), line),
                 (SOURCE_FILE_KIND.to_string(), file),
@@ -2058,7 +2105,7 @@ mod tests {
             "code.line",
             name,
             Some(content),
-            Some(locator("notes.txt", bytes, 0, bytes.len() as u64)),
+            Some(locator("notes.toml", bytes, 0, bytes.len() as u64)),
         )
     }
 
@@ -2071,7 +2118,7 @@ mod tests {
 
     #[test]
     fn declared_graph_only_kind_is_omitted_and_reported() {
-        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let file = kinded(SOURCE_FILE_KIND, "notes.toml", Some("a line\n"), None);
         let line = text_line("line", "a line");
         let plan = ready(
             plan_content_embeddings(
@@ -2097,7 +2144,7 @@ mod tests {
     /// same node declared a unit embeds them.
     #[test]
     fn file_holder_follows_its_language_declaration_both_ways() {
-        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let file = kinded(SOURCE_FILE_KIND, "notes.toml", Some("a line\n"), None);
         let as_container = ready(
             plan_content_embeddings(
                 configured(),
@@ -2131,7 +2178,7 @@ mod tests {
     /// guess.
     #[test]
     fn undeclared_file_holder_fails_the_plan() {
-        let file = kinded(SOURCE_FILE_KIND, "notes.txt", Some("a line\n"), None);
+        let file = kinded(SOURCE_FILE_KIND, "notes.toml", Some("a line\n"), None);
         let err =
             plan_content_embeddings(configured(), &scope(), &EmbeddingUnits::default(), [&file])
                 .unwrap_err();
@@ -2141,7 +2188,7 @@ mod tests {
                 node_id: file.core.id.clone(),
                 kind: SOURCE_FILE_KIND.into(),
                 source: UnitRuleError::UndeclaredKind {
-                    language: "text".into(),
+                    language: "toml".into(),
                     kind: SOURCE_FILE_KIND.into(),
                 },
             }
@@ -2190,7 +2237,7 @@ mod tests {
                 node_id: line.core.id.clone(),
                 kind: "code.line".into(),
                 source: UnitRuleError::UndeclaredKind {
-                    language: "text".into(),
+                    language: "toml".into(),
                     kind: "line".into(),
                 },
             }

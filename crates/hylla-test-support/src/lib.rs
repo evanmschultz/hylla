@@ -16,12 +16,14 @@
 //! a `Storage`-shaped API.
 
 pub mod contract;
+pub mod dev_route;
 pub mod fixture_server;
 pub mod fixtures;
 pub mod floor;
+pub mod gate_probe;
 
 pub use contract::storage_contract_suite;
-pub use fixtures::embed_content_declaration;
+pub use fixtures::{embed_content_declaration, embed_content_rows};
 pub use floor::vouching_the_stub;
 
 /// Build `scripted_enrichment_agent` and return its path.
@@ -45,6 +47,20 @@ pub use floor::vouching_the_stub;
 /// one of which would otherwise surface as a missing-program spawn error much later.
 #[must_use]
 pub fn build_scripted_enrichment_agent(reference_bin: &std::path::Path) -> std::path::PathBuf {
+    build_bin(reference_bin, "scripted_enrichment_agent")
+}
+
+/// Build `scripted_node_agent` and return its path, on the same terms as
+/// [`build_scripted_enrichment_agent`].
+///
+/// # Panics
+/// As [`build_scripted_enrichment_agent`].
+#[must_use]
+pub fn build_scripted_node_agent(reference_bin: &std::path::Path) -> std::path::PathBuf {
+    build_bin(reference_bin, "scripted_node_agent")
+}
+
+fn build_bin(reference_bin: &std::path::Path, name: &str) -> std::path::PathBuf {
     let profile_dir = reference_bin
         .parent()
         .unwrap_or_else(|| panic!("{reference_bin:?} has no profile directory"));
@@ -52,13 +68,12 @@ pub fn build_scripted_enrichment_agent(reference_bin: &std::path::Path) -> std::
         .parent()
         .unwrap_or_else(|| panic!("{profile_dir:?} has no target directory"));
 
-    let agent = profile_dir.join("scripted_enrichment_agent");
-    let source = std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/bin/scripted_enrichment_agent.rs"
-    ));
+    let agent = profile_dir.join(name);
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/bin")
+        .join(format!("{name}.rs"));
     let modified = |path: &std::path::Path| path.metadata().and_then(|meta| meta.modified()).ok();
-    if let (Some(built), Some(edited)) = (modified(&agent), modified(source))
+    if let (Some(built), Some(edited)) = (modified(&agent), modified(&source))
         && built > edited
     {
         return agent;
@@ -70,7 +85,7 @@ pub fn build_scripted_enrichment_agent(reference_bin: &std::path::Path) -> std::
         "--manifest-path",
         concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
         "--bin",
-        "scripted_enrichment_agent",
+        name,
         "--target-dir",
     ]);
     cargo.arg(target_dir);
@@ -79,11 +94,8 @@ pub fn build_scripted_enrichment_agent(reference_bin: &std::path::Path) -> std::
     }
     let status = cargo
         .status()
-        .expect("run cargo build for scripted_enrichment_agent");
-    assert!(
-        status.success(),
-        "building scripted_enrichment_agent failed"
-    );
+        .unwrap_or_else(|e| panic!("run cargo build for {name}: {e}"));
+    assert!(status.success(), "building {name} failed");
 
     agent
 }

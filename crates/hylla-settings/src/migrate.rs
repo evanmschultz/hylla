@@ -55,7 +55,13 @@
 //! prompt-profiles step ([`PROMPT_PROFILES_STEP_FROM`]) a `description` on
 //! every prompt group (component) and `prompt_profiles`, the named ordered
 //! lists of components, then [`PHONE_LINK_RECHECK_STEP`] writes the shipped
-//! `tuning.settings_recheck_ms` into a `phone_link` row that predates it). Each
+//! `tuning.settings_recheck_ms` into a `phone_link` row that predates it, then
+//! [`UUID_MINT_TOTAL_STEP`] makes every stored uuid mint total, then
+//! [`PROFILE_ENV_NAMES_STEP`] `harness_profiles.env_names`, the variable NAMES
+//! a profile passes from the spawning environment, then [`ARTIFACT_TYPES_STEP`]
+//! the declared artifact-type registry, then [`ROUTE_EFFORT_STEP`]
+//! `agent_routes.effort`, the reasoning effort a route declares, then
+//! [`LAGOM_ASSET_NAMES_STEP`], route refs to lagom assets as names). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -70,7 +76,22 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = PHONE_LINK_RECHECK_STEP;
+pub const SCHEMA_VERSION: i64 = LAGOM_ASSET_NAMES_STEP;
+
+/// The version the `harness_profiles.env_names` step stamps. Shipped; frozen.
+pub(crate) const PROFILE_ENV_NAMES_STEP: i64 = 36;
+
+/// The version the artifact-type registry step stamps. Shipped; frozen.
+pub(crate) const ARTIFACT_TYPES_STEP: i64 = PROFILE_ENV_NAMES_STEP + 1;
+
+/// The version the `agent_routes.effort` step stamps. ONE constant, so its
+/// place in the sequence moves in one place.
+pub(crate) const ROUTE_EFFORT_STEP: i64 = ARTIFACT_TYPES_STEP + 1;
+
+/// The version the step that moved lagom assets into `settings.db` stamps:
+/// route refs become names and the retired `lagom` row goes. ONE constant, so
+/// its place in the sequence moves in one place.
+pub(crate) const LAGOM_ASSET_NAMES_STEP: i64 = ROUTE_EFFORT_STEP + 1;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -83,6 +104,10 @@ const PROMPT_PROFILES_STEP_FROM: i64 = 32;
 /// The version the `phone_link` `settings_recheck_ms` step stamps. ONE constant,
 /// so its place in the sequence moves in one place.
 pub(crate) const PHONE_LINK_RECHECK_STEP: i64 = 34;
+
+/// The version the uuid-mint repair stamps. ONE constant, so its place in the
+/// sequence moves in one place.
+pub(crate) const UUID_MINT_TOTAL_STEP: i64 = 35;
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
 /// `user_version` stamp, so schema and version land together or not at all.
@@ -1060,6 +1085,47 @@ UPDATE settings
    AND json_type(value, '$.tuning.settings_recheck_ms') IS NULL
 "#;
 
+/// The [`PROFILE_ENV_NAMES_STEP`] column: `harness_profiles.env_names`, the
+/// variable NAMES a profile passes from the spawning environment to its
+/// harness. Names only, never values: the value is read at spawn. `'[]'`
+/// default, so a row that predates the column passes nothing, which is what it
+/// declared. FROZEN once shipped.
+const DDL_PROFILE_ENV_NAMES: &str = r#"
+ALTER TABLE harness_profiles ADD COLUMN env_names TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(env_names));
+"#;
+
+/// The [`ROUTE_EFFORT_STEP`] column: `agent_routes.effort`, the reasoning effort a
+/// route's harness is launched at. Nullable: NULL is a route declaring none, so the
+/// harness runs its own default. FROZEN once shipped.
+const DDL_ROUTE_EFFORT: &str = r#"
+ALTER TABLE agent_routes ADD COLUMN effort TEXT;
+"#;
+
+/// The [`UUID_MINT_TOTAL_STEP`] step: every stored uuid mint — the column
+/// `DEFAULT`s from v18 on and the v31 mint triggers — draws its variant nibble
+/// from `random() & 3` instead of `abs(random()) % 4`.
+///
+/// `random()` can return `i64::MIN`, and `abs` of that raises an integer
+/// overflow, so the old mint failed the insert it was minting for. The frozen
+/// blocks still spell it; this step repairs what they left in every file.
+///
+/// A rewrite of the stored schema text rather than a rebuild: a `DEFAULT` or a
+/// trigger body changes no row format, and SQLite documents `writable_schema`
+/// plus a `schema_version` bump as the procedure for changing a default. A
+/// rebuild would have to restate every `CHECK`, key and index of nine tables.
+/// The arm then bumps `schema_version`, so every open connection reloads the
+/// schema. Self-idempotent: a rewritten row no longer matches. FROZEN once
+/// shipped.
+const DDL_UUID_MINT_TOTAL: &str = r#"
+PRAGMA writable_schema = ON;
+UPDATE sqlite_schema
+   SET sql = replace(sql, 'abs(random()) % 4', 'random() & 3')
+ WHERE type IN ('table', 'trigger')
+   AND instr(sql, 'abs(random()) % 4') > 0;
+PRAGMA writable_schema = OFF;
+"#;
+
 /// The [`SEEDED_HASH_STEP`] column: `shipped_seed_rows.seeded_hash`, the hash
 /// of the body a seed last wrote under a key.
 ///
@@ -1077,6 +1143,44 @@ ALTER TABLE shipped_seed_rows ADD COLUMN seeded_hash TEXT;
 /// from v18 on spells inline, so a row gets one on every write path, raw
 /// inserts included, without a dependency this crate does not have.
 const UUID_V4_SQL: &str = "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))";
+
+/// The [`ARTIFACT_TYPES_STEP`] tables (DL-383 item 3): the open artifact-type
+/// registry, which types each prompt set serves, and the user's declared
+/// per-type prompt set.
+///
+/// `prompt_group_types` names the group by TEXT with no foreign key: shipped
+/// served-type rows seed before the shipped group does, and a group delete
+/// clears its rows itself. The type side is keyed, so a type a set serves
+/// cannot vanish under it.
+fn artifact_types_ddl() -> String {
+    // The total mint: `abs(random())` overflows on `i64::MIN` (see
+    // [`DDL_UUID_MINT_TOTAL`]).
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    format!(
+        "CREATE TABLE IF NOT EXISTS artifact_types (
+    name        TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    covers      TEXT NOT NULL CHECK (json_valid(covers) AND json_type(covers) = 'array'
+                                     AND json_array_length(covers) > 0),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uuid        TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE TABLE IF NOT EXISTS prompt_group_types (
+    prompt_group  TEXT NOT NULL,
+    artifact_type TEXT NOT NULL REFERENCES artifact_types(name) ON DELETE RESTRICT,
+    uuid          TEXT NOT NULL UNIQUE DEFAULT {uuid},
+    PRIMARY KEY (prompt_group, artifact_type)
+);
+CREATE TABLE IF NOT EXISTS artifact_type_default_prompt (
+    artifact_type TEXT PRIMARY KEY NOT NULL REFERENCES artifact_types(name) ON DELETE CASCADE,
+    prompt_group  TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    uuid          TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
 
 /// The v31 tables: every settings.db table created before `uuid` became part
 /// of each new table's shape. Every row in every Hylla database carries a uuid.
@@ -1890,6 +1994,56 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 )
                 .await
                 .seal()?;
+            }
+        }
+        from if from == UUID_MINT_TOTAL_STEP - 1 => {
+            tx.execute_batch(DDL_UUID_MINT_TOTAL).await.seal()?;
+            // Bumped unconditionally: a replay that rewrote nothing costs one
+            // schema reload, and a skipped bump would leave other connections
+            // minting from the text they already parsed.
+            let mut rows = tx.query("PRAGMA schema_version", ()).await.seal()?;
+            let cookie: i64 = rows
+                .next()
+                .await
+                .seal()?
+                .ok_or_else(|| {
+                    SettingsError::CorruptRow("PRAGMA schema_version returned no row".into())
+                })?
+                .get(0)
+                .seal()?;
+            drop(rows);
+            tx.execute_batch(&format!("PRAGMA schema_version = {}", cookie + 1))
+                .await
+                .seal()?;
+        }
+        from if from == PROFILE_ENV_NAMES_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent.
+            if table_exists(tx, "harness_profiles").await?
+                && !column_exists(tx, "harness_profiles", "env_names").await?
+            {
+                tx.execute_batch(DDL_PROFILE_ENV_NAMES).await.seal()?;
+            }
+        }
+        from if from == ARTIFACT_TYPES_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&artifact_types_ddl()).await.seal()?;
+        }
+        from if from == ROUTE_EFFORT_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent.
+            if table_exists(tx, "agent_routes").await?
+                && !column_exists(tx, "agent_routes", "effort").await?
+            {
+                tx.execute_batch(DDL_ROUTE_EFFORT).await.seal()?;
+            }
+        }
+        from if from == LAGOM_ASSET_NAMES_STEP - 1 => {
+            // TABLE guards as on the `15` arm: a file without a table has no row to rename or
+            // delete. Both writes are idempotent, so a replay after a crash re-enters cleanly.
+            if table_exists(tx, "agent_routes").await? {
+                crate::lagom_assets::rename_route_refs(tx).await?;
+            }
+            if table_exists(tx, "settings").await? {
+                crate::lagom_assets::delete_policy_root_row(tx).await?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -2946,7 +3100,7 @@ mod tests {
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(
             profile_columns(&conn).await.len(),
-            12,
+            13,
             "current shape unchanged"
         );
         assert_eq!(
@@ -3404,9 +3558,11 @@ mod tests {
             .map(|r| r.get::<String>(0).expect("argv"))
     }
 
-    /// The v11 shape plus the v31 `uuid`: what a migrated file carries today.
+    /// The v11 shape plus the v31 `uuid` and `env_names`: what a migrated file
+    /// carries today.
     const CURRENT_PROFILE_COLUMNS: &str = "name,argv,cwd,config_dir,mcp_seed,output_mode,\
-                               timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at,uuid";
+                               timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at,uuid,\
+                               env_names";
     const V10_COLUMNS: &str = "prefix,cmd,headless_cmd,args,cwd,config_dir,mcp_seed,output_mode,\
                                timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at";
 
@@ -3559,10 +3715,10 @@ mod tests {
 
     /// Every ruled `agent_routes` column, in `table_info` order: the nine
     /// DL-188's follow-up ruling fixed, then the deny-set reference DL-304
-    /// rules PER ROUTE.
+    /// rules PER ROUTE, then the route's declared effort.
     const ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
                                  upstream_command,upstream_args,upstream_env_names,updated_at,\
-                                 deny_set_ref,uuid";
+                                 deny_set_ref,uuid,effort";
 
     /// Comma-joined column names of `table`, in `PRAGMA table_info` order.
     async fn table_column_list(conn: &Connection, table: &str) -> String {
@@ -3657,13 +3813,14 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: "claude".to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["-p".to_owned(), "--json".to_owned()],
             // Synthetic NAMES; no column on this table can hold a value.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: None,
+            effort: None,
         };
         db.routes_set(&declared).await.expect("write route");
         drop(db);
@@ -5402,5 +5559,361 @@ mod tests {
             )
             .await
             .expect_err("a duplicate uuid must be refused");
+    }
+
+    /// `random()`'s most negative value, spelled so the parser reads an integer
+    /// instead of overflowing a literal.
+    const MOST_NEGATIVE_RANDOM: &str = "(-9223372036854775807 - 1)";
+
+    /// `expr` evaluated with every `random()` forced to its most negative value.
+    async fn mint_at_the_edge(conn: &Connection, expr: &str) -> Result<String, libsql::Error> {
+        assert!(expr.contains("random()"), "nothing to force in {expr}");
+        let sql = format!("SELECT {}", expr.replace("random()", MOST_NEGATIVE_RANDOM));
+        let mut rows = conn.query(&sql, ()).await?;
+        let row = rows
+            .next()
+            .await?
+            .expect("a SELECT of one expression yields a row");
+        row.get::<String>(0)
+    }
+
+    /// Every uuid mint the file stores, as `(owner, expression)`: each column
+    /// `DEFAULT` on a `uuid` column, and each v31 mint trigger's `SET` expression.
+    /// Ranges over `sqlite_schema`, so a table added later is checked too.
+    async fn stored_uuid_mints(
+        conn: &Connection,
+    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let mut defaults = Vec::new();
+        let mut rows = conn
+            .query(
+                "SELECT m.name, p.dflt_value FROM sqlite_schema m, pragma_table_info(m.name) p
+                 WHERE m.type = 'table' AND p.name = 'uuid' AND p.dflt_value IS NOT NULL
+                 ORDER BY m.name",
+                (),
+            )
+            .await
+            .expect("uuid defaults");
+        while let Some(row) = rows.next().await.expect("next default") {
+            defaults.push((row.get(0).expect("name"), row.get(1).expect("dflt")));
+        }
+        let mut triggers = Vec::new();
+        let mut rows = conn
+            .query(
+                "SELECT name, sql FROM sqlite_schema
+                 WHERE type = 'trigger' AND name LIKE '%\\_uuid\\_mint' ESCAPE '\\'
+                 ORDER BY name",
+                (),
+            )
+            .await
+            .expect("mint triggers");
+        while let Some(row) = rows.next().await.expect("next trigger") {
+            let (name, sql): (String, String) =
+                (row.get(0).expect("name"), row.get(1).expect("sql"));
+            let expr = sql
+                .split_once("SET uuid = ")
+                .and_then(|(_, rest)| rest.split_once(" WHERE rowid"))
+                .map(|(expr, _)| expr.to_owned())
+                .unwrap_or_else(|| panic!("{name} carries no mint expression: {sql}"));
+            triggers.push((name, expr));
+        }
+        (defaults, triggers)
+    }
+
+    /// Every stored mint yields a v4-shaped uuid when `random()` is at its edge.
+    async fn assert_every_uuid_mint_is_total(conn: &Connection) {
+        let (defaults, triggers) = stored_uuid_mints(conn).await;
+        assert!(
+            !defaults.is_empty(),
+            "no uuid DEFAULT found; the scan binds nothing"
+        );
+        assert_eq!(
+            triggers.len(),
+            V31_UUID_TABLES.len(),
+            "one mint trigger per v31 table: {triggers:?}"
+        );
+        for (owner, expr) in defaults.iter().chain(&triggers) {
+            let uuid = mint_at_the_edge(conn, expr)
+                .await
+                .unwrap_or_else(|e| panic!("{owner}'s uuid mint fails at the edge: {e}"));
+            let bytes = uuid.as_bytes();
+            assert!(
+                bytes.len() == 36 && bytes[14] == b'4' && b"89ab".contains(&bytes[19]),
+                "{owner} minted a non-v4 uuid at the edge: {uuid}"
+            );
+        }
+    }
+
+    /// CONTROL: the forced edge really is the overflow — the frozen mint fails
+    /// there, so a pass below is the repair and not an edge never reached.
+    #[tokio::test]
+    async fn the_frozen_uuid_mint_overflows_at_the_edge() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let err = mint_at_the_edge(db.conn(), UUID_V4_SQL)
+            .await
+            .expect_err("abs(i64::MIN) must overflow");
+        assert!(err.to_string().contains("integer overflow"), "{err}");
+    }
+
+    /// A fresh file: every mint it stores — frozen blocks included — is total.
+    #[tokio::test]
+    async fn every_stored_uuid_mint_is_total_on_a_fresh_file() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        assert_every_uuid_mint_is_total(db.conn()).await;
+    }
+
+    /// A file left at the prior version: the step repairs every stored mint, a
+    /// connection already open before the upgrade reloads the repaired schema,
+    /// the file stays sound, and a replay changes nothing.
+    #[tokio::test]
+    async fn the_uuid_mint_step_repairs_a_file_at_the_prior_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..UUID_MINT_TOTAL_STEP - 1 {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        let (before, _) = stored_uuid_mints(&early).await;
+        assert!(
+            mint_at_the_edge(&early, &before[0].1).await.is_err(),
+            "the prior-version file must carry the overflowing mint, or this test proves nothing"
+        );
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert_every_uuid_mint_is_total(db.conn()).await;
+        assert_every_uuid_mint_is_total(&early).await;
+
+        early
+            .execute(
+                "INSERT INTO workflow_board_columns (name, position) VALUES ('probe', 99)",
+                (),
+            )
+            .await
+            .expect("the repaired DEFAULT mints on the early connection");
+        assert!(
+            uuid_where(&early, "workflow_board_columns", "name = 'probe'")
+                .await
+                .is_some()
+        );
+
+        let mut rows = early
+            .query("PRAGMA integrity_check", ())
+            .await
+            .expect("check");
+        let verdict: String = rows
+            .next()
+            .await
+            .expect("next")
+            .expect("row")
+            .get(0)
+            .expect("text");
+        assert_eq!(verdict, "ok");
+        drop(rows);
+
+        let schema_before = schema_text(&early).await;
+        let tx = begin_migration_tx(&early).await.expect("tx");
+        apply_step(&tx, UUID_MINT_TOTAL_STEP - 1)
+            .await
+            .expect("replayed step");
+        commit_migration_tx(tx).await.expect("commit");
+        assert_eq!(schema_text(&early).await, schema_before);
+    }
+
+    /// Step numbers ship: a released build left files at the uuid-mint step, so
+    /// the `env_names` column must come AFTER it or those files skip the column.
+    #[tokio::test]
+    async fn env_names_step_runs_after_the_shipped_uuid_mint_step() {
+        assert_eq!(
+            UUID_MINT_TOTAL_STEP, 35,
+            "a shipped step number never moves"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..UUID_MINT_TOTAL_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 35);
+        assert!(
+            !column_exists(&early, "harness_profiles", "env_names")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 35 carries no env_names column"
+        );
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert!(
+            column_exists(db.conn(), "harness_profiles", "env_names")
+                .await
+                .expect("probe"),
+            "upgrading a 35 file must add env_names"
+        );
+    }
+
+    /// Step numbers ship, so their ORDER is locked by value: swapping two steps
+    /// would skip a column on every file a released build left between them.
+    #[test]
+    fn shipped_step_order_is_locked() {
+        assert_eq!(
+            [
+                UUID_MINT_TOTAL_STEP,
+                PROFILE_ENV_NAMES_STEP,
+                ARTIFACT_TYPES_STEP,
+                ROUTE_EFFORT_STEP,
+                LAGOM_ASSET_NAMES_STEP,
+                SCHEMA_VERSION,
+            ],
+            [35, 36, 37, 38, 39, 39],
+            "a shipped step number never moves; a new step appends"
+        );
+    }
+
+    /// A file a released build left at the artifact-types step gains
+    /// `agent_routes.effort`, and a route it already held reads back declaring
+    /// no effort.
+    #[tokio::test]
+    async fn route_effort_step_upgrades_a_shipped_file_to_no_declared_effort() {
+        assert_eq!(ARTIFACT_TYPES_STEP, 37, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..ARTIFACT_TYPES_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 37);
+        assert!(
+            column_exists(&early, "artifact_types", "uuid")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 37 carries artifact_types"
+        );
+        assert!(
+            !column_exists(&early, "agent_routes", "effort")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 37 carries no effort column"
+        );
+        // The route's profile referent is not what this step reads; keys off keeps the fixture
+        // to the one row the step must carry.
+        early
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .await
+            .expect("keys off");
+        early
+            .execute(
+                "INSERT INTO agent_routes (agent_type, kind, profile_name, model, base_policy_ref, \
+                 upstream_command, upstream_args, upstream_env_names, updated_at) \
+                 VALUES ('carried', 'claude', 'claude', 'sonnet', 'summary.toml', 'hylla', \
+                 '[\"serve\"]', '[]', '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("a route the shipped build held");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let route = db
+            .routes_get("carried")
+            .await
+            .expect("get")
+            .expect("the carried route survives the step");
+        assert_eq!(route.effort, None);
+    }
+
+    /// Installed builds carry files stamped 36 by the `env_names` step, so the
+    /// artifact-type registry must come AFTER it or those files never get it.
+    #[tokio::test]
+    async fn artifact_types_step_runs_after_the_shipped_env_names_step() {
+        assert_eq!(
+            PROFILE_ENV_NAMES_STEP, 36,
+            "a shipped step number never moves"
+        );
+        assert_eq!(ARTIFACT_TYPES_STEP, 37);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..PROFILE_ENV_NAMES_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 36);
+        assert!(
+            column_exists(&early, "harness_profiles", "env_names")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 36 carries env_names"
+        );
+        assert!(
+            !column_exists(&early, "artifact_types", "uuid")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 36 carries no artifact_types table"
+        );
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        for table in [
+            "artifact_types",
+            "prompt_group_types",
+            "artifact_type_default_prompt",
+        ] {
+            assert!(
+                column_exists(db.conn(), table, "uuid")
+                    .await
+                    .expect("probe"),
+                "upgrading a 36 file must add {table}"
+            );
+        }
+    }
+
+    /// Every schema object's stored SQL, in name order.
+    async fn schema_text(conn: &Connection) -> Vec<String> {
+        let mut rows = conn
+            .query(
+                "SELECT coalesce(sql, '') FROM sqlite_schema ORDER BY type, name",
+                (),
+            )
+            .await
+            .expect("schema");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            out.push(row.get(0).expect("text"));
+        }
+        out
     }
 }

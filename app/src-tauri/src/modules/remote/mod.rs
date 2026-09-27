@@ -8,6 +8,7 @@ mod link;
 mod link_store;
 mod pairing;
 mod presence;
+mod requests;
 mod rpc;
 mod server;
 mod share;
@@ -18,9 +19,13 @@ pub(crate) mod testing;
 pub use link_store::{Device, LinkStore, LinkStoreError, LinkTtls, Offer, DEVICE_TTL_KEY};
 pub use pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
 pub use presence::{live as live_connections, on_change as on_connections_change, LiveConnection};
+pub use requests::{
+    decide as decide_pair_request, on_change as on_pair_requests_change, waiting as pair_requests,
+    Decided as PairDecided, NotWaiting, PairRequest,
+};
 pub use rpc::{COMMANDS_KEY, CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY};
 pub use server::{
-    declared_expiry_recheck, start_if_declared, RemoteError, RemoteServer, BIND_KEY,
+    declared_expiry_recheck, start_if_declared, RemoteError, RemoteServer, ALSO_BIND_KEY, BIND_KEY,
     EXPIRY_RECHECK_KEY, FAILED_AUTHS_KEY, HANDSHAKES_PER_SOURCE_KEY, HANDSHAKE_WINDOW_SECS_KEY,
     KEYSTROKE_CHAFF_MAX_KEY, KEYSTROKE_CHAFF_MIN_KEY, KEYSTROKE_RECORD_KEY, KEYSTROKE_TICK_KEY,
     ORIGINS_KEY, PENDING_HANDSHAKES_KEY, RECORD_BUCKETS_KEY,

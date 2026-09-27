@@ -329,6 +329,19 @@ impl SettingsDb {
         tx.execute("DELETE FROM prompt_groups WHERE name = ?1", [key()])
             .await
             .seal()?;
+        // A set created again under this name serves nothing until it says so.
+        tx.execute(
+            "DELETE FROM prompt_group_types WHERE prompt_group = ?1",
+            [key()],
+        )
+        .await
+        .seal()?;
+        tx.execute(
+            "DELETE FROM artifact_type_default_prompt WHERE prompt_group = ?1",
+            [key()],
+        )
+        .await
+        .seal()?;
         // COMMIT upgrades to EXCLUSIVE under `journal_mode=delete` and a
         // concurrent reader refuses it, so it acquires through the shared budget
         // rather than surfacing contention as a server fault.

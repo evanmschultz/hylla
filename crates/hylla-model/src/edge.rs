@@ -355,12 +355,26 @@ impl TryFrom<EdgeWire> for Edge {
     }
 }
 
+/// The verb from a type to the trait or interface it implements: its summary
+/// waits for, and includes, what it implements (DL-398 item 2).
+pub const IMPLEMENTS_VERB: &str = "implements";
+
+/// The verb from a node that re-exports a name to where that name is defined:
+/// what it exposes is part of what it is (DL-398 item 1).
+pub const RE_EXPORTS_VERB: &str = "re-exports";
+
 /// The [`EdgeFamily::DependsOn`] verbs a summary accumulates through.
 ///
 /// Named rather than taken family-wide: `cites` and `renamed-to` share the
 /// family and carry no ordering. Lives here so the enrichment frontier and the
 /// ingest carry-over gate cannot disagree about what a dependency is.
-pub const DEPENDENCY_VERBS: [&str; 3] = ["imports", "calls", "references"];
+pub const DEPENDENCY_VERBS: [&str; 5] = [
+    "imports",
+    "calls",
+    "references",
+    IMPLEMENTS_VERB,
+    RE_EXPORTS_VERB,
+];
 
 /// The verb binding a MARKER to the node whose bytes it annotates: a tier-2
 /// analysis site (an early return, a lock acquire) points at the unit it sits
@@ -599,6 +613,26 @@ mod tests {
                 end: past
             }
         );
+    }
+
+    /// A type waits on what it implements and a re-export on what it exposes;
+    /// a family-wide reading would also order through `cites`.
+    #[test]
+    fn implements_and_re_exports_order_the_frontier_and_cites_does_not() {
+        for verb in ["imports", "calls", "references", "implements", "re-exports"] {
+            let mut e = edge();
+            e.relation_kind = Some(SmolStr::from(verb));
+            assert!(e.is_dependency_ordering(), "verb={verb}");
+        }
+        for verb in ["cites", "renamed-to", "annotates", "implement"] {
+            let mut e = edge();
+            e.relation_kind = Some(SmolStr::from(verb));
+            assert!(!e.is_dependency_ordering(), "verb={verb}");
+        }
+        let mut contains = edge();
+        contains.edge_family = EdgeFamily::Contains;
+        contains.relation_kind = None;
+        assert!(!contains.is_dependency_ordering());
     }
 
     #[test]

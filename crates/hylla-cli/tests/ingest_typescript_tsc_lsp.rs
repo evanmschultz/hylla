@@ -91,6 +91,10 @@ async fn typescript_ingest_readies_the_shipped_tsc_server() {
             "github.com/hylla-io/tsc-lsp-fixture",
             "--branch",
             "main",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ])
         .output()
         .expect("spawn hylla");

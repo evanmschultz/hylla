@@ -4,12 +4,12 @@
 //! carries the tool's `input_schema` — an argument pin is a transform ON that schema. Projecting
 //! the in-process `hylla-mcp` registry cannot supply one (`ToolSpec` holds no schema), and
 //! [`ToolDef`]'s serde default silently substitutes `{}` for a missing schema, which
-//! `compile_authority_overlay` downgrades to a `CapabilityGap` that is merely printed. A dropped
-//! schema is therefore a dropped argument pin reported only to stderr, so the definitions must
-//! come from the server that actually advertises them.
+//! `compile_authority_overlay` reads as a tool with no authority argument, so it pins nothing. A
+//! dropped schema is therefore a dropped argument pin with no refusal anywhere, so the
+//! definitions must come from the server that actually advertises them.
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -51,10 +51,19 @@ pub enum UpstreamProbeFault {
     /// Writing a request to the child failed — the session died mid-exchange.
     #[error("writing to the upstream's stdin failed")]
     Write(#[source] std::io::Error),
-    /// No response arrived inside the caller's ceiling, or the child closed stdout first. A hang
-    /// must surface as a typed failure; a probe that waits forever wedges its whole assembly.
+    /// No response arrived inside the caller's ceiling. A hang must surface as a typed failure; a
+    /// probe that waits forever wedges its whole assembly.
     #[error("the upstream sent no response before the caller's ceiling")]
     Silent,
+    /// The child closed its stdout before answering: it exited. Its own stderr is its reason, so
+    /// the tail of it rides the fault.
+    #[error("the upstream exited before answering ({status}); its stderr:\n{stderr}")]
+    Exited {
+        /// How the child ended, as the platform reports it.
+        status: String,
+        /// The END of what the child wrote to stderr, bounded; a cut is stated in the text.
+        stderr: String,
+    },
     /// `initialize` was answered with a JSON-RPC error rather than a result.
     #[error("the upstream refused the initialize handshake")]
     Handshake,
@@ -92,14 +101,15 @@ pub fn probe_upstream_tools(
         .args(&upstream.args)
         .env_clear()
         .envs(upstream.env.iter().map(|(key, value)| (key, value)))
-        // The child's diagnostics are not this probe's oracle, and an undrained stderr pipe
-        // wedges the child at 64 KiB — a hang worse than the lost lines.
-        .stderr(Stdio::null())
+        // Drained on its own thread: an undrained pipe wedges the child at 64 KiB, and a server
+        // that exits early says why only here.
+        .stderr(Stdio::piped())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(UpstreamProbeFault::Spawn)
         .map_err(|fault| RuntimeError::probe(upstream, fault))?;
+    let stderr = child.stderr.take().map(drain_stderr);
 
     let mut reader = None;
     let outcome = match (child.stdin.take(), child.stdout.take()) {
@@ -119,12 +129,126 @@ pub fn probe_upstream_tools(
     // child that outlives the ceiling would otherwise re-impose its own lifetime as the wait and
     // the caller's bound would be advisory only. Already-exited is not an error.
     let _ = child.kill();
-    let _ = child.wait();
+    let status = child.wait();
+    // Bounded too: a grandchild still holding a pipe outlives the kill.
+    let pipes = std::time::Instant::now() + ceiling;
     if let Some(handle) = reader {
-        let _ = handle.join();
+        let _ = join_within(handle, remaining(pipes));
     }
+    let stderr = stderr.map(|drain| collect_stderr(drain, remaining(pipes)));
 
-    outcome.map_err(|fault| RuntimeError::probe(upstream, fault))
+    outcome.map_err(|fault| RuntimeError::probe(upstream, with_exit(fault, status, stderr)))
+}
+
+/// How much of an upstream's stderr a fault carries: the END, where a refusal is printed.
+const STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+/// What a stderr reader has kept so far: the last [`STDERR_TAIL_BYTES`], the count cut before
+/// them, and why reading stopped if it failed.
+#[derive(Default)]
+struct StderrTail {
+    tail: Vec<u8>,
+    dropped: u64,
+    unreadable: Option<String>,
+}
+
+/// A child's stderr being read on its own thread. Shared, so the tail read so far is reportable
+/// even while the pipe is still held open.
+struct StderrDrain {
+    kept: std::sync::Arc<std::sync::Mutex<StderrTail>>,
+    handle: JoinHandle<()>,
+}
+
+/// Reads `stderr` to its end on its own thread, keeping only the last [`STDERR_TAIL_BYTES`] and
+/// counting how much was cut.
+fn drain_stderr(mut stderr: ChildStderr) -> StderrDrain {
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(StderrTail::default()));
+    let shared = std::sync::Arc::clone(&kept);
+    let handle = std::thread::spawn(move || {
+        let mut buf = [0_u8; 4096];
+        loop {
+            let read = stderr.read(&mut buf);
+            let Ok(mut kept) = shared.lock() else { return };
+            match read {
+                Ok(0) => return,
+                Ok(n) => {
+                    kept.tail.extend_from_slice(&buf[..n]);
+                    if kept.tail.len() > STDERR_TAIL_BYTES {
+                        let excess = kept.tail.len() - STDERR_TAIL_BYTES;
+                        kept.tail.drain(..excess);
+                        kept.dropped += excess as u64;
+                    }
+                }
+                Err(err) => {
+                    kept.unreadable = Some(err.to_string());
+                    return;
+                }
+            }
+        }
+    });
+    StderrDrain { kept, handle }
+}
+
+/// Waits for `handle` up to `ceiling`, polling: a pipe a surviving grandchild still holds never
+/// reaches EOF, so an unbounded join would hand the caller that grandchild's lifetime. A reader
+/// left running exits when the pipe finally closes; it owns nothing the caller needs.
+fn join_within<T>(handle: JoinHandle<T>, ceiling: Duration) -> Option<T> {
+    let deadline = std::time::Instant::now() + ceiling;
+    while !handle.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    handle.join().ok()
+}
+
+fn remaining(deadline: std::time::Instant) -> Duration {
+    deadline.saturating_duration_since(std::time::Instant::now())
+}
+
+/// The stderr tail, waiting at most `ceiling` for the pipe to close; a pipe still open says so.
+fn collect_stderr(drain: StderrDrain, ceiling: Duration) -> String {
+    let finished = join_within(drain.handle, ceiling).is_some();
+    let Ok(kept) = drain.kept.lock() else {
+        return "[the stderr reader panicked]".to_owned();
+    };
+    let mut lines = Vec::new();
+    if kept.dropped > 0 {
+        lines.push(format!("[{} earlier bytes not shown]", kept.dropped));
+    }
+    let tail = String::from_utf8_lossy(&kept.tail).trim_end().to_owned();
+    if !tail.is_empty() {
+        lines.push(tail);
+    }
+    if let Some(err) = &kept.unreadable {
+        lines.push(format!("[stderr stopped being readable: {err}]"));
+    }
+    if !finished {
+        lines.push("[stderr still held open by another process; shown up to now]".to_owned());
+    }
+    if lines.is_empty() {
+        return "(nothing)".to_owned();
+    }
+    lines.join("\n")
+}
+
+/// `fault` with the child's end filled in when it is [`UpstreamProbeFault::Exited`].
+fn with_exit(
+    fault: UpstreamProbeFault,
+    status: std::io::Result<std::process::ExitStatus>,
+    stderr: Option<String>,
+) -> UpstreamProbeFault {
+    match fault {
+        UpstreamProbeFault::Exited { .. } => UpstreamProbeFault::Exited {
+            status: match status {
+                Ok(status) => status.to_string(),
+                Err(err) => format!("exit status unreadable: {err}"),
+            },
+            stderr: stderr.unwrap_or_else(|| "(not captured)".to_owned()),
+        },
+        other => other,
+    }
 }
 
 /// The linear JSON-RPC exchange: initialize, initialized, tools/list, decode.
@@ -167,8 +291,188 @@ fn exchange(
 
     // Decoded WHOLE, never field-by-field: `input_schema` is what a pin transforms, and
     // reconstructing a definition from name and description hands serde's `{}` default a
-    // schema-less tool that reads as a merely-printed capability gap downstream.
+    // schema-less tool the authority compiler then pins nothing on.
     serde_json::from_value(advertised).map_err(UpstreamProbeFault::Decode)
+}
+
+/// Why one call on an open [`UpstreamSession`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum UpstreamCallFault {
+    /// The session could not be opened or died mid-exchange.
+    #[error(transparent)]
+    Session(#[from] UpstreamProbeFault),
+    /// The upstream answered the call with a JSON-RPC error.
+    #[error("tool `{tool}` refused: {message}")]
+    Refused {
+        /// The tool called.
+        tool: String,
+        /// The upstream's own refusal text.
+        message: String,
+    },
+    /// The answer carried neither structured content nor a JSON text block.
+    #[error("tool `{tool}` answered with no JSON result")]
+    NoResult {
+        /// The tool called.
+        tool: String,
+    },
+}
+
+/// A live MCP session with a DECLARED upstream, for Hylla itself to call tools on.
+///
+/// Hylla drives a one-node dispatch through this: the ready feed and each node's context are
+/// read by Hylla, not by the agent, so the agent's own session can keep nothing but its write.
+/// Every wait is bounded by the caller's ceiling, and the child is killed and reaped on drop, so
+/// a session leaves no orphan on any path.
+pub struct UpstreamSession {
+    child: std::process::Child,
+    stdin: Option<ChildStdin>,
+    responses: Receiver<Value>,
+    reader: Option<JoinHandle<()>>,
+    stderr: Option<StderrDrain>,
+    ceiling: Duration,
+    next_id: i64,
+}
+
+impl UpstreamSession {
+    /// Spawns `upstream` with exactly its declared environment and runs the MCP handshake.
+    ///
+    /// # Errors
+    /// [`UpstreamProbeFault`] naming the stage that broke.
+    pub fn open(upstream: &UpstreamCommand, ceiling: Duration) -> Result<Self, UpstreamProbeFault> {
+        let mut child = Command::new(&upstream.command)
+            .args(&upstream.args)
+            .env_clear()
+            .envs(upstream.env.iter().map(|(key, value)| (key, value)))
+            .stderr(Stdio::piped())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(UpstreamProbeFault::Spawn)?;
+        let stderr = child.stderr.take().map(drain_stderr);
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(UpstreamProbeFault::NoStdio);
+        };
+        let (responses, reader) = drain(stdout);
+        let mut session = Self {
+            child,
+            stdin: Some(stdin),
+            responses,
+            reader: Some(reader),
+            stderr,
+            ceiling,
+            next_id: TOOLS_LIST_ID + 1,
+        };
+        session.handshake().map_err(|fault| session.ended(fault))?;
+        Ok(session)
+    }
+
+    /// Reaps the child and fills in how it ended when `fault` says it exited.
+    fn ended(&mut self, fault: UpstreamProbeFault) -> UpstreamProbeFault {
+        if !matches!(fault, UpstreamProbeFault::Exited { .. }) {
+            return fault;
+        }
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let status = self.child.wait();
+        let ceiling = self.ceiling;
+        let stderr = self
+            .stderr
+            .take()
+            .map(|drain| collect_stderr(drain, ceiling));
+        with_exit(fault, status, stderr)
+    }
+
+    fn handshake(&mut self) -> Result<(), UpstreamProbeFault> {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": INITIALIZE_ID,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROBE_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "hylla-runtime-driver", "version": "0.1.0"},
+            },
+        }))?;
+        if recv(&self.responses, self.ceiling)?.get("result").is_none() {
+            return Err(UpstreamProbeFault::Handshake);
+        }
+        self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+    }
+
+    fn send(&mut self, message: &Value) -> Result<(), UpstreamProbeFault> {
+        let stdin = self.stdin.as_mut().ok_or(UpstreamProbeFault::NoStdio)?;
+        send(stdin, message)
+    }
+
+    /// Calls `tool` with `arguments` and returns its JSON result.
+    ///
+    /// # Errors
+    /// [`UpstreamCallFault`]: a dead session, the upstream's own refusal, or an answer with no
+    /// JSON result.
+    pub fn call_tool(&mut self, tool: &str, arguments: Value) -> Result<Value, UpstreamCallFault> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }))?;
+        let answer = recv(&self.responses, self.ceiling).map_err(|fault| self.ended(fault))?;
+        let refused = |message: String| UpstreamCallFault::Refused {
+            tool: tool.to_owned(),
+            message,
+        };
+        if let Some(error) = answer.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("no message")
+                .to_owned();
+            return Err(refused(message));
+        }
+        let result = answer.get("result").cloned().unwrap_or(Value::Null);
+        let text = result
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|blocks| blocks.first())
+            .and_then(|block| block.get("text"))
+            .and_then(Value::as_str);
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(refused(text.unwrap_or("no message").to_owned()));
+        }
+        if let Some(structured) = result.get("structuredContent") {
+            return Ok(structured.clone());
+        }
+        text.and_then(|t| serde_json::from_str(t).ok())
+            .ok_or_else(|| UpstreamCallFault::NoResult {
+                tool: tool.to_owned(),
+            })
+    }
+}
+
+impl Drop for UpstreamSession {
+    fn drop(&mut self) {
+        // EOF first, and the ceiling to act on it: a server closes its own records on EOF, and
+        // a kill that lands first leaves them open. The kill bounds one that does not exit, and
+        // it precedes the join because the reader blocks on the child's stdout.
+        drop(self.stdin.take());
+        let deadline = std::time::Instant::now() + self.ceiling;
+        while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let pipes = std::time::Instant::now() + self.ceiling;
+        if let Some(reader) = self.reader.take() {
+            let _ = join_within(reader, remaining(pipes));
+        }
+        if let Some(stderr) = self.stderr.take() {
+            let _ = join_within(stderr.handle, remaining(pipes));
+        }
+    }
 }
 
 /// Write one newline-delimited JSON-RPC message.
@@ -180,14 +484,19 @@ fn send(stdin: &mut ChildStdin, message: &Value) -> Result<(), UpstreamProbeFaul
 /// Await the next id-bearing response, bounded by the caller's ceiling.
 ///
 /// Notifications carry no `id` and are skipped rather than mistaken for an answer; a closed
-/// channel means the child died, which is the same actionable outcome as silence.
+/// channel means the child closed its stdout, reported as an exit so its own stderr can say why.
 fn recv(responses: &Receiver<Value>, ceiling: Duration) -> Result<Value, UpstreamProbeFault> {
     loop {
         match responses.recv_timeout(ceiling) {
             Ok(message) if message.get("id").is_some() => return Ok(message),
             Ok(_) => continue,
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                return Err(UpstreamProbeFault::Silent);
+            Err(RecvTimeoutError::Timeout) => return Err(UpstreamProbeFault::Silent),
+            // The caller fills in how the child ended once it has reaped it.
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(UpstreamProbeFault::Exited {
+                    status: String::new(),
+                    stderr: String::new(),
+                });
             }
         }
     }
@@ -243,6 +552,118 @@ mod tests {
             ),
             "expected a Spawn fault, got {err:?}"
         );
+    }
+
+    /// A server that exits before answering is reported as an exit carrying its own stderr, not
+    /// as silence; the wait ends with the process, not at the ceiling.
+    #[test]
+    fn an_upstream_that_exits_early_reports_its_own_stderr() {
+        let started = std::time::Instant::now();
+        let err = probe_upstream_tools(
+            &declared(
+                "/bin/sh",
+                &["-c", "echo 'api key variable KEY_X is unset' >&2; exit 3"],
+            ),
+            Duration::from_secs(60),
+        )
+        .expect_err("a dead upstream cannot be probed");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the probe waited for the ceiling instead of the exit"
+        );
+        match &err {
+            RuntimeError::UpstreamProbe {
+                fault: UpstreamProbeFault::Exited { status, stderr },
+                ..
+            } => {
+                assert!(
+                    stderr.contains("api key variable KEY_X is unset"),
+                    "{stderr}"
+                );
+                assert!(status.contains('3'), "{status}");
+            }
+            other => panic!("expected an Exited fault, got {other:?}"),
+        }
+    }
+
+    /// A grandchild still holding stderr after the upstream exits cannot make the probe wait out
+    /// its lifetime: the return is bounded by the ceiling, and what was read so far is reported
+    /// with the pipe named as still open.
+    #[test]
+    fn a_grandchild_holding_stderr_does_not_outlive_the_ceiling() {
+        let started = std::time::Instant::now();
+        let err = probe_upstream_tools(
+            &declared(
+                "/bin/sh",
+                &["-c", "sleep 30 >/dev/null & echo 'the reason' >&2; exit 3"],
+            ),
+            Duration::from_millis(500),
+        )
+        .expect_err("a dead upstream cannot be probed");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the probe waited {elapsed:?} on a pipe a grandchild held"
+        );
+        let RuntimeError::UpstreamProbe {
+            fault: UpstreamProbeFault::Exited { stderr, .. },
+            ..
+        } = &err
+        else {
+            panic!("expected an Exited fault, got {err:?}");
+        };
+        assert!(stderr.contains("the reason"), "{stderr}");
+        assert!(stderr.contains("still held open"), "{stderr}");
+    }
+
+    /// Dropping a session whose server left a grandchild holding stderr returns within the
+    /// ceiling rather than that grandchild's lifetime.
+    #[test]
+    fn dropping_a_session_is_bounded_when_a_grandchild_holds_stderr() {
+        let server = format!(
+            "sleep 30 >/dev/null & read line; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             cat >/dev/null"
+        );
+        let session = UpstreamSession::open(
+            &declared("/bin/sh", &["-c", &server]),
+            Duration::from_millis(500),
+        )
+        .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
+        let started = std::time::Instant::now();
+        drop(session);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the drop waited {elapsed:?} on a pipe a grandchild held"
+        );
+    }
+
+    /// Only the end of a long stderr rides the fault, and the cut is stated.
+    #[test]
+    fn a_long_stderr_is_cut_to_its_end_and_says_so() {
+        let err = probe_upstream_tools(
+            &declared(
+                "/bin/sh",
+                &[
+                    "-c",
+                    "i=0; while [ $i -lt 2000 ]; do echo \"line $i of noise\" >&2; i=$((i+1)); done; \
+                     echo 'the real reason' >&2; exit 1",
+                ],
+            ),
+            Duration::from_secs(60),
+        )
+        .expect_err("a dead upstream cannot be probed");
+        let RuntimeError::UpstreamProbe {
+            fault: UpstreamProbeFault::Exited { stderr, .. },
+            ..
+        } = &err
+        else {
+            panic!("expected an Exited fault, got {err:?}");
+        };
+        assert!(stderr.ends_with("the real reason"), "{stderr}");
+        assert!(stderr.contains("earlier bytes not shown"), "{stderr}");
+        assert!(stderr.len() < STDERR_TAIL_BYTES + 128, "{}", stderr.len());
     }
 
     /// A server that never answers is bounded by the CALLER's ceiling and surfaces as a typed

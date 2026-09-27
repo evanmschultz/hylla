@@ -3,7 +3,9 @@
 use std::time::{Duration, Instant};
 
 use hylla_config::{Cascade, Layer, NotifyConfig, resolve_notify_config};
-use hylla_mcp::notify::{NotifyError, NotifyReceipt, QuestionSummary, notify_question};
+use hylla_mcp::notify::{
+    NotifyError, NotifyReceipt, QuestionSummary, notify_question, question_url,
+};
 use hylla_test_support::fixture_server::{spawn_recording_fixture_server, spawn_silent_server};
 
 const TOPIC: &str = "/hylla-q";
@@ -177,6 +179,36 @@ async fn disabled_makes_no_request() {
 
     assert_eq!(receipt, NotifyReceipt::Disabled);
     assert!(log.lock().unwrap().is_empty());
+}
+
+/// Each build's link reads back to the same question under that build's scheme
+/// only, and reaches the wire as the Click header.
+#[tokio::test]
+async fn each_builds_link_round_trips_and_rides_the_click_header() {
+    use hylla_config::DataFlavor;
+    use hylla_settings::shipped_question_link;
+
+    let id = "hylla-work@main/question/9f1c a&b=c";
+    for (flavor, scheme) in [
+        (DataFlavor::Stable, "hylla"),
+        (DataFlavor::Dev, "hylla-dev"),
+    ] {
+        let url = question_url(&shipped_question_link(flavor), id).unwrap();
+        assert_eq!(url.scheme(), scheme);
+        assert_eq!(url.host_str(), Some("question"));
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs, [("id".to_owned(), id.to_owned())]);
+
+        let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+        let q = QuestionSummary::new("Merge lane i3a?", Some(url.clone())).unwrap();
+        notify_question(&config(&base, "", 5_000), &q)
+            .await
+            .expect("sent");
+        assert_eq!(
+            log.lock().unwrap()[0].header_values("click"),
+            [url.as_str()]
+        );
+    }
 }
 
 #[test]

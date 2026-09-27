@@ -200,6 +200,26 @@ describe("the phone reconnects by itself", () => {
     expect(screen.queryByRole("alert")).toBe(null);
   });
 
+  it("a remembered desktop iOS blocks on the LAN says which setting to turn on", async () => {
+    boot();
+    await live();
+    desktop.link.unreachable = true;
+    desktop.link.unreachableHint = "local-network";
+
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Turn on Local Network for Hylla in iPhone Settings.",
+      ),
+    );
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Can't reach the desktop",
+    );
+  });
+
   it("while redialling within the bounds there is no button to press", async () => {
     boot({
       ...DECLARED,

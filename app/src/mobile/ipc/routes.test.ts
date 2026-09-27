@@ -88,6 +88,7 @@ describe("mobile invoke routing", () => {
       "plugin:event|emit",
       "plugin:event|emit_to",
       "link_pair",
+      "link_pair_cancel",
       "link_open",
       "link_send",
       "link_close",
@@ -96,10 +97,16 @@ describe("mobile invoke routing", () => {
       "link_device_public_key",
       "phone_unlock",
       "phone_lock_state",
+      "question_link_take",
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(true);
     }
+    // The opened-link event is the phone's own, so its listener stays here.
+    expect(
+      isPhoneLocal("plugin:event|listen", { event: "hylla://question-link" }),
+    ).toBe(true);
     for (const cmd of [
+      "question_link_takex",
       "phone_unlockx",
       "phone_lock_statex",
       "phone_lock",

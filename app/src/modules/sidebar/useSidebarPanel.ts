@@ -8,11 +8,21 @@ import {
 } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
+  saveSidebar,
+  saveSize,
+  seedSidebar,
+  seedSize,
+  workbenchBoot,
+} from "../workbench/store";
+import {
   movePanel,
   otherSide,
+  type ResolvedLayout,
+  readLegacySidebarWidth,
   readSidebarLayout,
+  resolveSidebarLayout,
   SIDEBAR_GROUP_LABEL,
-  writeSidebarLayout,
+  type SidebarPanelSeed,
 } from "./layout";
 import {
   SIDEBAR_GROUP_IDS,
@@ -27,11 +37,6 @@ export const SIDEBAR_DEFAULT_WIDTH = 260;
 export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_MAX_WIDTH = 480;
 
-const WIDTH_KEY: Record<SidebarGroupId, string> = {
-  primary: "terax.sidebar.width",
-  secondary: "terax.sidebar.width.secondary",
-};
-
 function clampSidebarWidth(width: number): number {
   return Math.min(
     SIDEBAR_MAX_WIDTH,
@@ -39,16 +44,29 @@ function clampSidebarWidth(width: number): number {
   );
 }
 
-function readSidebarWidth(group: SidebarGroupId): number {
-  try {
-    const stored = window.localStorage.getItem(WIDTH_KEY[group]);
-    const parsed = stored ? Number.parseInt(stored, 10) : NaN;
-    return Number.isFinite(parsed)
-      ? clampSidebarWidth(parsed)
-      : SIDEBAR_DEFAULT_WIDTH;
-  } catch {
-    return SIDEBAR_DEFAULT_WIDTH;
-  }
+/** The saved row first; with none, what the pre-settings.db app left behind. */
+function startingLayout(panels: readonly SidebarPanelSeed[]): ResolvedLayout {
+  const row = workbenchBoot().row;
+  if (row === null) return readSidebarLayout(panels);
+  return resolveSidebarLayout(
+    {
+      primarySide: row.primarySide,
+      groups: {
+        primary: row.regions.primary,
+        secondary: row.regions.secondary,
+      },
+      active: row.active,
+    },
+    panels,
+  );
+}
+
+function startingWidth(group: SidebarGroupId): number {
+  const row = workbenchBoot().row;
+  const stored = row ? row.sizes[group] : readLegacySidebarWidth(group);
+  return typeof stored === "number" && Number.isFinite(stored)
+    ? clampSidebarWidth(stored)
+    : SIDEBAR_DEFAULT_WIDTH;
 }
 
 export type SidebarGroupHandle<Ctx> = {
@@ -80,7 +98,11 @@ export function useSidebarLayout<Ctx>(
   panels: readonly SidebarPanel<Ctx>[],
   explorerRef: RefObject<FocusableExplorer | null>,
 ) {
-  const [initial] = useState(() => readSidebarLayout(panels));
+  const [initial] = useState(() => {
+    const start = startingLayout(panels);
+    seedSidebar(start.layout);
+    return start;
+  });
   useEffect(() => {
     if (initial.dropped.length > 0) {
       console.warn(
@@ -94,12 +116,17 @@ export function useSidebarLayout<Ctx>(
 
   const primaryRef = useRef<PanelImperativeHandle | null>(null);
   const secondaryRef = useRef<PanelImperativeHandle | null>(null);
-  const primaryWidth = useRef(readSidebarWidth("primary"));
-  const secondaryWidth = useRef(readSidebarWidth("secondary"));
-  const widthWriteTimers = useRef<Record<SidebarGroupId, number>>({
-    primary: 0,
-    secondary: 0,
+  const [startWidths] = useState(() => {
+    const w = {
+      primary: startingWidth("primary"),
+      secondary: startingWidth("secondary"),
+    };
+    seedSize("primary", w.primary);
+    seedSize("secondary", w.secondary);
+    return w;
   });
+  const primaryWidth = useRef(startWidths.primary);
+  const secondaryWidth = useRef(startWidths.secondary);
   // Held in a ref so every callback below can depend on ONE stable object
   // rather than a fresh literal each render.
   const refs = useRef<
@@ -116,14 +143,14 @@ export function useSidebarLayout<Ctx>(
 
   const setLayout = useCallback((next: SidebarLayout) => {
     setLayoutState(next);
-    writeSidebarLayout(next);
+    saveSidebar(next);
   }, []);
 
   const setActive = useCallback(
     (group: SidebarGroupId, view: SidebarViewId | null) => {
       setLayoutState((prev) => {
         const next = { ...prev, active: { ...prev.active, [group]: view } };
-        writeSidebarLayout(next);
+        saveSidebar(next);
         return next;
       });
     },
@@ -139,14 +166,21 @@ export function useSidebarLayout<Ctx>(
   const isCollapsed = useCallback(
     (group: SidebarGroupId): boolean => {
       const panel = refs[group].current;
-      return panel ? panel.getSize().asPercentage <= 0 : false;
+      // Not a size test: a sidebar folded to its clickable edge is collapsed
+      // at a non-zero width.
+      return panel ? panel.isCollapsed() : false;
     },
     [refs],
   );
 
   const expand = useCallback(
     (group: SidebarGroupId) => {
-      refs[group].current?.resize(`${widths[group].current}px`);
+      const panel = refs[group].current;
+      if (!panel) return;
+      if (panel.isCollapsed()) panel.expand();
+      panel.resize(`${widths[group].current}px`);
+      if (panel.isCollapsed())
+        console.warn(`sidebar: ${group} did not unfold`, panel.getSize());
     },
     [refs, widths],
   );
@@ -187,16 +221,7 @@ export function useSidebarLayout<Ctx>(
   const persistWidth = useCallback(
     (group: SidebarGroupId, next: number) => {
       widths[group].current = next;
-      const timers = widthWriteTimers.current;
-      if (timers[group]) window.clearTimeout(timers[group]);
-      timers[group] = window.setTimeout(() => {
-        timers[group] = 0;
-        try {
-          window.localStorage.setItem(WIDTH_KEY[group], String(next));
-        } catch {
-          // storage may fail in private mode
-        }
-      }, 200);
+      saveSize(group, next);
     },
     [widths],
   );
@@ -213,21 +238,12 @@ export function useSidebarLayout<Ctx>(
             [group]: collapsed ? null : (prev.groups[group][0] ?? null),
           },
         };
-        writeSidebarLayout(next);
+        saveSidebar(next);
         return next;
       });
     },
     [],
   );
-
-  useEffect(() => {
-    const timers = widthWriteTimers.current;
-    return () => {
-      for (const group of SIDEBAR_GROUP_IDS) {
-        if (timers[group]) window.clearTimeout(timers[group]);
-      }
-    };
-  }, []);
 
   const byId = useMemo(() => new Map(panels.map((p) => [p.id, p])), [panels]);
 
@@ -284,6 +300,28 @@ export function useSidebarLayout<Ctx>(
     [groupOf, selectView],
   );
 
+  /** Shows `view` in its sidebar, unfolding it. Never folds, unlike a rail click. */
+  const showView = useCallback(
+    (view: SidebarViewId) => {
+      const group = groupOf(view);
+      if (!group) return;
+      if (isCollapsed(group)) expand(group);
+      setActive(group, view);
+    },
+    [expand, groupOf, isCollapsed, setActive],
+  );
+
+  /** Folds whichever sidebar holds `view`. */
+  const foldView = useCallback(
+    (view: SidebarViewId) => {
+      const group = groupOf(view);
+      if (!group || isCollapsed(group)) return;
+      refs[group].current?.collapse();
+      setActive(group, null);
+    },
+    [groupOf, isCollapsed, refs, setActive],
+  );
+
   const moveViewToGroup = useCallback(
     (view: SidebarViewId, to: SidebarGroupId, index?: number) => {
       setLayout(movePanel(layout, view, to, index));
@@ -330,6 +368,8 @@ export function useSidebarLayout<Ctx>(
     groups,
     isViewShowing,
     cycleView,
+    showView,
+    foldView,
     moveViewToGroup,
     swapSides,
     toggleExplorerFocus,

@@ -357,7 +357,7 @@ mod tests {
     async fn chat_analogy_judge_parses_a_well_formed_reply() {
         let judge = ChatAnalogyJudge::new(
             FixedReply(r#"{"analogous": true, "confidence": 0.87, "rationale": "both search"}"#),
-            "qwen3:30b",
+            "z-ai/glm-5.3-flash",
             TASK_A,
         );
         let a = ConceptCard {
@@ -374,7 +374,7 @@ mod tests {
         assert!(verdict.analogous);
         assert_eq!(verdict.confidence, 0.87);
         assert_eq!(verdict.rationale, "both search");
-        assert_eq!(AnalogyJudge::model_id(&judge), "qwen3:30b");
+        assert_eq!(AnalogyJudge::model_id(&judge), "z-ai/glm-5.3-flash");
         assert_eq!(judge.prompt_version(), TASK_A.prompt_version);
     }
 
@@ -455,7 +455,8 @@ mod tests {
 
     #[tokio::test]
     async fn chat_analogy_judge_surfaces_malformed_json_as_a_decode_error() {
-        let judge = ChatAnalogyJudge::new(FixedReply("not json at all"), "qwen3:30b", TASK_A);
+        let judge =
+            ChatAnalogyJudge::new(FixedReply("not json at all"), "z-ai/glm-5.3-flash", TASK_A);
         let a = ConceptCard {
             slug: "a",
             domain: "d1",
@@ -502,7 +503,7 @@ mod tests {
                 .into(),
             ),
         };
-        let judge = ChatAnalogyJudge::new(chat, "qwen3:30b", TASK_A);
+        let judge = ChatAnalogyJudge::new(chat, "z-ai/glm-5.3-flash", TASK_A);
 
         let card = |slug, domain, summary| ConceptCard {
             slug,

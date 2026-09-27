@@ -10,14 +10,18 @@ pub mod content_runtime;
 pub mod embedding;
 pub mod evict_inventory;
 pub mod git;
+pub mod ignore_list;
+pub mod not_read;
 pub mod lsp {
     //! Language servers a code ingest builds its edges from.
 
+    pub mod bodies;
     pub mod calls;
     pub mod detect;
     pub mod implements;
     pub mod imports;
     pub mod pool;
+    pub mod re_exports;
     pub mod session;
     pub mod symbols;
     pub mod workspace;
@@ -49,6 +53,7 @@ pub mod surfaces {
 /// Shared fixture construction. Gated so a production build never compiles it.
 #[cfg(feature = "test-doubles")]
 pub mod testing;
+pub mod unparseable;
 pub mod walker;
 
 pub use cancel::CancelToken;
@@ -66,6 +71,7 @@ pub use git::{
     CheckedOut, CommitProvenance, GitError, checked_out_branch, first_parent_ordinal, head_hash,
     head_provenance, is_dirty,
 };
+pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
     DetectedServer, LanguageServerMissing, LanguageServers, ServerCandidate, UnrunnableServer,
 };
@@ -74,14 +80,18 @@ pub use lsp::session::{
     LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
 };
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
-pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
+pub use not_read::{NotRead, NotReadGroup, NotReadReason};
+pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile, ReExportSite};
 pub use pipeline::{IngestError, IngestPipeline};
 pub use plan::{IngestPlan, KindSource, PlanGate, PlanRefusal, plan_kinds};
 pub use refutation::{
     RefutationError, RefutationMarkReport, RefutationPolicy, SEED_CREDIBILITY_FACTOR,
     dependants_of, mark_refuted, review_due_nodes,
 };
-pub use report::{ContentSplitReport, IngestReport, SkipReason, SkippedFile, UnservedLanguage};
+pub use report::{
+    ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
+    IngestReport, ReExportGap, ReExportGapReason, SkipReason, SkippedFile, UnservedLanguage,
+};
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
 };
@@ -99,4 +109,10 @@ pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
-pub use walker::{WalkError, WalkedFile, walk, walk_source};
+pub use unparseable::{
+    ArtifactTypeCover, TypeDoesNotCover, UncoveredKind, Unparseable, UnparseableFormat,
+    UnparseableReason,
+};
+pub use walker::{
+    Walk, WalkError, WalkedFile, walk, walk_declared, walk_source, walk_source_declared,
+};

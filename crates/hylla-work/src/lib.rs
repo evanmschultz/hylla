@@ -94,15 +94,21 @@ pub enum WorkEdgeKind {
     CausedBy,
     /// card -> branch.
     OnBranch,
+    /// any -> any: context a writer pointed at, never a dependency.
+    RefersTo,
+    /// card -> card: the card this one's work belongs to.
+    ChildOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
         Self::CausedBy,
         Self::OnBranch,
+        Self::RefersTo,
+        Self::ChildOf,
     ];
 
     /// Storage `relation_kind` token.
@@ -114,6 +120,8 @@ impl WorkEdgeKind {
             Self::Answers => "answers",
             Self::CausedBy => "caused_by",
             Self::OnBranch => "on_branch",
+            Self::RefersTo => "refers_to",
+            Self::ChildOf => "child_of",
         }
     }
 
@@ -128,8 +136,9 @@ impl WorkEdgeKind {
             Self::StepOf => from == K::Card && to == K::Run,
             Self::On => matches!(from, K::Comment | K::Question | K::Outcome) && to == K::Card,
             Self::Answers => from == K::Answer && to == K::Question,
-            Self::CausedBy => true,
+            Self::CausedBy | Self::RefersTo => true,
             Self::OnBranch => from == K::Card && to == K::Branch,
+            Self::ChildOf => from == K::Card && to == K::Card,
         }
     }
 }
@@ -182,12 +191,229 @@ pub struct WorkNode {
     pub author: Author,
     /// Free text.
     pub body: String,
-    /// A card's title; `None` on every other kind.
+    /// A board card's or a question's title; `None` on every other kind.
     pub title: Option<String>,
     /// A card's board column, one the caller's registry declared.
     pub column: Option<String>,
     /// The branch a card's work happens on.
     pub branch: Option<String>,
+    /// Corpus nodes the writer pointed at. They live in another file, so they
+    /// ride the payload; refs to work nodes are `refers_to` edges instead.
+    pub refs: Vec<CorpusRef>,
+    /// A board card hidden from the default board read. Its versions and
+    /// everything hanging on it stay stored and readable.
+    pub archived: bool,
+}
+
+/// A pointer from a work node to one corpus node.
+///
+/// `work.db` and the corpus are separate files, so no edge can cross; the ref
+/// is a typed address instead. It is checked for shape only: the corpus it
+/// names may be closed, re-ingested or on another machine, and the address
+/// stays meaningful regardless.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorpusRef {
+    artifact_id: String,
+    branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uuid: Option<Uuid>,
+}
+
+/// What a [`CorpusRef`] addresses inside its artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorpusTarget {
+    /// The path id shared by every version of the node.
+    PathId(String),
+    /// The uuid of one version of the node.
+    Uuid(Uuid),
+}
+
+impl CorpusRef {
+    /// # Errors
+    /// [`WorkError::InvalidRef`] naming what is wrong.
+    pub fn new(
+        artifact_id: impl Into<String>,
+        branch: impl Into<String>,
+        target: CorpusTarget,
+    ) -> Result<Self, WorkError> {
+        let (path_id, uuid) = match target {
+            CorpusTarget::PathId(p) => (Some(p), None),
+            CorpusTarget::Uuid(u) => (None, Some(u)),
+        };
+        let made = Self {
+            artifact_id: artifact_id.into(),
+            branch: branch.into(),
+            path_id,
+            uuid,
+        };
+        made.validate()?;
+        Ok(made)
+    }
+
+    /// Artifact the node lives in.
+    #[must_use]
+    pub fn artifact_id(&self) -> &str {
+        &self.artifact_id
+    }
+
+    /// Branch the node lives on.
+    #[must_use]
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+
+    /// The addressed node.
+    #[must_use]
+    pub fn target(&self) -> CorpusTarget {
+        match (&self.path_id, self.uuid) {
+            (Some(p), _) => CorpusTarget::PathId(p.clone()),
+            (None, Some(u)) => CorpusTarget::Uuid(u),
+            // `validate` admits exactly one of the two.
+            (None, None) => unreachable!("validated CorpusRef carries a target"),
+        }
+    }
+
+    fn validate(&self) -> Result<(), WorkError> {
+        let bad = |reason: String| Err(WorkError::InvalidRef { reason });
+        let artifact = match ArtifactRef::new(self.artifact_id.clone(), self.branch.clone()) {
+            Ok(a) => a,
+            Err(e) => return bad(e.to_string()),
+        };
+        if self.artifact_id == WORK_ARTIFACT_ID {
+            return bad("a work node is a work ref, not a corpus ref".to_owned());
+        }
+        for (field, value) in [("artifact_id", &self.artifact_id), ("branch", &self.branch)] {
+            if value.trim() != value {
+                return bad(format!(
+                    "{field} {value:?} has leading or trailing whitespace"
+                ));
+            }
+        }
+        match (&self.path_id, self.uuid) {
+            (Some(_), Some(_)) => bad("give path_id or uuid, not both".to_owned()),
+            (None, None) => bad("give path_id or uuid".to_owned()),
+            (None, Some(u)) if u.is_nil() => bad("uuid must not be nil".to_owned()),
+            (None, Some(_)) => Ok(()),
+            (Some(path), None) => {
+                // A path id is rooted at `<artifact_id>@<branch>`; any other
+                // root names a node outside the artifact the ref claims.
+                let root = artifact.to_string();
+                let Some(rest) = path.strip_prefix(&root).and_then(|r| r.strip_prefix('/')) else {
+                    return bad(format!("path_id {path:?} is not a node under {root:?}"));
+                };
+                // Every segment must name something: an empty one (`//`, a
+                // trailing `/`) or a `..` step would let two strings address
+                // one node, or a node outside the root.
+                if let Some(seg) = rest.split('/').find(|s| s.is_empty() || *s == "..") {
+                    return bad(format!(
+                        "path_id {path:?} has an {} segment",
+                        if seg.is_empty() { "empty" } else { "`..`" }
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Input for [`WorkGraph::ask`] and [`WorkGraph::follow_up`].
+#[derive(Debug, Clone)]
+pub struct NewQuestion {
+    /// Caller-stable key.
+    pub key: String,
+    /// Who asked.
+    pub author: Author,
+    /// One line; never blank.
+    pub title: String,
+    /// The full explanation.
+    pub body: String,
+    /// Corpus nodes the question points at.
+    pub refs: Vec<CorpusRef>,
+}
+
+/// Declared size limits, in characters, on what a board write carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkLimits {
+    title_max_chars: usize,
+    body_max_chars: usize,
+    key_max_chars: usize,
+}
+
+impl WorkLimits {
+    /// The limits `cascade` declares.
+    ///
+    /// # Errors
+    /// [`WorkError::Config`] naming the missing or invalid key.
+    pub fn resolve(cascade: &Cascade) -> Result<Self, WorkError> {
+        let d = hylla_config::resolve_work_limits(cascade)?;
+        Ok(Self {
+            title_max_chars: d.title_max_chars.value.get(),
+            body_max_chars: d.body_max_chars.value.get(),
+            key_max_chars: d.key_max_chars.value.get(),
+        })
+    }
+
+    fn within(field: &'static str, text: &str, max: usize) -> Result<(), WorkError> {
+        let chars = text.chars().count();
+        if chars > max {
+            return Err(WorkError::TooLong { field, chars, max });
+        }
+        Ok(())
+    }
+
+    /// Refuses a title that is blank, over the limit, or not one plain line.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyTitle`], [`WorkError::TooLong`], [`WorkError::BadTitle`].
+    pub fn check_title(&self, title: &str) -> Result<(), WorkError> {
+        if title.trim().is_empty() {
+            return Err(WorkError::EmptyTitle);
+        }
+        Self::within("title", title, self.title_max_chars)?;
+        one_plain_line(title)
+    }
+
+    /// Refuses a body that is blank or over the limit.
+    ///
+    /// # Errors
+    /// [`WorkError::EmptyBody`], [`WorkError::TooLong`].
+    pub fn check_body(&self, field: &'static str, body: &str) -> Result<(), WorkError> {
+        if body.trim().is_empty() {
+            return Err(WorkError::EmptyBody { field });
+        }
+        Self::within(field, body, self.body_max_chars)
+    }
+
+    /// Refuses a caller-chosen key over the limit.
+    ///
+    /// # Errors
+    /// [`WorkError::TooLong`].
+    pub fn check_key(&self, key: &str) -> Result<(), WorkError> {
+        Self::within("key", key, self.key_max_chars)
+    }
+}
+
+/// A title is shown as one line, so anything that breaks, hides or reorders
+/// the line is refused rather than escaped.
+fn one_plain_line(title: &str) -> Result<(), WorkError> {
+    let bad = |reason| Err(WorkError::BadTitle { reason });
+    if title.trim() != title {
+        return bad("leading or trailing whitespace");
+    }
+    for c in title.chars() {
+        if c.is_control() {
+            return bad("control character");
+        }
+        if matches!(c, '\u{2028}' | '\u{2029}') {
+            return bad("line or paragraph separator");
+        }
+        if matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+            return bad("bidi control");
+        }
+    }
+    Ok(())
 }
 
 /// The board columns a caller's registry declares. Columns are an open
@@ -270,8 +496,11 @@ pub enum WorkError {
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
-    /// A key was blank or contained `/`, which would forge another id's path.
-    #[error("work node key {key:?} must be non-empty and contain no '/'")]
+    /// A key was blank, `.` or `..`, or held `/` or a control character, any
+    /// of which would forge or hide another id's path.
+    #[error(
+        "work node key {key:?} must be non-empty, not . or .., with no '/' or control character"
+    )]
     InvalidKey {
         /// The rejected key.
         key: String,
@@ -291,9 +520,55 @@ pub enum WorkError {
         /// The version uuid the caller revised from.
         expected: Uuid,
     },
-    /// A card title was blank.
-    #[error("card title must not be empty")]
+    /// A title was blank.
+    #[error("title must not be empty")]
     EmptyTitle,
+    /// A title was not one plain line; it is the line a notification shows.
+    #[error("title must be one plain line: {reason}")]
+    BadTitle {
+        /// What was wrong.
+        reason: &'static str,
+    },
+    /// A body was blank.
+    #[error("{field} must not be empty")]
+    EmptyBody {
+        /// The blank field.
+        field: &'static str,
+    },
+    /// A field was longer than its declared limit.
+    #[error("{field} is {chars} characters; the declared limit is {max}")]
+    TooLong {
+        /// The field.
+        field: &'static str,
+        /// Its length, in characters.
+        chars: usize,
+        /// The declared limit.
+        max: usize,
+    },
+    /// A corpus ref was malformed.
+    #[error("bad ref: {reason}")]
+    InvalidRef {
+        /// What was wrong.
+        reason: String,
+    },
+    /// A work ref named no work node.
+    #[error("work ref {id} does not exist")]
+    UnknownRef {
+        /// The missing id.
+        id: NodeId,
+    },
+    /// A parent card named no work node.
+    #[error("parent card {id} does not exist")]
+    UnknownParent {
+        /// The missing id.
+        id: NodeId,
+    },
+    /// The same ref was listed twice.
+    #[error("ref listed twice: {what}")]
+    DuplicateRef {
+        /// The repeated ref.
+        what: String,
+    },
     /// A declared column name was blank.
     #[error("a declared column name must not be empty")]
     EmptyColumn,
@@ -395,6 +670,10 @@ struct Payload {
     column: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refs: Vec<CorpusRef>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
 }
 
 impl Payload {
@@ -406,8 +685,22 @@ impl Payload {
             title: node.title.clone(),
             column: node.column.clone(),
             branch: node.branch.clone(),
+            refs: node.refs.clone(),
+            archived: node.archived,
         }
     }
+}
+
+/// Refuses a repeated corpus ref; a second copy would read as two pointers.
+fn refuse_duplicate_refs(refs: &[CorpusRef]) -> Result<(), WorkError> {
+    for (i, r) in refs.iter().enumerate() {
+        if refs[..i].contains(r) {
+            return Err(WorkError::DuplicateRef {
+                what: format!("{}@{} {:?}", r.artifact_id, r.branch, r.target()),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn encode(id: &NodeId, payload: &Payload) -> Result<String, WorkError> {
@@ -466,6 +759,9 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     let payload: Payload =
         serde_json::from_str(content).map_err(|e| corrupt(format!("payload: {e}")))?;
     let author = Author::new(payload.author).map_err(|e| corrupt(e.to_string()))?;
+    for r in &payload.refs {
+        r.validate().map_err(|e| corrupt(e.to_string()))?;
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -475,6 +771,8 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         title: payload.title,
         column: payload.column,
         branch: payload.branch,
+        refs: payload.refs,
+        archived: payload.archived,
     })
 }
 
@@ -563,12 +861,19 @@ impl WorkGraph {
     /// becomes the id's last segment, so `" p3 "` and `"p3"` would be two nodes
     /// reading as one.
     pub fn id_for(&self, kind: WorkNodeKind, key: &str) -> Result<NodeId, WorkError> {
+        // `.` and `..` read as path steps, and a control character hides in
+        // any rendering of the id.
         if key.trim().is_empty() || key.contains('/') {
             return Err(WorkError::InvalidKey {
                 key: key.to_owned(),
             });
         }
         refuse_padded(key)?;
+        if matches!(key, "." | "..") || key.chars().any(char::is_control) {
+            return Err(WorkError::InvalidKey {
+                key: key.to_owned(),
+            });
+        }
         Ok(NodeIdBuilder::new(&self.artifact)
             .segment(kind.segment())
             .segment(key)
@@ -598,6 +903,8 @@ impl WorkGraph {
             title: None,
             column: None,
             branch: None,
+            refs: Vec::new(),
+            archived: false,
         };
         self.insert(fresh, &new.key, links).await
     }
@@ -615,7 +922,63 @@ impl WorkGraph {
         if new.title.trim().is_empty() {
             return Err(WorkError::EmptyTitle);
         }
+        one_plain_line(&new.title)?;
+        self.insert_card(new, columns, Vec::new(), &[], None).await
+    }
+
+    /// [`create_card`](Self::create_card) under declared size limits, with a
+    /// non-empty body, pointing at corpus nodes (`refs`) and at work nodes
+    /// (`related`, as `refers_to` edges), and under `parent` (a `child_of`
+    /// edge), all in the same write.
+    ///
+    /// # Errors
+    /// As [`create_card`](Self::create_card), plus [`WorkError::BadTitle`],
+    /// [`WorkError::EmptyBody`], [`WorkError::TooLong`],
+    /// [`WorkError::DuplicateRef`], [`WorkError::UnknownRef`], and for a
+    /// `parent` that is not a board card [`WorkError::UnknownParent`],
+    /// [`WorkError::WrongKind`] or [`WorkError::NotABoardCard`].
+    pub async fn create_card_referencing(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        limits: &WorkLimits,
+        refs: Vec<CorpusRef>,
+        related: &[NodeId],
+        parent: Option<&NodeId>,
+    ) -> Result<WorkNode, WorkError> {
+        limits.check_title(&new.title)?;
+        limits.check_body("body", &new.body)?;
+        self.insert_card(new, columns, refs, related, parent).await
+    }
+
+    async fn insert_card(
+        &self,
+        new: NewCard,
+        columns: &DeclaredColumns,
+        refs: Vec<CorpusRef>,
+        related: &[NodeId],
+        parent: Option<&NodeId>,
+    ) -> Result<WorkNode, WorkError> {
         columns.admit(&new.column)?;
+        refuse_duplicate_refs(&refs)?;
+        let mut links = Vec::new();
+        self.push_related(&mut links, related).await?;
+        if let Some(parent) = parent {
+            let read = match self.storage.get_node(&self.scope, parent).await {
+                Ok(row) => decode(&row)?,
+                Err(StorageError::NodeNotFound { .. }) => {
+                    return Err(WorkError::UnknownParent { id: parent.clone() });
+                }
+                Err(other) => return Err(other.into()),
+            };
+            expect_kind(&read, WorkNodeKind::Card)?;
+            // A run's card belongs to its run; parenting under one would give
+            // a card two owners that disagree.
+            if read.column.is_none() {
+                return Err(WorkError::NotABoardCard { id: parent.clone() });
+            }
+            links.push((WorkEdgeKind::ChildOf, parent.clone()));
+        }
         let fresh = WorkNode {
             id: self.id_for(WorkNodeKind::Card, &new.key)?,
             uuid: Uuid::new_v4(),
@@ -625,8 +988,160 @@ impl WorkGraph {
             title: Some(new.title),
             column: Some(new.column),
             branch: None,
+            refs,
+            archived: false,
         };
-        self.insert(fresh, &new.key, &[]).await
+        self.insert(fresh, &new.key, &links).await
+    }
+
+    /// The card `card` was created under, if any.
+    ///
+    /// # Errors
+    /// Malformed edge row or storage failure.
+    pub async fn parent_of(&self, card: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        Ok(self
+            .edges_from(card)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::ChildOf)
+            .map(|e| e.to))
+    }
+
+    /// The caller-stable key `id` was created from.
+    ///
+    /// # Errors
+    /// Missing node or storage failure.
+    pub async fn key_of(&self, id: &NodeId) -> Result<String, WorkError> {
+        Ok(self
+            .storage
+            .get_node(&self.scope, id)
+            .await?
+            .core
+            .name
+            .to_string())
+    }
+
+    /// Raises a titled question on the board card `card`, pointing at corpus
+    /// nodes and at `related` work nodes in the same write.
+    ///
+    /// A run's card is refused: its questions are answered through the run's
+    /// gate, so an answer written here would resume that gate with text meant
+    /// for something else.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] when `card` is not a card,
+    /// [`WorkError::NotABoardCard`] when it is a run's card,
+    /// [`WorkError::EmptyTitle`], [`WorkError::BadTitle`],
+    /// [`WorkError::EmptyBody`], [`WorkError::TooLong`],
+    /// [`WorkError::DuplicateRef`], [`WorkError::UnknownRef`], or as
+    /// [`create`](Self::create).
+    pub async fn ask(
+        &self,
+        card: &NodeId,
+        new: NewQuestion,
+        limits: &WorkLimits,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
+        self.insert_question(card.clone(), None, new, limits, related)
+            .await
+    }
+
+    /// Raises a question that replies to `question` rather than answering it:
+    /// it hangs on the same card with a `caused_by` edge to `question`, which
+    /// stays open. A question takes one answer, so a clarifying question is a
+    /// question of its own, never a second answer.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] when `question` is not a question, a
+    /// [`WorkError::Corrupt`] question hanging on no card, or as
+    /// [`ask`](Self::ask).
+    pub async fn follow_up(
+        &self,
+        question: &NodeId,
+        new: NewQuestion,
+        limits: &WorkLimits,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(&self.read_node(question).await?, WorkNodeKind::Question)?;
+        let card = self
+            .edges_from(question)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::On)
+            .ok_or_else(|| WorkError::Corrupt {
+                id: question.clone(),
+                reason: "question hangs on no card".to_owned(),
+            })?
+            .to;
+        self.insert_question(card, Some(question.clone()), new, limits, related)
+            .await
+    }
+
+    async fn insert_question(
+        &self,
+        card: NodeId,
+        replies_to: Option<NodeId>,
+        new: NewQuestion,
+        limits: &WorkLimits,
+        related: &[NodeId],
+    ) -> Result<WorkNode, WorkError> {
+        let on = self.read_node(&card).await?;
+        expect_kind(&on, WorkNodeKind::Card)?;
+        if on.column.is_none() {
+            return Err(WorkError::NotABoardCard { id: card });
+        }
+        limits.check_title(&new.title)?;
+        limits.check_body("body", &new.body)?;
+        refuse_duplicate_refs(&new.refs)?;
+        let mut links = vec![(WorkEdgeKind::On, card)];
+        if let Some(prior) = replies_to {
+            links.push((WorkEdgeKind::CausedBy, prior));
+        }
+        self.push_related(&mut links, related).await?;
+        let fresh = WorkNode {
+            id: self.id_for(WorkNodeKind::Question, &new.key)?,
+            uuid: Uuid::new_v4(),
+            kind: WorkNodeKind::Question,
+            author: new.author,
+            body: new.body,
+            title: Some(new.title),
+            column: None,
+            branch: None,
+            refs: new.refs,
+            archived: false,
+        };
+        self.insert(fresh, &new.key, &links).await
+    }
+
+    /// Appends one `refers_to` link per `related` node, refusing a repeat or a
+    /// node that does not exist by name.
+    async fn push_related(
+        &self,
+        links: &mut Vec<(WorkEdgeKind, NodeId)>,
+        related: &[NodeId],
+    ) -> Result<(), WorkError> {
+        for (i, id) in related.iter().enumerate() {
+            if related[..i].contains(id) {
+                return Err(WorkError::DuplicateRef {
+                    what: id.to_string(),
+                });
+            }
+            let root = format!("{}/", self.artifact);
+            if !id.as_str().starts_with(&root) {
+                return Err(WorkError::InvalidRef {
+                    reason: format!("work ref {id} is not a work node id (under {root:?})"),
+                });
+            }
+            match self.storage.get_node(&self.scope, id).await {
+                Ok(_) => {}
+                Err(StorageError::NodeNotFound { .. }) => {
+                    return Err(WorkError::UnknownRef { id: id.clone() });
+                }
+                Err(other) => return Err(other.into()),
+            }
+            links.push((WorkEdgeKind::RefersTo, id.clone()));
+        }
+        Ok(())
     }
 
     /// Answers `question` directly. A question takes one answer: an answered
@@ -878,6 +1393,59 @@ impl WorkGraph {
         .await
     }
 
+    /// Hides a board card from the default board read as one guarded versioned
+    /// write, the same contract as [`move_card`](Self::move_card). Nothing is
+    /// deleted: every version and everything hanging on the card stays
+    /// readable. Archiving an archived card writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`], or as
+    /// [`revise`](Self::revise).
+    pub async fn archive_card(
+        &self,
+        expected: &WorkNode,
+        author: Author,
+    ) -> Result<WorkNode, WorkError> {
+        self.set_archived(expected, author, true).await
+    }
+
+    /// Returns an archived card to the default board read; the inverse of
+    /// [`archive_card`](Self::archive_card), with the same contract.
+    ///
+    /// # Errors
+    /// As [`archive_card`](Self::archive_card).
+    pub async fn unarchive_card(
+        &self,
+        expected: &WorkNode,
+        author: Author,
+    ) -> Result<WorkNode, WorkError> {
+        self.set_archived(expected, author, false).await
+    }
+
+    async fn set_archived(
+        &self,
+        expected: &WorkNode,
+        author: Author,
+        archived: bool,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(expected, WorkNodeKind::Card)?;
+        // A run's card is the run's own projection; hiding it would hide a
+        // step the run still reports.
+        if expected.column.is_none() {
+            return Err(WorkError::NotABoardCard {
+                id: expected.id.clone(),
+            });
+        }
+        if expected.archived == archived {
+            return self.current(expected).await;
+        }
+        self.advance(expected, &[], |next| {
+            next.author = author;
+            next.archived = archived;
+        })
+        .await
+    }
+
     /// Puts a card's work on `branch`: the card's new version, its `on_branch`
     /// edge, and the branch node itself on first use all ride ONE guarded
     /// write, so of several writers racing one card version to different
@@ -926,6 +1494,8 @@ impl WorkGraph {
                     title: None,
                     column: None,
                     branch: None,
+                    refs: Vec::new(),
+                    archived: false,
                 },
                 key,
             }),
@@ -1096,6 +1666,18 @@ impl WorkGraph {
         rows.iter().map(decode).collect()
     }
 
+    /// `id` at HEAD with the window it has been current for.
+    ///
+    /// # Errors
+    /// Missing node, malformed row, or storage failure.
+    pub async fn node_version(&self, id: &NodeId) -> Result<WorkNodeVersion, WorkError> {
+        let row = self.storage.get_node(&self.scope, id).await?;
+        Ok(WorkNodeVersion {
+            node: decode(&row)?,
+            window: row.version,
+        })
+    }
+
     /// Every stored version of `id`, oldest first.
     ///
     /// # Errors
@@ -1181,6 +1763,9 @@ mod tests {
         assert!(WorkEdgeKind::OnBranch.admits(K::Card, K::Branch));
         assert!(!WorkEdgeKind::OnBranch.admits(K::Run, K::Branch));
         assert!(!WorkEdgeKind::OnBranch.admits(K::Card, K::Run));
+        assert!(WorkEdgeKind::ChildOf.admits(K::Card, K::Card));
+        assert!(!WorkEdgeKind::ChildOf.admits(K::Card, K::Run));
+        assert!(!WorkEdgeKind::ChildOf.admits(K::Comment, K::Card));
     }
 
     #[test]
@@ -1232,6 +1817,213 @@ mod tests {
         );
         assert_eq!(work.history(&card.id).await.expect("history").len(), 1);
         assert!(work.edges_from(&card.id).await.expect("edges").is_empty());
+    }
+
+    fn path_ref(p: &str) -> Result<CorpusRef, WorkError> {
+        CorpusRef::new("hylla", "main", CorpusTarget::PathId(p.into()))
+    }
+
+    #[test]
+    fn a_path_ref_with_a_dot_dot_segment_is_refused() {
+        for bad in ["hylla@main/../x", "hylla@main/a/..", "hylla@main/a/../b"] {
+            assert!(
+                matches!(path_ref(bad), Err(WorkError::InvalidRef { .. })),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_ref_with_an_empty_segment_is_refused() {
+        for bad in ["hylla@main//x", "hylla@main/a//b", "hylla@main/a/"] {
+            assert!(
+                matches!(path_ref(bad), Err(WorkError::InvalidRef { .. })),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_root_path_ref_is_refused() {
+        assert!(matches!(
+            path_ref("hylla@main"),
+            Err(WorkError::InvalidRef { .. })
+        ));
+    }
+
+    fn limits() -> WorkLimits {
+        WorkLimits {
+            title_max_chars: 10,
+            body_max_chars: 20,
+            key_max_chars: 5,
+        }
+    }
+
+    #[test]
+    fn a_title_that_is_not_one_plain_line_is_refused_per_class() {
+        let cases: [(&str, &str); 12] = [
+            ("a\nb", "control character"),
+            ("a\rb", "control character"),
+            ("a\0b", "control character"),
+            ("a\u{0B}b", "control character"),
+            ("a\u{0C}b", "control character"),
+            ("a\u{1B}b", "control character"),
+            ("a\u{85}b", "control character"),
+            ("a\u{2028}b", "line or paragraph separator"),
+            ("a\u{2029}b", "line or paragraph separator"),
+            ("a\u{202E}b", "bidi control"),
+            ("a\u{2067}b", "bidi control"),
+            (" ab", "leading or trailing whitespace"),
+        ];
+        for (title, reason) in cases {
+            match limits().check_title(title) {
+                Err(WorkError::BadTitle { reason: got }) => assert_eq!(got, reason, "{title:?}"),
+                other => panic!("{title:?}: {other:?}"),
+            }
+        }
+        assert!(matches!(
+            limits().check_title("ab "),
+            Err(WorkError::BadTitle { .. })
+        ));
+        assert!(matches!(
+            limits().check_title("  "),
+            Err(WorkError::EmptyTitle)
+        ));
+        assert!(limits().check_title("plain one").is_ok());
+    }
+
+    #[test]
+    fn a_field_over_its_declared_limit_is_refused_naming_the_limit() {
+        let err = limits().check_title("elevenchars").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                WorkError::TooLong {
+                    field: "title",
+                    chars: 11,
+                    max: 10
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("limit is 10"), "{err}");
+        assert!(limits().check_title("tencharsxx").is_ok());
+        assert!(matches!(
+            limits().check_body("body", &"x".repeat(21)),
+            Err(WorkError::TooLong { max: 20, .. })
+        ));
+        assert!(matches!(
+            limits().check_key("sixchr"),
+            Err(WorkError::TooLong {
+                field: "key",
+                max: 5,
+                ..
+            })
+        ));
+        // Characters, not bytes: five two-byte characters fit a limit of five.
+        assert!(limits().check_key("ééééé").is_ok());
+    }
+
+    #[test]
+    fn an_empty_body_is_refused() {
+        for body in ["", "  \n"] {
+            assert!(
+                matches!(
+                    limits().check_body("body", body),
+                    Err(WorkError::EmptyBody { field: "body" })
+                ),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dot_or_control_key_is_refused() {
+        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        for key in [".", "..", "a\u{7}b", "a\u{1B}"] {
+            assert!(
+                matches!(
+                    work.id_for(WorkNodeKind::Card, key),
+                    Err(WorkError::InvalidKey { .. })
+                ),
+                "{key:?}"
+            );
+        }
+        assert!(work.id_for(WorkNodeKind::Card, "a.b").is_ok());
+    }
+
+    #[test]
+    fn a_corpus_ref_must_name_one_node_inside_its_artifact() {
+        let path = |p: &str| CorpusRef::new("hylla", "main", CorpusTarget::PathId(p.into()));
+        assert!(path("hylla@main/a.rs/f").is_ok());
+        assert!(
+            path("hylla@main/a.rs/f..g").is_ok(),
+            "`..` inside a name is a name"
+        );
+        for bad in [
+            "other@main/a.rs",
+            "hylla@mainline/a.rs",
+            "hylla@main-x",
+            "",
+            "hylla@main",
+            "hylla@main/",
+        ] {
+            assert!(
+                matches!(path(bad), Err(WorkError::InvalidRef { .. })),
+                "{bad}"
+            );
+        }
+        let nil = CorpusRef::new("hylla", "main", CorpusTarget::Uuid(Uuid::nil()));
+        assert!(matches!(nil, Err(WorkError::InvalidRef { .. })), "{nil:?}");
+        let padded = CorpusRef::new(" hylla", "main", CorpusTarget::Uuid(Uuid::new_v4()));
+        assert!(
+            matches!(padded, Err(WorkError::InvalidRef { .. })),
+            "{padded:?}"
+        );
+        let work = CorpusRef::new(
+            WORK_ARTIFACT_ID,
+            WORK_BRANCH,
+            CorpusTarget::PathId(format!("{WORK_ARTIFACT_ID}@{WORK_BRANCH}/card/c")),
+        );
+        assert!(
+            matches!(work, Err(WorkError::InvalidRef { .. })),
+            "{work:?}"
+        );
+    }
+
+    /// A stored ref that no longer validates reads as corruption, never as a
+    /// silently accepted pointer.
+    #[test]
+    fn a_stored_malformed_ref_fails_decode() {
+        let body = serde_json::json!({
+            "uuid": Uuid::new_v4(), "author": "a", "body": "b",
+            "refs": [{"artifact_id": "hylla", "branch": "main"}],
+        });
+        let artifact = ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).expect("artifact");
+        let node = Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact)
+                    .segment("question")
+                    .segment("q")
+                    .build(),
+                scope: Scope::Artifact(artifact),
+                kind: WorkNodeKind::Question.as_str().into(),
+                name: "q".into(),
+                locator: None,
+                content: Some(body.to_string()),
+                veracity: None,
+                embedding_rejected: false,
+                external_calls: Vec::new(),
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            enrichment: None,
+        };
+        assert!(matches!(decode(&node), Err(WorkError::Corrupt { .. })));
     }
 
     #[test]

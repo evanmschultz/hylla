@@ -22,7 +22,7 @@ import {
 
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { skipUnlessDogfoodCorpus } from "./corpus-scope";
-import { grantSweepBudget, sweepForNode } from "./hover-sweep";
+import { pickCandidateNode } from "./hover-sweep";
 
 /**
  * FE3b — exact declaration-view Cosmos scale lock against the LIVE devserver.
@@ -1766,7 +1766,7 @@ test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
     const root = page.getByTestId("graph-canvas-root");
     const box = await root.boundingBox();
     if (!box) throw new Error("no canvas box");
-    const foldable = await sweepForNode(page, box, grantSweepBudget(), true);
+    const foldable = await pickCandidateNode(page, "foldable");
     expect(
       foldable,
       "exact corpus must expose a foldable Cosmos-picked node",
