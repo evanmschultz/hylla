@@ -101,10 +101,42 @@
       {
         "command": "rust-analyzer",
         "args": [],
-        "install_hint": "rustup component add rust-analyzer"
+        "install_hint": "rustup component add rust-analyzer",
+        "experimental_capabilities": { "serverStatusNotification": true },
+        "ready_signals": [
+          { "method": "experimental/serverStatus", "when": { "quiescent": true } }
+        ],
+        "ready_failures": [
+          {
+            "method": "experimental/serverStatus",
+            "when": { "health": "error", "quiescent": true },
+            "message_pointer": "/message"
+          }
+        ]
       }
     ],
-    "root_markers": ["Cargo.toml", "rust-project.json"]
+    "root_markers": ["Cargo.toml", "rust-project.json"],
+    "previously_shipped": [
+      {
+        "candidates": [
+          {
+            "command": "rust-analyzer",
+            "args": [],
+            "install_hint": "rustup component add rust-analyzer"
+          }
+        ],
+        "root_markers": ["Cargo.toml", "rust-project.json"]
+      },
+      {
+        "candidates": [
+          {
+            "command": "rust-analyzer",
+            "args": [],
+            "install_hint": "rustup component add rust-analyzer"
+          }
+        ]
+      }
+    ]
   },
   {
     "language": "tsx",

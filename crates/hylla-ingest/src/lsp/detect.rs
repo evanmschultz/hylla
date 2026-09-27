@@ -22,18 +22,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::process::{Command, Stdio};
 
+pub use bage::lsp::{ReadyFailure, ReadySignal};
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
 use crate::lsp::pool::SessionPoolPolicy;
 use crate::lsp::session::{LanguageServerSessionError, SessionBounds};
 
-/// One declared way to launch a language server, and the two `initialize`
-/// members that belong to that server rather than to a timing bound.
+/// One declared way to launch a language server, the `initialize` members that
+/// belong to that server rather than to a timing bound, and the status
+/// notifications that say whether it has finished loading.
 ///
-/// Both ride on the CANDIDATE because both describe the executable: two servers
-/// for one language take different options, and only one of them might run in a
-/// container.
+/// All ride on the CANDIDATE because all describe the executable: two servers
+/// for one language take different options and speak different status
+/// extensions, and only one of them might run in a container.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerCandidate {
     /// Executable, bare name or path, exactly as declared.
@@ -50,10 +52,21 @@ pub struct ServerCandidate {
     /// Whether `initialize` carries this process's id; `false` sends `null`,
     /// which a server in another pid namespace needs to avoid exiting at once.
     pub send_process_id: bool,
+    /// The declared `capabilities.experimental`, handed to the server VERBATIM;
+    /// `None` omits it. A server sends status notifications only when asked.
+    pub experimental_capabilities: Option<serde_json::Value>,
+    /// Status notifications that must report "done loading" before readiness
+    /// is probed: a probe alone passes mid-load and the server then answers
+    /// empty, so the graph would depend on timing.
+    pub ready_signals: Vec<ReadySignal>,
+    /// Status notifications that fail readiness at once with the server's own
+    /// message.
+    pub ready_failures: Vec<ReadyFailure>,
 }
 
 impl ServerCandidate {
-    /// A candidate declaring the handshake members Hylla has always sent.
+    /// A candidate declaring the handshake members Hylla has always sent and
+    /// no status notifications.
     pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             command: command.into(),
@@ -61,15 +74,22 @@ impl ServerCandidate {
             install_hint: None,
             initialization_options: None,
             send_process_id: true,
+            experimental_capabilities: None,
+            ready_signals: Vec::new(),
+            ready_failures: Vec::new(),
         }
     }
 
-    /// `bounds` with this candidate's declared handshake members applied, which
-    /// is the config its own session is configured with.
+    /// `bounds` with this candidate's declared handshake members and status
+    /// notifications applied, which is the config its own session is
+    /// configured with.
     pub(crate) fn handshake(&self, bounds: &SessionBounds) -> SessionBounds {
         SessionBounds {
             process_id: self.send_process_id.then(std::process::id),
             initialization_options: self.initialization_options.clone(),
+            experimental_capabilities: self.experimental_capabilities.clone(),
+            ready_signals: self.ready_signals.clone(),
+            ready_failures: self.ready_failures.clone(),
             ..bounds.clone()
         }
     }
@@ -428,6 +448,46 @@ mod tests {
             install_hint: hint.map(Into::into),
             ..ServerCandidate::new(command, args.iter().map(|a| (*a).to_owned()).collect())
         }
+    }
+
+    /// The session is configured with what the CANDIDATE declares, never what
+    /// the shared bounds carried: the status notifications are one server's
+    /// extension, so bounds shared across servers must not leak them.
+    #[test]
+    fn the_handshake_carries_the_candidates_status_declaration() {
+        let signal = ReadySignal {
+            method: "x/status".into(),
+            when: serde_json::json!({"quiescent": true}),
+        };
+        let failure = ReadyFailure {
+            method: "x/status".into(),
+            when: serde_json::json!({"health": "error"}),
+            message_pointer: Some("/message".into()),
+        };
+        let declared = ServerCandidate {
+            experimental_capabilities: Some(serde_json::json!({"statusNotification": true})),
+            ready_signals: vec![signal.clone()],
+            ready_failures: vec![failure.clone()],
+            ..candidate("srv", &[], None)
+        };
+        let shared = SessionBounds {
+            experimental_capabilities: Some(serde_json::json!({"other": 1})),
+            ready_signals: vec![ReadySignal {
+                method: "other".into(),
+                when: serde_json::json!(null),
+            }],
+            ..SessionBounds::default()
+        };
+        let got = declared.handshake(&shared);
+        assert_eq!(
+            got.experimental_capabilities,
+            Some(serde_json::json!({"statusNotification": true}))
+        );
+        assert_eq!(got.ready_signals, [signal]);
+        assert_eq!(got.ready_failures, [failure]);
+        let silent = candidate("srv", &[], None).handshake(&shared);
+        assert_eq!(silent.experimental_capabilities, None);
+        assert!(silent.ready_signals.is_empty() && silent.ready_failures.is_empty());
     }
 
     #[test]

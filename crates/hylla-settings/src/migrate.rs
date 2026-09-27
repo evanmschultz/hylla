@@ -61,7 +61,10 @@
 //! a profile passes from the spawning environment, then [`ARTIFACT_TYPES_STEP`]
 //! the declared artifact-type registry, then [`ROUTE_EFFORT_STEP`]
 //! `agent_routes.effort`, the reasoning effort a route declares, then
-//! [`LAGOM_ASSET_NAMES_STEP`], route refs to lagom assets as names). Each
+//! [`LAGOM_ASSET_NAMES_STEP`], route refs to lagom assets as names, then
+//! [`LSP_STATUS_STEP`] `lsp_servers.experimental_capabilities`,
+//! `.ready_signals` and `.ready_failures`, the server status notifications a
+//! declaration watches to know when its server has finished loading). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -76,7 +79,12 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = LAGOM_ASSET_NAMES_STEP;
+pub const SCHEMA_VERSION: i64 = LSP_STATUS_STEP;
+
+/// The version the step adding the declared status notifications to
+/// `lsp_servers` stamps. ONE constant, so its place in the sequence moves in
+/// one place.
+pub(crate) const LSP_STATUS_STEP: i64 = LAGOM_ASSET_NAMES_STEP + 1;
 
 /// The version the `harness_profiles.env_names` step stamps. Shipped; frozen.
 pub(crate) const PROFILE_ENV_NAMES_STEP: i64 = 36;
@@ -1102,6 +1110,32 @@ const DDL_ROUTE_EFFORT: &str = r#"
 ALTER TABLE agent_routes ADD COLUMN effort TEXT;
 "#;
 
+/// The first [`LSP_STATUS_STEP`] column: `lsp_servers.experimental_capabilities`,
+/// the `capabilities.experimental` member of `initialize` for the PRIMARY
+/// candidate. NULL omits it, the wire every earlier release sent. `json_valid`
+/// only: the shape is the server's. FROZEN once shipped.
+const DDL_LSP_EXPERIMENTAL: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN experimental_capabilities TEXT
+    CHECK (experimental_capabilities IS NULL OR json_valid(experimental_capabilities));
+"#;
+
+/// The second [`LSP_STATUS_STEP`] column: `lsp_servers.ready_signals`, the
+/// status notifications that must report "done loading" before readiness is
+/// probed. `'[]'` default: a row that predates it declared none, so readiness
+/// stays decided by probing alone. FROZEN once shipped.
+const DDL_LSP_READY_SIGNALS: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN ready_signals TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(ready_signals));
+"#;
+
+/// The third [`LSP_STATUS_STEP`] column: `lsp_servers.ready_failures`, the
+/// status notifications that fail readiness at once. `'[]'` default, as
+/// above. FROZEN once shipped.
+const DDL_LSP_READY_FAILURES: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN ready_failures TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(ready_failures));
+"#;
+
 /// The [`UUID_MINT_TOTAL_STEP`] step: every stored uuid mint — the column
 /// `DEFAULT`s from v18 on and the v31 mint triggers — draws its variant nibble
 /// from `random() & 3` instead of `abs(random()) % 4`.
@@ -2044,6 +2078,21 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             }
             if table_exists(tx, "settings").await? {
                 crate::lagom_assets::delete_policy_root_row(tx).await?;
+            }
+        }
+        from if from == LSP_STATUS_STEP - 1 => {
+            // TABLE guard as on the `21` arm, then a per-column probe as on the `5` arm, so a
+            // file left with some of the three applied re-runs only the missing ones.
+            if table_exists(tx, "lsp_servers").await? {
+                for (column, ddl) in [
+                    ("experimental_capabilities", DDL_LSP_EXPERIMENTAL),
+                    ("ready_signals", DDL_LSP_READY_SIGNALS),
+                    ("ready_failures", DDL_LSP_READY_FAILURES),
+                ] {
+                    if !column_exists(tx, "lsp_servers", column).await? {
+                        tx.execute_batch(ddl).await.seal()?;
+                    }
+                }
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -5779,9 +5828,10 @@ mod tests {
                 ARTIFACT_TYPES_STEP,
                 ROUTE_EFFORT_STEP,
                 LAGOM_ASSET_NAMES_STEP,
+                LSP_STATUS_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 39],
+            [35, 36, 37, 38, 39, 40, 40],
             "a shipped step number never moves; a new step appends"
         );
     }
@@ -5845,6 +5895,73 @@ mod tests {
             .expect("get")
             .expect("the carried route survives the step");
         assert_eq!(route.effort, None);
+    }
+
+    /// A file a released build left at the lagom-assets step gains the three
+    /// status columns; the rust row that build seeded reads back declaring no
+    /// status notifications, and the next seed moves it to the shipped body
+    /// because it was never edited.
+    #[tokio::test]
+    async fn lsp_status_step_upgrades_a_shipped_rust_row() {
+        assert_eq!(
+            LAGOM_ASSET_NAMES_STEP, 39,
+            "a shipped step number never moves"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..LAGOM_ASSET_NAMES_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 39);
+        assert!(
+            !column_exists(&early, "lsp_servers", "ready_signals")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 39 carries no status columns"
+        );
+        early
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, root_markers, install_hint, \
+                 updated_at) VALUES ('rust', 'rust-analyzer', '[]', \
+                 '[\"Cargo.toml\",\"rust-project.json\"]', 'rustup component add rust-analyzer', \
+                 '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("the rust row the shipped build seeded");
+        early
+            .execute(
+                "INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at) \
+                 VALUES ('lsp_servers', 'rust', '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("its seed record, which carried no hash");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let carried = db.lsp_declaration("rust").await.expect("carried row reads");
+        let primary = &carried.candidates()[0];
+        assert!(
+            primary.experimental_capabilities.is_none()
+                && primary.ready_signals.is_empty()
+                && primary.ready_failures.is_empty(),
+            "a carried row declares nothing it did not: {primary:?}"
+        );
+        let report = db.seed_default_lsp_servers().await.expect("seed");
+        assert!(report.updated.contains(&"rust".to_owned()), "{report:?}");
+        let upgraded = db.lsp_declaration("rust").await.expect("rust");
+        assert_eq!(upgraded.candidates()[0].ready_signals.len(), 1);
     }
 
     /// Installed builds carry files stamped 36 by the `env_names` step, so the
