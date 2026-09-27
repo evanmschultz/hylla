@@ -39,5 +39,6 @@
   "hylla_workflow_events", "hylla_kanban_board", "hylla_workflow_upsert",
   "hylla_workflow_list", "hylla_workflow_get",
   "hylla_routes_set", "hylla_routes_list",
+  "hylla_shipped_differences", "hylla_shipped_reset",
   "plugin:event|*", "plugin:notification|*", "plugin:opener|*"
 ]

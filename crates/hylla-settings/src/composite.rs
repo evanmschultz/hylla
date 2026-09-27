@@ -28,7 +28,9 @@ use time::OffsetDateTime;
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::execute_with_lock_retry;
-use crate::seed::{Conffile, canonical_hash, conffile_verdict};
+use crate::seed::{
+    Conffile, ShippedDifference, canonical_hash, conffile_verdict, record_shipped, unreadable,
+};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -164,6 +166,62 @@ impl SettingsDb {
         Ok(report)
     }
 
+    /// Every composite in `shipped` whose stored body is not the shipped one. A composite the
+    /// user deleted is not listed: deleting it was their choice.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn composite_shipped_differences(
+        &self,
+        shipped: &[(String, Json)],
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for (name, body) in shipped {
+            let yours = match self.composite_get(name).await {
+                Ok(Some(stored)) => stored.body,
+                Ok(None) => continue,
+                Err(e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_))) => unreadable(&e),
+                Err(e) => return Err(e),
+            };
+            if canonical_hash(&yours)? != canonical_hash(body)? {
+                out.push(ShippedDifference::new(SEED_SET, name, yours, body.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes the shipped `body` over composite `name`, bringing back one the user deleted, and
+    /// records it as shipped so the next release moves it again. The caller owns which body is
+    /// shipped: this crate cannot see the workflow library.
+    ///
+    /// # Errors
+    /// JSON serialization, timestamp or driver failures.
+    pub async fn composite_reset_to_shipped(
+        &self,
+        name: &str,
+        body: &Json,
+    ) -> Result<(), SettingsError> {
+        let text = serde_json::to_string(body)?;
+        let hash = canonical_hash(body)?;
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        tx.execute(
+            "INSERT INTO workflow_composites (name, body, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT(name) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
+            [
+                Value::Text(name.to_string()),
+                Value::Text(text),
+                Value::Text(now.clone()),
+            ],
+        )
+        .await
+        .seal()?;
+        record_shipped(&tx, SEED_SET, name, &hash, &now).await?;
+        commit_migration_tx(tx).await?;
+        Ok(())
+    }
+
     /// Fetches one composite by name; miss = `Ok(None)`.
     ///
     /// # Errors
@@ -254,7 +312,9 @@ pub struct CompositeSeedReport {
     pub edited_kept: Vec<String>,
 }
 
-const SEED_SET: &str = "workflow_composites";
+/// The `shipped_seed_rows` set shipped composites are recorded under.
+pub const COMPOSITE_SEED_SET: &str = "workflow_composites";
+const SEED_SET: &str = COMPOSITE_SEED_SET;
 
 /// The [`canonical_hash`] of the row's current body.
 async fn current_body_hash(

@@ -1335,6 +1335,14 @@ fn deliver_refusal(rendered: &str, data_root: &Path, file: &str) -> std::io::Res
     Ok(path)
 }
 
+/// Names each row the startup seed kept as the user's edit, at WARN. Called once the log plugin
+/// is up, since the seed runs before it.
+fn log_kept_edits(rows: &[String]) {
+    for row in rows {
+        log::warn!("hylla: {}", hylla_settings::kept_edit_warning(row));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -1389,6 +1397,7 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
     let remote_settings = hylla_state.settings().clone();
+    let kept_edits = hylla_state.kept_edits().to_vec();
     let remote_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
         Ok(dirs) => dirs.root.path,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
@@ -1429,6 +1438,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            // Here, not in the seed: the seed runs before the log plugin exists.
+            log_kept_edits(&kept_edits);
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
             // where enabling it again rewrites it.
@@ -1718,6 +1729,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_workflow_get,
         settings_cmds::hylla_routes_set,
         settings_cmds::hylla_routes_list,
+        settings_cmds::hylla_shipped_differences,
+        settings_cmds::hylla_shipped_reset,
         settings_cmds::hylla_enrichment_claim_policy_get,
         settings_cmds::hylla_enrichment_claim_policy_set,
     ]
@@ -2201,6 +2214,28 @@ mod remote_host_tests {
             ),
             "{missing}\n{zero}\n{garbage}"
         );
+    }
+
+    /// Every kept edit reaches the log at WARN with the command that takes the default.
+    #[test]
+    fn each_kept_edit_is_logged_at_warn() {
+        remote::log_capture::install();
+        let _ = remote::log_capture::take();
+        let rows = [
+            "lsp_servers/rust".to_owned(),
+            "workflow_composites/judge".to_owned(),
+        ];
+        log_kept_edits(&rows);
+        let logged = remote::log_capture::take();
+        for row in &rows {
+            let line = hylla_settings::kept_edit_warning(row);
+            assert!(
+                logged
+                    .iter()
+                    .any(|l| l.starts_with("WARN") && l.contains(&line)),
+                "{row} not logged: {logged:?}"
+            );
+        }
     }
 
     /// Current-thread, so the watcher's log lines land on this test's thread

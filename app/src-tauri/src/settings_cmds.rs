@@ -1013,6 +1013,40 @@ pub async fn hylla_routes_list(
     routes_list_impl(state.settings()).await
 }
 
+// --- shipped defaults --------------------------------------------------------
+
+/// Off-Tauri core of [`hylla_shipped_differences`].
+async fn shipped_differences_impl(
+    settings: &SettingsDb,
+) -> Result<Vec<hylla_settings::ShippedDifference>, String> {
+    hylla_workflow::shipped_differences(settings)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Every seeded row that holds something other than what this release ships: the user's
+/// value and the new default, side by side.
+#[tauri::command]
+pub async fn hylla_shipped_differences(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<hylla_settings::ShippedDifference>, String> {
+    shipped_differences_impl(state.settings()).await
+}
+
+/// Off-Tauri core of [`hylla_shipped_reset`].
+async fn shipped_reset_impl(settings: &SettingsDb, id: &str) -> Result<(), String> {
+    hylla_workflow::reset_to_shipped(settings, id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Puts the shipped default back into the row `id` (`<set>/<key>`), recording it so the next
+/// release moves it again.
+#[tauri::command]
+pub async fn hylla_shipped_reset(state: State<'_, HyllaState>, id: String) -> Result<(), String> {
+    shipped_reset_impl(state.settings(), &id).await
+}
+
 // --- enrichment claim policy -------------------------------------------------
 
 /// The enrichment claim policy on the wire: how long a claim holds, and
@@ -1082,6 +1116,50 @@ mod tests {
 
     async fn db() -> SettingsDb {
         SettingsDb::open_in_memory().await.expect("open settings")
+    }
+
+    /// The desktop's review lists a kept language-server edit with both sides, and its reset
+    /// takes the shipped row back; a row nothing ships is refused by name.
+    #[tokio::test]
+    async fn shipped_review_and_reset_through_the_command_cores() {
+        let db = db().await;
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("seed");
+        db.seed_default_ingest_declarations().await.expect("seed");
+        assert!(shipped_differences_impl(&db)
+            .await
+            .expect("review")
+            .is_empty());
+
+        db.lsp_set(&hylla_settings::LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+            install_hint: None,
+        })
+        .await
+        .expect("edit");
+        let review = shipped_differences_impl(&db).await.expect("review");
+        let ids: Vec<&str> = review.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["lsp_servers/rust"]);
+
+        shipped_reset_impl(&db, "lsp_servers/rust")
+            .await
+            .expect("reset");
+        assert!(shipped_differences_impl(&db)
+            .await
+            .expect("review")
+            .is_empty());
+        let err = shipped_reset_impl(&db, "lsp_servers/zig")
+            .await
+            .expect_err("nothing ships for zig");
+        assert_eq!(
+            err,
+            "`lsp_servers/zig` has no shipped default to reset to; \
+             `hylla settings review` lists settings you can reset"
+        );
     }
 
     /// The row the claim path reads is the one the command wrote, and a zero

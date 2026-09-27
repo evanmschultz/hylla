@@ -29,6 +29,15 @@ export const GRAPH_ROUTES: Record<string, string> = {
 };
 
 /**
+ * What every settings view issues on mount: the rows that differ from the
+ * shipped defaults, and the reset its notice offers.
+ */
+export const SHIPPED_DEFAULTS_ROUTES: Record<string, string> = {
+  hylla_shipped_differences: "GET /shipped_differences",
+  hylla_shipped_reset: "POST /shipped_reset",
+};
+
+/**
  * The desktop layout row on the devserver's real settings.db. Opt-in: the row
  * is ONE per backend, shared by every spec, so a spec that maps these owns the
  * row for its run and resets it. Unmapped, the bridge keeps the row per test
