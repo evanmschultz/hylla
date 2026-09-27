@@ -226,17 +226,31 @@ pub struct QueryOutput {
 pub struct QuerySettingsGetParams {}
 
 /// Wire params for `hylla_settings_query_set`.
+///
+/// Set and reset share ONE required field so every schema-valid call has a
+/// meaning: two optional fields admit "neither" and "both", which only the
+/// handler could refuse, and the top-level `oneOf` that would forbid them is
+/// rejected by Claude's tool-schema check.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = require_value)]
 pub struct QuerySettingsSetParams {
     /// A `query.*` key, as `hylla_settings_query_get` lists them.
     pub key: String,
-    /// The new value. Give this or `reset`, not both.
-    #[serde(default)]
-    pub value: Option<Value>,
-    /// True = delete the row, so the shipped default applies again.
-    #[serde(default)]
-    pub reset: bool,
+    /// The new value, or `null` to reset to the shipped default. Required.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub value: Option<serde_json::Number>,
+}
+
+/// Lists `value` as required while keeping `null` in its type: `null` is the
+/// reset, and an omitted key is refused rather than read as one.
+fn require_value(schema: &mut schemars::Schema) {
+    let value = Value::from("value");
+    if let Some(Value::Array(required)) = schema.get_mut("required") {
+        required.push(value);
+    } else {
+        schema.insert("required".to_owned(), Value::Array(vec![value]));
+    }
 }
 
 /// `hylla_settings_query_{get,set}` output: every query setting, its value, and
@@ -295,9 +309,9 @@ impl HyllaServer {
     /// Declares, or resets, one query setting (orch-only).
     #[tool(
         name = "hylla_settings_query_set",
-        description = "Sets one hylla_query setting (a `query.*` key) to a value in its domain, \
-                       or resets it to the shipped default. Refuses an unknown key or an \
-                       out-of-domain value before writing."
+        description = "Sets one hylla_query setting (a `query.*` key) to a value in its domain; \
+                       `value: null` resets it to the shipped default. Refuses an unknown key \
+                       or an out-of-domain value before writing."
     )]
     async fn hylla_settings_query_set_tool(
         &self,
@@ -318,23 +332,19 @@ impl HyllaServer {
         db: &hylla_settings::SettingsDb,
         params: QuerySettingsSetParams,
     ) -> Result<QuerySettingsOutput, ToolError> {
-        match (params.value, params.reset) {
-            (Some(value), false) => {
+        match params.value {
+            Some(number) => {
+                let value = Value::Number(number);
                 query_settings::validate(&params.key, &value)?;
                 db.setting_set(&params.key, &value)
                     .await
                     .map_err(query_settings::QuerySettingError::from)?;
             }
-            (None, true) => {
+            None => {
                 query_settings::known(&params.key)?;
                 db.setting_delete(&params.key)
                     .await
                     .map_err(query_settings::QuerySettingError::from)?;
-            }
-            _ => {
-                return Err(ToolError::QueryInvalid {
-                    reason: "give exactly one of `value` or `reset: true`",
-                });
             }
         }
         Ok(QuerySettingsOutput {
@@ -894,6 +904,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_set_schema_requires_one_nullable_value_and_no_top_level_union() {
+        let schema = serde_json::to_value(schemars::schema_for!(QuerySettingsSetParams))
+            .expect("schema json");
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .expect("required")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(required, ["key", "value"]);
+        assert_eq!(
+            schema["properties"]["value"]["type"],
+            json!(["number", "null"])
+        );
+        assert_eq!(schema["additionalProperties"], json!(false));
+        for union in ["oneOf", "anyOf", "allOf"] {
+            assert!(schema.get(union).is_none(), "top-level {union}: {schema}");
+        }
+    }
+
     #[tokio::test]
     async fn the_settings_tools_declare_reset_and_refuse() {
         let f = fixture().await;
@@ -901,15 +932,14 @@ mod tests {
             .await
             .expect("settings");
         let server = server(&f, ScopeBinding::unrestricted()).with_settings(db.clone());
+        let wire = |value: Value| -> QuerySettingsSetParams {
+            serde_json::from_value(value).expect("schema-valid params")
+        };
 
         let set = server
             .set_query_setting(
                 &db,
-                QuerySettingsSetParams {
-                    key: "query.weights.graph".into(),
-                    value: Some(json!(0.8)),
-                    reset: false,
-                },
+                wire(json!({"key": "query.weights.graph", "value": 0.8})),
             )
             .await
             .expect("set");
@@ -923,11 +953,7 @@ mod tests {
         let reset = server
             .set_query_setting(
                 &db,
-                QuerySettingsSetParams {
-                    key: "query.weights.graph".into(),
-                    value: None,
-                    reset: true,
-                },
+                wire(json!({"key": "query.weights.graph", "value": null})),
             )
             .await
             .expect("reset");
@@ -939,23 +965,31 @@ mod tests {
         );
 
         for bad in [
-            QuerySettingsSetParams {
-                key: "query.k".into(),
-                value: Some(json!(0)),
-                reset: false,
-            },
-            QuerySettingsSetParams {
-                key: "query.nope".into(),
-                value: Some(json!(1)),
-                reset: false,
-            },
-            QuerySettingsSetParams {
-                key: "query.k".into(),
-                value: Some(json!(3)),
-                reset: true,
-            },
+            json!({"key": "query.k", "value": 0}),
+            json!({"key": "query.nope", "value": 1}),
+            json!({"key": "query.nope", "value": null}),
         ] {
-            assert!(server.set_query_setting(&db, bad).await.is_err());
+            let err = server
+                .set_query_setting(&db, wire(bad))
+                .await
+                .expect_err("out of domain or unknown");
+            let data = rmcp::ErrorData::from(err).data.expect("tagged");
+            assert_eq!(data["hylla_error"], json!("invalid-query-setting"));
+            assert!(
+                data["key"]
+                    .as_str()
+                    .is_some_and(|k| k.starts_with("query."))
+            );
+        }
+        for shape in [
+            json!({"key": "query.k"}),
+            json!({"key": "query.k", "value": "3"}),
+            json!({"key": "query.k", "value": 3, "reset": true}),
+        ] {
+            assert!(
+                serde_json::from_value::<QuerySettingsSetParams>(shape.clone()).is_err(),
+                "no second way to say set or reset: {shape}"
+            );
         }
         assert!(
             db.setting_list(None).await.expect("list").items.is_empty(),
