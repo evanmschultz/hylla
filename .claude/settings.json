@@ -56,10 +56,6 @@
           },
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/cascade_records_guard.py\""
-          },
-          {
-            "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/rg_replace_guard.py\""
           },
           {
