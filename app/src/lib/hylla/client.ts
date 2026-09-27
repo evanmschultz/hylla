@@ -116,6 +116,20 @@ function parseStorableDecision(raw: unknown): StorableTrustDecision {
   return decision;
 }
 
+/**
+ * A list read that arrives as anything but an array is a typed `decode` error.
+ * `httpRequest` maps an empty body to `null`, and an IPC bridge can answer
+ * `null` for a command it does not know, so without this the caller's first
+ * `.find` is a bare TypeError naming nothing.
+ */
+function expectList<T>(what: string, raw: unknown): T[] {
+  if (Array.isArray(raw)) return raw as T[];
+  throw new HyllaClientError(
+    "decode",
+    `${what} came back as ${JSON.stringify(raw) ?? String(raw)}, not a list`,
+  );
+}
+
 /** Narrows a raw trust-kind wire token to {@link TrustKind}, fail-loud on else. */
 function parseTrustKind(raw: unknown): TrustKind {
   if (raw === "dir" || raw === "repo") return raw;
@@ -804,9 +818,12 @@ class HyllaTransportClient implements HyllaClient {
     const t = this.transport;
     // Wire shape is fixed; the byte-exact `setting` payload passes straight
     // through — the backend already validated it on write, so no re-narrow on read.
-    return t.kind === "tauri"
-      ? tauriInvoke<ModelSettingWire[]>("hylla_model_settings_list")
-      : httpRequest<ModelSettingWire[]>(t.baseUrl, "/model_settings");
+    return expectList(
+      "model settings",
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_model_settings_list")
+        : await httpRequest<unknown>(t.baseUrl, "/model_settings"),
+    );
   }
 
   async modelSettingsUpsert(setting: ModelSettingWire): Promise<void> {
@@ -857,9 +874,12 @@ class HyllaTransportClient implements HyllaClient {
 
   async providerSettingsList(): Promise<ProviderSettingWire[]> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke<ProviderSettingWire[]>("hylla_provider_settings_list")
-      : httpRequest<ProviderSettingWire[]>(t.baseUrl, "/provider_settings");
+    return expectList(
+      "provider settings",
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_provider_settings_list")
+        : await httpRequest<unknown>(t.baseUrl, "/provider_settings"),
+    );
   }
 
   async providerSettingsUpsert(setting: ProviderSettingWire): Promise<void> {

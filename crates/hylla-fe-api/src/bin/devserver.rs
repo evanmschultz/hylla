@@ -684,7 +684,12 @@ async fn main() -> Result<(), BoxError> {
     let settings = open_settings(dirs.as_ref(), &cascade).await?;
     seed_shipped(&settings).await?;
 
-    let api = live_api(&cascade, storage, &settings)?.with_content_embedding(Ok(content_embedding));
+    // ONE lock over the ONE settings connection, shared by the router's settings
+    // writes and the rows an ingest records.
+    let settings_write = Arc::new(tokio::sync::Mutex::new(()));
+    let api = live_api(&cascade, storage, &settings)?
+        .with_content_embedding(Ok(content_embedding))
+        .with_settings_write_lock(Arc::clone(&settings_write));
     // Servers are rooted at a copy under this host's resolved data dir, never
     // at the repository: a server writes into the tree it is rooted at, and
     // ingest must leave the checkout exactly as it found it. Undeclared dirs
@@ -721,7 +726,9 @@ async fn main() -> Result<(), BoxError> {
         board_seed::seed_board(&work, &settings, &path).await?;
     }
 
-    let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;
+    let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work)
+        .await?
+        .with_settings_write_lock(settings_write);
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {

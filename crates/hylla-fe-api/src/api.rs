@@ -908,6 +908,10 @@ pub struct LiveFeApi {
     /// Shared by every ingest this host starts, so a branch's servers stay
     /// warm between ingests for as long as the declared pool policy allows.
     lsp_session_pool: Arc<hylla_ingest::LspSessionPool>,
+    /// The host's lock over its ONE `settings.db` connection, held only while
+    /// an ingest records its settings rows, so an ingest never holds it for
+    /// its whole length.
+    settings_write: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl LiveFeApi {
@@ -924,7 +928,17 @@ impl LiveFeApi {
             prompt_profiles: None,
             lsp_workspace_root: None,
             lsp_session_pool: hylla_ingest::LspSessionPool::new(),
+            settings_write: None,
         }
+    }
+
+    /// Takes the lock every other writer of the host's `settings.db`
+    /// connection holds, so the rows an ingest records never interleave with
+    /// another writer's transaction on that connection.
+    #[must_use]
+    pub fn with_settings_write_lock(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
+        self.settings_write = Some(lock);
+        self
     }
 
     /// Takes the host's resolved base for the copy an ingest roots its
@@ -1260,6 +1274,10 @@ impl LiveFeApi {
             .await
             .map_err(map_code_ingest_error)?;
 
+        let _settings_write = match &self.settings_write {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         // The checkout these path ids are relative to (DL-348 item 4). CANONICAL,
         // so it is the same string the GDD trust gate resolves a target to.
         // Nothing else on the machine can supply it: the corpus deliberately
@@ -3129,6 +3147,74 @@ mod tests {
             .await
             .expect("graph_stats");
         assert!(stats.nodes_by_kind.contains_key("code.function_item"));
+    }
+
+    /// Records whether the host's settings lock was held at the moment ingest
+    /// wrote its prompt-set row.
+    struct LockWitness {
+        inner: Arc<FixedDeclaration>,
+        lock: Arc<tokio::sync::Mutex<()>>,
+        held_at_record: Arc<std::sync::Mutex<Option<bool>>>,
+    }
+
+    #[async_trait]
+    impl PromptProfileGate for LockWitness {
+        async fn ingest_declaration(
+            &self,
+            artifact_type: &str,
+            prompt_set: &str,
+        ) -> Result<IngestDeclared, FeError> {
+            self.inner
+                .ingest_declaration(artifact_type, prompt_set)
+                .await
+        }
+        async fn record_prompt_set(&self, _: &ArtifactRef, _: &str) -> Result<(), FeError> {
+            let held = self.lock.try_lock().is_err();
+            *self.held_at_record.lock().expect("witness") = Some(held);
+            Ok(())
+        }
+        async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, FeError> {
+            self.inner.ingest_choices().await
+        }
+        async fn set_type_default(&self, _: &str, _: Option<&str>) -> Result<(), FeError> {
+            Ok(())
+        }
+    }
+
+    /// The settings rows an ingest records share ONE connection with every
+    /// other settings writer, so they must be written under the host's lock.
+    #[tokio::test]
+    async fn ingest_records_its_settings_rows_under_the_settings_lock() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let held_at_record = Arc::new(std::sync::Mutex::new(None));
+        let api = embedding_api(embedding_store().await)
+            .with_prompt_profile_gate(Arc::new(LockWitness {
+                inner: any_declaration(),
+                lock: Arc::clone(&lock),
+                held_at_record: Arc::clone(&held_at_record),
+            }))
+            .with_settings_write_lock(Arc::clone(&lock));
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+            repo: Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8"),
+            artifact: ArtifactRef::new("hylla-fixture/lock-witness", "main").unwrap(),
+            version: "0.0.1".into(),
+        })
+        .await
+        .expect("ingest");
+
+        assert_eq!(
+            *held_at_record.lock().expect("witness"),
+            Some(true),
+            "the prompt-set row was written without the settings lock"
+        );
+        assert!(lock.try_lock().is_ok(), "ingest released the settings lock");
     }
 
     /// The mapper's final arm is a CATCH-ALL onto `StorageError::Backend`, so a
