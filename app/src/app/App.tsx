@@ -5,6 +5,7 @@ import { quoteShellArg } from "@/lib/shellQuote";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
+import { TABS_VIEW_NAME, VIEW_NAME } from "@/lib/viewNames";
 import {
   AgentNotificationsBridge,
   nextAttentionTarget,
@@ -61,6 +62,10 @@ import {
   useGlobalShortcuts,
 } from "@/modules/shortcuts";
 import {
+  FEATURE_LAUNCH,
+  FEATURE_VIEW,
+  FeatureLaunchPanel,
+  KIND_OF_VIEW,
   PhoneDrawerSection,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -79,7 +84,6 @@ import {
 import { StatusBar } from "@/modules/statusbar";
 import {
   type FeatureKind,
-  openFeature,
   TabSwitcherHud,
   useTabSwitcher,
   useTabs,
@@ -99,12 +103,44 @@ import {
   writeToSession,
 } from "@/modules/terminal";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
+import { adoptFeatureTabs } from "@/modules/workbench/adoptTabs";
+import { KeptView } from "@/modules/workbench/keepAlive";
+import {
+  closeView,
+  DEFAULT_MAIN,
+  isOpen,
+  type MainViews,
+  minimizeView,
+  moveView,
+  openView,
+  resolveMain,
+  restoreView,
+  swapViews,
+  TABS_VIEW,
+} from "@/modules/workbench/mainViews";
+import {
+  importLegacyLayout,
+  reportLoadError,
+  saveMain,
+  seedMain,
+  workbenchBoot,
+} from "@/modules/workbench/store";
 import { useWorkspaceEnvStore, type WorkspaceEnv } from "@/modules/workspace";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { SearchAddon } from "@xterm/addon-search";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { CloseDialogs } from "./components/CloseDialogs";
+import { FeatureSurface } from "./components/FeatureSurface";
+import { MainViewsArea } from "./components/MainViews";
+import { LIVE_IN_SIDEBAR, SidebarFeature } from "./components/SidebarFeature";
+import { MainViewActions, SidebarViewActions } from "./components/ViewActions";
 import {
   TOGGLE_BLOCK_INPUT_EVENT,
   WorkspaceInputBar,
@@ -123,6 +159,17 @@ import {
 
 /** Folded secondary sidebar: a thin edge you can still click. */
 const FOLDED_EDGE_WIDTH = 28;
+
+const FEATURE_KINDS: readonly FeatureKind[] = ["graph", "kanban"];
+
+/** The main-area view holding focus, for the view keys. */
+function focusedMainView(): string | null {
+  const active = document.activeElement as HTMLElement | null;
+  return (
+    active?.closest?.("[data-main-view]")?.getAttribute("data-main-view") ??
+    null
+  );
+}
 
 /** Only the phone mirrors desktop sessions, so only it can bring one back. */
 const REATTACH_DESKTOP_SESSION: ReattachDesktopSession | undefined =
@@ -321,21 +368,115 @@ export default function App() {
     groups: sidebarGroups,
     isViewShowing,
     cycleView: cycleSidebarView,
+    showView: showSidebarView,
+    foldView: foldSidebarView,
     toggleExplorerFocus,
   } = useSidebarLayout<SidebarPanelContext>(SIDEBAR_PANELS, explorerRef);
+
+  const [dockFolded, setDockFolded] = useState<
+    Partial<Record<"primary" | "secondary", boolean>>
+  >({});
 
   const compact = useCompactLayout();
   const bothSidebarsFit = useBothSidebarsFit();
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
     useSidebarDrawer(compact, sidebarGroups.primary.toggle);
 
+  // The main area's views beside the tab stack (desktop only; the phone keeps
+  // the board and graph as tabs, one screen at a time).
+  const [mainViews, setMainViewsState] = useState<MainViews>(() => {
+    const row = workbenchBoot().row;
+    const start = compact
+      ? DEFAULT_MAIN
+      : resolveMain(
+          row ? { order: row.regions.main, minimized: row.minimized } : null,
+          (id) => KIND_OF_VIEW.has(id),
+        );
+    seedMain(start);
+    return start;
+  });
+  const updateMain = useCallback((change: (m: MainViews) => MainViews) => {
+    setMainViewsState((prev) => {
+      const next = change(prev);
+      if (next !== prev) saveMain(next);
+      return next;
+    });
+  }, []);
+
+  // Where focus should land after a view action; `seq` re-sends a request.
+  const [focusReq, setFocusReq] = useState<{
+    id: string;
+    target: "view" | "edge";
+    seq: number;
+  } | null>(null);
+  const requestFocus = useCallback(
+    (id: string, target: "view" | "edge") =>
+      setFocusReq((prev) => ({ id, target, seq: (prev?.seq ?? 0) + 1 })),
+    [],
+  );
+  const [announcement, setAnnouncement] = useState("");
+
+  const inMain = useCallback(
+    (kind: FeatureKind) => !compact && isOpen(mainViews, FEATURE_VIEW[kind]),
+    [compact, mainViews],
+  );
+
+  // A view is in ONE place: open in the main area, or live in its sidebar.
+  const expandFeature = useCallback(
+    (kind: FeatureKind) => {
+      const view = FEATURE_VIEW[kind];
+      updateMain((m) => openView(m, view));
+      // Its sidebar would show only a way back; give the room to the view. A
+      // sidebar showing something else keeps showing it.
+      if (isViewShowing(view)) foldSidebarView(view);
+      requestFocus(view, "view");
+    },
+    [updateMain, isViewShowing, foldSidebarView, requestFocus],
+  );
+
+  const dockFeature = useCallback(
+    (kind: FeatureKind) => {
+      const view = FEATURE_VIEW[kind];
+      updateMain((m) => closeView(m, view));
+      showSidebarView(view);
+      requestFocus(view, "view");
+      setAnnouncement(`${VIEW_NAME[kind]} moved to the sidebar`);
+    },
+    [updateMain, showSidebarView, requestFocus],
+  );
+
+  const viewName = useCallback((id: string) => {
+    if (id === TABS_VIEW) return TABS_VIEW_NAME;
+    const kind = KIND_OF_VIEW.get(id);
+    return kind ? VIEW_NAME[kind] : id;
+  }, []);
+
+  const restoreMainView = useCallback(
+    (id: string) => {
+      if (mainViews.minimized.includes(id))
+        setAnnouncement(`${viewName(id)} restored`);
+      updateMain((m) => restoreView(m, id));
+      requestFocus(id, "view");
+    },
+    [mainViews, updateMain, requestFocus, viewName],
+  );
+
+  // One app, one window. The phone opens a tab; the desktop brings the view
+  // forward in the main area, opening it there if it is not open yet.
   const openHyllaFeature = useCallback(
     (kind: FeatureKind) => {
-      openFeature(kind, openFeatureTab).catch((e: unknown) =>
-        toast.error(e instanceof Error ? e.message : String(e)),
-      );
+      if (compact) {
+        openFeatureTab(kind);
+        return;
+      }
+      const view = FEATURE_VIEW[kind];
+      if (!isOpen(mainViews, view)) {
+        expandFeature(kind);
+        return;
+      }
+      restoreMainView(view);
     },
-    [openFeatureTab],
+    [compact, openFeatureTab, mainViews, expandFeature, restoreMainView],
   );
   const openFeatureFromDrawer = useMemo(
     () => closeDrawerAfter(openHyllaFeature),
@@ -346,6 +487,73 @@ export default function App() {
     () => openHyllaFeature("graph"),
     [openHyllaFeature],
   );
+
+  /** Shows a view wherever it lives: its main-area place, else its sidebar. */
+  const showFeature = useCallback(
+    (kind: FeatureKind) => {
+      const view = FEATURE_VIEW[kind];
+      if (compact || isOpen(mainViews, view) || !LIVE_IN_SIDEBAR[kind]) {
+        openHyllaFeature(kind);
+        return;
+      }
+      showSidebarView(view);
+      requestFocus(view, "view");
+    },
+    [compact, mainViews, openHyllaFeature, showSidebarView, requestFocus],
+  );
+
+  const minimizeMainView = useCallback(
+    (id: string) => {
+      if (id === TABS_VIEW) return;
+      updateMain((m) => minimizeView(m, id));
+      requestFocus(id, "edge");
+      setAnnouncement(`${viewName(id)} minimized`);
+    },
+    [updateMain, requestFocus, viewName],
+  );
+
+  const moveMainView = useCallback(
+    (id: string, by: -1 | 1) => {
+      const at = mainViews.order.indexOf(id);
+      if (at < 0 || at + by < 0 || at + by >= mainViews.order.length) return;
+      updateMain((m) => moveView(m, id, by));
+      if (id !== TABS_VIEW) requestFocus(id, "view");
+      setAnnouncement(`${viewName(id)} moved ${by < 0 ? "left" : "right"}`);
+    },
+    [mainViews, updateMain, requestFocus, viewName],
+  );
+
+  const swapMainViews = useCallback(
+    (a: string, b: string) => {
+      updateMain((m) => swapViews(m, a, b));
+      if (a !== TABS_VIEW) requestFocus(a, "view");
+      setAnnouncement(`${viewName(a)} swapped with ${viewName(b)}`);
+    },
+    [updateMain, requestFocus, viewName],
+  );
+
+  const focusKeyFor = (id: string, target: "view" | "edge"): number | null =>
+    focusReq !== null && focusReq.id === id && focusReq.target === target
+      ? focusReq.seq
+      : null;
+
+  useEffect(() => {
+    reportLoadError();
+    void importLegacyLayout();
+  }, []);
+
+  // A space saved with a board or graph TAB (the phone's way) opens those as
+  // views beside the tabs on the desktop, once, and the tabs go.
+  useEffect(() => {
+    if (compact) return;
+    const adopt = adoptFeatureTabs(tabs, FEATURE_KINDS);
+    if (adopt === null) return;
+    updateMain((m) =>
+      adopt.kinds.reduce((acc, k) => openView(acc, FEATURE_VIEW[k]), m),
+    );
+    for (const space of adopt.shellsFor) newTabInSpace(space);
+    for (const id of adopt.close) closeTab(id);
+  }, [compact, tabs, updateMain, newTabInSpace, closeTab]);
 
   // Reuses the shell the first screen already opened beside itself rather than
   // stacking a second one.
@@ -813,6 +1021,20 @@ export default function App() {
       "view.zoomOut": zoomOut,
       "view.zoomReset": zoomReset,
       "view.zenMode": () => setZenMode((v) => !v),
+      "hylla.showBoard": () => showFeature("kanban"),
+      "hylla.showGraph": () => showFeature("graph"),
+      "view.minimize": () => {
+        const id = focusedMainView();
+        if (id !== null) minimizeMainView(id);
+      },
+      "view.moveLeft": () => {
+        const id = focusedMainView();
+        if (id !== null) moveMainView(id, -1);
+      },
+      "view.moveRight": () => {
+        const id = focusedMainView();
+        if (id !== null) moveMainView(id, 1);
+      },
       "editor.undo": () => editorRefs.current.get(activeId)?.undo(),
       "editor.redo": () => editorRefs.current.get(activeId)?.redo(),
       "editor.aiComplete": () =>
@@ -845,6 +1067,9 @@ export default function App() {
       zoomOut,
       zoomReset,
       activateAgentTarget,
+      showFeature,
+      minimizeMainView,
+      moveMainView,
     ],
   );
 
@@ -1230,15 +1455,92 @@ export default function App() {
     onOpenDiff: closeDrawerAfter(openGitDiffTab),
     onOpenGitGraph: closeDrawerAfter(openGitGraphFromContext),
     onNavigateToPath: cdInNewTab,
-    onOpenFeature: openFeatureFromDrawer,
+    featurePanel: (kind, label) =>
+      compact ? (
+        <FeatureLaunchPanel
+          {...FEATURE_LAUNCH[kind]}
+          onOpen={() => openFeatureFromDrawer(kind)}
+        />
+      ) : (
+        <SidebarFeature
+          kind={kind}
+          viewId={FEATURE_VIEW[kind]}
+          label={label}
+          inMain={inMain(kind)}
+          focusKey={focusKeyFor(FEATURE_VIEW[kind], "view")}
+          onExpand={() => expandFeature(kind)}
+          onGoTo={() => openHyllaFeature(kind)}
+          onMoveHere={() => dockFeature(kind)}
+        />
+      ),
   };
+
+  const withMainViews = (tabArea: ReactNode) =>
+    compact ? (
+      tabArea
+    ) : (
+      <MainViewsArea
+        views={mainViews}
+        tabs={tabArea}
+        nameOf={viewName}
+        onRestore={restoreMainView}
+        edgeFocus={
+          focusReq?.target === "edge"
+            ? { id: focusReq.id, seq: focusReq.seq }
+            : null
+        }
+      />
+    );
+
+  // Each Hylla view runs as ONE instance while it is open anywhere, so moving
+  // it between a sidebar and the main area keeps what the user was doing.
+  const keptViews = compact
+    ? null
+    : FEATURE_KINDS.map((kind) => {
+        const view = FEATURE_VIEW[kind];
+        const here = isOpen(mainViews, view);
+        if (!here && !(LIVE_IN_SIDEBAR[kind] && isViewShowing(view)))
+          return null;
+        const at = mainViews.order.indexOf(view);
+        const actions = here ? (
+          <MainViewActions
+            name={VIEW_NAME[kind]}
+            canMoveLeft={at > 0}
+            canMoveRight={at < mainViews.order.length - 1}
+            swapWith={mainViews.order
+              .filter((id) => id !== view)
+              .map((id) => ({ id, name: viewName(id) }))}
+            onMinimize={() => minimizeMainView(view)}
+            onMove={(by) => moveMainView(view, by)}
+            onSwap={(other) => swapMainViews(view, other)}
+            onDock={() => dockFeature(kind)}
+          />
+        ) : (
+          <SidebarViewActions
+            name={VIEW_NAME[kind]}
+            onExpand={() => expandFeature(kind)}
+          />
+        );
+        return (
+          <KeptView key={kind} id={view}>
+            <FeatureSurface
+              kind={kind}
+              actions={actions}
+              focusKey={focusKeyFor(view, "view")}
+            />
+          </KeptView>
+        );
+      });
 
   const dockFor = (
     group: typeof sidebarGroups.primary,
     collapsedSize: number,
     startFolded = false,
   ): DockedSidebar => {
-    const folded = startFolded || group.activeView === null;
+    // What the panel IS, once it has reported a size: a narrow window only
+    // STARTS the sidebar folded, and the user can still unfold it.
+    const folded =
+      dockFolded[group.id] ?? (startFolded || group.activeView === null);
     return {
       id: `sidebar-${group.id}`,
       panelRef: group.panelRef,
@@ -1249,11 +1551,19 @@ export default function App() {
       maxSize: `${SIDEBAR_MAX_WIDTH}px`,
       collapsedSize,
       onResize: (size) => {
-        if (size.inPixels > collapsedSize) group.persistWidth(size.inPixels);
+        // Below the open minimum is folded. Not `<= collapsedSize`: a folded
+        // edge is held as a PERCENTAGE, so a growing window briefly reports it
+        // wider, and that width must never be saved as the open width.
+        const isFolded = size.inPixels < SIDEBAR_MIN_WIDTH;
+        setDockFolded((prev) =>
+          prev[group.id] === isFolded
+            ? prev
+            : { ...prev, [group.id]: isFolded },
+        );
+        if (!isFolded) group.persistWidth(size.inPixels);
         // A fold the WINDOW forced is not a fold the user declared, so it is
         // never written back over their choice.
-        if (!startFolded)
-          group.persistCollapsed(size.inPixels <= collapsedSize);
+        if (!startFolded) group.persistCollapsed(isFolded);
       },
       content: (
         <SidebarDock
@@ -1345,7 +1655,7 @@ export default function App() {
                   footer={<PhoneDrawerSection desktop={desktopSessions} />}
                 />
               }
-              workspace={
+              workspace={withMainViews(
                 <div className="flex h-full min-h-0 flex-col">
                   <div className="relative min-h-0 flex-1">
                     <WorkspaceSurface
@@ -1383,9 +1693,13 @@ export default function App() {
                     keysLoaded={keysLoaded}
                     onConnect={() => void openSettingsWindow("models")}
                   />
-                </div>
-              }
+                </div>,
+              )}
             />
+            {keptViews}
+            <div role="status" aria-live="polite" className="sr-only">
+              {announcement}
+            </div>
           </main>
 
           {!zenMode && (

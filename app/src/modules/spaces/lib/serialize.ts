@@ -1,3 +1,4 @@
+import { VIEW_NAME } from "@/lib/viewNames";
 import type {
   EditorTab,
   FeatureKind,
@@ -17,10 +18,7 @@ import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 /** Opens a fresh link to a desktop session; absent where no desktop is paired. */
 export type ReattachDesktopSession = (sessionId: number) => RemoteTarget | null;
 
-const FEATURE_TITLE: Record<FeatureKind, string> = {
-  graph: "Graph",
-  kanban: "Kanban",
-};
+const FEATURE_TITLE: Record<FeatureKind, string> = VIEW_NAME;
 
 export type SerializedNode =
   | { kind: "leaf"; cwd?: string; active?: boolean }

@@ -1,5 +1,5 @@
 /**
- * Kanban board UI. Mounts from `main.tsx` (kanban.html window). The board is a
+ * Kanban board UI, mounted in the app or by the standalone `main.tsx`. The board is a
  * projection of the work graph ({@link useKanbanBoard}, DL-336) with columns
  * taken from the declaration (DL-312); run lifecycle status comes from the
  * durable event log ({@link useWorkflowEvents}), since the run node carries none.
@@ -24,7 +24,15 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
-import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
+import { VIEW_NAME } from "@/lib/viewNames";
+import {
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { RunStatus, RunSummary } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
 import { type DetailCard, KanbanCardDetail } from "./KanbanCardDetail";
@@ -107,17 +115,21 @@ function selectorRuns(
 }
 
 /**
- * The kanban board window. Auto-selects the NEWEST run once runs load; the user
- * picks another via the run selector. StrictMode-safe: the auto-select effect
- * only writes when the current selection is absent/stale (idempotent).
+ * The board. Auto-selects the NEWEST run once runs load; the user picks
+ * another via the run selector. StrictMode-safe: the auto-select effect only
+ * writes when the current selection is absent/stale (idempotent).
  *
  * @param client optional injected FE seam (tests); defaults to the auto-detected
  *   transport (HTTP devserver in a plain browser, Tauri `invoke` in the shell).
+ * @param actions what the app offers for this view (expand, minimize, move),
+ *   beside the heading so the view is named once.
  */
 export default function KanbanPage({
   client,
+  actions,
 }: {
   client?: HyllaClient;
+  actions?: ReactNode;
 } = {}): ReactElement {
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
@@ -170,9 +182,26 @@ export default function KanbanPage({
       : board.cards.filter((c) => c.run_id === selectedRun.runId).length;
 
   return (
-    <main className="flex min-h-dvh flex-col gap-4 overflow-x-hidden p-4 md:p-6">
+    // Container queries, not viewport ones: the board lays out by its own box,
+    // which may be a sidebar in a wide window.
+    <div className="flex min-h-dvh flex-col gap-4 overflow-x-hidden p-4 @min-[48rem]:p-6">
       <header className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">Kanban</h1>
+        {actions ? (
+          // Wraps rather than shrinks: in a narrow place the controls drop
+          // below the heading, and the heading is never squeezed away.
+          <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {VIEW_NAME.kanban}
+            </h1>
+            <div className="ml-auto flex flex-wrap items-center gap-1">
+              {actions}
+            </div>
+          </div>
+        ) : (
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {VIEW_NAME.kanban}
+          </h1>
+        )}
         {sortedRuns.length > 0 && (
           <>
             <Select
@@ -181,7 +210,7 @@ export default function KanbanPage({
             >
               <SelectTrigger
                 aria-label="Select run"
-                className="w-full sm:w-80"
+                className="w-full @min-[40rem]:w-80"
                 data-testid="kanban-run-select"
               >
                 <SelectValue placeholder="Select a run" />
@@ -347,6 +376,6 @@ export default function KanbanPage({
           </footer>
         </div>
       )}
-    </main>
+    </div>
   );
 }
