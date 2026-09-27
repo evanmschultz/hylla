@@ -177,20 +177,41 @@ async function readService(
 export const LEGACY_KEYRING_SERVICE = "terax-ai";
 
 /**
- * Moves every key the forked app saved for `accounts` onto the current
- * service: written there, then deleted from the old one, so a key is never in
- * neither. A key already on the current service wins and its old copy is
- * deleted. Idempotent: once the old service is empty this only reads it.
+ * The old service could not be read. Reported, never thrown: the keys already
+ * on the current service are unaffected and must still load.
+ */
+function reportLegacyKeyringError(error: KeyringReadError): void {
+  toast.error("Keys from the old app could not be read", {
+    id: "keyring-legacy",
+    description: "Your current keys still work.",
+    action: detailsAction(describe(error)),
+  });
+}
+
+/**
+ * Copies every key the forked app saved for `accounts` onto the current
+ * service when the current service has none. The old entry is never deleted:
+ * dev and stable builds share one login keychain, so a delete here would take
+ * the key from the other build. A key already on the current service wins.
  */
 async function carryLegacyKeys(
   accounts: string[],
   current: (string | null)[],
 ): Promise<(string | null)[]> {
-  const legacy = await readService(LEGACY_KEYRING_SERVICE, accounts);
+  let legacy: (string | null)[];
+  try {
+    legacy = await readService(LEGACY_KEYRING_SERVICE, accounts);
+  } catch (error) {
+    if (!(error instanceof KeyringReadError)) throw error;
+    reportLegacyKeyringError(error);
+    return current;
+  }
   const out = [...current];
+  if (legacy.every((old) => old == null)) return out;
+  const copied = await readService(KEYRING_SERVICE, accounts.map(copiedMarker));
   for (const [i, account] of accounts.entries()) {
     const old = legacy[i];
-    if (old == null) continue;
+    if (old == null || copied[i] != null) continue;
     if (out[i] == null) {
       await invoke("secrets_set", {
         service: KEYRING_SERVICE,
@@ -199,12 +220,23 @@ async function carryLegacyKeys(
       });
       out[i] = old;
     }
-    await invoke("secrets_delete", {
-      service: LEGACY_KEYRING_SERVICE,
-      account,
+    await invoke("secrets_set", {
+      service: KEYRING_SERVICE,
+      account: copiedMarker(account),
+      password: "1",
     });
   }
   return out;
+}
+
+/**
+ * Marks an account whose legacy key was already taken, so a key the user later
+ * clears is never copied back. It lives beside the key under the current
+ * service: the keychain is the only durable store this module reaches, and the
+ * legacy entry it guards is never touched.
+ */
+function copiedMarker(account: string): string {
+  return `legacy-copied:${account}`;
 }
 
 async function readKeys(accounts: string[]): Promise<(string | null)[]> {

@@ -134,6 +134,27 @@ describe("a phone store the forked app saved", () => {
     expect(calls.disk.get(legacy)?.get("theme")).toBe("nord");
   });
 
+  // The plugin auto-saves on every `set` after its debounce, so a carry whose
+  // explicit save then fails (or that is killed first) can leave the current
+  // file holding only part of the old one. The next launch must not treat that
+  // part as the user's own current store and empty the old file.
+  it("never empties the old file behind a current file a failed carry half-wrote", async () => {
+    calls.disk.set(
+      legacy,
+      new Map<string, unknown>([
+        ["theme", "nord"],
+        ["font", "mono"],
+      ]),
+    );
+    calls.disk.set(current, new Map([["theme", "nord"]]));
+    const store = appStore("settings");
+    await store.entries();
+    const kept =
+      (await store.get("font")) === "mono" ||
+      calls.disk.get(legacy)?.get("font") === "mono";
+    expect(kept).toBe(true);
+  });
+
   it("carries once: a key removed afterwards stays removed", async () => {
     calls.disk.set(legacy, new Map([["theme", "nord"]]));
     const store = appStore("settings");

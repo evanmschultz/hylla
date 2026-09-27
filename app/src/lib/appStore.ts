@@ -34,10 +34,12 @@ export const LEGACY_PHONE_FILES: Readonly<Record<AppStoreId, string>> = {
 };
 
 /**
- * Moves the forked app's phone store into the current file: the old entries
- * are written and saved under the new name before the old file is emptied, so
- * they are never in neither. A current file holding anything wins, and the old
- * one is emptied so a later-emptied current store cannot take it back.
+ * Moves the forked app's phone store into the current file. The plugin
+ * auto-saves on every `set`, so an interrupted carry can leave the current file
+ * holding only part of the old one: every old key the current file lacks is
+ * therefore copied in, a key it already holds keeps its current value, and the
+ * old file is emptied only once the current one is saved holding every old key.
+ * Emptying it then stops a key removed later from coming back.
  */
 export async function carryLegacyPhoneFile(
   current: LazyStore,
@@ -46,10 +48,11 @@ export async function carryLegacyPhoneFile(
   const old = new LazyStore(legacyFile, { defaults: {}, autoSave: false });
   const entries = await old.entries();
   if (entries.length === 0) return;
-  if ((await current.length()) === 0) {
-    for (const [key, value] of entries) await current.set(key, value);
-    await current.save();
+  const held = new Set((await current.entries()).map(([key]) => key));
+  for (const [key, value] of entries) {
+    if (!held.has(key)) await current.set(key, value);
   }
+  await current.save();
   await old.clear();
   await old.save();
 }
