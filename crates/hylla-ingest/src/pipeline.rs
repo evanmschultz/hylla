@@ -51,6 +51,7 @@ use crate::embedding::{
     resolve_embedding_inputs,
 };
 use crate::ignore_list::CallIgnore;
+use crate::lsp::bodies::{self as lsp_bodies, DeclaredBodyError};
 #[cfg(test)]
 use crate::lsp::calls::LSP_CALLS_PROVENANCE;
 use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
@@ -473,6 +474,10 @@ where
     /// the graph's `implements` edges cannot be built.
     #[error("build `implements` edges from the language servers: {0}")]
     ImplementsEdges(#[from] ImplementsEdgeError),
+    /// A ready server could not say where a body-less container declaration's
+    /// body is, so the edge grounding its summary cannot be built.
+    #[error("build declared-body `references` edges from the language servers: {0}")]
+    DeclaredBodyEdges(#[from] DeclaredBodyError),
     /// The lockfile build-surface walk failed (unreadable lockfile, malformed
     /// dependency surface). Fail-loud: a swallowed lockfile
     /// error would silently drop the within-corpus `deps.Package`/`depends_on`
@@ -1238,6 +1243,7 @@ where
 
         // Walked ahead of reconcile, which writes: every refusal about what the
         // walk found must leave the store untouched.
+        let phase = PhaseClock::start(&artifact, "walk");
         let walk = walker::walk_source_declared(&source, &self.skip_list, &self.call_ignore)
             .map_err(|source| IngestError::Walk {
                 repo: repo.to_owned(),
@@ -1305,7 +1311,9 @@ where
             source.is_committed_tree(),
             |path| source.has_file(path),
         )?;
+        phase.finish(walked.len());
         if let Some(first) = detected.first() {
+            let phase = PhaseClock::start(&artifact, "lsp.start");
             let bounds = self.language_servers.session_bounds().ok_or_else(|| {
                 LanguageServerSessionError::BoundsUndeclared {
                     language: first.language.clone(),
@@ -1344,6 +1352,7 @@ where
                     )
                     .await?,
             );
+            phase.finish(detected.len());
         }
 
         // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
@@ -1413,6 +1422,7 @@ where
         // AFTER every worker finishes.
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
+        let phase = PhaseClock::start(&artifact, "parse");
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
         // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway.
@@ -1534,6 +1544,8 @@ where
             return Err(IngestError::CancelledAfterReconcile { reconcile });
         }
 
+        phase.finish(walked.len());
+        let phase = PhaseClock::start(&artifact, "assemble");
         // Fold per-file results in walk order — identical accumulation order
         // to the original serial for-loop.
         let scope = Scope::Artifact(artifact.clone());
@@ -1681,6 +1693,7 @@ where
             nodes,
             edges,
         };
+        phase.finish(cs.nodes.len());
 
         // Built from the nodes this ingest actually produced, so the report
         // names the rule that governed THIS walk rather than the whole
@@ -1714,6 +1727,7 @@ where
         // Provider-independent preparation completes before the request digest.
         // A matching durable checkpoint can therefore be authenticated without
         // contacting a nondeterministic or costly provider again.
+        let phase = PhaseClock::start(&artifact, "embedding.plan");
         let prepared = match self.content_embedding.as_ref() {
             None => None,
             Some(runtime) => {
@@ -1758,10 +1772,13 @@ where
                 source: EmbeddingExecutionError::Preflight(Box::new(source)),
             })?;
         }
+        phase.finish(prepared.as_ref().map_or(0, |p| p.inputs().len()));
 
         // After every local refusal, so a server query is never spent on a
         // candidate that would be refused anyway; before the request digest,
         // so the edges are part of what a checkpoint authenticates.
+        let mut implements_gaps = Vec::new();
+        let mut declared_body_gaps = Vec::new();
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
@@ -1769,6 +1786,7 @@ where
             // Read once, before the passes add edges of their own: only
             // `contains` feeds it, and no pass emits one.
             let depth = ContainmentDepth::of(&cs.edges);
+            let phase = PhaseClock::start(&artifact, "lsp.calls");
             let calls = lsp_calls::build(
                 lease.sessions(),
                 &root,
@@ -1782,6 +1800,7 @@ where
                 &depth,
             )
             .await?;
+            phase.finish(calls.edges.len());
             if !calls.unnamed_units.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -1802,6 +1821,7 @@ where
             cs.edges.extend(calls.edges);
 
             let facts: Vec<FileFacts> = per_file_facts.iter().flatten().cloned().collect();
+            let phase = PhaseClock::start(&artifact, "lsp.imports");
             let imports = lsp_imports::build(
                 lease.sessions(),
                 &root,
@@ -1815,6 +1835,7 @@ where
                 &depth,
             )
             .await?;
+            phase.finish(imports.edges.len());
             if !imports.external.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -1824,6 +1845,7 @@ where
             }
             cs.edges.extend(imports.edges);
 
+            let phase = PhaseClock::start(&artifact, "lsp.implements");
             let implements = lsp_implements::build(
                 lease.sessions(),
                 &root,
@@ -1837,6 +1859,7 @@ where
                 &depth,
             )
             .await?;
+            phase.finish(implements.edges.len());
             if !implements.unsupported_languages.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -1862,7 +1885,45 @@ where
                      queried"
                 );
             }
+            implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
+
+            let phase = PhaseClock::start(&artifact, "lsp.declared_bodies");
+            let bodies = lsp_bodies::build(
+                lease.sessions(),
+                &root,
+                parallelism,
+                &self.embedding_units,
+                &source,
+                &import_uses,
+                &artifact,
+                version,
+                &cs.nodes,
+                &cs.edges,
+                &depth,
+            )
+            .await?;
+            phase.finish(bodies.edges.len());
+            declared_body_gaps = bodies.gaps();
+            // Warn, not info: each gap is a summary grounded in nothing, and every container
+            // above it waits on that summary.
+            if !bodies.unresolved.is_empty() {
+                tracing::warn!(
+                    artifact = %artifact,
+                    unresolved = ?bodies.unresolved,
+                    "declared bodies: body-less containers the server placed nowhere in the \
+                     tree; each is offered with nothing below it"
+                );
+            }
+            if !bodies.unnamed.is_empty() {
+                tracing::warn!(
+                    artifact = %artifact,
+                    unnamed = ?bodies.unnamed,
+                    "declared bodies: body-less containers whose name is absent from their span \
+                     were not queried; each is offered with nothing below it"
+                );
+            }
+            cs.edges.extend(bodies.edges);
         }
 
         // After the last edge lands, so the dependency graph the carry-over
@@ -1962,6 +2023,7 @@ where
             (Some(runtime), Some(prepared)) => {
                 let inputs: Vec<&str> =
                     prepared.inputs().iter().map(|input| input.text()).collect();
+                let phase = PhaseClock::start(&artifact, "embed");
                 let outcomes = hylla_llm::guard_embed(
                     runtime.embedder().as_ref(),
                     &inputs,
@@ -1973,6 +2035,7 @@ where
                     reconcile: Box::new(reconcile.clone()),
                     source: EmbeddingExecutionError::Provider(Box::new(source)),
                 })?;
+                phase.finish(inputs.len());
                 let plan = lower_content_outcomes(
                     prepared,
                     outcomes,
@@ -2007,6 +2070,7 @@ where
                 let carried = carried_vectors;
                 if !carried.is_empty() {
                     let texts: Vec<&str> = carried.iter().map(|c| c.text()).collect();
+                    let phase = PhaseClock::start(&artifact, "embed.carried");
                     let outcomes = hylla_llm::guard_embed(
                         runtime.embedder().as_ref(),
                         &texts,
@@ -2020,6 +2084,7 @@ where
                             source: EmbeddingExecutionError::Provider(Box::new(source)),
                         }
                     })?;
+                    phase.finish(texts.len());
                     writes.extend(
                         crate::carryover::lower_carried_summaries(
                             carried,
@@ -2057,6 +2122,8 @@ where
             blobs_stored,
             reconcile,
             unserved_languages,
+            implements_gaps,
+            declared_body_gaps,
             lockfile_dependencies,
             skip_list: SkipListReport {
                 declared: Some(Box::new(self.skip_list.clone())),
@@ -2083,6 +2150,8 @@ where
         .map_err(|source| IngestError::CheckpointDigest {
             detail: source.to_string(),
         })?;
+        let applying = cs.nodes.len();
+        let phase = PhaseClock::start(&artifact, "apply");
         let outcome = self
             .storage
             .apply_ingest_candidate(IngestCandidateApply {
@@ -2100,6 +2169,7 @@ where
             })
             .await
             .map_err(IngestError::CheckpointApply)?;
+        phase.finish(applying);
 
         Self::validate_checkpoint_payload(&outcome.checkpoint)?;
         if outcome.checkpoint.state == IngestCheckpointState::Finalized {
@@ -2188,6 +2258,39 @@ where
             .map_err(IngestError::CheckpointFinalize)?;
         Self::validate_checkpoint_payload(&finalized.checkpoint)?;
         Self::decode_finalized_checkpoint(&finalized.checkpoint)
+    }
+}
+
+/// Logs one ingest phase at its start and its end. A large ingest spends
+/// minutes to hours in single phases, and with no signal a long phase reads
+/// exactly like a hang, so a stall report could never name where the time went.
+struct PhaseClock {
+    artifact: String,
+    phase: &'static str,
+    started: std::time::Instant,
+}
+
+impl PhaseClock {
+    fn start(artifact: &ArtifactRef, phase: &'static str) -> Self {
+        let artifact = artifact.to_string();
+        tracing::info!(artifact = %artifact, phase, "ingest phase started");
+        Self {
+            artifact,
+            phase,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// `items` is the phase's own output count, so a finished phase can be
+    /// told from one that finished having done nothing.
+    fn finish(self, items: usize) {
+        tracing::info!(
+            artifact = %self.artifact,
+            phase = self.phase,
+            items,
+            elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "ingest phase finished"
+        );
     }
 }
 
@@ -4828,6 +4931,231 @@ mod tests {
                  {implementors:?}"
             );
         }
+    }
+
+    /// A real Go ingest under gopls names Go in the report as never asked for
+    /// `implements`, because its shipped rules class no declaration
+    /// implementable. Zero `implements` edges alone cannot tell that from a
+    /// server that found nothing; the report line is what does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_served_language_never_asked_for_implements_is_named_in_the_report() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        for (path, text) in [
+            ("go.mod", "module example.com/shapes\n\ngo 1.22\n"),
+            (
+                "shapes.go",
+                "package shapes\n\nfunc Area(side int) int {\n\treturn side * side\n}\n\nfunc Total(sides []int) int {\n\tsum := 0\n\tfor _, s := range sides {\n\t\tsum += Area(s)\n\t}\n\treturn sum\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/go-implements-gap", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let gopls = LanguageServers::new([(
+            "go".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate::new(
+                "gopls",
+                Vec::new(),
+            )],
+        )]);
+        let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                gopls
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest with gopls");
+
+        assert_eq!(report.files_ingested, 1, "shapes.go: {report:?}");
+        assert_eq!(
+            report.implements_gaps,
+            [crate::report::ImplementsGap {
+                language: "go".to_owned(),
+                reason: crate::report::ImplementsGapReason::NothingDeclaredImplementable,
+            }],
+            "{report:?}"
+        );
+
+        let mut implements = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let edge = edge.expect("edge row");
+            if edge.relation_kind.as_deref() == Some("implements") {
+                implements.push(edge);
+            }
+        }
+        assert!(
+            implements.is_empty(),
+            "Go is never asked, so no implements edge can exist: {implements:?}"
+        );
+    }
+
+    /// Go with types ingests under gopls, and its calls join. A Go type is a
+    /// `unit` yet names no callable, and gopls REFUSES a call hierarchy on one
+    /// ("Square is not a function") instead of answering it empty, so asking
+    /// about every unit failed the whole ingest. Only the declared
+    /// call-hierarchy kinds are asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn go_types_are_not_asked_for_calls_and_calls_still_join() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        for (path, text) in [
+            ("go.mod", "module example.com/shapes\n\ngo 1.22\n"),
+            (
+                "shapes.go",
+                "package shapes\n\ntype Shape interface {\n\tArea() int\n}\n\n\
+                 type Square struct{ Side int }\n\n\
+                 func (s Square) Area() int {\n\treturn s.Side * s.Side\n}\n\n\
+                 func Double(n int) int {\n\treturn n * 2\n}\n\n\
+                 func Total(shapes []Shape) int {\n\tsum := 0\n\tfor _, s := range shapes {\n\t\tsum += s.Area()\n\t}\n\treturn Double(sum)\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/go-typed-calls", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+        bounds.ready_deadline = std::time::Duration::from_secs(120);
+        let gopls = LanguageServers::new([(
+            "go".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate::new(
+                "gopls",
+                Vec::new(),
+            )],
+        )]);
+        let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                gopls
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("Go with types ingests under gopls");
+        assert_eq!(report.files_ingested, 1, "shapes.go: {report:?}");
+
+        let scope = Scope::Artifact(artifact);
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        let id = |name: &str, kind: &str| {
+            let hits: Vec<&Node> = nodes
+                .iter()
+                .filter(|n| n.core.name == name && n.core.kind == kind)
+                .collect();
+            assert_eq!(hits.len(), 1, "one {kind} `{name}`: {hits:?}");
+            hits[0].core.id.to_string()
+        };
+        id("Shape", "code.type_declaration");
+        id("Square", "code.type_declaration");
+        let mut calls = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let edge = edge.expect("edge row");
+            if edge.relation_kind.as_deref() == Some("calls") {
+                calls.push((edge.from.to_string(), edge.to.to_string()));
+            }
+        }
+        calls.sort();
+        let total = id("Total", "code.function_declaration");
+        let mut expected = vec![
+            (total.clone(), id("Double", "code.function_declaration")),
+            (total, id("Area", "code.method_elem")),
+        ];
+        expected.sort();
+        assert_eq!(calls, expected);
+    }
+
+    /// A served language that declares no call-hierarchy kind refuses before
+    /// any write: asking about nothing would publish a graph with every call
+    /// edge silently missing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_served_language_declaring_no_call_hierarchy_kind_refuses() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        for (path, text) in [
+            ("go.mod", "module example.com/shapes\n\ngo 1.22\n"),
+            (
+                "shapes.go",
+                "package shapes\n\nfunc Double(n int) int {\n\treturn n * 2\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let units = EmbeddingUnits::new(
+            hylla_settings::shipped_unit_rules()
+                .expect("shipped seed parses")
+                .into_iter()
+                .map(|rules| {
+                    if rules.language() == "go" {
+                        rules.with_call_hierarchy([])
+                    } else {
+                        rules
+                    }
+                }),
+        )
+        .expect("one declaration per language");
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/go-no-call-kinds", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let gopls = LanguageServers::new([(
+            "go".to_owned(),
+            vec![crate::lsp::detect::ServerCandidate::new(
+                "gopls",
+                Vec::new(),
+            )],
+        )]);
+        let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_embedding_units(units)
+            .with_language_servers(
+                gopls
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"))
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("no declared call-hierarchy kind refuses");
+        assert!(
+            matches!(
+                &err,
+                IngestError::CallEdges(CallEdgeError::NoCallHierarchyKinds { language })
+                    if language == "go"
+            ),
+            "{err}"
+        );
+        assert_untouched(&storage, &artifact).await;
     }
 
     /// Everything a refused ingest could have written, read back: no node, no

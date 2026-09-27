@@ -265,7 +265,7 @@ pub async fn build(
                 let Some(plan) = plans.get(language) else {
                     return Ok(Vec::new());
                 };
-                definitions(client, &absolute, plan, &texts)
+                definitions(client, &absolute, language, plan, &texts)
             })
             .await
     };
@@ -326,6 +326,7 @@ pub async fn build(
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
+    language: &str,
     plan: &Plan,
     texts: &BTreeMap<Utf8PathBuf, String>,
 ) -> Result<Vec<Definition>, LspError> {
@@ -345,7 +346,10 @@ fn definitions(
         probe_char,
     )?;
     let mut found = Vec::new();
+    let mut progress =
+        crate::lsp::symbols::QueryProgress::new("imports", language, plan.queries.len());
     for query in &plan.queries {
+        progress.tick();
         let absolute = root.join(&query.path);
         let here = text(&query.path);
         for at in client.definition(absolute.as_str(), here, query.line, query.character)? {

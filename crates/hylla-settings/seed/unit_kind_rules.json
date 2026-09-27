@@ -21,6 +21,10 @@
   "c": {
     "requires_server": true,
     "server_why": "a call crosses a translation unit through a header the preprocessor resolves against include paths, so only clangd reading the compilation database can say which definition it reaches",
+    "call_hierarchy": {
+      "kinds": ["function_definition"],
+      "why": "only a function makes calls; struct, enum and typedef units name no callable"
+    },
     "why": {
       "unit": "function definitions and the type declarations that name a struct, enum or typedef are the translation unit's function-level units a summary describes",
       "container": "a file holds the units defined in it: its summary accumulates from them, and its bytes are already held by those units",
@@ -47,6 +51,10 @@
   "cpp": {
     "requires_server": true,
     "server_why": "overload resolution, templates and using-declarations decide which definition a name reaches, and none of that is visible in one file's syntax; clangd answers it from the compilation database",
+    "call_hierarchy": {
+      "kinds": ["function_definition"],
+      "why": "only a function makes calls; class, struct, enum and alias units name no callable"
+    },
     "why": {
       "unit": "function definitions, class, struct and enum specifiers and type aliases are the translation unit's function-level units a summary describes",
       "container": "namespaces and a file hold the units defined in them: each is summarized from what it holds, and its bytes are already held by those units",
@@ -81,6 +89,10 @@
   "csharp": {
     "requires_server": true,
     "server_why": "a type name binds through usings, partial classes and project references the file never states, so only a server holding the compilation can name the member a call reaches",
+    "call_hierarchy": {
+      "kinds": ["constructor_declaration", "method_declaration", "property_declaration"],
+      "why": "methods, constructors and property accessors make calls; delegate, enum, record and struct units name no callable"
+    },
     "why": {
       "unit": "methods, constructors, properties, delegates, enums, records and structs are the function-level units a summary describes",
       "container": "namespaces, classes, interfaces and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
@@ -130,6 +142,10 @@
   "go": {
     "requires_server": true,
     "server_why": "an identifier binds through an import path the module graph resolves, and an interface method's implementations are found by structural matching, so only gopls can name what a call reaches",
+    "call_hierarchy": {
+      "kinds": ["function_declaration", "method_declaration", "method_elem"],
+      "why": "functions, methods and interface methods are the callables; gopls refuses a type declaration as not a function"
+    },
     "above_file": {
       "kind": "package",
       "scope": "directory",
@@ -185,6 +201,10 @@
   "java": {
     "requires_server": true,
     "server_why": "an unqualified name binds through imports, inheritance and the classpath, and overloads pick a target by argument types, so only a server holding the project can resolve a call",
+    "call_hierarchy": {
+      "kinds": ["constructor_declaration", "method_declaration"],
+      "why": "methods and constructors make calls; enum and record units name no callable"
+    },
     "why": {
       "unit": "methods, constructors, records and enums are the function-level units a summary describes",
       "container": "classes, interfaces and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
@@ -221,6 +241,18 @@
   "javascript": {
     "requires_server": true,
     "server_why": "a specifier resolves through the resolver's own algorithm — package exports, conditions, extensions — so the file a re-exported name comes from is decidable only by the server holding that resolution",
+    "call_hierarchy": {
+      "kinds": [
+        "arrow_function",
+        "class_static_block",
+        "function_declaration",
+        "function_expression",
+        "generator_function",
+        "generator_function_declaration",
+        "method_definition"
+      ],
+      "why": "every JavaScript unit is a function body that makes calls"
+    },
     "why": {
       "unit": "functions and methods are the function-level units a summary describes",
       "container": "classes hold methods, and a file holds the units declared in it: both are summarized from what they hold, and their bytes are already held by those units",
@@ -313,6 +345,10 @@
   "python": {
     "requires_server": true,
     "server_why": "an import binds against sys.path and re-exports at runtime, and an attribute call needs the inferred type of its receiver, so a call's target is not decidable from the calling file",
+    "call_hierarchy": {
+      "kinds": ["function_definition"],
+      "why": "the function is Python's only unit, and it makes calls"
+    },
     "above_file": {
       "kind": "package",
       "scope": "directory",
@@ -350,6 +386,10 @@
   "ruby": {
     "requires_server": true,
     "server_why": "a method call binds at runtime through the ancestor chain a `require` or an included module builds, so the receiver's definition is never decidable from the calling file's syntax",
+    "call_hierarchy": {
+      "kinds": ["method", "singleton_method"],
+      "why": "methods are Ruby's only units, and they make calls"
+    },
     "why": {
       "unit": "instance and singleton methods are the function-level units a summary describes",
       "container": "modules, classes, singleton-class bodies and a file hold the methods defined in them: each is summarized from what it holds, and its bytes are already held by those methods",
@@ -374,6 +414,10 @@
   "rust": {
     "requires_server": true,
     "server_why": "a path binds through `use` trees, macro expansion and trait resolution across the crate graph, so only rust-analyzer can say which item a call reaches",
+    "call_hierarchy": {
+      "kinds": ["function_item", "function_signature_item"],
+      "why": "functions and trait method signatures are the callables; rust-analyzer names no call hierarchy for a type, const, static or macro"
+    },
     "why": {
       "unit": "functions and type-level items are the function-level units a summary describes",
       "container": "impls, traits, modules and a file hold the items declared in them: each is summarized from what it holds, and its bytes are already held by those items",
@@ -459,6 +503,22 @@
   "tsx": {
     "requires_server": true,
     "server_why": "path aliases, package exports and type-only re-exports decide which file a name comes from, and only the TypeScript server holds that resolution",
+    "call_hierarchy": {
+      "kinds": [
+        "abstract_method_signature",
+        "arrow_function",
+        "class_static_block",
+        "construct_signature",
+        "function_declaration",
+        "function_expression",
+        "function_signature",
+        "generator_function",
+        "generator_function_declaration",
+        "method_definition",
+        "method_signature"
+      ],
+      "why": "functions, methods and their signatures are the callables; enum and type alias units name none"
+    },
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces, modules and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
@@ -517,6 +577,22 @@
   "typescript": {
     "requires_server": true,
     "server_why": "path aliases, package exports and type-only re-exports decide which file a name comes from, and only the TypeScript server holds that resolution",
+    "call_hierarchy": {
+      "kinds": [
+        "abstract_method_signature",
+        "arrow_function",
+        "class_static_block",
+        "construct_signature",
+        "function_declaration",
+        "function_expression",
+        "function_signature",
+        "generator_function",
+        "generator_function_declaration",
+        "method_definition",
+        "method_signature"
+      ],
+      "why": "functions, methods and their signatures are the callables; enum and type alias units name none"
+    },
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
       "container": "classes, interfaces, modules and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",

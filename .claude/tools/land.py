@@ -39,8 +39,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# ONE source of truth for the lane naming. Four files used to hardcode it, which is why the
-# rename off cascade's `cas-` prefix never took: deleting the docs left the tools minting it.
+# ONE source of truth for the lane naming: a second hardcoded copy drifts, and a tool then mints a
+# name the sweep does not recognise as owned.
 from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
 import reap as reaptool  # noqa: E402  (`reap` is this module's own verb)
 import lanetest  # noqa: E402

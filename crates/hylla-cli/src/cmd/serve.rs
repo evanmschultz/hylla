@@ -201,6 +201,53 @@ fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
     })
 }
 
+/// Refuses a snapshot pin that sees no node of an artifact that holds nodes: every read and the
+/// whole ready feed would answer empty, which a caller cannot tell from finished work. Names the
+/// pin and the artifact's latest ingest. An artifact holding no node at all is left to serve.
+async fn refuse_a_pin_that_sees_nothing(
+    storage: &hylla_storage_libsql::LibsqlStorage,
+    binding: &AuthorityBinding,
+) -> anyhow::Result<()> {
+    use hylla_model::{NodeQuery, Scope, SnapshotPredicate};
+    use hylla_storage::Storage;
+    let VersionPin::Snapshot(pin) = binding.version_pin else {
+        return Ok(());
+    };
+    let query = |snapshot| NodeQuery {
+        scope: Some(Scope::Artifact(binding.artifact.clone())),
+        snapshot,
+        ..NodeQuery::default()
+    };
+    let one = std::num::NonZeroU32::MIN;
+    let seen = Storage::nodes_page(storage, query(Some(SnapshotPredicate::at(pin))), one, None)
+        .await
+        .context("read the pinned snapshot's nodes")?;
+    if !seen.items.is_empty() {
+        return Ok(());
+    }
+    let head = Storage::nodes_page(storage, query(None), one, None)
+        .await
+        .context("read the artifact's current nodes")?;
+    if head.items.is_empty() {
+        return Ok(());
+    }
+    let latest = match Storage::get_artifact(storage, &binding.artifact).await {
+        Ok(meta) => format!(
+            "its latest ingest is snapshot:{}",
+            meta.latest_version.value()
+        ),
+        Err(hylla_storage::StorageError::ArtifactNotFound(_)) => {
+            "it records no latest ingest; pin @LATEST".to_owned()
+        }
+        Err(err) => return Err(err).context("read the artifact's latest ingest"),
+    };
+    anyhow::bail!(
+        "--version-pin snapshot:{} sees no node of {}, which holds nodes; {latest}",
+        pin.value(),
+        binding.artifact
+    )
+}
+
 /// Serves the Hylla MCP surface over stdio until the client disconnects
 /// (stdin EOF).
 ///
@@ -249,6 +296,7 @@ async fn build_server(
     {
         return Err(McpError::WriteIdentityRequired.into());
     }
+    let pinned = authority.clone();
     let scope = ScopeBinding::unrestricted().with_authority(authority);
     let card_pin = CardPin::from_optional_parts(args.card_id.clone(), args.agent_id.clone())
         .context("bind the per-spawn card pin")?;
@@ -262,6 +310,9 @@ async fn build_server(
     // resolved against it: a second cascade could answer differently after a
     // mid-run env edit and mint a runtime whose width the open index rejects.
     let (storage, cascade, embedding_dim) = common::open_corpus_with_cascade(config_path).await?;
+    if let Some(binding) = &pinned {
+        refuse_a_pin_that_sees_nothing(&storage, binding).await?;
+    }
     // EMBEDDINGS REQUIRED at the serve surface: a vector-less corpus
     // has nowhere for an embedding to land, so serving one is refused HERE,
     // before a byte is served or a corpus row is touched — never downgraded to a
@@ -315,11 +366,22 @@ async fn build_server(
     let pairing_units =
         hylla_checks::DeclaredUnits::new(unit_rules.clone(), hylla_ingest::router::node_language)
             .context("hold one unit-rule declaration per language for pairing scopes")?;
+    // Absent row: surface kinds stay undeclared and the frontier names them.
+    let kind_rules = match settings
+        .enrichment_kind_rules()
+        .await
+        .context("load the declared enrichment kind rules")?
+    {
+        Some(rules) => rules.declared()?,
+        None => Default::default(),
+    };
     let eligibility = hylla_enrich::DeclaredEligibilityPolicy::new(
         unit_rules,
         hylla_ingest::router::node_language,
     )
-    .context("hold one unit-rule declaration per language")?;
+    .context("hold one unit-rule declaration per language")?
+    .with_kind_rules(kind_rules)
+    .context("hold the declared enrichment kind rules")?;
     // The config-resolved git commit identity (`gdd.commit_name`/`_email`).
     // `None` = unset: skip injection so boot never blocks non-GDD usage — the
     // GDD-commit leg ALONE then fail-loud rejects (`CommitIdentityUnset`) at call
@@ -336,6 +398,12 @@ async fn build_server(
     // rather than surfacing on the first question.
     let notify =
         hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
+    // Seeded from this root's flavor when `settings` was opened, so the link
+    // opens the phone app paired with this root, never the binary's build.
+    let question_link = settings
+        .question_link()
+        .await
+        .context("read the question link")?;
     // Bounds resolve per run off this cascade, so a serve that never drives a workflow is not
     // refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
@@ -355,6 +423,7 @@ async fn build_server(
         .with_work(work)
         .with_work_limits(work_limits)
         .with_notify(notify)
+        .with_question_link(question_link)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
         .with_trust(TrustGate::new(settings.clone()))
         // Servers are rooted at a copy under this host's resolved data dir,

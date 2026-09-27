@@ -393,7 +393,8 @@ pub mod run {
             composition.run_root,
             composition.serve.server_env(),
             composition.gate,
-        );
+        )
+        .with_server_secrets(composition.serve.server_secrets()?);
         let claim_units = u32::try_from(composition.spawn_concurrency).map_err(|_| {
             RuntimeError::SpawnBoundTooLarge {
                 spawn_concurrency: composition.spawn_concurrency,
@@ -864,6 +865,7 @@ pub mod run {
         let serve = crate::serve_binding::RunServe::resolve(
             &host.settings,
             &host.dirs,
+            &host.cascade,
             &admitted.record().artifact_id,
             &admitted.record().branch,
         )
@@ -1332,6 +1334,7 @@ pub mod run {
             unsafe {
                 std::env::set_var("PATH", "/declared/path");
                 std::env::set_var("HOME", "/declared/home");
+                std::env::set_var("USER", "declared-user");
                 std::env::set_var("UNDECLARED_PASS_TEST_VAR", "must-not-pass");
             }
             let db = SettingsDb::open_in_memory().await.expect("open settings");
@@ -1347,7 +1350,11 @@ pub mod run {
                 .collect();
             assert_eq!(
                 passed,
-                vec![("HOME", "/declared/home"), ("PATH", "/declared/path")]
+                vec![
+                    ("HOME", "/declared/home"),
+                    ("PATH", "/declared/path"),
+                    ("USER", "declared-user")
+                ]
             );
             assert!(
                 route.profile().env.is_empty(),

@@ -5,10 +5,11 @@ import { act, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const tauri = vi.hoisted(() => ({
-  invoke: vi.fn(async (cmd: string): Promise<unknown> =>
-    cmd === "remote_connections"
-      ? [{ connection: 3, deviceId: "0b", label: "iphone" }]
-      : false,
+  invoke: vi.fn(
+    async (cmd: string): Promise<unknown> =>
+      cmd === "remote_connections"
+        ? [{ connection: 3, deviceId: "0b", label: "iphone" }]
+        : false,
   ),
   listen: vi.fn(async () => () => {}),
 }));

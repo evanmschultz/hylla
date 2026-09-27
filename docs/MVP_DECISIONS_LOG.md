@@ -14963,3 +14963,87 @@ Answered as board questions (DL-391 item 1).
 
 Broken if: a Go repo that must ignore go.mod after the bage bump lands; a `hylla-*.json` app settings
 file; a lagom limit read from a file at run time.
+
+## DL-395 · APPROXIMATE SEARCH PICK BY RESEARCH; PHONE READS THE THEME; A TYPE DECLARES ITS SPLITTER; YAML REFUSE-THEN-PARSE (dev-ruled 2026-09-26)
+
+Answered as board questions (DL-391 item 1).
+
+1. **Approximate vector search (DL-348 item 8) after the SQLite move:** pick whichever of sqlite-vec's
+   approximate mode or a Rust HNSW crate gives the BETTER RESULTS once stable, and it must have
+   strong community support and hard, active development. Chosen by research and benchmark, not
+   by age; if the pick is young its docs say it may be flaky. Until it lands, asking for approximate
+   search fails loudly.
+2. **Every paired phone may READ the desktop theme by default** (`theme_authority_snapshot`,
+   read-only). Changing it still needs a declaration.
+3. **An artifact TYPE declares its splitter and size** — this is what DL-383 item 3's "break points
+   connected and checked together" means. Ingest refuses a type / prompt set / splitter mismatch
+   before any write.
+4. **The workflow-YAML check refuses YAML features it cannot read now** (anchors, aliases), and is
+   rewritten on a real YAML parser as its own lane, after checking which parser keeps the comments
+   the checks read.
+
+Broken if: an approximate index picked without a benchmark; a phone refused a theme read; an
+artifact type with no declared splitter; a workflow YAML alias silently accepted.
+
+## DL-396 · APPROXIMATE VECTOR SEARCH IS DiskANN3 (dev-ruled 2026-09-26)
+
+**Supersedes DL-395 item 1's option set.** Research found neither named option met the bar:
+sqlite-vec's approximate mode had no commits in 90 days and one author; the Rust HNSW crates either
+cannot delete a vector (`hnsw_rs`) or are archived or dead. The developer chose DiskANN3.
+
+1. **Approximate search uses Microsoft's `diskann` crate (DiskANN3; pure Rust, MIT)**, approved as a
+   new dependency (DL-382). Pin exactly; its API is pre-1.0 and breaks often, so its docs say it may
+   be flaky and each bump is a deliberate move.
+2. **The index is stored in the corpus SQLite database** through Hylla's own `DataProvider`. Writes
+   join `apply()`'s transaction, or the provider proves it cannot drift from the rows. A vector
+   whose node is deleted is never returned (DL-348, "a deleted node's embedding window closes with
+   it"), including the stale neighbour ids DiskANN leaves after an in-place delete.
+3. **It never silently under-returns** (DL-348 item 8): a filtered query (artifact, branch, open
+   window or temporal pin) that returns fewer than asked says so, and exact search stays the default.
+4. **Every tuning knob is declared** (graph degree, search list size, quantization), never compiled.
+5. **It lands after the SQLite move** (DL-363) and is benchmarked in `hylla-bench` against exact
+   search, including recall after heavy deletes and under selective filters, and the iOS build is
+   proven or reported.
+
+Broken if: an approximate result that includes a deleted node; a filtered approximate query that
+returns short without saying so; a DiskANN knob a user cannot declare.
+
+## DL-397 · HYLLA SURFACES ARE PANES IN ONE WINDOW; THE BOARD IS CALLED "BOARD" (dev-ruled 2026-09-26)
+
+1. **Terminal, board and graph are panes in ONE app window, themed like the rest** — never a separate
+   window. They live in the Hylla sidebar, expand into the main area, and can be moved, swapped and
+   minimized. Layout persists in settings.db (DL-390). Builds on the two-sidebar ruling of
+   2026-09-20.
+2. **The work board is called "Board"** in every user-facing place — tab, heading, sidebar, palette,
+   docs. "Kanban" is not a product word.
+
+Broken if: a Hylla surface opening in its own window; a user-facing "Kanban" label.
+
+## DL-398 · RE-EXPORTS AND `implements` ARE DEPENDENCIES (dev-ruled 2026-09-26)
+
+Extends DL-348 items 2-3 ("a summary's context is its immediate children and dependencies").
+
+1. **A re-export is a dependency.** A file that re-exports a name (Rust `pub use`, Python
+   `from .x import y`, TS `export … from`) gets a dependency edge, resolved by the language server,
+   to where that name is defined. Its summary waits for, and includes, what it exposes.
+2. **`implements` is a dependency.** A type's summary waits for, and includes, the summary of the
+   trait or interface it implements.
+3. Both follow each language's DECLARED rules, never a compiled per-language case, and a change to
+   the depended-on node re-summarises the dependant (DL-348 item 3).
+
+Broken if: a barrel or `__init__` file summarised before what it re-exports; a type summarised
+before the trait or interface it implements.
+
+## DL-399 · THE APP STANDS ALONE; THE CLI STAYS FOR THE ORG SERVER AND SCRIPTING; NO TUI (dev-ruled 2026-09-26)
+
+Considered and rejected: removing the CLI so the app is the only binary.
+
+1. **The desktop app needs nothing else installed.** Its own binary serves MCP and runs the lagom gate
+   (DL-394 item 3); no `hylla` or `lagom` on PATH is required by anything the app starts. Lagom is a
+   linked dependency, never a separate install.
+2. **The CLI stays**, because the org server runs headless and scripting (CI, hooks, automation) needs
+   it. It is the same crates, not a second product.
+3. **No TUI.**
+
+Broken if: a desktop-only install that fails for want of a `hylla` or `lagom` on PATH; a
+headless deployment that needs a display.

@@ -1233,6 +1233,50 @@ pub struct UnservedLanguage {
     pub files: u64,
 }
 
+/// Why a served language has no `implements` edges that could be read as
+/// evidence about its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImplementsGapReason {
+    /// Its server does not advertise `implementationProvider`, so it was never
+    /// asked.
+    ServerCannotAnswer,
+    /// Its declared rules class no declaration as implementable, so there was
+    /// nothing to ask about. Go ships this way: its types are declared `unit`.
+    NothingDeclaredImplementable,
+}
+
+/// One served language whose `implements` edges were never asked for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ImplementsGap {
+    /// Parser language name, lowercase.
+    pub language: String,
+    /// Why nothing was asked.
+    pub reason: ImplementsGapReason,
+}
+
+/// Why a body-less container declaration has no edge to its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclaredBodyGapReason {
+    /// The server placed its body nowhere inside the ingested tree.
+    ServerPlacedNowhere,
+    /// Its name does not occur in its own span, so there was no position to
+    /// ask the server at.
+    NameAbsentFromSpan,
+}
+
+/// One body-less container declaration — Rust's `mod x;` — with no edge to its
+/// body. It is offered for a summary with nothing below it, so its summary and
+/// every summary above it are grounded in nothing the body says.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DeclaredBodyGap {
+    /// The declaration's node id.
+    pub node_id: String,
+    /// Why no edge was built.
+    pub reason: DeclaredBodyGapReason,
+}
+
 /// The result of one `IngestPipeline::ingest` call.
 ///
 /// Every count describes THIS call only, matching the same "no folded-in
@@ -1282,6 +1326,19 @@ pub struct IngestReport {
     /// language that did.
     #[serde(default)]
     pub unserved_languages: Vec<UnservedLanguage>,
+    /// Served languages whose `implements` edges were never asked for, and why.
+    ///
+    /// Zero `implements` edges looks the same whether nothing implements
+    /// anything or nobody asked, and a summary built on the graph cannot tell
+    /// the two apart — so the second case is named here. Sorted by language.
+    #[serde(default)]
+    pub implements_gaps: Vec<ImplementsGap>,
+    /// Body-less container declarations left with no edge to their body, and
+    /// why. Each is offered for a summary grounded in nothing, and every
+    /// container above it waits on that summary, so the gap is named here
+    /// rather than read as a complete graph. Sorted by node id.
+    #[serde(default)]
+    pub declared_body_gaps: Vec<DeclaredBodyGap>,
     /// Per-lockfile within-corpus dependency-graph materialization results (S4)
     /// — one entry per discovered `Cargo.lock`/`package-lock.json` whose
     /// `deps.Package`/`depends_on` graph was folded into THIS ingest's atomic
@@ -1810,6 +1867,14 @@ mod tests {
             unserved_languages: vec![UnservedLanguage {
                 language: "ruby".to_string(),
                 files: 3,
+            }],
+            implements_gaps: vec![ImplementsGap {
+                language: "go".to_string(),
+                reason: ImplementsGapReason::NothingDeclaredImplementable,
+            }],
+            declared_body_gaps: vec![DeclaredBodyGap {
+                node_id: "example/foo@main::src/lib.rs/report".to_string(),
+                reason: DeclaredBodyGapReason::ServerPlacedNowhere,
             }],
             lockfile_dependencies: vec![LockfileDependencyReport {
                 path: Utf8PathBuf::from("Cargo.lock"),

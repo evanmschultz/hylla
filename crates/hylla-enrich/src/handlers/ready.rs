@@ -10,7 +10,7 @@
 //! call from state, never cached across writes (the same "cheaply
 //! recomputed from enrichment_status counts" note the plan sketch makes).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope, SnapshotPredicate};
@@ -42,6 +42,10 @@ pub struct AuthorizationReadySnapshot {
     /// Every committed node core from the single pinned node stream used to
     /// derive this snapshot. Missing edge endpoints are never inserted.
     pub node_cores: BTreeMap<NodeId, NodeCore>,
+    /// Every node the policy owes a summary at this pin, summarised or not.
+    pub summarizable: BTreeSet<NodeId>,
+    /// The members of [`Self::summarizable`] already carrying a summary.
+    pub summarized: BTreeSet<NodeId>,
 }
 
 /// Store-backed logic for `hylla_enrichment_ready`: streams every node plus
@@ -85,6 +89,8 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     let mut node_cores: BTreeMap<NodeId, NodeCore> = BTreeMap::new();
     let mut state = EnrichState::new();
     let mut never_summarized: HashSet<NodeId> = HashSet::new();
+    let mut summarizable: BTreeSet<NodeId> = BTreeSet::new();
+    let mut summarized: BTreeSet<NodeId> = BTreeSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
         // Skip in-flight working rows: a bounded frontier is over committed
@@ -106,6 +112,11 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         // node does carry one, so it keeps its step.
         if ineligible {
             never_summarized.insert(node.core.id.clone());
+        } else {
+            summarizable.insert(node.core.id.clone());
+            if enriched {
+                summarized.insert(node.core.id.clone());
+            }
         }
         node_cores.insert(node.core.id.clone(), node.core.clone());
         cores.push(node.core);
@@ -178,6 +189,8 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     Ok(AuthorizationReadySnapshot {
         candidates,
         node_cores,
+        summarizable,
+        summarized,
     })
 }
 
@@ -635,6 +648,43 @@ mod tests {
 
         assert_eq!(snapshot.candidates.len(), 1);
         assert_eq!(store.node_calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The snapshot names every node a summary is owed for and which of them carry one, so a
+    /// caller counts the work rather than deriving it; an ineligible node is in neither.
+    #[tokio::test]
+    async fn the_snapshot_names_what_is_owed_and_what_is_done() {
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = fixture_policy();
+        let parent = node(&artifact, "parent", "file.Source", 1);
+        let mut child = node(&artifact, "child", "code.Function", 1);
+        child.enrichment = Some(Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: "a summary".to_string(),
+        });
+        let block = node(&artifact, "block_0", "code.Block", 1);
+        let store = RecorderStore::new(
+            vec![parent.clone(), child.clone(), block],
+            vec![
+                contains_edge(&artifact, "parent", "child", 1),
+                contains_edge(&artifact, "parent", "block_0", 1),
+            ],
+        );
+
+        let snapshot = enrichment_ready_snapshot(&store, &policy, &scope, pin1())
+            .await
+            .expect("snapshot");
+        assert_eq!(
+            snapshot.summarizable,
+            BTreeSet::from([parent.core.id.clone(), child.core.id.clone()])
+        );
+        assert_eq!(snapshot.summarized, BTreeSet::from([child.core.id.clone()]));
     }
 
     #[tokio::test]

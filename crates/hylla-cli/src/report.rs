@@ -77,11 +77,13 @@ impl Report {
     /// carried a reported-not-fatal error — today only a committed ingest whose
     /// post-commit `--doi` bind failed (DL-46): the report still PRINTS (the
     /// committed counts stay visible), but the operator's exit code is non-zero
-    /// so a scripting harness detects the bind failure. Every other report is
-    /// `SUCCESS`.
+    /// so a scripting harness detects the bind failure — and a workflow run
+    /// whose disposition is `failed`, whose printed report carries the reason.
+    /// Every other report is `SUCCESS`.
     pub fn exit_code(&self) -> std::process::ExitCode {
         match self {
             Report::Ingest(r) if r.doi_bind_error.is_some() => std::process::ExitCode::FAILURE,
+            Report::Workflow(r) if r.status == RunStatus::Failed => std::process::ExitCode::FAILURE,
             _ => std::process::ExitCode::SUCCESS,
         }
     }
@@ -145,6 +147,55 @@ impl Report {
                     line.push_str(&format!(
                         "; no language server, so NO cross-file edges for: {}",
                         missing.join(", ")
+                    ));
+                }
+                // Zero `implements` edges reads as "nothing implements
+                // anything" unless the operator is told nobody asked.
+                if !r.ingest.implements_gaps.is_empty() {
+                    let unasked: Vec<String> = r
+                        .ingest
+                        .implements_gaps
+                        .iter()
+                        .map(|g| {
+                            let why = match g.reason {
+                                hylla_ingest::ImplementsGapReason::ServerCannotAnswer => {
+                                    "server cannot answer"
+                                }
+                                hylla_ingest::ImplementsGapReason::NothingDeclaredImplementable => {
+                                    "no type declared implementable"
+                                }
+                            };
+                            format!("{} ({why})", g.language)
+                        })
+                        .collect();
+                    line.push_str(&format!(
+                        "; NO implements edges asked for: {}",
+                        unasked.join(", ")
+                    ));
+                }
+                // A body-less declaration with no edge to its body is summarised
+                // from nothing, and so is every container above it.
+                if !r.ingest.declared_body_gaps.is_empty() {
+                    let unlinked: Vec<String> = r
+                        .ingest
+                        .declared_body_gaps
+                        .iter()
+                        .map(|g| {
+                            let why = match g.reason {
+                                hylla_ingest::DeclaredBodyGapReason::ServerPlacedNowhere => {
+                                    "server placed it nowhere"
+                                }
+                                hylla_ingest::DeclaredBodyGapReason::NameAbsentFromSpan => {
+                                    "name not in its span"
+                                }
+                            };
+                            format!("{} ({why})", g.node_id)
+                        })
+                        .collect();
+                    line.push_str(&format!(
+                        "; WARNING: NO body found for declaration(s), summaries above them are \
+                         ungrounded: {}",
+                        unlinked.join(", ")
                     ));
                 }
                 if let Some(skips) = skip_list_line(&r.ingest.skip_list) {
@@ -672,6 +723,42 @@ mod tests {
             line.contains("no route for enrichment"),
             "the reason is on the human line: {line}"
         );
+        assert_eq!(
+            format!("{:?}", report.exit_code()),
+            format!("{:?}", std::process::ExitCode::FAILURE),
+            "a failed run exits non-zero"
+        );
+    }
+
+    /// Only a failed disposition changes the exit status.
+    #[test]
+    fn a_workflow_report_exits_non_zero_only_when_failed() {
+        for (status, failure) in [
+            (RunStatus::Completed, false),
+            (RunStatus::Suspended, false),
+            (RunStatus::Cancelled, false),
+            (RunStatus::Failed, true),
+        ] {
+            let report = Report::Workflow(crate::cmd::workflow::WorkflowRunReport {
+                workflow_id: "wf1".to_string(),
+                name: "n".to_string(),
+                schema_version: 1,
+                run_id: "wf1".to_string(),
+                status,
+                error: None,
+                suspended: None,
+            });
+            let expected = if failure {
+                std::process::ExitCode::FAILURE
+            } else {
+                std::process::ExitCode::SUCCESS
+            };
+            assert_eq!(
+                format!("{:?}", report.exit_code()),
+                format!("{expected:?}"),
+                "{status:?}"
+            );
+        }
     }
 
     /// THE PREVIEW CAP IS ANNOUNCED, NEVER SILENT. The human search line lists
@@ -1136,6 +1223,48 @@ mod tests {
             !report.human().contains("cross-file edges for"),
             "no clause when empty: {}",
             report.human()
+        );
+        assert!(!report.human().contains("implements"), "{}", report.human());
+    }
+
+    /// Go's missing `implements` edges reach the human line with the reason.
+    #[test]
+    fn ingest_human_line_surfaces_implements_gaps() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                implements_gaps: vec![hylla_ingest::ImplementsGap {
+                    language: "go".to_string(),
+                    reason: hylla_ingest::ImplementsGapReason::NothingDeclaredImplementable,
+                }],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains("NO implements edges asked for: go (no type declared implementable)"),
+            "{line}"
+        );
+    }
+
+    /// A `mod x;` the server placed nowhere reaches the human line as a warning, named.
+    #[test]
+    fn ingest_human_line_warns_on_declared_body_gaps() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                declared_body_gaps: vec![hylla_ingest::DeclaredBodyGap {
+                    node_id: "x@main::src/lib.rs/report".to_string(),
+                    reason: hylla_ingest::DeclaredBodyGapReason::ServerPlacedNowhere,
+                }],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(line.contains("WARNING: NO body found"), "{line}");
+        assert!(
+            line.contains("x@main::src/lib.rs/report (server placed it nowhere)"),
+            "{line}"
         );
     }
 }

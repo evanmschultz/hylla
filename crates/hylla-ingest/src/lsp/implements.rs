@@ -30,6 +30,7 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{self, LanguageSymbols, Plan, SymbolError};
+use crate::report::{ImplementsGap, ImplementsGapReason};
 use crate::source::SourceTree;
 
 /// Provenance of every edge this pass builds.
@@ -86,6 +87,31 @@ pub struct ImplementsEdges {
     /// edges from a language nobody queried is evidence about the declaration,
     /// never about the code.
     pub unqueried_languages: Vec<String>,
+}
+
+impl ImplementsEdges {
+    /// Every served language this pass asked nothing, with why, sorted by
+    /// language: what the ingest report owes a reader of an empty edge set.
+    pub fn gaps(&self) -> Vec<ImplementsGap> {
+        let mut gaps: Vec<ImplementsGap> = self
+            .unsupported_languages
+            .iter()
+            .map(|language| ImplementsGap {
+                language: language.clone(),
+                reason: ImplementsGapReason::ServerCannotAnswer,
+            })
+            .chain(
+                self.unqueried_languages
+                    .iter()
+                    .map(|language| ImplementsGap {
+                        language: language.clone(),
+                        reason: ImplementsGapReason::NothingDeclaredImplementable,
+                    }),
+            )
+            .collect();
+        gaps.sort();
+        gaps
+    }
 }
 
 /// One implementor, already resolved by the server to its own declaration.
@@ -152,7 +178,7 @@ pub async fn build(
                 else {
                     return Ok(Answered::default());
                 };
-                implementors(client, &absolute, plan, declared)
+                implementors(client, &absolute, language, plan, declared)
             })
             .await
     };
@@ -236,6 +262,7 @@ fn unqueried(served: &HashSet<String>, queries: &BTreeMap<String, Plan>) -> Vec<
 fn implementors(
     client: &mut Client,
     root: &Utf8Path,
+    language: &str,
     plan: &Plan,
     declared: &LanguageSymbols,
 ) -> Result<Answered, LspError> {
@@ -256,7 +283,9 @@ fn implementors(
         probe.character,
     )?;
     let mut found = Vec::new();
+    let mut progress = symbols::QueryProgress::new("implements", language, plan.queries.len());
     for query in &plan.queries {
+        progress.tick();
         let sites = match client.implementation(
             root.join(&query.path).as_str(),
             text(&query.path),
@@ -382,6 +411,27 @@ mod tests {
         );
         // Python: not in `queries` at all — no selected node of that language.
         assert_eq!(unqueried(&served, &queries), ["go", "python"]);
+    }
+
+    #[test]
+    fn every_language_asked_nothing_becomes_a_reported_gap_with_its_reason() {
+        let edges = ImplementsEdges {
+            unsupported_languages: vec!["zig".into()],
+            unqueried_languages: vec!["python".into(), "go".into()],
+            ..ImplementsEdges::default()
+        };
+        let gap = |language: &str, reason| ImplementsGap {
+            language: language.into(),
+            reason,
+        };
+        assert_eq!(
+            edges.gaps(),
+            [
+                gap("go", ImplementsGapReason::NothingDeclaredImplementable),
+                gap("python", ImplementsGapReason::NothingDeclaredImplementable),
+                gap("zig", ImplementsGapReason::ServerCannotAnswer),
+            ]
+        );
     }
 
     #[test]

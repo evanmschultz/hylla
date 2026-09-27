@@ -521,13 +521,26 @@ pub enum NotifyStatus {
     Failed,
 }
 
-/// Pushes a written question's one-line title to the declared sink.
-async fn push_question(config: &hylla_config::NotifyConfig, title: &str) -> NotifyOutcome {
+/// Pushes a written question's one-line title to the declared sink, with a tap
+/// target opening that question when this root declares a phone app.
+async fn push_question(
+    config: &hylla_config::NotifyConfig,
+    link: Option<&hylla_settings::QuestionLink>,
+    question: &WorkNode,
+) -> NotifyOutcome {
     let failed = |e: crate::notify::NotifyError| NotifyOutcome {
         status: NotifyStatus::Failed,
         error: Some(e.to_string()),
     };
-    let summary = match crate::notify::QuestionSummary::new(title, None) {
+    let url = match link
+        .map(|link| crate::notify::question_url(link, question.id.as_str()))
+        .transpose()
+    {
+        Ok(url) => url,
+        Err(e) => return failed(e),
+    };
+    let title = question.title.as_deref().unwrap_or_default();
+    let summary = match crate::notify::QuestionSummary::new(title, url) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
@@ -1069,7 +1082,7 @@ impl HyllaServer {
             )
             .await
             .map_err(refuse)?;
-        let pushed = push_question(notify, question.title.as_deref().unwrap_or_default()).await;
+        let pushed = push_question(notify, self.question_link(), &question).await;
         Ok(CardWriteOutput {
             node_id: question.id.to_string(),
             key,
@@ -1130,8 +1143,7 @@ impl HyllaServer {
                     )
                     .await
                     .map_err(refuse)?;
-                let pushed =
-                    push_question(notify, asked.title.as_deref().unwrap_or_default()).await;
+                let pushed = push_question(notify, self.question_link(), &asked).await;
                 (asked, Some(pushed))
             }
         };

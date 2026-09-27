@@ -33,10 +33,14 @@ U1b and `mut20-U1-base.log` never match. The standing dirs are excluded by name 
 so neither guard alone can reach them. Nothing outside the declared roots is ever a candidate,
 symlinks are refused rather than followed, and a missing dir is simply not reported.
 
-WHY AN ENV VAR FOR THE DISK MINIMUM: every cascade knob a run declares is already a `CASCADE_*`
-variable in the launching environment (`CASCADE_ROUTE`, `CASCADE_FABLE_SHARE`), which is read at the
-moment of the check with no file to locate, parse, or let drift from the shell that launches lanes.
-No value is compiled in: an absent declaration refuses and names the variable.
+WHY AN ENV VAR FOR THE DISK MINIMUM: the scratch root is already declared as a variable in the
+launching environment, which is read at the moment of the check with no file to locate, parse, or let
+drift from the shell that launches lanes. No value is compiled in: an absent declaration refuses and
+names the variable.
+
+WHY THE VARIABLES KEEP THE `CASCADE_` NAME: they are declared outside this tree, in the launching
+shell and the untracked `.claude/settings.local.json`; renaming them here alone would make every
+declared root read as undeclared.
 
 SWEEP deletes without asking, but only what is provably finished, and prints every deletion and
 every keep with its reason:
@@ -133,8 +137,10 @@ import sys
 import tempfile
 import time
 
-SKILL = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
+# The working tree holding this file (`<tree>/.claude/tools/reap.py`). Its parent is not a repository
+# in a checkout placed outside the bare root — the pre-push clean checkout, act, hosted CI — and a
+# git that cannot run there makes every lane undecidable.
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
 SESSION_ROOT_VAR = "CASCADE_SESSION_SCRATCH_ROOT"
@@ -316,6 +322,15 @@ def init_refusal(path, repo=REPO, home=None):
     repo_real = os.path.realpath(repo)
     if _at_or_above(real, repo_real) or _at_or_above(repo_real, real):
         return f"{path!r} is the repository ({repo_real}), one of its ancestors, or inside it"
+    # A linked worktree's git dir is the bare root beside it: refs, objects, every sibling lane.
+    try:
+        common = _common_dir(repo_real)
+    except (ReapError, OSError) as e:
+        print(f"init-root: git dir of {repo_real} unresolved ({e}); refusing the checkout only",
+              file=sys.stderr)
+    else:
+        if _at_or_above(real, common) or _at_or_above(common, real):
+            return f"{path!r} is the git dir ({common}), one of its ancestors, or inside it"
     if not os.path.isdir(real) or os.path.islink(path.rstrip(os.sep) or os.sep):
         return f"{path!r} is not an existing directory (or is a symlink)"
     if os.path.lexists(os.path.join(real, ".git")):

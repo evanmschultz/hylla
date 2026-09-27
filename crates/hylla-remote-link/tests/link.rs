@@ -235,6 +235,71 @@ fn every_spelling_of_the_wildcard_is_refused_and_a_mapped_real_host_is_not() {
     );
 }
 
+/// Every address the desktop serves rides in the link, the named host first, so a phone
+/// off the LAN still has the tailnet address to try.
+#[test]
+fn further_addresses_round_trip_after_the_host_and_a_link_without_them_is_unchanged() {
+    let tailnet: SocketAddr = "100.109.253.88:4953".parse().unwrap();
+    let v6: SocketAddr = "[fd7a:115c:a1e0::1]:4953".parse().unwrap();
+    let text = minted(addr())
+        .unwrap()
+        .with_also(vec![tailnet, v6])
+        .unwrap()
+        .to_link_string();
+    let parsed = PairingLink::parse(&text).unwrap();
+    let plain = minted(addr()).unwrap().with_also(vec![]).unwrap();
+
+    assert_eq!(
+        (
+            text.ends_with(&format!("&a={tailnet},{v6}")),
+            parsed.addrs().collect::<Vec<_>>(),
+            plain.to_link_string(),
+            PairingLink::parse(&plain.to_link_string())
+                .unwrap()
+                .addrs()
+                .collect::<Vec<_>>(),
+        ),
+        (
+            true,
+            vec![addr(), tailnet, v6],
+            link(&format!("v=2&k={}&p={SECRET_HEX}&h=5000", k_hex())),
+            vec![addr()],
+        )
+    );
+}
+
+#[test]
+fn a_further_address_that_is_unreachable_unparsable_or_repeated_is_refused() {
+    let frag = |a: &str| link(&format!("v=2&k={}&p={SECRET_HEX}&h=5000&a={a}", k_hex()));
+    let wild: SocketAddr = "0.0.0.0:4953".parse().unwrap();
+    let other: SocketAddr = "100.64.0.1:4953".parse().unwrap();
+    assert_eq!(
+        (
+            refused(&frag("0.0.0.0:4953")),
+            refused(&frag("host.local:4953")),
+            refused(&frag("")),
+            refused(&frag("100.64.0.1:4953,100.64.0.1:4953")),
+            refused(&frag("192.168.1.20:4953")),
+            refused(&format!("{}&a=100.64.0.1:4953", frag("100.64.0.2:4953"))),
+            minted(addr()).unwrap().with_also(vec![wild]).unwrap_err(),
+            minted(addr())
+                .unwrap()
+                .with_also(vec![other, other])
+                .unwrap_err(),
+        ),
+        (
+            LinkFormatError::UnspecifiedHost,
+            LinkFormatError::BadAddress,
+            LinkFormatError::BadAddress,
+            LinkFormatError::RepeatedAddress(other),
+            LinkFormatError::RepeatedAddress(addr()),
+            LinkFormatError::Duplicate(LinkField::AlsoAddresses),
+            LinkFormatError::UnspecifiedHost,
+            LinkFormatError::RepeatedAddress(other),
+        )
+    );
+}
+
 #[test]
 fn no_error_or_debug_output_carries_the_secret() {
     let parsed =

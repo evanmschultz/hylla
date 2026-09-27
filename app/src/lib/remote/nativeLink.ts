@@ -84,6 +84,23 @@ export class PhoneLinkError extends Error {
 }
 
 /**
+ * An unreachable desktop whose LAN address got "No route to host": what iOS
+ * answers while this app's Local Network permission is off. Still the
+ * network, never this phone's fault, so it redials like any unreachable one.
+ */
+export class LocalNetworkBlocked extends Error {
+  override readonly name = "LocalNetworkBlocked";
+}
+
+function localNetwork(e: unknown): LocalNetworkBlocked | undefined {
+  if (typeof e !== "object" || e === null) return undefined;
+  const o = e as Record<string, unknown>;
+  return o.kind === "unreachable" && o.hint === "local-network"
+    ? new LocalNetworkBlocked(message(e))
+    : undefined;
+}
+
+/**
  * `unreachable` IS the desktop, and nothing else here is. Every other kind
  * travels with its name for `lastFault` to place — including `unknown`, which
  * the native side could place no better and which stays unplaced there.
@@ -144,9 +161,9 @@ export function openNativeLink(path: string): WebSocketLike {
 
   // The error carries what the close code cannot: a caller that wants the phone's
   // own reason reads it here, before the close that follows.
-  const fail = (why: string, phone?: PhoneLinkError) => {
+  const fail = (why: string, cause?: PhoneLinkError | LocalNetworkBlocked) => {
     if (phase === "closed") return;
-    emit("error", phone ?? new Error(why));
+    emit("error", cause ?? new Error(why));
     finish(LINK_FAILED, why);
   };
 
@@ -206,7 +223,7 @@ export function openNativeLink(path: string): WebSocketLike {
     (e: unknown) => {
       const no = refusal(e);
       if (no === null) {
-        fail(message(e), phoneFault(e));
+        fail(message(e), phoneFault(e) ?? localNetwork(e));
         return;
       }
       if (phase === "closed") return;

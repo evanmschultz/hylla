@@ -54,8 +54,8 @@ pub use components::{
     resolve_keys,
 };
 pub use data_dir::{
-    DATA_DIR_VAR, DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, TEST_NO_REAL_DATA_DIR_VAR,
-    resolve_data_dirs,
+    DATA_DIR_VAR, DataDirs, DataFlavor, HYLLA_APP_ID, PathProvenance, ResolvedPath,
+    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
@@ -78,9 +78,9 @@ pub use prompts::{
 };
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
-    EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
-    ProviderSetting, ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
-    resolve_secret_from_env, split_provider_model,
+    EMBED_CONTENT_ALGO, EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig,
+    ProviderModelRoute, ProviderRef, ProviderSetting, ResolvedProviderModel, WireModel,
+    resolve_provider, resolve_provider_model, resolve_secret_from_env, split_provider_model,
 };
 pub use skip_list::{
     SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,

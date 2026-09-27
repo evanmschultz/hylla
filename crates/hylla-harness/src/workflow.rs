@@ -203,6 +203,25 @@ pub enum WorkflowSpawnError {
         /// The server key looked for.
         server: String,
     },
+    /// The route's harness has no MCP-config reference to a variable of its own environment, so
+    /// a server secret could reach its server only by writing the value to disk.
+    #[error(
+        "harness {kind:?} cannot pass the server secret(s) {names:?} by reference; \
+         refusing to write their values into its MCP config"
+    )]
+    ServerSecretUnsupported {
+        /// The route's harness.
+        kind: HarnessKind,
+        /// The secret variable names, never their values.
+        names: Vec<String>,
+    },
+    /// A server secret names a variable the harness's own environment, or the server's plain
+    /// environment, already sets; either choice would hand one side a value nobody chose.
+    #[error("server secret `{name}` collides with a variable already set for the spawn")]
+    ServerSecretCollision {
+        /// The colliding variable name.
+        name: String,
+    },
     /// A SUCCESS-disposition run produced no terminal text (DF-5) — the run WAS
     /// promoted, so the caller receives this via [`AgentSpawnError::FailedAudited`].
     #[error("successful run produced no terminal text (DF-5)")]
@@ -254,8 +273,16 @@ pub struct WorkflowAgentSpawner {
     engine: SpawnEngine,
     audit: AuditDb,
     base: Utf8PathBuf,
-    server_env: BTreeMap<String, String>,
+    server: ServerEnv,
     gate: GateProgram,
+}
+
+/// What every agent's MCP server is launched with: plain variables written into its config, and
+/// secrets the config only references.
+#[derive(Clone, Default)]
+struct ServerEnv {
+    plain: BTreeMap<String, String>,
+    secrets: BTreeMap<String, String>,
 }
 
 impl WorkflowAgentSpawner {
@@ -283,9 +310,22 @@ impl WorkflowAgentSpawner {
             engine,
             audit,
             base: base.into(),
-            server_env,
+            server: ServerEnv {
+                plain: server_env,
+                secrets: BTreeMap::new(),
+            },
             gate,
         }
+    }
+
+    /// Secret variables every agent's MCP server needs, name to value. The MCP config names
+    /// each one only as a reference the harness expands from its own environment, and the value
+    /// rides that environment alone, so no file in the run tree ever holds it. A harness with no
+    /// such reference refuses the spawn.
+    #[must_use]
+    pub fn with_server_secrets(mut self, secrets: BTreeMap<String, String>) -> Self {
+        self.server.secrets = secrets;
+        self
     }
 
     /// Startup crash recovery: re-drive every owed transcript promotion under the
@@ -313,9 +353,40 @@ impl WorkflowAgentSpawner {
             engine: self.engine.clone(),
             audit: self.audit.clone(),
             base: self.base.clone(),
-            server_env: self.server_env.clone(),
+            server: self.server.clone(),
             gate: self.gate.clone(),
         }
+    }
+
+    /// Closes, as killed, every server run `agent_id` still holds open. For a caller that has
+    /// just ended every process serving that agent: a killed server cannot close its own run.
+    ///
+    /// # Errors
+    /// The audit write failed; the runs stay open.
+    pub async fn close_killed_serves(
+        &self,
+        agent_id: &str,
+    ) -> Result<Vec<String>, hylla_audit::AuditError> {
+        close_killed_serves(&self.audit, agent_id).await
+    }
+
+    /// Records on `audit_run_id` why its caller judged a run failed that ended well — `verdict`,
+    /// then the end of the agent's own final text — and returns that reason, so the audit row and
+    /// the surfaced error say the same thing.
+    ///
+    /// # Errors
+    /// The audit write failed or was refused; the reason is not recorded.
+    pub async fn record_caller_verdict(
+        &self,
+        audit_run_id: &str,
+        verdict: &str,
+        output: &Value,
+    ) -> Result<String, hylla_audit::AuditError> {
+        let detail = caller_verdict_detail(verdict, output);
+        self.audit
+            .record_failure_detail(audit_run_id, &detail)
+            .await?;
+        Ok(detail)
     }
 }
 
@@ -324,8 +395,46 @@ struct SpawnHost {
     engine: SpawnEngine,
     audit: AuditDb,
     base: Utf8PathBuf,
-    server_env: BTreeMap<String, String>,
+    server: ServerEnv,
     gate: GateProgram,
+}
+
+/// `verdict`, then the end of the agent's final text: the words it finished on.
+fn caller_verdict_detail(verdict: &str, output: &Value) -> String {
+    let text = match output {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    if text.trim().is_empty() {
+        format!("{verdict}\nresult: empty")
+    } else {
+        format!(
+            "{verdict}\n{}",
+            failure_section("result", text.as_bytes(), 0)
+        )
+    }
+}
+
+/// The outcome a run gets when its server was killed rather than let close it.
+const KILLED_SERVE_OUTCOME: &str = "killed";
+
+/// Closes `agent_id`'s still-open server runs as killed. A server keeps no transcript file, so
+/// the digest is that of the empty stream, as its own close records.
+async fn close_killed_serves(
+    audit: &AuditDb,
+    agent_id: &str,
+) -> Result<Vec<String>, hylla_audit::AuditError> {
+    audit
+        .close_abandoned_live_runs(
+            agent_id,
+            &hylla_audit::LiveRunFinish {
+                ended_ms: now_ms(),
+                outcome: KILLED_SERVE_OUTCOME.to_owned(),
+                usage_json: "{}".to_owned(),
+                transcript_xxh64: format!("{:016x}", xxh64(b"", 0)),
+            },
+        )
+        .await
 }
 
 impl AgentSpawner for WorkflowAgentSpawner {
@@ -361,7 +470,7 @@ async fn spawn_one(
         engine,
         audit,
         base,
-        server_env,
+        server,
         gate: gate_program,
     } = host;
     // (1) Authority — carried by type, so there is nothing to refuse here.
@@ -430,8 +539,14 @@ async fn spawn_one(
     // seeded tree; the minted lagom seed replaces the route's placeholder mcp_seed.
     let mut profile = route.profile.clone();
     profile.cwd = None; // ⇒ adapters resolve cwd to the seeded workspace
-    profile.config_seed.mcp_seed =
-        with_server_env(gate.mcp_seed.clone(), SERVER_NAME, &server_env).map_err(as_spawn)?;
+    profile.config_seed.mcp_seed = with_server_env(
+        gate.mcp_seed.clone(),
+        SERVER_NAME,
+        &server.plain,
+        &server.secrets,
+        route.kind,
+    )
+    .map_err(as_spawn)?;
     profile.config_seed.config_dir = run_config_dir(route.kind, &seeded);
     let output_mode = profile.output_mode;
 
@@ -442,7 +557,7 @@ async fn spawn_one(
 
     // Adapter is dropped BEFORE any await (it is not `Send`); `PreparedSpawn` is
     // fully owned, so the future stays `Send`.
-    let prepared = {
+    let mut prepared = {
         let adapter = adapter_for(route.kind);
         adapter
             .prepare_spawn(
@@ -455,6 +570,7 @@ async fn spawn_one(
             )
             .map_err(as_spawn)?
     };
+    add_server_secrets(&mut prepared.request.env, &server.secrets).map_err(as_spawn)?;
 
     // Materialize seeds durably (credential-free files then the sensitive copies).
     for f in &prepared.seed_files {
@@ -526,6 +642,7 @@ async fn spawn_one(
     } else {
         outcome_label(outcome.status).to_string()
     };
+    let failure_detail = failure_detail(&outcome, &transcript_bytes, missing_result);
 
     let run_meta = RunMeta {
         run_id: child_run_id.clone(),
@@ -545,6 +662,7 @@ async fn spawn_one(
         // ran. Always `Some`: every route names its floor (`BuiltinDenySet` has
         // no `Default`), so an empty one is the floor this spawn ran under.
         applied_deny_json: Some(route.deny_tools.audit_json()),
+        failure_detail: failure_detail.clone(),
     };
 
     // Promote EVERY terminal disposition BEFORE returning — success OR failure.
@@ -552,9 +670,21 @@ async fn spawn_one(
     promote_on_completion(&audit, seeded, run_meta, Vec::new(), &outcome.events)
         .await
         .map_err(as_spawn)?;
+    // The engine brought the agent's whole process group down on every path above, its MCP
+    // server included, so a server run still open was killed before it could close itself.
+    close_killed_serves(&audit, &route.agent_id)
+        .await
+        .map_err(|err| AgentSpawnError::FailedAudited {
+            detail: format!("close the agent's killed server runs: {err}"),
+            audit_run_id: child_run_id.clone(),
+        })?;
 
     // (6) Disposition. Success ⇒ parse terminal text (DF-5: missing = failure,
     // audited). Non-success ⇒ FailedAudited carrying the promoted child audit id.
+    let with_reason = |head: String| match &failure_detail {
+        Some(reason) => format!("{head}\n{reason}"),
+        None => head,
+    };
     match outcome.status {
         OutcomeStatus::Success => match outcome.result_text {
             Some(text) => Ok(AgentOutcome {
@@ -562,28 +692,100 @@ async fn spawn_one(
                 audit_run_id: Some(child_run_id),
             }),
             None => Err(AgentSpawnError::FailedAudited {
-                detail: WorkflowSpawnError::MissingTerminalText.to_string(),
+                detail: with_reason(WorkflowSpawnError::MissingTerminalText.to_string()),
                 audit_run_id: child_run_id,
             }),
         },
         other => Err(AgentSpawnError::FailedAudited {
-            detail: format!("agent run terminal disposition: {}", outcome_label(other)),
+            detail: with_reason(format!(
+                "agent run terminal disposition: {}",
+                outcome_label(other)
+            )),
             audit_run_id: child_run_id,
         }),
     }
 }
 
+/// The most of any one source of a failed run's reason that is kept. The END is kept, where a
+/// process states its cause; the text says how much was cut.
+const FAILURE_SECTION_LIMIT: usize = 4 * 1024;
+
+/// Why a run that did not succeed stopped, in the agent's own words: its exit code, its terminal
+/// result, its stderr, and — only when both of those are empty — the end of its transcript.
+/// `None` for a run that succeeded with a result.
+fn failure_detail(outcome: &RunOutcome, transcript: &[u8], missing_result: bool) -> Option<String> {
+    if matches!(outcome.status, OutcomeStatus::Success) && !missing_result {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(code) = outcome.exit_code {
+        lines.push(format!("exit code: {code}"));
+    }
+    let result = outcome
+        .result_text
+        .as_deref()
+        .filter(|t| !t.trim().is_empty());
+    if let Some(text) = result {
+        lines.push(failure_section("result", text.as_bytes(), 0));
+    }
+    let stderr = &outcome.stderr;
+    if !stderr.text.trim().is_empty() {
+        lines.push(failure_section(
+            "stderr",
+            stderr.text.as_bytes(),
+            stderr.truncated_bytes,
+        ));
+    }
+    if result.is_none() && stderr.text.trim().is_empty() {
+        if transcript.iter().all(u8::is_ascii_whitespace) {
+            lines.push("stdout and stderr were both empty".to_owned());
+        } else {
+            lines.push(failure_section("transcript", transcript, 0));
+        }
+    }
+    Some(lines.join("\n"))
+}
+
+/// The last [`FAILURE_SECTION_LIMIT`] bytes of `bytes` under `name`, naming every byte cut —
+/// `already_cut` plus whatever this bound drops.
+fn failure_section(name: &str, bytes: &[u8], already_cut: u64) -> String {
+    let from = bytes.len().saturating_sub(FAILURE_SECTION_LIMIT);
+    let tail = String::from_utf8_lossy(&bytes[from..]);
+    let tail = tail.trim_end();
+    let cut = already_cut + from as u64;
+    if cut == 0 {
+        format!("{name}: {tail}")
+    } else {
+        format!(
+            "{name} (last {} bytes; {cut} earlier bytes cut): {tail}",
+            bytes.len() - from
+        )
+    }
+}
+
 /// `seed` with `env` set as the `server` entry's `env` table — the MCP-config channel a harness
-/// launches that server with. An empty `env` leaves the seed as it was. A seed with no object
-/// entry under `server`, or one already carrying `env`, is refused: either would hand the
-/// server an environment nobody chose.
+/// launches that server with — and each of `secrets` named there only as `${NAME}`, which Claude
+/// Code expands from its own environment when it starts the server
+/// (code.claude.com/docs/en/mcp, "Environment variable expansion"). The values never enter the
+/// seed. Codex and omp get no such reference here, so a secret on either is refused rather than
+/// written to disk. Nothing to add leaves the seed as it was. A seed with no object entry under
+/// `server`, or one already carrying `env`, is refused: either would hand the server an
+/// environment nobody chose.
 fn with_server_env(
     mut seed: Value,
     server: &str,
     env: &BTreeMap<String, String>,
+    secrets: &BTreeMap<String, String>,
+    kind: HarnessKind,
 ) -> Result<Value, WorkflowSpawnError> {
-    if env.is_empty() {
+    if env.is_empty() && secrets.is_empty() {
         return Ok(seed);
+    }
+    if !secrets.is_empty() && kind != HarnessKind::Claude {
+        return Err(WorkflowSpawnError::ServerSecretUnsupported {
+            kind,
+            names: secrets.keys().cloned().collect(),
+        });
     }
     let missing = || WorkflowSpawnError::ServerEntryMissing {
         server: server.to_owned(),
@@ -596,15 +798,39 @@ fn with_server_env(
     if entry.contains_key("env") {
         return Err(missing());
     }
+    if let Some(name) = secrets.keys().find(|k| env.contains_key(*k)) {
+        return Err(WorkflowSpawnError::ServerSecretCollision { name: name.clone() });
+    }
+    let literal = env
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())));
+    let referenced = secrets
+        .keys()
+        .map(|k| (k.clone(), Value::String(format!("${{{k}}}"))));
     entry.insert(
         "env".to_owned(),
-        Value::Object(
-            env.iter()
-                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                .collect(),
-        ),
+        Value::Object(literal.chain(referenced).collect()),
     );
     Ok(seed)
+}
+
+/// Puts each server secret's value into the harness process environment, where the reference
+/// [`with_server_env`] wrote resolves.
+fn add_server_secrets(
+    env: &mut BTreeMap<String, String>,
+    secrets: &BTreeMap<String, String>,
+) -> Result<(), WorkflowSpawnError> {
+    for (name, value) in secrets {
+        match env.get(name) {
+            Some(own) if own != value => {
+                return Err(WorkflowSpawnError::ServerSecretCollision { name: name.clone() });
+            }
+            _ => {
+                env.insert(name.clone(), value.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Parse a success run's terminal text as JSON when it is valid, else preserve it
@@ -715,13 +941,47 @@ async fn write_seed(f: &SeedFile) -> Result<(), WorkflowSpawnError> {
 mod tests {
     use super::*;
 
+    /// A caller's verdict carries the END of the agent's final text, bounded, naming what was
+    /// cut; JSON output is quoted as the agent wrote it.
+    #[test]
+    fn a_caller_verdict_keeps_the_end_of_the_agents_final_text() {
+        let verdict = "the agent finished without an accepted submit";
+        let said = serde_json::json!({ "submitted": true, "summary": "prices a quote" });
+        let detail = caller_verdict_detail(verdict, &said);
+        assert_eq!(detail, format!("{verdict}\nresult: {said}"));
+
+        let long = format!("{}TAIL", "x".repeat(FAILURE_SECTION_LIMIT * 2));
+        let detail = caller_verdict_detail(verdict, &Value::String(long.clone()));
+        assert!(detail.starts_with(verdict), "{detail}");
+        assert!(detail.ends_with("TAIL"), "the end is kept");
+        assert!(
+            detail.len() < verdict.len() + FAILURE_SECTION_LIMIT + 100,
+            "bounded: {}",
+            detail.len()
+        );
+        assert!(
+            detail.contains(&format!(
+                "{} earlier bytes cut",
+                long.len() - FAILURE_SECTION_LIMIT
+            )),
+            "{detail}"
+        );
+
+        assert_eq!(
+            caller_verdict_detail(verdict, &Value::String("  ".into())),
+            format!("{verdict}\nresult: empty")
+        );
+    }
+
     /// The host environment lands on the named server's entry, and a seed with nowhere free to
     /// take it is refused rather than spawned without it.
     #[test]
     fn server_env_lands_on_the_named_entry_or_refuses() {
         let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
         let env = BTreeMap::from([("K".to_owned(), "/v".to_owned())]);
-        let out = with_server_env(seed.clone(), "hylla", &env).expect("entry present");
+        let none = BTreeMap::new();
+        let out = with_server_env(seed.clone(), "hylla", &env, &none, HarnessKind::Codex)
+            .expect("entry present");
         assert_eq!(
             out["mcpServers"]["hylla"]["env"],
             serde_json::json!({ "K": "/v" })
@@ -729,7 +989,8 @@ mod tests {
         assert_eq!(out["mcpServers"]["hylla"]["command"], "lagom");
 
         assert_eq!(
-            with_server_env(seed.clone(), "hylla", &BTreeMap::new()).expect("empty"),
+            with_server_env(seed.clone(), "hylla", &none, &none, HarnessKind::Claude)
+                .expect("empty"),
             seed
         );
         for refused in [
@@ -738,9 +999,57 @@ mod tests {
             serde_json::json!({ "mcpServers": { "hylla": { "env": {} } } }),
         ] {
             assert!(matches!(
-                with_server_env(refused, "hylla", &env),
+                with_server_env(refused, "hylla", &env, &none, HarnessKind::Claude),
                 Err(WorkflowSpawnError::ServerEntryMissing { .. })
             ));
+        }
+    }
+
+    /// A secret reaches the seed as a `${NAME}` reference and never as its value; the value
+    /// joins the harness process environment only.
+    #[test]
+    fn a_server_secret_is_written_by_reference_and_rides_the_process_env() {
+        const VALUE: &str = "never-on-disk-5d1";
+        let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
+        let env = BTreeMap::from([("K".to_owned(), "/v".to_owned())]);
+        let secrets = BTreeMap::from([("EMBED_KEY".to_owned(), VALUE.to_owned())]);
+        let out = with_server_env(seed, "hylla", &env, &secrets, HarnessKind::Claude)
+            .expect("claude expands references");
+        assert_eq!(
+            out["mcpServers"]["hylla"]["env"],
+            serde_json::json!({ "K": "/v", "EMBED_KEY": "${EMBED_KEY}" })
+        );
+        assert!(!out.to_string().contains(VALUE), "{out}");
+
+        let mut process = BTreeMap::from([("OTHER".to_owned(), "x".to_owned())]);
+        add_server_secrets(&mut process, &secrets).expect("no collision");
+        assert_eq!(process.get("EMBED_KEY").map(String::as_str), Some(VALUE));
+
+        let mut clash = BTreeMap::from([("EMBED_KEY".to_owned(), "other".to_owned())]);
+        assert!(matches!(
+            add_server_secrets(&mut clash, &secrets),
+            Err(WorkflowSpawnError::ServerSecretCollision { name }) if name == "EMBED_KEY"
+        ));
+        let shadow = BTreeMap::from([("EMBED_KEY".to_owned(), "/v".to_owned())]);
+        let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
+        assert!(matches!(
+            with_server_env(seed, "hylla", &shadow, &secrets, HarnessKind::Claude),
+            Err(WorkflowSpawnError::ServerSecretCollision { .. })
+        ));
+    }
+
+    /// A harness with no reference syntax refuses a secret, naming it, instead of writing it.
+    #[test]
+    fn a_harness_without_references_refuses_a_server_secret() {
+        let secrets = BTreeMap::from([("EMBED_KEY".to_owned(), "v".to_owned())]);
+        for kind in [HarnessKind::Codex, HarnessKind::Omp] {
+            let seed = serde_json::json!({ "mcpServers": { "hylla": { "command": "lagom" } } });
+            match with_server_env(seed, "hylla", &BTreeMap::new(), &secrets, kind) {
+                Err(WorkflowSpawnError::ServerSecretUnsupported { names, .. }) => {
+                    assert_eq!(names, ["EMBED_KEY"]);
+                }
+                other => panic!("{kind:?}: expected a refusal, got {other:?}"),
+            }
         }
     }
 

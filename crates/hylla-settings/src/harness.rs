@@ -1860,6 +1860,43 @@ mod tests {
         }
     }
 
+    /// Claude Code finds its OAuth login by `USER`: under a cleared environment
+    /// with only `PATH` and `HOME` it answers "Not logged in" before any model call.
+    #[test]
+    fn the_shipped_claude_profile_passes_user() {
+        let claude = shipped_harness_profiles()
+            .expect("parse")
+            .into_iter()
+            .find(|p| p.name == "claude")
+            .expect("claude ships");
+        assert!(
+            claude.env_names.iter().any(|n| n == "USER"),
+            "{:?}",
+            claude.env_names
+        );
+    }
+
+    /// An install still holding the `PATH`+`HOME` claude default, unedited, upgrades
+    /// to the body that passes `USER`; otherwise every existing install keeps the
+    /// profile that cannot log in.
+    #[tokio::test]
+    async fn the_path_home_claude_default_upgrades_to_pass_user() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut old = shipped_harness_profiles()
+            .expect("parse")
+            .into_iter()
+            .find(|p| p.name == "claude")
+            .expect("claude ships");
+        old.env_names = vec!["PATH".into(), "HOME".into()];
+        db.harness_upsert(&old)
+            .await
+            .expect("plant the old default");
+        let report = db.seed_default_harness_profiles().await.expect("seed");
+        assert_eq!(report.updated, vec!["claude".to_string()], "{report:?}");
+        let upgraded = db.harness_get("claude").await.expect("get").expect("some");
+        assert_eq!(upgraded.env_names, vec!["PATH", "HOME", "USER"]);
+    }
+
     /// A value pasted where a NAME belongs is refused before any write, the
     /// refusal carries neither the value nor any other element, and no row is
     /// left behind.

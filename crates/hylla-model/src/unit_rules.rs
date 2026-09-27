@@ -7,7 +7,7 @@
 //! A kind the declaration does not name is an error, never a default class: a
 //! guessed class would silently embed or summarize the wrong nodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -94,6 +94,11 @@ pub enum UnitRuleError {
     /// A container declaration named no kind, so its nodes would carry none.
     #[error("container declaration names no kind")]
     EmptyContainerKind,
+    /// A call-hierarchy kind the declaration does not class a `unit`.
+    #[error(
+        "call-hierarchy kind `{kind}` for language `{language}` is not declared a unit, so it is never asked about"
+    )]
+    CallHierarchyKindNotUnit { language: String, kind: String },
 }
 
 /// The spelling a declaration uses for a stored parser kind (the part after
@@ -188,11 +193,16 @@ impl LanguageContainer {
     }
 }
 
-/// One language's declared kind → class map.
+/// One language's declared kind → class map, plus the kinds a language server's
+/// call hierarchy is asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitRules {
     language: String,
     classes: BTreeMap<String, UnitClass>,
+    /// A separate declaration from the class: a type is a `unit` for embedding
+    /// yet names no callable, and a server may refuse the question outright
+    /// rather than answer it empty (gopls: "X is not a function").
+    call_hierarchy: BTreeSet<String>,
 }
 
 impl UnitRules {
@@ -217,7 +227,47 @@ impl UnitRules {
             }
             classes.insert(kind, class);
         }
-        Ok(Self { language, classes })
+        Ok(Self {
+            language,
+            classes,
+            call_hierarchy: BTreeSet::new(),
+        })
+    }
+
+    /// Declares the kinds a call hierarchy is asked about, replacing any held.
+    #[must_use]
+    pub fn with_call_hierarchy(mut self, kinds: impl IntoIterator<Item = String>) -> Self {
+        self.call_hierarchy = kinds.into_iter().collect();
+        self
+    }
+
+    /// Whether a call hierarchy is asked about `kind`.
+    pub fn asks_call_hierarchy(&self, kind: &str) -> bool {
+        self.call_hierarchy.contains(kind)
+    }
+
+    /// Every kind a call hierarchy is asked about, ordered.
+    pub fn call_hierarchy_kinds(&self) -> impl Iterator<Item = &str> {
+        self.call_hierarchy.iter().map(String::as_str)
+    }
+
+    /// The first call-hierarchy kind not declared a `unit`: the call pass asks
+    /// only about units, so such a declaration could never be honoured.
+    ///
+    /// # Errors
+    /// [`UnitRuleError::CallHierarchyKindNotUnit`] naming language and kind.
+    pub fn check_call_hierarchy(&self) -> Result<(), UnitRuleError> {
+        match self
+            .call_hierarchy
+            .iter()
+            .find(|kind| self.classes.get(*kind) != Some(&UnitClass::Unit))
+        {
+            Some(kind) => Err(UnitRuleError::CallHierarchyKindNotUnit {
+                language: self.language.clone(),
+                kind: kind.clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The language this declaration covers.
@@ -367,6 +417,27 @@ mod tests {
         assert_eq!(
             LanguageContainer::new("  ", ContainerScope::Directory),
             Err(UnitRuleError::EmptyContainerKind)
+        );
+    }
+
+    #[test]
+    fn call_hierarchy_kinds_are_declared_apart_from_the_class() {
+        let r = rules().with_call_hierarchy(["function_item".to_string()]);
+        assert!(r.asks_call_hierarchy("function_item"));
+        assert!(!r.asks_call_hierarchy("impl_item"));
+        assert_eq!(r.check_call_hierarchy(), Ok(()));
+        assert!(
+            !rules().asks_call_hierarchy("function_item"),
+            "none held by default"
+        );
+        assert_eq!(
+            rules()
+                .with_call_hierarchy(["impl_item".to_string()])
+                .check_call_hierarchy(),
+            Err(UnitRuleError::CallHierarchyKindNotUnit {
+                language: "rust".into(),
+                kind: "impl_item".into(),
+            })
         );
     }
 

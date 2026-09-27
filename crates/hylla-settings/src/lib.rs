@@ -32,6 +32,7 @@ mod artifact_root;
 mod artifact_type;
 mod composite;
 mod enrich_claim;
+mod enrich_kinds;
 mod error;
 mod event_log;
 mod gate;
@@ -49,6 +50,7 @@ mod prompt;
 mod prompt_group;
 mod prompt_profile;
 mod prompt_seed;
+mod question_link;
 mod retry;
 mod routes;
 mod seed;
@@ -60,6 +62,7 @@ mod trust;
 mod unit_rules;
 mod util;
 mod vocab;
+mod workbench;
 mod workflow;
 
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
@@ -70,6 +73,9 @@ pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
+};
+pub use enrich_kinds::{
+    ENRICHMENT_KIND_RULES_KEY, EnrichmentKindRules, shipped_enrichment_kind_rules,
 };
 pub(crate) use error::SealDriverError;
 pub use error::{BackendError, SettingsError};
@@ -109,6 +115,7 @@ pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
     SkippedProfile,
 };
+pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use retry::OpenLockBudget;
 pub use routes::{AgentRouteRow, shipped_agent_routes};
 pub use seed::ShippedSeedReport;
@@ -120,6 +127,10 @@ pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use unit_rules::{shipped_language_requirements, shipped_unit_rules};
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
+pub use workbench::{
+    InvalidWorkbench, WORKBENCH_KEY, WORKBENCH_VERSION, WorkbenchActive, WorkbenchError,
+    WorkbenchLayout, WorkbenchRegions, WorkbenchSide,
+};
 pub use workflow::WorkflowDef;
 
 /// The SINGLE canonical `settings.db` key prefix for a per-algo model-tiering

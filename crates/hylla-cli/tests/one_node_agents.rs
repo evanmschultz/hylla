@@ -213,26 +213,48 @@ impl Sandbox {
     /// Runs under a `PATH` holding no `lagom`: every agent is gated by this `hylla` binary or
     /// not at all.
     fn run(&self, workflow_id: &str, capability: &str) -> Output {
+        self.run_at(workflow_id, capability, SNAPSHOT)
+    }
+
+    fn run_at(&self, workflow_id: &str, capability: &str, snapshot: i64) -> Output {
         self.hylla()
             .env("PATH", path_without_lagom())
             .args(["--json", "workflow", "run", workflow_id])
             .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
-            .args(["--snapshot", &SNAPSHOT.to_string()])
+            .args(["--snapshot", &snapshot.to_string()])
             .args(["--capability", capability, "--hook-seed", "7"])
             .output()
             .expect("run hylla workflow run")
     }
 
-    /// The arguments of every `tool` call an agent's server recorded in `audit.db`, as the
-    /// server received them.
-    async fn server_calls(&self, tool: &str) -> Vec<Value> {
+    /// The arguments of every `tool` call an agent's server under `workflow_id` recorded in
+    /// `audit.db`, as the server received them.
+    async fn server_calls(&self, workflow_id: &str, tool: &str) -> Vec<Value> {
         let audit = AuditDb::open(self.state().join("audit.db").to_str().expect("utf8"))
             .await
             .expect("open audit.db");
+        // A card-pinned server records its run under the spawn's agent id, which only the
+        // agent's own promoted run names.
+        let mut agents: Vec<String> = audit
+            .runs_by_workflow(workflow_id, None)
+            .await
+            .expect("workflow runs")
+            .items
+            .into_iter()
+            .map(|run| run.agent_id)
+            .collect();
+        agents.sort();
+        agents.dedup();
         let mut calls = Vec::new();
-        // The gate's own drift probe introduces itself as `lagom`; the agent's calls follow it.
-        for agent in ["scripted-node-agent", "lagom"] {
-            for run in audit.runs_by_agent(agent, None).await.expect("runs").items {
+        for agent in &agents {
+            for run in audit
+                .runs_by_agent(agent, None)
+                .await
+                .expect("runs")
+                .items
+                .into_iter()
+                .filter(|run| run.run_kind == "mcp-serve")
+            {
                 for call in audit
                     .tool_call_lifecycles(&run.run_id, None)
                     .await
@@ -246,6 +268,28 @@ impl Sandbox {
             }
         }
         calls
+    }
+
+    /// `hylla capability mint` as an operator types it.
+    fn mint(&self, workflow_id: &str, run_id: Option<&str>, snapshot: i64) -> Output {
+        let mut command = self.hylla();
+        command
+            .args(["capability", "mint", workflow_id])
+            .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
+            .args(["--snapshot", &snapshot.to_string()]);
+        if let Some(run_id) = run_id {
+            command.args(["--run-id", run_id]);
+        }
+        command.output().expect("run hylla capability mint")
+    }
+
+    fn minted(&self, workflow_id: &str, run_id: Option<&str>, snapshot: i64) -> String {
+        let out = self.mint(workflow_id, run_id, snapshot);
+        assert!(out.status.success(), "mint: {}", rendered(&out));
+        String::from_utf8(out.stdout)
+            .expect("utf8 token")
+            .trim()
+            .to_owned()
     }
 
     fn records(&self) -> Vec<Value> {
@@ -513,6 +557,50 @@ async fn an_overridden_corpus_db_refuses_the_run_before_any_agent_starts() {
     let out = s.run("enrich", &capability);
     assert!(out.status.success(), "control: {}", rendered(&out));
     assert!(!s.records().is_empty(), "control: no agent started");
+}
+
+/// A run pinned where the ingested artifact holds nothing — the stored snapshot misread as an
+/// ingest count — is refused, naming the pin and the latest ingest, with no agent started; it
+/// never reports `completed` over zero work. The workflow then runs again under a new `--run-id`
+/// at the right snapshot, while its first run id keeps holding its one capability.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_where_the_artifact_holds_nothing_is_refused_and_a_new_run_id_runs_it_again() {
+    let s = Sandbox::new();
+    s.policies().await;
+    s.ingest().await;
+    s.assert_snapshot().await;
+    declare_shipped_enrich(&s, NOT_A_NODE).await;
+
+    let wrong = s.minted("enrich", None, 1);
+    let out = s.run_at("enrich", &wrong, 1);
+    let shown = rendered(&out);
+    assert!(!out.status.success(), "{shown}");
+    assert!(
+        shown.contains("snapshot:1 sees no node")
+            && shown.contains(&format!("snapshot:{SNAPSHOT}")),
+        "the refusal names the pin and the latest ingest: {shown}"
+    );
+    assert!(s.records().is_empty(), "an agent started: {shown}");
+
+    let reused = s.mint("enrich", None, SNAPSHOT);
+    assert!(!reused.status.success(), "{}", rendered(&reused));
+    assert!(
+        rendered(&reused).contains("--run-id"),
+        "{}",
+        rendered(&reused)
+    );
+
+    let right = s.minted("enrich", Some("enrich-again"), SNAPSHOT);
+    let out = s.run("enrich", &right);
+    assert!(out.status.success(), "{}", rendered(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("a JSON report");
+    assert_eq!(report["status"], json!("completed"), "{report}");
+    assert_eq!(report["run_id"], json!("enrich-again"), "{report}");
+    assert!(
+        !s.records().is_empty(),
+        "no agent started: {}",
+        rendered(&out)
+    );
 }
 
 /// A cycle group is ONE ready unit holding several nodes. Each member still gets its own agent,
@@ -838,7 +926,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
     // The arguments the server itself recorded: the one concept write that got through carries
     // the pinned band, not the agent's, and no snapshot.
     let pinned_band = hylla_model::Snapshot::new(SNAPSHOT).band();
-    let reached = s.server_calls("hylla_submit_concepts").await;
+    let reached = s.server_calls("role-probes", "hylla_submit_concepts").await;
     assert_eq!(
         reached.len(),
         1,

@@ -2,18 +2,20 @@ import "../../styles/globals.css";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
+import { VIEW_NAME } from "@/lib/viewNames";
+import { paintStoredTheme } from "@/modules/theme/fastPath";
 import * as React from "react";
 import ReactDOM from "react-dom/client";
 
 /**
- * Production entry for the kanban window. Separate HTML route (graph.html
- * idiom) → own eager bundle (vite rolldownOptions.input.kanban) distinct from
- * the main + graph windows, and boots in a plain browser (vite dev /
- * Playwright) with NO Tauri `invoke` on the critical path.
+ * Standalone board route. The app mounts the board as a region of its one
+ * window; this route boots it alone in a plain browser (vite dev / Playwright)
+ * with NO Tauri `invoke` on the critical path, as its own eager bundle
+ * (vite rolldownOptions.input.kanban).
  *
- * NO ThemeProvider here (graph idiom): its store bootstrap calls Tauri
- * `invoke`, which throws in a plain browser. Theme class + bg are set pre-paint
- * by kanban.html's inline script instead.
+ * NO ThemeProvider here: its store bootstrap calls Tauri `invoke`, which
+ * throws in a plain browser. `paintStoredTheme` reads the mirrored mode and
+ * theme id from `localStorage`, so the page wears the user's theme.
  *
  * StrictMode ON: the K8 board UI must survive React 19 strict double-invoke
  * (terax-inherited), so the shell locks a strict-clean Suspense/error-boundary
@@ -54,7 +56,7 @@ class KanbanErrorBoundary extends React.Component<
       return (
         <div className="flex min-h-dvh items-center justify-center p-6">
           <Alert variant="destructive" data-tone="error" className="max-w-md">
-            <AlertTitle>Kanban failed to load</AlertTitle>
+            <AlertTitle>{VIEW_NAME.kanban} failed to load</AlertTitle>
             <AlertDescription>{error.message}</AlertDescription>
           </Alert>
         </div>
@@ -87,12 +89,18 @@ if (!kanbanRoot) {
   );
 }
 
+paintStoredTheme(document.documentElement);
+
+// The page is a region inside the app, so the standalone route supplies the
+// one `main` landmark itself.
 ReactDOM.createRoot(kanbanRoot).render(
   <React.StrictMode>
-    <KanbanErrorBoundary>
-      <React.Suspense fallback={<KanbanFallback />}>
-        <KanbanBoard />
-      </React.Suspense>
-    </KanbanErrorBoundary>
+    <main className="@container">
+      <KanbanErrorBoundary>
+        <React.Suspense fallback={<KanbanFallback />}>
+          <KanbanBoard />
+        </React.Suspense>
+      </KanbanErrorBoundary>
+    </main>
   </React.StrictMode>,
 );

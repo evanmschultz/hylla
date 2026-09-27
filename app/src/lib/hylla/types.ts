@@ -942,3 +942,26 @@ export interface WorkflowEventPage {
   items: WorkflowEvent[];
   truncated: boolean;
 }
+
+/**
+ * Where the desktop app's views sit — mirror of
+ * `hylla_settings::WorkbenchLayout`, the one `ui.workbench` row. View ids are
+ * open strings; the app's registry decides what they mean.
+ */
+export interface WorkbenchLayout {
+  version: 1;
+  primarySide: "left" | "right";
+  regions: {
+    /** Rail order per sidebar. */
+    primary: string[];
+    secondary: string[];
+    /** Views open in the main area, left to right. */
+    main: string[];
+  };
+  /** Showing view per sidebar; null is folded. */
+  active: { primary: string | null; secondary: string | null };
+  /** Main-area views folded to their edge; a subset of `regions.main`. */
+  minimized: string[];
+  /** Sidebar widths in px, by sidebar id. */
+  sizes: Record<string, number>;
+}

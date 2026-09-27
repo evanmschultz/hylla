@@ -168,10 +168,11 @@ pub enum McpError {
     /// EXEMPT: they proceed in bage's whole-file/structural mode (G12 dogfood
     /// depends on it). `language` names the bage-resolved code language the caller
     /// must register a server for in the settings `lsp_servers` registry
-    /// ([`hylla_settings::SettingsDb::lsp_set`]; FE editor seam = Group F). The
-    /// operator door is `hylla lsp add`, which the message does not yet name.
+    /// ([`hylla_settings::SettingsDb::lsp_set`]). The message points at
+    /// `hylla lsp add --help`: that verb is the operator's door, and it
+    /// refuses without flags only its help lists, so a bare command would fail.
     #[error(
-        "lsp-unavailable: no language server registered for `{language}` (target `{path}`); a code-language GDD write leg requires a configured LSP — register a server for `{language}` in the settings lsp_servers registry (SettingsDb::lsp_set) or Hylla fails closed"
+        "lsp-unavailable: no language server registered for `{language}` (target `{path}`); to register one, see `hylla lsp add --help`"
     )]
     LspUnavailable {
         /// The target path whose code language has no registered server.
@@ -378,7 +379,8 @@ mod tests {
     /// L2: an `LspUnavailable` refusal converts to rmcp `invalid_params` carrying
     /// the distinct machine tag `lsp-unavailable` (a client branches on the typed
     /// condition, never substring-matches the message), and its `Display` names
-    /// BOTH the target path and the unregistered code language.
+    /// BOTH the target path and the unregistered code language, plus the
+    /// command that registers a server for it.
     #[test]
     fn lsp_unavailable_carries_the_tag_and_names_the_language() {
         let err = McpError::LspUnavailable {
@@ -389,6 +391,11 @@ mod tests {
             err.to_string()
                 .starts_with("lsp-unavailable: no language server registered for `python`"),
             "{err}"
+        );
+        assert!(
+            err.to_string()
+                .ends_with("to register one, see `hylla lsp add --help`"),
+            "the refusal must name the command an operator can run: {err}"
         );
         let data: rmcp::ErrorData = err.into();
         let payload = data.data.expect("error data must carry the variant tag");

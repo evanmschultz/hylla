@@ -16,6 +16,22 @@ export const SIDEBAR_LAYOUT_STORAGE_KEY = "terax.sidebar.layout";
 /** Pre-two-sidebar key. Its value becomes the primary sidebar's showing panel. */
 const LEGACY_VIEW_KEY = "terax.sidebar.view";
 const LEGACY_COLLAPSED_KEY = "terax.sidebar.collapsed";
+export const SIDEBAR_WIDTH_STORAGE_KEY = {
+  primary: "terax.sidebar.width",
+  secondary: "terax.sidebar.width.secondary",
+} as const;
+
+/**
+ * Where the sidebar layout lived before settings.db. Read once, to import it;
+ * removed once the import is saved.
+ */
+export const LEGACY_LAYOUT_KEYS: readonly string[] = [
+  SIDEBAR_LAYOUT_STORAGE_KEY,
+  LEGACY_VIEW_KEY,
+  LEGACY_COLLAPSED_KEY,
+  SIDEBAR_WIDTH_STORAGE_KEY.primary,
+  SIDEBAR_WIDTH_STORAGE_KEY.secondary,
+];
 
 /** Accessible name per sidebar. Two unnamed landmarks are indistinguishable. */
 export const SIDEBAR_GROUP_LABEL: Record<SidebarGroupId, string> = {
@@ -169,13 +185,15 @@ export function readSidebarLayout(
   );
 }
 
-export function writeSidebarLayout(layout: SidebarLayout): void {
+/** A width the pre-settings.db app stored, or `null` when it stored none. */
+export function readLegacySidebarWidth(group: SidebarGroupId): number | null {
   try {
-    window.localStorage.setItem(
-      SIDEBAR_LAYOUT_STORAGE_KEY,
-      JSON.stringify(layout),
+    const stored = window.localStorage.getItem(
+      SIDEBAR_WIDTH_STORAGE_KEY[group],
     );
+    const parsed = stored ? Number.parseInt(stored, 10) : Number.NaN;
+    return Number.isFinite(parsed) ? parsed : null;
   } catch {
-    // storage may fail in private mode
+    return null;
   }
 }

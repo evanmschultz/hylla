@@ -8,6 +8,8 @@ import ReactDOM from "react-dom/client";
 import App from "./app/App";
 import { initLaunchDir } from "./lib/launchDir";
 import { USE_CUSTOM_WINDOW_CONTROLS } from "./lib/platform";
+import { isPhoneBuild } from "./modules/settings/settingsSheet";
+import { initWorkbench } from "./modules/workbench/store";
 
 if (USE_CUSTOM_WINDOW_CONTROLS) {
   document.documentElement.dataset.chrome = "borderless";
@@ -29,6 +31,10 @@ await invoke("pty_close_all").catch(() => {});
 
 // Seed before first paint so default tab mounts at target cwd (no flicker).
 await initLaunchDir();
+
+// The saved layout, before first paint, so the shell never snaps into it. The
+// phone has no desktop layout to keep.
+await initWorkbench({ persist: !isPhoneBuild() });
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <App />,

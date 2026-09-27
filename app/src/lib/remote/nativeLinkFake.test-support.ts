@@ -20,6 +20,7 @@ export type FakeLinkError = {
   message: string;
   code?: number;
   reason?: string;
+  hint?: string;
 };
 
 export class FakeNativeLink {
@@ -51,6 +52,8 @@ export class FakeNativeLink {
   refuseOpen: FakeLinkError | null = null;
   /** While set, every `link_open` fails as a desktop nobody can reach. */
   unreachable = false;
+  /** The `hint` an unreachable `link_open` carries, as a blocked LAN dial does. */
+  unreachableHint: string | null = null;
   /** Runs on every `link_send`, after it is recorded. */
   onSend: ((frame: Uint8Array) => void) | null = null;
   /**
@@ -88,6 +91,9 @@ export class FakeNativeLink {
           throw {
             kind: "unreachable",
             message: "websocket failed: Connection refused (os error 61)",
+            ...(this.unreachableHint === null
+              ? {}
+              : { hint: this.unreachableHint }),
           } satisfies FakeLinkError;
         }
         const a = args as { path: string; channel: { id: number } };

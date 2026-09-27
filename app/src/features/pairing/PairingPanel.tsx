@@ -131,6 +131,9 @@ export interface PairingClient extends PhoneLinkClient {
   onFault(listener: FaultListener): Promise<() => void>;
   /** Fires when a phone starts or stops waiting. */
   onRequests(listener: () => void): Promise<() => void>;
+  /** This panel is mounted, or gone: while it is on screen a scan is asked
+   * about here and nowhere else. */
+  showing(shown: boolean): Promise<void>;
 }
 
 const tauriPairingClient: PairingClient = {
@@ -146,6 +149,7 @@ const tauriPairingClient: PairingClient = {
     ),
   onRequests: (listener) =>
     listen<PairRequest[]>(REMOTE_PAIR_REQUESTS_EVENT, () => listener()),
+  showing: (shown) => invoke("remote_pairing_panel", { shown }),
 };
 
 /** Puts the link on the clipboard without ever drawing it on screen. */
@@ -253,18 +257,29 @@ function ScanCode({
   );
 }
 
+/** Deny's focus ring, drawn on programmatic focus too: the safe answer must be
+ * seen to be the one Enter presses. */
+export const DENY_FOCUS =
+  "focus:border-ring focus:ring-3 focus:ring-ring focus-visible:ring-ring focus:ring-offset-2 focus:ring-offset-background";
+
 /** The one question a scan raises. The question takes the code's place, so
  * the next action is never in doubt. The match code is the check: a name is
- * whatever the phone sent. */
+ * whatever the phone sent. Deny takes focus, so Enter never allows. */
 function Ask({
   request,
   busy,
+  first,
   onAnswer,
 }: {
   request: PairRequest;
   busy: boolean;
+  first: boolean;
   onAnswer: (allow: boolean) => void;
 }): JSX.Element {
+  const deny = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (first) deny.current?.focus();
+  }, [first]);
   return (
     <div
       data-testid="pairing-request"
@@ -287,8 +302,10 @@ function Ask({
           Allow
         </Button>
         <Button
+          ref={deny}
           size="sm"
           variant="outline"
+          className={DENY_FOCUS}
           disabled={busy}
           onClick={() => onAnswer(false)}
         >
@@ -390,6 +407,23 @@ export function PairingPanel({
       live = false;
       void unlisten.then((stop) => stop());
       void unasked.then((stop) => stop());
+    };
+  }, [client]);
+
+  // The main window's dialog would otherwise ask the same question a second
+  // time, behind this always-on-top window.
+  useEffect(() => {
+    let live = true;
+    client.showing(true).catch((e: unknown) => {
+      if (live) setActionError(message(e));
+    });
+    return () => {
+      live = false;
+      client.showing(false).catch((e: unknown) => {
+        // Unmounted, so no surface is left to show it in; a window that
+        // closed is forgotten by the backend on its own.
+        console.error(`Pairing panel could not say it closed: ${message(e)}`);
+      });
     };
   }, [client]);
 
@@ -599,11 +633,12 @@ export function PairingPanel({
                     {asking.length} phones are waiting. Allow only yours.
                   </p>
                 )}
-                {asking.map((request) => (
+                {asking.map((request, i) => (
                   <Ask
                     key={request.id}
                     request={request}
                     busy={busy}
+                    first={i === 0}
                     onAnswer={(allow) => void answer(request.id, allow)}
                   />
                 ))}

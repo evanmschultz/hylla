@@ -209,7 +209,7 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
         [(DATA_DIR_VAR.to_owned(), scratch_root.clone())].into_iter(),
     ));
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve the scratch root");
-    let serve = RunServe::resolve(&settings, &dirs, ARTIFACT, BRANCH)
+    let serve = RunServe::resolve(&settings, &dirs, &cascade, ARTIFACT, BRANCH)
         .await
         .expect("resolve the run's serve binding");
     assert_eq!(serve.data_dir(), scratch_root);

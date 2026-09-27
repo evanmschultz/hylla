@@ -2,7 +2,11 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import type { NodeResult, Result } from "axe-core";
 
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import {
+  GRAPH_ROUTES,
+  installTauriShellBridge,
+  KANBAN_ROUTES,
+} from "./tauri-shell-bridge";
 
 /**
  * Automated accessibility floor (RULE ZERO §2), run against the LIVE devserver
@@ -471,6 +475,71 @@ test.describe("accessibility floor", () => {
       `controls with no visible focus indicator:\n${JSON.stringify(unindicated, null, 2)}`,
     ).toEqual([]);
   });
+
+  /**
+   * The board and the graph as a person meets them: regions of the main
+   * window, opened from the palette. Scoped to the surface, and the scope is
+   * the claim; the chrome around it is covered by the rule-scoped tests above.
+   */
+  for (const feature of [
+    { kind: "kanban", command: "Open the board", routes: KANBAN_ROUTES },
+    { kind: "graph", command: "Open the graph", routes: GRAPH_ROUTES },
+  ] as const) {
+    test(`the in-app ${feature.kind} has zero WCAG A/AA violations`, async ({
+      page,
+    }, testInfo) => {
+      await installTauriShellBridge(page, BACKEND, feature.routes);
+      // The same pinned scope as GRAPH_URL; the shell ignores the params.
+      await page.goto(`/${new URL(GRAPH_URL, "http://x").search}`, {
+        waitUntil: "load",
+      });
+      await page.waitForLoadState("networkidle");
+      await page.getByRole("button", { name: "Command palette" }).click();
+      await page.getByPlaceholder("Type a command").fill(feature.command);
+      await page
+        .getByRole("option", { name: feature.command, exact: true })
+        .click();
+
+      const surface = `[data-feature-surface="${feature.kind}"]`;
+      if (feature.kind === "graph") {
+        await page.waitForFunction(
+          () =>
+            (window as unknown as CosmosWindow).__hyllaCosmos?.ready === true,
+          undefined,
+          { timeout: 60_000 },
+        );
+      } else {
+        await expect(
+          page
+            .locator(surface)
+            .getByTestId("kanban-board")
+            .or(page.locator(surface).getByTestId("kanban-empty")),
+        ).toBeVisible({ timeout: 60_000 });
+      }
+      await expect(
+        page.locator('[role="alert"], [data-tone="error"]'),
+      ).toHaveCount(0);
+
+      await page.screenshot({
+        path: testInfo.outputPath(`in-app-${feature.kind}.png`),
+      });
+      const violations = await scan(page, surface);
+      await testInfo.attach(
+        `axe-in-app-${feature.kind}-${testInfo.project.name}.json`,
+        {
+          body: JSON.stringify(violations, null, 2),
+          contentType: "application/json",
+        },
+      );
+      assertClean(violations, `axe ${WCAG_TAGS.join(",")} on ${surface}`);
+
+      const names = await scanRules(page, NAME_AND_ROLE_RULES);
+      assertClean(
+        names,
+        `axe ${NAME_AND_ROLE_RULES.join(",")} on the main window with the ${feature.kind} open`,
+      );
+    });
+  }
 
   test("graph window has zero WCAG A/AA violations", async ({
     page,

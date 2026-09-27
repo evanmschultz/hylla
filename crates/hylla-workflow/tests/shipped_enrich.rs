@@ -92,11 +92,18 @@ async fn the_enrichment_step_prompt_resolves() {
         // DL-387 item 1: Hylla drains the feed and hands each agent ONE node. The
         // tools are the definition's, never the engine's (DL-311).
         assert_eq!(
-            for_each.as_ref(),
+            for_each.as_deref(),
             Some(&hylla_workflow::ForEach {
                 feed_tool: "hylla_enrichment_ready".into(),
                 context_tool: "hylla_enrichment_context".into(),
                 bind: "node_id".into(),
+                // DL-311 item 3: a node whose agent finished without an accepted
+                // submit is tried again, a bounded number of times, then routed
+                // as declared.
+                retry: Some(hylla_workflow::ItemRetry {
+                    max_retries: 2,
+                    on_exhausted: hylla_workflow::ItemExhausted::FailStep,
+                }),
             })
         );
         let group = ProfileName::parse(&prompt.group).expect("usable group");
