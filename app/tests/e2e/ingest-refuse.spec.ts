@@ -51,7 +51,12 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
   for (const selector of selectors) builder = builder.include(selector);
   const a11y = await builder.analyze();
   expect(
-    a11y.violations.map((v) => `${v.id}: ${v.help}`),
+    a11y.violations.map(
+      (v) =>
+        `${v.id}: ${v.help} :: ${v.nodes
+          .map((n) => `${n.target.join(" ")} -> ${n.failureSummary}`)
+          .join(" | ")}`,
+    ),
     `no axe violation in ${selectors.join(", ")}`,
   ).toEqual([]);
 }
