@@ -1,7 +1,9 @@
 //! Hylla gate runner (matklad `xtask` pattern).
 //!
-//! `cargo xtask ci` is the local aggregate merge gate. Its stages are fmt-check, clippy with
-//! denied warnings, tests, the coverage floor, doctests, and the size regression tripwire. It
+//! `cargo xtask ci` is the local aggregate merge gate. Its stages are the manifest guards
+//! (duplicate dependencies and unused-dependency ignore reasons among them), fmt-check, clippy
+//! with denied warnings, tests, the
+//! coverage floor, doctests, and the size report, which never fails. It
 //! intentionally shells out to the real cargo subcommands. Root hosted CI runs its own lint + nextest workflow
 //! and does NOT invoke this aggregate command, so hosted CI-green does not establish local
 //! coverage/size results.
@@ -9,15 +11,21 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
-//!   ci         env-guard → test-doubles-guard → exact-pins → doc-counts → doc-foundation → fmt --check
-//!              → clippy -D warnings
-//!              → test+coverage (floor 70%) → doctests → size
+//!   ci         env-guard → test-doubles-guard → exact-pins → unused-dep ignore reasons
+//!              → duplicate-deps
+//!              → doc-counts → doc-foundation → fmt --check → clippy -D warnings
+//!              → test+coverage (floor 70%) → doctests → size (report only)
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
 //!   coverage   cargo llvm-cov ... --fail-under-lines 70
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
-//!   size       release-build hylla-cli, run the full-CLI size regression tripwire (DL-111)
+//!   size       release-build hylla-cli; REPORT its size and the biggest growth by crate, never fail
+//!   unused-deps
+//!              cargo-shear over every Cargo graph: a declared but unused dependency fails.
+//!              No gate runs it until cargo-shear is approved (DL-382)
+//!   duplicate-deps
+//!              cargo-deny bans per graph: two versions of one crate fail unless listed with a reason
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (INV-010)
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
@@ -51,6 +59,7 @@ mod advisory_ignores;
 mod bench;
 mod case_guard;
 mod ci_job;
+mod dep_hygiene;
 mod doc_counts;
 mod doc_foundation;
 mod doctor;
@@ -90,6 +99,8 @@ fn main() -> Result<()> {
         Some("env-guard") => env_guard::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("exact-pins") => exact_pins::check(&workspace_root()?),
+        Some("unused-deps") => dep_hygiene::unused(&workspace_root()?),
+        Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
@@ -125,7 +136,7 @@ fn main() -> Result<()> {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|exact-pins\
-                 |doc-counts|doc-foundation|owned-pins|foundation [nextest args]|reclaim [--execute]\
+                 |unused-deps|duplicate-deps|doc-counts|doc-foundation|owned-pins|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |install-hooks [--uninstall]|doctor|setup>",
                 other.unwrap_or("<none>")
@@ -141,6 +152,11 @@ fn ci() -> Result<()> {
     step("env-guard", || env_guard::check(&root))?;
     step("test-doubles-guard", || test_doubles_guard::check(&root))?;
     step("exact-pins", || exact_pins::check(&root))?;
+    // Reasons only: cargo-shear is not a gate until approved (DL-382).
+    step("unused-dep ignore reasons", || {
+        dep_hygiene::ignore_reasons_check(&root)
+    })?;
+    step("duplicate-deps", || dep_hygiene::duplicates(&root))?;
     step("doc-counts", || doc_counts::check(&root))?;
     step("doc-foundation", || doc_foundation::check(&root))?;
     step("fmt --check", || fmt_gate::check(&root))?;
@@ -160,7 +176,7 @@ fn ci() -> Result<()> {
     })?;
     step("test + coverage", coverage)?;
     step("doctests", doctests)?;
-    step("size regression tripwire", || size::size(&root))?;
+    step("size report", || size::size(&root))?;
     println!("\n\x1b[32m✔ cargo xtask ci: all gates green\x1b[0m");
     Ok(())
 }
@@ -341,7 +357,7 @@ fn workspace_root_from(start: &Path) -> Result<PathBuf> {
 /// The version must be PRINTED, not merely exited-zero: a cargo shim whose real binary dies on
 /// load reports success with empty stdout, and treating that as present hands the gate a tool that
 /// cannot run.
-fn have_cargo_subcommand(sub: &str) -> bool {
+pub(crate) fn have_cargo_subcommand(sub: &str) -> bool {
     Command::new("cargo")
         .arg(sub)
         .arg("--version")

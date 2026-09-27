@@ -536,7 +536,7 @@ fn apply_exemptions(violations: Vec<Violation>, exempt: &[Exemption]) -> Vec<Vio
 /// `members`, so a member declared outside the root is not reached. An entry's
 /// OWN `file_type` decides, so a symlinked directory is not descended and a link
 /// back up cannot loop the walk.
-fn manifests(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
+pub(crate) fn manifests(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
