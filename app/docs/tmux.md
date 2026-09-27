@@ -13,7 +13,7 @@ They need a few tmux settings first.
    set -g set-titles on
    set -as terminal-features ",xterm-256color:osc7:progressbar:extkeys"
    set -s extended-keys on
-   set -ga update-environment TERAX_TERMINAL
+   set -ga update-environment HYLLA_TERMINAL
    ```
 
 2. Reload: `tmux source-file ~/.tmux.conf`

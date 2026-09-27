@@ -135,4 +135,37 @@ test.describe("the keychain speaks only when it fails", () => {
         .filter({ hasText: "User interaction is not allowed." }),
     ).toHaveCount(1);
   });
+
+  /** Settings must not show "no key saved" for keys it could not read. */
+  test("Settings says the keys could not be read, and offers a retry", async ({
+    page,
+  }, testInfo) => {
+    await installTauriShellBridge(page, BACKEND, {});
+    await breakTheKeychain(page);
+    await page.goto("/settings.html?tab=models", { waitUntil: "load" });
+
+    const alert = page
+      .getByRole("alert")
+      .filter({ hasText: "Saved API keys could not be read" });
+    await expect(alert).toBeVisible({ timeout: 30_000 });
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    const retry = alert.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText("Loading…")).toHaveCount(0);
+
+    const file = testInfo.outputPath(
+      `settings-keys-unreadable-${testInfo.project.name}.png`,
+    );
+    await page.screenshot({ path: file });
+    await testInfo.attach("settings-keys-unreadable", {
+      path: file,
+      contentType: "image/png",
+    });
+
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    await page.keyboard.press("Enter");
+    // Still failing, so still said — not a blank or a spinner.
+    await expect(alert).toBeVisible();
+  });
 });

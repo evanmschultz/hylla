@@ -1,3 +1,4 @@
+pub mod app_store;
 pub mod desktop_settings;
 pub mod hylla;
 pub mod modules;
@@ -1339,7 +1340,13 @@ pub fn run() {
     #[cfg(windows)]
     {
         let args: Vec<String> = std::env::args().collect();
-        if args.get(1).map(String::as_str) == Some("__terax_notify") {
+        // An older build's hook may still invoke this exe under the old argument
+        // until startup rewrites it; treating that as a launch would open a window
+        // per agent event.
+        if args
+            .get(1)
+            .is_some_and(|a| a == agent::NOTIFY_ARG || a == agent::LEGACY_NOTIFY_ARG)
+        {
             if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
                 agent::emit_conout_marker(agent, event);
             }
@@ -1417,9 +1424,17 @@ pub fn run() {
                 .level_for("tungstenite", tauri_plugin_log::log::LevelFilter::Debug)
                 .build(),
         )
+        // After the log plugin, so what it moved is logged.
+        .plugin(app_store::plugin(remote_settings.clone()))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            // Not a refusal: the hooks live in the agents' own config files, and
+            // one that stays unconverted shows as off in the notifications panel,
+            // where enabling it again rewrites it.
+            for failure in agent::migrate_legacy_hooks() {
+                log::error!("agent notifications: {failure}");
+            }
             // productName is the one source: the dev overlay renames the build, a
             // compiled title would not follow it.
             if let Some(main) = _app.get_webview_window("main") {
@@ -1689,6 +1704,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_provider_settings_list,
         settings_cmds::hylla_provider_settings_upsert,
         settings_cmds::hylla_provider_settings_delete,
+        app_store::hylla_app_store_entries,
+        app_store::hylla_app_store_get,
+        app_store::hylla_app_store_set,
+        app_store::hylla_app_store_delete,
         settings_cmds::hylla_ui_layout_get,
         settings_cmds::hylla_ui_layout_set,
         settings_cmds::hylla_ui_layout_reset,

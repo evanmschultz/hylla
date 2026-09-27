@@ -20,6 +20,7 @@ pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
 pub use hylla_prompt as prompt_profile;
+pub mod query_settings;
 pub mod registry;
 pub mod scope;
 pub mod skills_content;
@@ -81,8 +82,12 @@ pub mod tools {
     /// `hylla_ingest` — the privileged, `full`-tier-only ingest tool.
     pub mod ingest;
     /// Cross-node traversal/reverse-lookup tools: `hylla_graph_nav`
-    /// (bounded, scope-tunneling multi-hop nav) and `hylla_imports_find`.
+    /// (one-call multi-hop subgraph, scope-tunneling) and `hylla_imports_find`.
     pub mod link;
+    /// `hylla_query` — one query mixing keyword, vector and graph parts under
+    /// declared weights — plus the orch-only `hylla_settings_query_get` /
+    /// `hylla_settings_query_set` that declare its defaults.
+    pub mod query;
     /// `hylla_node_full` — full detail for a single node.
     pub mod read;
     /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
@@ -985,6 +990,7 @@ impl HyllaServer {
             + Self::read_tool_router()
             + Self::analytics_tool_router()
             + Self::link_tool_router()
+            + Self::query_tool_router()
             + Self::enrich_tool_router()
             + Self::concepts_tool_router()
             + Self::skill_tool_router()
@@ -3812,6 +3818,7 @@ mod tests {
             ("tools/gdd.rs", include_str!("tools/gdd.rs")),
             ("tools/ingest.rs", include_str!("tools/ingest.rs")),
             ("tools/link.rs", include_str!("tools/link.rs")),
+            ("tools/query.rs", include_str!("tools/query.rs")),
             ("tools/read.rs", include_str!("tools/read.rs")),
             ("tools/resolve.rs", include_str!("tools/resolve.rs")),
             ("tools/search.rs", include_str!("tools/search.rs")),
@@ -4089,23 +4096,50 @@ mod tests_conformance {
                  extra wire field is rejected, not silently ignored"
             );
 
-            // AC1a: the authority triple is schema-mandatory, so a request that
-            // omits any of it fails deserialization before any handler/storage.
+            // AC1a: the artifact and branch are schema-mandatory, so a request that
+            // omits either fails deserialization before any handler/storage.
             let required = schema
                 .get("required")
                 .and_then(Value::as_array)
                 .unwrap_or_else(|| {
                     panic!("{name} schema has no `required` array — authority is not mandatory")
                 });
-            for field in ["artifact_id", "branch", "version_pin"] {
+            let requires = |field: &str| required.iter().any(|v| v.as_str() == Some(field));
+            for field in ["artifact_id", "branch"] {
                 assert!(
-                    required.iter().any(|v| v.as_str() == Some(field)),
+                    requires(field),
                     "{name} must make `{field}` mandatory (schema `required`) so a \
                      missing-authority call is rejected at deserialization"
                 );
             }
+            // The pin is mandatory, or it is a declared property whose absence
+            // reads latest — the named tools below, each with a behavioural test
+            // that an absent pin reads at the caller's ceiling.
+            if PIN_OPTIONAL.contains(&name) {
+                assert!(
+                    !requires("version_pin")
+                        && schema
+                            .get("properties")
+                            .and_then(|p| p.get("version_pin"))
+                            .is_some(),
+                    "{name} is listed pin-optional: `version_pin` must be a declared, \
+                     non-required property"
+                );
+            } else {
+                assert!(
+                    requires("version_pin"),
+                    "{name} must make `version_pin` mandatory, or join PIN_OPTIONAL with a \
+                     test that an absent pin reads latest"
+                );
+            }
         }
     }
+
+    /// Read tools where an absent pin means the latest snapshot the caller may
+    /// read (HYLLA §1). Each routes an absent pin through
+    /// `resolve_authority_or_latest`, and its own tests prove a bound spawn reads
+    /// its ceiling, never past it.
+    const PIN_OPTIONAL: &[&str] = &["hylla_graph_nav", "hylla_query"];
 
     /// Leg 2 (AC2 bound matrix + AC3 zero-data e2e): a main-bound server refuses
     /// an off-scope artifact / off-branch (`dev`) / snapshot-past-ceiling call

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use portable_pty::CommandBuilder;
 
+use crate::modules::agent::TERMINAL_ENV;
 use crate::modules::workspace::{self, WorkspaceEnv};
 
 #[cfg(windows)]
@@ -17,7 +18,39 @@ const ZSHRC_SCRIPT: &str = include_str!("scripts/zshrc.zsh");
 #[cfg(windows)]
 const FISH_INIT_SCRIPT: &str = include_str!("scripts/init.fish");
 const FISH_REINSTALL_PROMPT: &str =
-    "functions -q __terax_install_prompt; and __terax_install_prompt";
+    "functions -q __hylla_install_prompt; and __hylla_install_prompt";
+
+/// Read by the injected scripts; set only when command blocks are on.
+const BLOCKS_ENV: &str = "HYLLA_BLOCKS";
+/// The user's own ZDOTDIR, kept while ours stands in for it.
+const USER_ZDOTDIR_ENV: &str = "HYLLA_USER_ZDOTDIR";
+/// Shell integration scripts live under `~/.cache/<this>/shell-integration`.
+const CACHE_DIR: &str = "hylla";
+/// Written into fish's conf.d, which every fish session sources.
+const FISH_CONF_FILE: &str = "hylla.fish";
+/// The conf.d file the forked build installed, and the first line that proves
+/// it is that file and not one the user named the same way.
+const FORKED_FISH_CONF_FILE: &str = "terax.fish";
+const FORKED_FISH_HEADER: &str = "# terax-shell-integration (fish)\n";
+
+/// Removes the forked build's fish init when, and only when, it is ours. It is
+/// inert without the env var it tests, but it would sit in the user's conf.d
+/// forever.
+fn retire_forked_fish_init(conf_d: &std::path::Path) -> Result<(), String> {
+    let path = conf_d.join(FORKED_FISH_CONF_FILE);
+    let content = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    if !content
+        .replace("\r\n", "\n")
+        .starts_with(FORKED_FISH_HEADER)
+    {
+        return Ok(());
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))
+}
 
 #[cfg(windows)]
 fn bashrc_script() -> &'static str {
@@ -105,7 +138,7 @@ pub fn detect_shell_name() -> String {
 pub struct ShellInfo {
     pub name: String,
     pub path: String,
-    /// True when Terax injects OSC 7/133 integration for this shell (cwd
+    /// True when Hylla injects OSC 7/133 integration for this shell (cwd
     /// tracking, command blocks, agent detection). Others spawn bare.
     pub integrated: bool,
 }
@@ -144,7 +177,7 @@ fn ensure_utf8_locale(cmd: &mut CommandBuilder) {
 fn apply_common(cmd: &mut CommandBuilder, cwd: Option<String>, blocks: bool) {
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    cmd.env("TERAX_TERMINAL", "1");
+    cmd.env(TERMINAL_ENV, "1");
     // A Hylla pane is never inside tmux. Inherited from a Hylla launched in
     // tmux, these would route agent alerts to the launching pane's tty and
     // make a tmux run here think it is nested. A tmux started in the pane
@@ -152,7 +185,7 @@ fn apply_common(cmd: &mut CommandBuilder, cwd: Option<String>, blocks: bool) {
     cmd.env_remove("TMUX");
     cmd.env_remove("TMUX_PANE");
     if blocks {
-        cmd.env("TERAX_BLOCKS", "1");
+        cmd.env(BLOCKS_ENV, "1");
     }
     for (key, value) in workspace::appimage_env_overrides() {
         match value {
@@ -300,10 +333,11 @@ mod unix {
             Shell::Zsh => {
                 match prepare_zdotdir() {
                     Ok(zdotdir) => {
-                        // Guard against Terax-in-Terax :)
+                        // A shell nested inside one of ours already has our
+                        // ZDOTDIR; keeping it as the user's would loop.
                         if let Ok(user_zd) = std::env::var("ZDOTDIR") {
                             if Path::new(&user_zd) != zdotdir.as_path() {
-                                cmd.env("TERAX_USER_ZDOTDIR", user_zd);
+                                cmd.env(super::USER_ZDOTDIR_ENV, user_zd);
                             }
                         }
                         cmd.env("ZDOTDIR", &zdotdir);
@@ -354,7 +388,10 @@ mod unix {
 
     fn integration_root() -> Result<PathBuf, String> {
         let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let root = home.join(".cache").join("terax").join("shell-integration");
+        let root = home
+            .join(".cache")
+            .join(super::CACHE_DIR)
+            .join("shell-integration");
         fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
         Ok(root)
     }
@@ -381,7 +418,11 @@ mod unix {
         let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
         let dir = home.join(".config").join("fish").join("conf.d");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        write_if_changed(&dir.join("terax.fish"), FISH_INIT)?;
+        write_if_changed(&dir.join(super::FISH_CONF_FILE), FISH_INIT)?;
+        // Integration works either way; only the stale file stays behind.
+        if let Err(e) = super::retire_forked_fish_init(&dir) {
+            log::warn!("fish: the forked init could not be removed: {e}");
+        }
         Ok(())
     }
 
@@ -393,7 +434,7 @@ mod unix {
         }
         // Atomic replace: a parallel shell startup must never source a half-written file.
         let mut tmp: OsString = path.as_os_str().to_owned();
-        tmp.push(".__terax_tmp__");
+        tmp.push(".__hylla_tmp__");
         let tmp = PathBuf::from(tmp);
         fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
         fs::rename(&tmp, path).map_err(|e| {
@@ -635,7 +676,7 @@ mod windows {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERAX_TERMINAL", "1");
+        cmd.env(super::TERMINAL_ENV, "1");
         super::ensure_utf8_locale(&mut cmd);
         log::info!("spawning WSL shell: {distro} ({shell_path})");
         Ok(cmd)
@@ -665,7 +706,7 @@ mod windows {
             ) => {
                 args.push("env".to_string());
                 if let Some(user_zdotdir) = user_zdotdir {
-                    args.push(format!("TERAX_USER_ZDOTDIR={user_zdotdir}"));
+                    args.push(format!("{}={user_zdotdir}", super::USER_ZDOTDIR_ENV));
                 }
                 args.push(format!("ZDOTDIR={zdotdir}"));
                 args.push(shell_path.to_string());
@@ -714,8 +755,9 @@ mod windows {
     fn prepare_wsl_integration_dir(distro: &str, shell: &str) -> Result<(String, PathBuf), String> {
         let home = crate::modules::workspace::wsl_home(distro.to_string())?;
         let linux_dir = format!(
-            "{}/.cache/terax/shell-integration/{shell}",
-            home.trim_end_matches('/')
+            "{}/.cache/{}/shell-integration/{shell}",
+            home.trim_end_matches('/'),
+            super::CACHE_DIR
         );
         let unc_dir = crate::modules::workspace::wsl_path_to_unc(distro, &linux_dir);
         fs::create_dir_all(&unc_dir).map_err(|e| format!("create {}: {e}", unc_dir.display()))?;
@@ -761,15 +803,22 @@ mod windows {
         let linux_dir = format!("{}/.config/fish/conf.d", home.trim_end_matches('/'));
         let unc_dir = crate::modules::workspace::wsl_path_to_unc(distro, &linux_dir);
         fs::create_dir_all(&unc_dir).map_err(|e| format!("create {}: {e}", unc_dir.display()))?;
-        let unc_file = unc_dir.join("terax.fish");
+        let unc_file = unc_dir.join(super::FISH_CONF_FILE);
         let content = normalize_script(super::fish_init_script());
         write_if_changed(&unc_file, &content)?;
+        // Integration works either way; only the stale file stays behind.
+        if let Err(e) = super::retire_forked_fish_init(&unc_dir) {
+            log::warn!("WSL fish: the forked init could not be removed: {e}");
+        }
         Ok(())
     }
 
     fn integration_root() -> Result<PathBuf, String> {
         let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let root = home.join(".cache").join("terax").join("shell-integration");
+        let root = home
+            .join(".cache")
+            .join(super::CACHE_DIR)
+            .join("shell-integration");
         fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
         Ok(root)
     }
@@ -859,7 +908,7 @@ mod windows {
             }
         }
         let mut tmp: OsString = path.as_os_str().to_owned();
-        tmp.push(".__terax_tmp__");
+        tmp.push(".__hylla_tmp__");
         let tmp = PathBuf::from(tmp);
         fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
         fs::rename(&tmp, path).map_err(|e| {
@@ -880,7 +929,7 @@ mod windows {
                 "/usr/bin/zsh",
                 ShellKind::Zsh,
                 WslShellIntegration::Zsh {
-                    zdotdir: "/home/vinicios/.cache/terax/shell-integration/zsh".into(),
+                    zdotdir: "/home/vinicios/.cache/hylla/shell-integration/zsh".into(),
                     user_zdotdir: None,
                 },
             );
@@ -893,7 +942,7 @@ mod windows {
                     "/home/vinicios/repo".to_string(),
                     "--exec".to_string(),
                     "env".to_string(),
-                    "ZDOTDIR=/home/vinicios/.cache/terax/shell-integration/zsh".to_string(),
+                    "ZDOTDIR=/home/vinicios/.cache/hylla/shell-integration/zsh".to_string(),
                     "/usr/bin/zsh".to_string(),
                     "-l".to_string(),
                 ]
@@ -908,7 +957,7 @@ mod windows {
                 "/usr/bin/zsh",
                 ShellKind::Zsh,
                 WslShellIntegration::Zsh {
-                    zdotdir: "/home/vinicios/.cache/terax/shell-integration/zsh".into(),
+                    zdotdir: "/home/vinicios/.cache/hylla/shell-integration/zsh".into(),
                     user_zdotdir: Some("/home/vinicios/.config/zsh".into()),
                 },
             );
@@ -921,8 +970,8 @@ mod windows {
                     "/home/vinicios/repo".to_string(),
                     "--exec".to_string(),
                     "env".to_string(),
-                    "TERAX_USER_ZDOTDIR=/home/vinicios/.config/zsh".to_string(),
-                    "ZDOTDIR=/home/vinicios/.cache/terax/shell-integration/zsh".to_string(),
+                    "HYLLA_USER_ZDOTDIR=/home/vinicios/.config/zsh".to_string(),
+                    "ZDOTDIR=/home/vinicios/.cache/hylla/shell-integration/zsh".to_string(),
                     "/usr/bin/zsh".to_string(),
                     "-l".to_string(),
                 ]
@@ -960,7 +1009,7 @@ mod windows {
                 "/bin/bash",
                 ShellKind::Bash,
                 WslShellIntegration::Bash {
-                    rcfile: "/home/vinicios/.cache/terax/shell-integration/bash/bashrc".into(),
+                    rcfile: "/home/vinicios/.cache/hylla/shell-integration/bash/bashrc".into(),
                 },
             );
             assert_eq!(
@@ -973,7 +1022,7 @@ mod windows {
                     "--exec".to_string(),
                     "/bin/bash".to_string(),
                     "--rcfile".to_string(),
-                    "/home/vinicios/.cache/terax/shell-integration/bash/bashrc".to_string(),
+                    "/home/vinicios/.cache/hylla/shell-integration/bash/bashrc".to_string(),
                     "-i".to_string(),
                 ]
             );
@@ -1072,7 +1121,11 @@ fn which_in_path(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_common, sanitize_shell_override};
+    use super::{
+        apply_common, retire_forked_fish_init, sanitize_shell_override, BLOCKS_ENV, CACHE_DIR,
+        FISH_CONF_FILE, FISH_REINSTALL_PROMPT, FORKED_FISH_CONF_FILE, TERMINAL_ENV,
+        USER_ZDOTDIR_ENV,
+    };
     use portable_pty::CommandBuilder;
 
     #[test]
@@ -1195,5 +1248,99 @@ mod tests {
             pane.starts_with('%') && pane != "%99",
             "inner TMUX_PANE {pane:?}"
         );
+    }
+
+    const SCRIPTS: [(&str, &str); 7] = [
+        ("zshenv", include_str!("scripts/zshenv.zsh")),
+        ("zprofile", include_str!("scripts/zprofile.zsh")),
+        ("zlogin", include_str!("scripts/zlogin.zsh")),
+        ("zshrc", include_str!("scripts/zshrc.zsh")),
+        ("bashrc", include_str!("scripts/bashrc.bash")),
+        ("init.fish", include_str!("scripts/init.fish")),
+        ("profile.ps1", include_str!("scripts/profile.ps1")),
+    ];
+
+    #[test]
+    fn every_spawned_shell_is_marked_under_hylla_names() {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        apply_common(&mut cmd, None, true);
+        let set: Vec<(String, String)> = cmd
+            .iter_extra_env_as_str()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        assert!(
+            set.contains(&("HYLLA_TERMINAL".into(), "1".into())),
+            "{set:?}"
+        );
+        assert!(
+            set.contains(&("HYLLA_BLOCKS".into(), "1".into())),
+            "{set:?}"
+        );
+        assert!(
+            set.iter().all(|(k, _)| !k.to_lowercase().contains("terax")),
+            "{set:?}"
+        );
+    }
+
+    #[test]
+    fn no_injected_name_or_path_carries_the_fork() {
+        for name in [
+            TERMINAL_ENV,
+            BLOCKS_ENV,
+            USER_ZDOTDIR_ENV,
+            CACHE_DIR,
+            FISH_CONF_FILE,
+            FISH_REINSTALL_PROMPT,
+        ] {
+            assert!(!name.to_lowercase().contains("terax"), "{name}");
+        }
+        for (file, body) in SCRIPTS {
+            assert!(!body.to_lowercase().contains("terax"), "{file}");
+        }
+    }
+
+    /// The scripts read the names Rust sets; a rename on one side only would
+    /// leave every integration silently off.
+    #[test]
+    fn the_scripts_read_the_names_rust_sets() {
+        let find = |file: &str| SCRIPTS.iter().find(|(f, _)| *f == file).unwrap().1;
+        // Whole identifier only: a prefix of a longer name is a different variable.
+        let names = |body: &str, name: &str| {
+            body.match_indices(name).any(|(i, _)| {
+                !body[i + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
+        };
+        assert!(find("init.fish").contains(&format!("set -q {TERMINAL_ENV}\n")));
+        assert!(find("init.fish").contains("function __hylla_install_prompt"));
+        for file in ["zshrc", "bashrc", "init.fish"] {
+            assert!(names(find(file), BLOCKS_ENV), "{file}");
+        }
+        assert!(find("profile.ps1").contains(&format!("$env:{BLOCKS_ENV}")));
+        for file in ["zshenv", "zprofile", "zlogin", "zshrc"] {
+            assert!(
+                find(file).contains(&format!("${{{USER_ZDOTDIR_ENV}:-$HOME}}")),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn retires_only_the_forked_fish_init() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let forked = dir.path().join(FORKED_FISH_CONF_FILE);
+
+        retire_forked_fish_init(dir.path()).unwrap();
+
+        std::fs::write(&forked, "# my own terax.fish\nset -g x 1\n").unwrap();
+        retire_forked_fish_init(dir.path()).unwrap();
+        assert!(forked.exists(), "a user's file of the same name is kept");
+
+        std::fs::write(
+            &forked,
+            "# terax-shell-integration (fish)\r\nif not set -q TERAX_TERMINAL\r\n",
+        )
+        .unwrap();
+        retire_forked_fish_init(dir.path()).unwrap();
+        assert!(!forked.exists(), "the forked init is ours to remove");
     }
 }

@@ -5,19 +5,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const written = vi.hoisted(() => ({ keys: [] as [string, unknown][] }));
 const build = vi.hoisted(() => ({ phone: false }));
 
-vi.mock("@tauri-apps/plugin-store", () => ({
-  LazyStore: class {
+vi.mock("@/lib/appStore", () => ({
+  appStore: () => ({
     async set(key: string, value: unknown) {
       written.keys.push([key, value]);
-    }
-    async save() {}
+    },
+    async save() {},
     async entries() {
       return [];
-    }
-    async onChange() {
-      return () => {};
-    }
-  },
+    },
+  }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   emit: async () => {},
