@@ -19,9 +19,9 @@ pub struct CodeOnlyDocLoadError;
 
 /// Concrete loader type used only to satisfy the pipeline's generic type.
 ///
-/// Code-only construction always passes `None`, so `Route::Doc` is reported as
-/// `NoDocLoaderConfigured` and this implementation is unreachable. It remains
-/// fail-loud if future wiring accidentally supplies it.
+/// Code-only construction always passes `None`, so a walk holding a
+/// `Route::Doc` file refuses before any build and this implementation is
+/// unreachable. It stays fail-loud if wiring ever supplies it.
 #[derive(Debug, Default)]
 pub struct CodeOnlyDocLoader;
 

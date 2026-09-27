@@ -1,7 +1,7 @@
 //! Claude Code adapter — per-run generated `--settings` / `--mcp-config` tier.
 //!
-//! The default profile ([`crate::defaults::default_claude`]) carries
-//! `-p --output-format stream-json --verbose` in `headless_cmd` (`--verbose` is
+//! The shipped profile (hylla-settings `seed/harness_profiles.json`) carries
+//! `-p --output-format=stream-json --verbose` (`--verbose` is
 //! REQUIRED by `--output-format stream-json` under `-p`, else the CLI errors
 //! before streaming). After it this adapter appends, in order: the route's
 //! DECLARED floor (`args`, then `--allowed-tools <allow…>`), user `args`, the
@@ -37,7 +37,7 @@
 //! `claude --help` (2.1.282), no flag this adapter generates and none the
 //! shipped floor declares has one, so no repeat can hide behind that gap here.
 //!
-//! WHAT THE SHIPPED FLOOR BUYS (`packaging/lagom/deny/claude-default.toml`,
+//! WHAT THE SHIPPED FLOOR BUYS (the `claude-default` deny set,
 //! measured against a real `claude 2.1.282` spawn on subscription auth, with a
 //! fake `$HOME` and cwd planting a hook, a skill and `CLAUDE.md` at user AND
 //! project scope, plus an auto-memory file — the live tier
@@ -64,7 +64,7 @@
 //!   ([`AdapterError::AgentProtocolMissing`]).
 //!
 //! `--bare` would suppress most of this in one flag but forces API-key auth, and
-//! the claude default is OAuth/subscription (`defaults.rs`). A user wanting it,
+//! the shipped claude profile is OAuth/subscription. A user wanting it,
 //! or a thinner floor, declares so — this adapter stamps whatever it is handed.
 //!
 //! ## The argv property (refuse-unless-vouched, DL-375)
@@ -117,13 +117,14 @@ impl HarnessAdapter for ClaudeAdapter {
         HarnessKind::Claude
     }
 
-    fn prepare_with_credentials(
+    fn prepare_spawn(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
         deny: &BuiltinDenySet,
         credentials: &SpawnCredentials,
+        effort: Option<&str>,
     ) -> Result<PreparedSpawn, AdapterError> {
         // A floor field this adapter has no surface for is refused BY NAME, so an asset declaring
         // one learns that here rather than running under a gate nobody applied.
@@ -188,6 +189,7 @@ impl HarnessAdapter for ClaudeAdapter {
         // still declare `permissions.allow`, `defaultMode` or
         // `additionalDirectories` — reserving the whole object would put every
         // sibling out of reach, which is the §1 violation this merge avoids.
+        deny.check_env()?;
         let generated = settings
             .as_object_mut()
             .expect("the generated settings literal is an object");
@@ -256,12 +258,21 @@ impl HarnessAdapter for ClaudeAdapter {
         .map(|s| (*s).to_string())
         .collect();
 
+        // The route's effort as ONE `=`-joined token (`claude --help`, 2.1.282: `--effort
+        // <level>`), so no value can stand bare. A floor or profile naming `--effort` too is a
+        // repeated flag and is refused below rather than resolved by argv order.
+        let effort: Vec<String> = effort
+            .map(|e| format!("--effort={e}"))
+            .into_iter()
+            .collect();
+
         // Segments are pushed in the order they reach the CLI, and `ArgvPlan` reads both argv
         // properties off that one order — no flag named twice, and no bare value crossing a
         // declaration boundary into the variadic before it.
         let mut plan = ArgvPlan::for_profile(HarnessKind::Claude, profile);
         plan.push(ArgOrigin::Floor, head);
         plan.push(ArgOrigin::Generated, allowed);
+        plan.push(ArgOrigin::Generated, effort);
         plan.push(ArgOrigin::ProfileArgs, profile.args.clone());
         plan.push(ArgOrigin::Generated, generated);
         plan.push(ArgOrigin::Generated, tail);
@@ -320,13 +331,10 @@ mod tests {
 
     const SECRET: &str = "sk-ant-super-secret-value";
 
-    /// The shipped floor, read rather than restated: a hand copy stays green when the asset
-    /// widens, and the asset's vouch list is the whole gate (DL-375).
-    const SHIPPED_ASSET: &str =
-        include_str!("../../../../packaging/lagom/deny/claude-default.toml");
-
+    /// The shipped `claude-default` floor, read rather than restated: a hand copy stays green
+    /// when the shipped set widens, and its vouch list is the whole gate (DL-375).
     fn shipped() -> BuiltinDenySet {
-        crate::deny::shipped_floor(SHIPPED_ASSET)
+        crate::deny::shipped_floor("claude-default")
     }
 
     /// What the shipped asset vouches, plus the `--bare` these tests' profile declares. Every
@@ -459,6 +467,66 @@ mod tests {
                 "--strict-mcp-config",
                 "the-prompt",
             ]
+        );
+    }
+
+    /// A route's declared effort reaches argv as ONE `--effort=<level>` token ahead of the
+    /// generated tail, verbatim; none declared adds no token.
+    #[test]
+    fn a_declared_effort_reaches_argv_as_one_token() {
+        let (_tmp, run) = seeded();
+        let creds = SpawnCredentials::None;
+        let prep = ClaudeAdapter
+            .prepare_spawn(&profile(), &run, "p", &deny_set(), &creds, Some("low"))
+            .unwrap();
+        let argv = &prep.request.argv;
+        let at = argv
+            .iter()
+            .position(|a| a == "--effort=low")
+            .unwrap_or_else(|| panic!("no effort token: {argv:?}"));
+        let tail = argv
+            .iter()
+            .position(|a| a == "--append-system-prompt-file")
+            .unwrap();
+        assert!(at < tail, "{argv:?}");
+
+        let none = ClaudeAdapter
+            .prepare_spawn(&profile(), &run, "p", &deny_set(), &creds, None)
+            .unwrap();
+        assert!(
+            !none.request.argv.iter().any(|a| a.starts_with("--effort")),
+            "{:?}",
+            none.request.argv
+        );
+    }
+
+    /// A floor that already names `--effort` and a route declaring one is a repeated flag,
+    /// refused rather than decided by argv order.
+    #[test]
+    fn a_route_effort_colliding_with_a_floor_effort_is_refused() {
+        let (_tmp, run) = seeded();
+        let floor: BuiltinDenySet = crate::deny::DenySetDocument {
+            deny: shipped().as_slice().to_vec(),
+            allow: Vec::new(),
+            args: vec!["--effort=high".to_string()],
+            settings: serde_json::Map::new(),
+            argv_allow: vouch(&[]),
+            config_allow: Vec::new(),
+        }
+        .into();
+        let err = ClaudeAdapter
+            .prepare_spawn(
+                &profile(),
+                &run,
+                "p",
+                &floor,
+                &SpawnCredentials::None,
+                Some("low"),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, AdapterError::FloorArgCollision { .. }),
+            "{err:?}"
         );
     }
 
@@ -1014,6 +1082,55 @@ mod tests {
         );
     }
 
+    /// DL-387 item 4 at the last gate before bytes reach disk: a floor built without the loader
+    /// still cannot carry an unlisted env value into the generated settings file.
+    #[test]
+    fn a_floor_env_value_off_the_switch_list_refuses_before_any_file() {
+        let (_tmp, run) = seeded();
+        let floor_with = |env: serde_json::Value| -> BuiltinDenySet {
+            let mut settings = serde_json::Map::new();
+            settings.insert("env".to_string(), env);
+            crate::deny::DenySetDocument {
+                deny: Vec::new(),
+                allow: Vec::new(),
+                args: Vec::new(),
+                settings,
+                argv_allow: vouch(&[]),
+                config_allow: Vec::new(),
+            }
+            .into()
+        };
+        let err = ClaudeAdapter
+            .prepare(
+                &profile(),
+                &run,
+                "hi",
+                &floor_with(json!({"OPENROUTER_API_KEY": "sk-x"})),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                AdapterError::FloorEnv(crate::deny::FloorEnvError::UnlistedName { name, .. })
+                    if name == "OPENROUTER_API_KEY"
+            ),
+            "{err:?}"
+        );
+
+        let prep = ClaudeAdapter
+            .prepare(
+                &profile(),
+                &run,
+                "hi",
+                &floor_with(json!({"CLAUDE_CODE_DISABLE_CRON": "1"})),
+            )
+            .expect("a listed switch prepares");
+        assert_eq!(
+            settings_json(&prep)["env"],
+            json!({"CLAUDE_CODE_DISABLE_CRON": "1"})
+        );
+    }
+
     /// A dash-prefixed token naming no flag is refused from whichever declaration carries it.
     /// `--` ends option parsing, so the generated tail after it — settings, MCP config, the
     /// appended protocol — arrives as operands and applies nothing, while `-p` takes the first of
@@ -1284,14 +1401,18 @@ mod tests {
     /// on the vouch set rather than on a repeat of this profile's own.
     fn shipped_shape() -> HarnessProfile {
         let mut p = profile();
-        p.headless_cmd = crate::defaults::default_claude().headless_cmd;
+        p.headless_cmd = vec![
+            "-p".to_string(),
+            "--output-format=stream-json".to_string(),
+            "--verbose".to_string(),
+        ];
         p
     }
 
-    /// Exactly what `packaging/lagom/deny/claude-default.toml` vouches — no `--bare`.
+    /// Exactly what the shipped `claude-default` deny set vouches — no `--bare`.
     ///
-    /// READ OFF THE ASSET. As a hand copy it made the enumeration below unfalsifiable from the
-    /// one direction that matters: `enumeration ∪ vouch` did not move when the asset moved, so
+    /// READ OFF THE SHIPPED SET. As a hand copy it made the enumeration below unfalsifiable from
+    /// the one direction that matters: `enumeration ∪ vouch` did not move when the set moved, so
     /// `--dangerously-skip-permissions` could be added to the shipped list with every test green.
     fn shipped_vouch() -> BuiltinDenySet {
         crate::deny::DenySetDocument {
@@ -1306,7 +1427,7 @@ mod tests {
     }
 
     /// Every long option, short alias and subcommand `claude --help` documents, less what
-    /// `packaging/lagom/deny/claude-default.toml` vouches.
+    /// the shipped `claude-default` deny set vouches.
     ///
     /// HAND-WRITTEN, MACHINE-CHECKED: the list is only as current as the binary it was read from,
     /// so [`the_enumerated_surface_is_what_the_installed_claude_documents`] reads that binary and
@@ -1539,7 +1660,7 @@ mod tests {
     /// ```
     ///
     /// Two claims, one `--help`: the enumeration plus the shipped vouch list IS the documented
-    /// surface, and both prose sites state that surface's size at the version measured.
+    /// surface, and this module's prose states that surface's size at the version measured.
     #[test]
     #[ignore = "reads the installed `claude --help`; set HYLLA_TEST_HARNESS=1 to run"]
     fn the_enumerated_surface_is_what_the_installed_claude_documents() {
@@ -1556,7 +1677,7 @@ mod tests {
             "nothing parsed out of `claude {version} --help` — suspect the parser, not the list:\n{help}"
         );
 
-        let program = crate::defaults::default_claude().cmd;
+        let program = "claude".to_string();
         let mut covered: std::collections::BTreeSet<String> = CLAUDE_DOCUMENTED_SURFACE
             .iter()
             .map(|t| (*t).to_owned())
@@ -1585,15 +1706,11 @@ mod tests {
             h.commands,
             h.command_tokens.len(),
         );
-        for (site, body) in [
-            ("adapters/claude.rs", include_str!("claude.rs")),
-            ("packaging/lagom/deny/claude-default.toml", SHIPPED_ASSET),
-        ] {
-            assert!(
-                flatten_prose(body).contains(&stated),
-                "{site} states a surface size the binary does not have; it must read: {stated}"
-            );
-        }
+        assert!(
+            flatten_prose(include_str!("claude.rs")).contains(&stated),
+            "adapters/claude.rs states a surface size the binary does not have; it must read: \
+             {stated}"
+        );
     }
 
     /// An EMPTY vouch set refuses even the program, so an asset that never reached the field fails

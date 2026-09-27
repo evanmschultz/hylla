@@ -1,4 +1,3 @@
-export { openFeature } from "./lib/openFeature";
 export { labelFor } from "./lib/tabLabel";
 export {
   type TabSwitcherState,

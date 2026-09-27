@@ -55,8 +55,8 @@ describe("the link indicator", () => {
   });
 
   it("moves focus into the detail, and Escape closes it and returns focus to the dot", () => {
-    render(<LinkDot tone="fault" label="Phone link error" detail={["why"]} />);
-    const trigger = screen.getByRole("button", { name: "Phone link error" });
+    render(<LinkDot tone="fault" label="Pairing error" detail={["why"]} />);
+    const trigger = screen.getByRole("button", { name: "Pairing error" });
     trigger.focus();
 
     fireEvent.click(trigger);

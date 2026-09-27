@@ -90,9 +90,8 @@ const PARSER_KIND_PREFIX: &str = "code.";
 
 /// The kinds the builders will mint and summarize for `walked`.
 ///
-/// `walked` is the files that will be BUILT: a paged document with no loader
-/// configured is skipped and reported, so the caller leaves it out. `read`
-/// returns a file's bytes from the tree the build reads.
+/// `walked` is the files that will be BUILT. `read` returns a file's bytes from
+/// the tree the build reads.
 ///
 /// A parser kind is planned only when its language's rules class it
 /// summarized. One no rule names is left out: the embedding plan and the
@@ -211,7 +210,7 @@ mod tests {
             paths
                 .into_iter()
                 .map(|path| WalkedFile {
-                    route: crate::router::route(path),
+                    route: crate::router::route(path).expect("a parseable fixture"),
                     path: path.clone(),
                 })
                 .collect()
@@ -413,7 +412,7 @@ mod tests {
     #[test]
     fn an_unreadable_file_fails_the_plan_as_the_build_would() {
         let walked = vec![WalkedFile {
-            route: crate::router::route(Utf8Path::new("src/gone.rs")),
+            route: crate::router::route(Utf8Path::new("src/gone.rs")).expect("rust routes"),
             path: Utf8PathBuf::from("src/gone.rs"),
         }];
         let err = plan_kinds(

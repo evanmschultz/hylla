@@ -4,9 +4,9 @@
 # this exact text into your data directory the first time it starts, and never
 # touches it again.
 #
-# THE PHONE LINK IS NOT DECLARED HERE. Turn it on, pick its address and choose
-# what a phone may start in Settings > Phone link; those settings live in
-# settings.db, and a [remote_terminal] table in this file is not read.
+# PAIRING IS NOT DECLARED HERE. Turn it on, pick its address and choose
+# what a phone may start in Settings > Pairing; those settings live in
+# settings.db.
 #
 # WHERE THE FILE GOES: `desktop-settings.toml` in Hylla's data directory.
 #   macOS release build: ~/Library/Application Support/io.hylla.app/

@@ -297,52 +297,86 @@ pub fn spawn_counting_echo_embeddings_server(dim: usize) -> (String, Arc<AtomicU
         while let Ok((mut stream, _)) = listener.accept() {
             counter.fetch_add(1, Ordering::SeqCst);
             let (request_line, _headers, request) = read_request(&stream);
-            let mut target = request_line.split_whitespace();
-            let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
-            let count = serde_json::from_slice::<serde_json::Value>(&request)
-                .ok()
-                .and_then(|v| match &v["input"] {
-                    serde_json::Value::Array(items) => Some(items.len()),
-                    serde_json::Value::String(_) => Some(1),
-                    _ => None,
-                });
-            let (status, body) = match (on_route, count) {
-                (false, _) => (
-                    404,
-                    format!(
-                        r#"{{"error":{{"message":"fixture serves POST /v1/embeddings only; got {request_line}"}}}}"#
-                    ),
-                ),
-                (true, Some(n)) => {
-                    let data: Vec<serde_json::Value> = (0..n)
-                        .map(|_| {
-                            serde_json::json!({
-                                "object": "embedding",
-                                "embedding": vec![0.5f32; dim],
-                            })
-                        })
-                        .collect();
-                    let payload = serde_json::json!({ "object": "list", "data": data });
-                    (200, payload.to_string())
-                }
-                (true, None) => (
-                    400,
-                    r#"{"error":{"message":"request carried no decodable `input`"}}"#.to_string(),
-                ),
-            };
-            let header = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-                reason = reason_phrase(status),
-                len = body.len(),
-            );
-            // Best-effort write on a detached background thread — a client that
-            // already hung up leaves nowhere to surface a write failure.
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(body.as_bytes());
+            write_echo_reply(&mut stream, &request_line, &request, dim);
         }
     });
 
     (format!("http://{addr}"), requests)
+}
+
+/// [`spawn_echo_embeddings_server`] that also RECORDS every request, newest
+/// last: a request-shape claim on a path whose batch size follows a real corpus
+/// needs both an arity-following reply and the posted bytes.
+pub fn spawn_recording_echo_embeddings_server(
+    dim: usize,
+) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let (request_line, headers, body) = read_request(&stream);
+            // Logged BEFORE the reply, so a caller whose call returned can read
+            // its own entry without racing this thread.
+            if let Ok(mut entries) = log.lock() {
+                entries.push(RecordedRequest {
+                    request_line: request_line.clone(),
+                    headers,
+                    body: body.clone(),
+                });
+            }
+            write_echo_reply(&mut stream, &request_line, &body, dim);
+        }
+    });
+
+    (format!("http://{addr}"), seen)
+}
+
+fn write_echo_reply(stream: &mut TcpStream, request_line: &str, request: &[u8], dim: usize) {
+    let mut target = request_line.split_whitespace();
+    let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
+    let count = serde_json::from_slice::<serde_json::Value>(request)
+        .ok()
+        .and_then(|v| match &v["input"] {
+            serde_json::Value::Array(items) => Some(items.len()),
+            serde_json::Value::String(_) => Some(1),
+            _ => None,
+        });
+    let (status, body) = match (on_route, count) {
+        (false, _) => (
+            404,
+            format!(
+                r#"{{"error":{{"message":"fixture serves POST /v1/embeddings only; got {request_line}"}}}}"#
+            ),
+        ),
+        (true, Some(n)) => {
+            let data: Vec<serde_json::Value> = (0..n)
+                .map(|_| {
+                    serde_json::json!({
+                        "object": "embedding",
+                        "embedding": vec![0.5f32; dim],
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({ "object": "list", "data": data });
+            (200, payload.to_string())
+        }
+        (true, None) => (
+            400,
+            r#"{"error":{"message":"request carried no decodable `input`"}}"#.to_string(),
+        ),
+    };
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+        reason = reason_phrase(status),
+        len = body.len(),
+    );
+    // Best-effort write on a detached background thread — a client that
+    // already hung up leaves nowhere to surface a write failure.
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
 }
 
 #[cfg(test)]

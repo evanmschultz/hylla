@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::report::{
-    ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
-    IngestReport, SkippedFile, UnservedLanguage,
+    ContentSplitReport, DeclaredBodyGap, EmbeddingReceiptSeed, EmbeddingRuleProvenance,
+    EmbeddingRunReportError, ImplementsGap, IngestReport, ReExportGap, SkippedFile,
+    UnservedLanguage,
 };
+use crate::skiplist::SkipListReport;
 use crate::surfaces::lockfile::LockfileDependencyReport;
 
 const SEED_KIND: &str = "ingest_report_seed";
@@ -32,12 +34,30 @@ pub(crate) struct ReceiptSeed {
     /// the binary that wrote it reported.
     #[serde(default)]
     pub(crate) unserved_languages: Vec<UnservedLanguage>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) implements_gaps: Vec<ImplementsGap>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) declared_body_gaps: Vec<DeclaredBodyGap>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) re_export_gaps: Vec<ReExportGap>,
     pub(crate) lockfile_dependencies: Vec<LockfileDependencyReport>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) skip_list: SkipListReport,
     pub(crate) embedding: EmbeddingReceiptSeed,
     #[serde(default)]
     pub(crate) embedding_rules: EmbeddingRuleProvenance,
     #[serde(default)]
     pub(crate) content_splits: ContentSplitReport,
+    /// Summary-facet vectors the candidate transaction writes beside content
+    /// ones; the embedding report partitions CONTENT inputs, so these leave
+    /// the applied count before it is checked. Defaulted: older receipts wrote
+    /// none.
+    #[serde(default)]
+    pub(crate) carried_summary_vectors: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +111,15 @@ pub(crate) fn assemble_report(
     applied: ApplyReport,
     embedding_applied: EmbeddingApplyReport,
 ) -> Result<IngestReport, CheckpointReceiptError> {
+    let content_applied = EmbeddingApplyReport {
+        embedded: embedding_applied
+            .embedded
+            .checked_sub(seed.carried_summary_vectors)
+            .ok_or(EmbeddingRunReportError::NumericOverflow {
+                field: "carried_summary_vectors",
+            })?,
+        ..embedding_applied
+    };
     Ok(IngestReport {
         files_walked: seed.files_walked,
         files_ingested: seed.files_ingested,
@@ -102,10 +131,19 @@ pub(crate) fn assemble_report(
         windows_closed: applied.windows_closed,
         reconcile: seed.reconcile,
         unserved_languages: seed.unserved_languages,
+        implements_gaps: seed.implements_gaps,
+        declared_body_gaps: seed.declared_body_gaps,
+        re_export_gaps: seed.re_export_gaps,
         lockfile_dependencies: seed.lockfile_dependencies,
-        embedding: seed.embedding.finish(embedding_applied)?,
+        skip_list: seed.skip_list,
+        embedding: seed.embedding.finish(content_applied)?,
         embedding_rules: seed.embedding_rules,
         content_splits: seed.content_splits,
+        carried_summary_vectors: seed.carried_summary_vectors,
+        // The pipeline sets these from the call itself; a receipt holds neither.
+        ignore_patterns: Vec::new(),
+        files_ignored_by_call: 0,
+        not_read: crate::not_read::NotRead::default(),
     })
 }
 
@@ -184,6 +222,117 @@ mod tests {
         assert!(
             seed.unserved_languages.is_empty(),
             "the binary that wrote it reported none: {seed:?}"
+        );
+        assert!(seed.implements_gaps.is_empty(), "{seed:?}");
+        assert!(seed.declared_body_gaps.is_empty(), "{seed:?}");
+        assert!(seed.re_export_gaps.is_empty(), "{seed:?}");
+        assert_eq!(seed.carried_summary_vectors, 0);
+    }
+
+    /// A resumed ingest reports the same `implements` gap the interrupted one
+    /// found: the seed is the only place that fact survives the crash.
+    #[test]
+    fn an_implements_gap_survives_the_checkpoint_into_the_report() {
+        let gap = ImplementsGap {
+            language: "go".into(),
+            reason: crate::report::ImplementsGapReason::NothingDeclaredImplementable,
+        };
+        let seed = ReceiptSeed {
+            implements_gaps: vec![gap.clone()],
+            ..seed_carrying(0)
+        };
+        let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
+        let report =
+            assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
+        assert_eq!(report.implements_gaps, [gap]);
+    }
+
+    /// A resumed ingest names the same body-less declaration the interrupted
+    /// one could not link to its body.
+    #[test]
+    fn a_declared_body_gap_survives_the_checkpoint_into_the_report() {
+        let gap = DeclaredBodyGap {
+            node_id: "example/foo@main::src/lib.rs/report".into(),
+            reason: crate::report::DeclaredBodyGapReason::ServerPlacedNowhere,
+        };
+        let seed = ReceiptSeed {
+            declared_body_gaps: vec![gap.clone()],
+            ..seed_carrying(0)
+        };
+        let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
+        let report =
+            assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
+        assert_eq!(report.declared_body_gaps, [gap]);
+    }
+
+    /// A resumed ingest names the same re-export the interrupted one could
+    /// not link to what it exposes.
+    #[test]
+    fn a_re_export_gap_survives_the_checkpoint_into_the_report() {
+        let gap = ReExportGap {
+            node_id: "example/foo@main::src/lib.rs".into(),
+            path: "src/lib.rs".into(),
+            line: 2,
+            name: Some("Thing".into()),
+            reason: crate::report::ReExportGapReason::ServerPlacedNowhere,
+        };
+        let seed = ReceiptSeed {
+            re_export_gaps: vec![gap.clone()],
+            ..seed_carrying(0)
+        };
+        let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
+        let report =
+            assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
+        assert_eq!(report.re_export_gaps, [gap]);
+    }
+
+    fn seed_carrying(carried_summary_vectors: u64) -> ReceiptSeed {
+        ReceiptSeed {
+            files_walked: 0,
+            files_ingested: 0,
+            files_skipped: 0,
+            skipped: Vec::new(),
+            blobs_stored: 0,
+            reconcile: ReconcileReport::default(),
+            unserved_languages: Vec::new(),
+            implements_gaps: Vec::new(),
+            declared_body_gaps: Vec::new(),
+            re_export_gaps: Vec::new(),
+            lockfile_dependencies: Vec::new(),
+            skip_list: SkipListReport::default(),
+            embedding: EmbeddingReceiptSeed::vectorless(0),
+            embedding_rules: EmbeddingRuleProvenance::default(),
+            content_splits: ContentSplitReport::default(),
+            carried_summary_vectors,
+        }
+    }
+
+    fn applied(embedded: u64) -> EmbeddingApplyReport {
+        EmbeddingApplyReport {
+            embedded,
+            rejected_over_cap: 0,
+        }
+    }
+
+    #[test]
+    fn carried_summary_vectors_leave_the_content_count() {
+        let report = assemble_report(seed_carrying(2), ApplyReport::default(), applied(2))
+            .expect("two summary vectors and no content input partition exactly");
+        assert_eq!(report.carried_summary_vectors, 2, "the report shows them");
+    }
+
+    #[test]
+    fn more_carried_summary_vectors_than_applied_refuse() {
+        let error = assemble_report(seed_carrying(2), ApplyReport::default(), applied(1))
+            .expect_err("a transaction cannot have written fewer vectors than it was handed");
+        assert!(
+            matches!(
+                error,
+                CheckpointReceiptError::Embedding(EmbeddingRunReportError::NumericOverflow {
+                    field: "carried_summary_vectors"
+                })
+            ),
+            "{error:?}"
         );
     }
 }

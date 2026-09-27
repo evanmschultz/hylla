@@ -41,11 +41,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::OnceLock;
 
 use camino::Utf8Path;
 use hylla_config::{ConfigError, NodeType};
-use hylla_ingest::{IngestPlan, KindSource, PlanGate, PlanRefusal};
-use hylla_settings::{ProfileName, ProfileNameError, PromptGroupError, SettingsDb, SettingsError};
+use hylla_ingest::{ArtifactTypeCover, IngestPlan, KindSource, PlanGate, PlanRefusal};
+use hylla_settings::{
+    ArtifactTypeError, ComponentSeed, ProfileName, ProfileNameError, PromptGroupError, SettingsDb,
+    SettingsError, ShippedPromptLayer,
+};
 
 /// The action half of the coordinate every summary prompt is filed under.
 ///
@@ -243,6 +247,31 @@ pub enum ProfileResolveError {
         /// Every raw kind that missed, sorted.
         kinds: Vec<String>,
     },
+    /// The ingest named an artifact type the registry does not hold.
+    #[error(
+        "Artifact type \"{name}\" is not declared.\nDeclared types: {}.",
+        declared.join(", ")
+    )]
+    UndeclaredArtifactType {
+        /// The type as the caller spelled it.
+        name: String,
+        /// Every declared type, ascending.
+        declared: Vec<String>,
+    },
+    /// The prompt set does not declare the artifact type as one it serves.
+    #[error(
+        "Prompt set \"{set}\" does not serve type \"{artifact_type}\".\nIt serves: {}.\nPick a set \
+         that serves {artifact_type}, or add {artifact_type} to what this set serves.",
+        if serves.is_empty() { "nothing".to_owned() } else { serves.join(", ") }
+    )]
+    PromptSetWrongType {
+        /// The prompt set, normalized.
+        set: String,
+        /// The declared type.
+        artifact_type: String,
+        /// Every type the set serves.
+        serves: Vec<String>,
+    },
     /// The node-type taxonomy itself could not be read.
     #[error("the prompt node-type taxonomy could not be read: {0}")]
     Taxonomy(#[from] ConfigError),
@@ -252,6 +281,10 @@ pub enum ProfileResolveError {
     /// Reading the profile registry failed for a reason other than absence.
     #[error(transparent)]
     Group(PromptGroupError),
+    /// The shipped prompt definitions did not parse: a build defect, never the
+    /// caller's declaration.
+    #[error("the shipped prompt definitions could not be read: {0}")]
+    Shipped(Box<hylla_workflow::SeedError>),
 }
 
 impl ProfileResolveError {
@@ -275,8 +308,10 @@ impl ProfileResolveError {
             | Self::BlankTemplate { .. }
             | Self::UnservableTemplate { .. }
             | Self::UndeclaredKind { .. }
-            | Self::UnpromptedUnitKinds { .. } => true,
-            Self::Taxonomy(_) | Self::Settings(_) | Self::Group(_) => false,
+            | Self::UnpromptedUnitKinds { .. }
+            | Self::UndeclaredArtifactType { .. }
+            | Self::PromptSetWrongType { .. } => true,
+            Self::Taxonomy(_) | Self::Settings(_) | Self::Group(_) | Self::Shipped(_) => false,
         }
     }
 }
@@ -507,7 +542,7 @@ impl Taxonomy {
 /// kind it will summarize, and nothing else (DL-378 item 7).
 ///
 /// ONE implementation, installed by every ingest host through
-/// [`resolve_ingest_profile`]. The pipeline runs it after the walk and before
+/// [`resolve_ingest_declaration`]. The pipeline runs it after the walk and before
 /// the first write, on a plan built from the pipeline's OWN unit rules and
 /// containers, so the gate and the builders judge one declaration.
 #[derive(Debug, Clone)]
@@ -618,14 +653,34 @@ impl PlanGate for IngestPromptGate {
 /// a second arrangement rule here is how a row gets written that nothing serves.
 pub use hylla_llm::prompts::render::render_node_prompt;
 
+/// Every shipped prompt component, parsed once per process: the definitions
+/// are compiled in, so a second parse can only repeat the first.
+fn shipped_components() -> Result<&'static [ComponentSeed], ProfileResolveError> {
+    static SHIPPED: OnceLock<Vec<ComponentSeed>> = OnceLock::new();
+    if let Some(components) = SHIPPED.get() {
+        return Ok(components);
+    }
+    let (components, _profiles) = hylla_workflow::shipped_prompt_seeds()
+        .map_err(|e| ProfileResolveError::Shipped(Box::new(e)))?;
+    Ok(SHIPPED.get_or_init(|| components))
+}
+
+/// The shipped prompt definitions standing beneath `settings`' rows (DL-390
+/// item 2): a fresh install resolves them with no seeding step, a stored row
+/// shadows one, and a user's deletion hides one.
+async fn shipped_layer(settings: &SettingsDb) -> Result<ShippedPromptLayer, ProfileResolveError> {
+    Ok(settings.prompt_shipped_layer(shipped_components()?).await?)
+}
+
 /// The normalized key `declared` names, refusing unless a profile exists under
-/// it.
+/// it, stored or shipped.
 ///
 /// The registry is consulted on its own and FIRST, so an undeclared profile is
 /// reported as such instead of collapsing into a missing-body list.
 async fn declared_group(
     settings: &SettingsDb,
     declared: &str,
+    shipped: &ShippedPromptLayer,
 ) -> Result<ProfileName, ProfileResolveError> {
     let group = ProfileName::parse(declared).map_err(|source| ProfileResolveError::Name {
         declared: declared.to_owned(),
@@ -633,6 +688,7 @@ async fn declared_group(
     })?;
     match settings.group_get(&group).await {
         Ok(_) => Ok(group),
+        Err(PromptGroupError::NotFound { name }) if shipped.components.contains(&name) => Ok(name),
         Err(PromptGroupError::NotFound { name }) => {
             Err(ProfileResolveError::MissingGroup { group: name })
         }
@@ -673,18 +729,27 @@ pub async fn resolve_node_body(
         return Ok(None);
     };
     let missed = || MissingBodies(vec![MissingBody::bare(&node_type, &action)]);
-    let row = match settings.prompt_get(&group, &node_type, &action).await {
-        Ok(row) => row,
+    let template = match settings.prompt_get(&group, &node_type, &action).await {
+        Ok(row) => row.template,
         Err(SettingsError::PromptNotFound { .. }) => {
-            return Err(ProfileResolveError::MissingTemplate {
-                group,
-                missing: missed(),
-            });
+            // Read only on a miss: a stored body never needs the shipped one.
+            match shipped_layer(settings)
+                .await?
+                .body(&group, &node_type, &action)
+            {
+                Some(body) => body.to_owned(),
+                None => {
+                    return Err(ProfileResolveError::MissingTemplate {
+                        group,
+                        missing: missed(),
+                    });
+                }
+            }
         }
         Err(other) => return Err(ProfileResolveError::Settings(other)),
     };
-    match servable(&row.template) {
-        Ok(()) => Ok(Some((node_type, row.template))),
+    match servable(&template) {
+        Ok(()) => Ok(Some((node_type, template))),
         Err(BodyDefect::Blank) => Err(ProfileResolveError::BlankTemplate {
             group,
             blank: missed(),
@@ -718,20 +783,34 @@ pub async fn resolve_declared_profile(
     settings: &SettingsDb,
     declared: &str,
 ) -> Result<ResolvedProfile, ProfileResolveError> {
-    let group = declared_group(settings, declared).await?;
+    let shipped = shipped_layer(settings).await?;
+    let group = declared_group(settings, declared, &shipped).await?;
+
+    let stored = settings
+        .prompt_list(None, None)
+        .await?
+        .items
+        .into_iter()
+        .map(|row| (row.prompt_group, row.node_type, row.action, row.template));
+    // The layer holds only coordinates no row shadows, so the two never
+    // collide.
+    let layered = shipped
+        .bodies
+        .into_iter()
+        .map(|(g, b)| (g, b.node_type, b.action, b.template));
 
     let mut bodies = BTreeMap::new();
     let mut holders: BTreeMap<(String, String), Vec<ProfileName>> = BTreeMap::new();
-    for row in settings.prompt_list(None, None).await?.items {
-        let coordinate = (row.node_type, row.action);
-        if row.prompt_group == group {
-            bodies.insert(coordinate, row.template);
-        } else if servable(&row.template).is_ok() {
-            holders
-                .entry(coordinate)
-                .or_default()
-                .push(row.prompt_group);
+    for (prompt_group, node_type, action, template) in stored.chain(layered) {
+        let coordinate = (node_type, action);
+        if prompt_group == group {
+            bodies.insert(coordinate, template);
+        } else if servable(&template).is_ok() {
+            holders.entry(coordinate).or_default().push(prompt_group);
         }
+    }
+    for held in holders.values_mut() {
+        held.sort();
     }
     Ok(ResolvedProfile {
         group,
@@ -740,47 +819,121 @@ pub async fn resolve_declared_profile(
     })
 }
 
-/// The prompt gate an ingest of `artifact` runs, or `None` when the corpus
-/// names no profile.
+/// What one ingest DECLARED (DL-383 item 3): its artifact type, and the prompt
+/// set it is summarized under, checked against each other.
 ///
-/// The ONE entry point every ingest host calls, and the gate it returns is the
-/// one check every host installs on its pipeline
-/// ([`hylla_ingest::IngestPipeline::with_plan_gate`]). A host that assembled
-/// these steps itself would be a second copy of the rule.
+/// Both halves are required. There is no recorded pin read, no per-type
+/// default and no `None`: a caller that has not named both has not declared
+/// an ingest.
+#[derive(Debug, Clone)]
+pub struct IngestDeclaration {
+    artifact_type: ArtifactTypeCover,
+    gate: IngestPromptGate,
+}
+
+impl IngestDeclaration {
+    /// The declared type and the kinds it covers.
+    #[must_use]
+    pub fn artifact_type(&self) -> &ArtifactTypeCover {
+        &self.artifact_type
+    }
+
+    /// The prompt check this ingest runs on its plan.
+    #[must_use]
+    pub fn gate(&self) -> &IngestPromptGate {
+        &self.gate
+    }
+
+    /// The normalized prompt set, for recording against the artifact.
+    #[must_use]
+    pub fn group(&self) -> &ProfileName {
+        self.gate.group()
+    }
+
+    /// Installs both checks on `pipeline`: the type's coverage and the prompt
+    /// gate, each run after the walk and before the first write.
+    #[must_use]
+    pub fn install<S, L, B>(
+        &self,
+        pipeline: hylla_ingest::IngestPipeline<S, L, B>,
+    ) -> hylla_ingest::IngestPipeline<S, L, B>
+    where
+        S: hylla_storage::Storage + ?Sized,
+        L: hylla_doc::DocLoader,
+        B: hylla_storage::BlobStore,
+    {
+        pipeline
+            .with_artifact_type(self.artifact_type.clone())
+            .with_plan_gate(std::sync::Arc::new(self.gate.clone()))
+    }
+}
+
+/// Resolves one ingest's declaration: the ONE entry point every ingest host
+/// calls, so all three accept the same declarations.
 ///
-/// Reads the store HERE, before the ingest starts, so the gate itself runs on
-/// memory after the walk and cannot fault mid-ingest.
-///
-/// `declared` omitted keeps the profile this artifact@branch was last ingested
-/// under — the choice belongs to the corpus, not to one call. `Ok(None)` = the
-/// corpus names none, which leaves enrichment with no prompt rather than
-/// reaching for a profile nobody chose.
+/// Reads the store HERE, before the ingest starts, so the checks run on memory
+/// after the walk and cannot fault mid-ingest. The cheap refusals come first
+/// and cost no walk: an undeclared type, then a prompt set that does not serve
+/// it.
 ///
 /// # Errors
-/// Every refusal [`resolve_declared_profile`] raises, plus
-/// [`ProfileResolveError::Settings`] when the recorded pin does not read.
-pub async fn resolve_ingest_profile(
+/// [`ProfileResolveError::UndeclaredArtifactType`],
+/// [`ProfileResolveError::Name`], [`ProfileResolveError::MissingGroup`],
+/// [`ProfileResolveError::PromptSetWrongType`], or a store fault.
+pub async fn resolve_ingest_declaration(
     taxonomy: &Taxonomy,
     settings: &SettingsDb,
-    artifact: &hylla_model::ArtifactRef,
-    declared: Option<&str>,
+    artifact_type: &str,
+    prompt_set: &str,
     action: &str,
-) -> Result<Option<IngestPromptGate>, ProfileResolveError> {
-    let recorded = settings
-        .artifact_prompt_profile_get(artifact.artifact_id.as_str(), artifact.branch.as_str())
-        .await
-        .map_err(ProfileResolveError::Settings)?;
-    let Some(name) = declared
-        .map(str::to_owned)
-        .or_else(|| recorded.map(|r| r.as_str().to_owned()))
-    else {
-        return Ok(None);
+) -> Result<IngestDeclaration, ProfileResolveError> {
+    let undeclared = || async {
+        let declared = settings
+            .artifact_type_list(None)
+            .await?
+            .items
+            .into_iter()
+            .map(|t| t.name.as_str().to_owned())
+            .collect();
+        Ok::<_, ProfileResolveError>(ProfileResolveError::UndeclaredArtifactType {
+            name: artifact_type.to_owned(),
+            declared,
+        })
     };
-    Ok(Some(IngestPromptGate {
-        taxonomy: taxonomy.clone(),
-        profile: resolve_declared_profile(settings, &name).await?,
-        action: action.to_owned(),
-    }))
+    let Ok(type_name) = ProfileName::parse(artifact_type) else {
+        return Err(undeclared().await?);
+    };
+    let declared_type = match settings.artifact_type_get(&type_name).await {
+        Ok(t) => t,
+        Err(ArtifactTypeError::NotFound { .. }) => return Err(undeclared().await?),
+        Err(ArtifactTypeError::Settings(e)) => return Err(ProfileResolveError::Settings(e)),
+        Err(other) => {
+            return Err(ProfileResolveError::Settings(SettingsError::CorruptRow(
+                other.to_string(),
+            )));
+        }
+    };
+    let shipped = shipped_layer(settings).await?;
+    let group = declared_group(settings, prompt_set, &shipped).await?;
+    let serves = settings.prompt_group_types(&group).await?;
+    if !serves.contains(&declared_type.name) {
+        return Err(ProfileResolveError::PromptSetWrongType {
+            set: group.as_str().to_owned(),
+            artifact_type: declared_type.name.as_str().to_owned(),
+            serves: serves.iter().map(|s| s.as_str().to_owned()).collect(),
+        });
+    }
+    Ok(IngestDeclaration {
+        artifact_type: ArtifactTypeCover {
+            name: declared_type.name.as_str().to_owned(),
+            covers: declared_type.covers.into_iter().collect(),
+        },
+        gate: IngestPromptGate {
+            taxonomy: taxonomy.clone(),
+            profile: resolve_declared_profile(settings, group.as_str()).await?,
+            action: action.to_owned(),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -854,6 +1007,21 @@ mod tests {
                 true,
             ),
             (
+                ProfileResolveError::UndeclaredArtifactType {
+                    name: "novel".into(),
+                    declared: vec!["code".into()],
+                },
+                true,
+            ),
+            (
+                ProfileResolveError::PromptSetWrongType {
+                    set: "books".into(),
+                    artifact_type: "code".into(),
+                    serves: vec!["ebook".into()],
+                },
+                true,
+            ),
+            (
                 ProfileResolveError::Taxonomy(ConfigError::MissingKey("prompts.node_types".into())),
                 false,
             ),
@@ -866,6 +1034,12 @@ mod tests {
                     name: name("math-books"),
                     templates: Vec::new(),
                 }),
+                false,
+            ),
+            (
+                ProfileResolveError::Shipped(Box::new(
+                    hylla_workflow::SeedError::UndescribedComponent("x".into()),
+                )),
                 false,
             ),
         ]
@@ -885,6 +1059,9 @@ mod tests {
             ProfileResolveError::Taxonomy(_) => 7,
             ProfileResolveError::Settings(_) => 8,
             ProfileResolveError::Group(_) => 9,
+            ProfileResolveError::UndeclaredArtifactType { .. } => 10,
+            ProfileResolveError::PromptSetWrongType { .. } => 11,
+            ProfileResolveError::Shipped(_) => 12,
         }
     }
 
@@ -894,7 +1071,7 @@ mod tests {
         let covered: BTreeSet<usize> = cases.iter().map(|(e, _)| variant_index(e)).collect();
         assert_eq!(
             covered,
-            (0..10).collect::<BTreeSet<_>>(),
+            (0..13).collect::<BTreeSet<_>>(),
             "the table must hold exactly one row per variant"
         );
         for (err, refusal) in &cases {
@@ -956,7 +1133,7 @@ mod tests {
             .map(|(p, _)| {
                 let path = camino::Utf8PathBuf::from(*p);
                 hylla_ingest::WalkedFile {
-                    route: hylla_ingest::router::route(&path),
+                    route: hylla_ingest::router::route(&path).expect("a parseable fixture"),
                     path,
                 }
             })
@@ -1086,7 +1263,12 @@ mod tests {
         match &err {
             ProfileResolveError::MissingTemplate { missing, .. } => {
                 assert_eq!(missing.as_slice().len(), 1, "{rendered}");
-                assert_eq!(missing.as_slice()[0].held_by, vec![name("rust-project")]);
+                // The shipped `default` stands beneath the rows, so it holds one
+                // too.
+                assert_eq!(
+                    missing.as_slice()[0].held_by,
+                    vec![name("default"), name("rust-project")]
+                );
             }
             other => panic!("expected a missing-template refusal, got {other:?}"),
         }
@@ -1570,52 +1752,186 @@ mod tests {
         );
     }
 
-    /// THE SHARED ENTRY POINT: an omitted declaration resolves the profile the
-    /// artifact was last ingested under, and a declaration names its own. The
-    /// control is a SECOND artifact with no recorded pin, which must resolve to
-    /// nothing under the same call — without it "recorded" and "any profile at
-    /// all" are indistinguishable.
+    /// DL-390 item 2: the shipped `default` resolves on a store nothing ever
+    /// seeded, serving the SHIPPED bodies, and the read writes no row. The
+    /// control is a name nothing ships, which the same store still refuses.
     #[tokio::test]
-    async fn the_shared_entry_point_keeps_a_recorded_profile_and_takes_a_declared_one() {
+    async fn the_shipped_default_resolves_on_an_unseeded_store_and_writes_nothing() {
         let db = settings().await;
-        let group = name("math-books");
-        seed_full_profile(&db, &group, "accept").await;
-        let pinned = hylla_model::ArtifactRef::new("github.com/hylla-io/pinned", "main")
-            .expect("artifact ref");
-        let unpinned = hylla_model::ArtifactRef::new("github.com/hylla-io/unpinned", "main")
-            .expect("artifact ref");
-        db.artifact_prompt_profile_set(pinned.artifact_id.as_str(), pinned.branch.as_str(), &group)
+        let default = name(hylla_settings::DEFAULT_PROFILE.as_str());
+        let (components, _) = hylla_workflow::shipped_prompt_seeds().expect("shipped");
+        let component = components
+            .iter()
+            .find(|c| c.name == default)
+            .expect("`default` ships");
+        assert!(!component.bodies.is_empty(), "nothing to compare");
+
+        let resolved = resolve_declared_profile(&db, default.as_str())
             .await
-            .expect("record the pin");
+            .expect("the shipped default resolves with no seed");
+        assert_eq!(resolved.len(), component.bodies.len());
+        for body in &component.bodies {
+            assert_eq!(
+                resolved.body(&body.node_type, &body.action),
+                Some(body.template.as_str()),
+                "{}/{} is not the shipped body",
+                body.node_type,
+                body.action
+            );
+        }
 
-        let resolve = async |artifact: &hylla_model::ArtifactRef, declared: Option<&str>| {
-            resolve_ingest_profile(&shipped(), &db, artifact, declared, SUMMARIZE).await
-        };
-
-        assert_eq!(
-            resolve(&pinned, None)
+        let (key, served) =
+            resolve_node_body(&shipped(), &db, &default, OVERRIDDEN_RAW, SUMMARIZE_ACTION)
                 .await
-                .expect("the recorded profile resolves")
-                .map(|p| p.group().as_str().to_owned()),
-            Some("math-books".to_owned())
+                .expect("the per-node path layers the shipped body too")
+                .expect("a function is summarized");
+        assert_eq!(Some(served.as_str()), resolved.body(&key, SUMMARIZE_ACTION));
+
+        assert!(db.group_list(None).await.expect("list").items.is_empty());
+        assert!(
+            db.prompt_list(None, None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "resolving created a row"
+        );
+        assert!(matches!(
+            resolve_declared_profile(&db, "not-shipped").await,
+            Err(ProfileResolveError::MissingGroup { .. })
+        ));
+    }
+
+    /// A stored row shadows the shipped body, and a shipped body the user
+    /// deleted stays deleted: the layer never resurrects it.
+    #[tokio::test]
+    async fn a_row_shadows_the_shipped_body_and_a_deleted_one_stays_deleted() {
+        let db = settings().await;
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("seed as an older install did");
+        let default = name(hylla_settings::DEFAULT_PROFILE.as_str());
+        let (key, action) = shipped_coordinate();
+
+        db.prompt_upsert(&default, &key, &action, "my own body")
+            .await
+            .expect("edit");
+        let edited = resolve_node_body(&shipped(), &db, &default, OVERRIDDEN_RAW, &action)
+            .await
+            .expect("resolves")
+            .expect("summarized");
+        assert_eq!(edited.1, "my own body");
+
+        assert!(
+            db.prompt_delete(&default, &key, &action)
+                .await
+                .expect("delete")
         );
         assert!(
-            resolve(&unpinned, None)
-                .await
-                .expect("an unpinned artifact resolves")
-                .is_none(),
-            "an artifact nobody pinned reached for a profile"
+            matches!(
+                resolve_node_body(&shipped(), &db, &default, OVERRIDDEN_RAW, &action).await,
+                Err(ProfileResolveError::MissingTemplate { .. })
+            ),
+            "a deleted shipped body came back"
         );
         assert_eq!(
-            resolve(&unpinned, Some("math-books"))
+            resolve_declared_profile(&db, default.as_str())
                 .await
-                .expect("a declared profile resolves")
-                .map(|p| p.group().as_str().to_owned()),
-            Some("math-books".to_owned())
+                .expect("resolves")
+                .body(&key, &action),
+            None
         );
-        assert!(
-            resolve(&unpinned, Some("no-such-profile")).await.is_err(),
-            "an undeclared profile was accepted"
+    }
+
+    /// A settings.db holding the shipped types, a `books` set serving only
+    /// `ebook`, and a `math-books` set serving `code`.
+    async fn typed_settings() -> SettingsDb {
+        let db = settings().await;
+        db.seed_default_artifact_types().await.expect("seed types");
+        seed_full_profile(&db, &name("math-books"), "accept").await;
+        db.prompt_group_types_set(&name("math-books"), &[name("code")])
+            .await
+            .expect("serve code");
+        db.group_create(&name("books")).await.expect("books");
+        db.prompt_group_types_set(&name("books"), &[name("ebook")])
+            .await
+            .expect("serve ebook");
+        db
+    }
+
+    async fn declare(
+        db: &SettingsDb,
+        artifact_type: &str,
+        set: &str,
+    ) -> Result<IngestDeclaration, ProfileResolveError> {
+        resolve_ingest_declaration(&shipped(), db, artifact_type, set, SUMMARIZE).await
+    }
+
+    /// A set declared for another type refuses before a single body is read:
+    /// `books` holds no body at all, and the refusal is still the type one.
+    #[tokio::test]
+    async fn wrong_type_refuses_before_reading_bodies() {
+        let db = typed_settings().await;
+        let err = declare(&db, "code", "books")
+            .await
+            .expect_err("books serves ebook");
+        match &err {
+            ProfileResolveError::PromptSetWrongType {
+                set,
+                artifact_type,
+                serves,
+            } => {
+                assert_eq!((set.as_str(), artifact_type.as_str()), ("books", "code"));
+                assert_eq!(serves, &["ebook"]);
+            }
+            other => panic!("expected PromptSetWrongType, got {other:?}"),
+        }
+        assert!(err.is_declaration_refusal());
+        let text = err.to_string();
+        for part in ["books", "code", "ebook"] {
+            assert!(text.contains(part), "{part:?} missing: {text}");
+        }
+        let ok = declare(&db, "code", "math-books").await.expect("served");
+        assert_eq!(ok.group().as_str(), "math-books");
+        assert_eq!(ok.artifact_type().name, "code");
+        assert!(ok.artifact_type().covers.contains("rust"));
+    }
+
+    #[tokio::test]
+    async fn an_undeclared_type_refuses_naming_the_declared_ones() {
+        let db = typed_settings().await;
+        for bad in ["novel", "   "] {
+            match declare(&db, bad, "math-books").await {
+                Err(ProfileResolveError::UndeclaredArtifactType { name, declared }) => {
+                    assert_eq!(name, bad);
+                    assert_eq!(declared, ["code", "docs", "ebook", "paper"]);
+                }
+                other => panic!("expected UndeclaredArtifactType, got {other:?}"),
+            }
+        }
+    }
+
+    /// No recorded pin and no per-type default is ever read: both are set to
+    /// a DIFFERENT set, and the declaration still names the set it was given.
+    #[tokio::test]
+    async fn no_recorded_pin_is_ever_a_default() {
+        let db = typed_settings().await;
+        seed_full_profile(&db, &name("rust-project"), "control").await;
+        db.prompt_group_types_set(&name("rust-project"), &[name("code")])
+            .await
+            .expect("serve code");
+        db.artifact_prompt_profile_set("github.com/hylla-io/pinned", "main", &name("rust-project"))
+            .await
+            .expect("pin");
+        db.artifact_type_default_prompt_set(&name("code"), &name("rust-project"))
+            .await
+            .expect("per-type default");
+        let declared = declare(&db, "code", "math-books").await.expect("declared");
+        assert_eq!(declared.group().as_str(), "math-books");
+        let (key, action) = shipped_coordinate();
+        assert_eq!(
+            declared.gate().profile().body(&key, &action),
+            Some(format!("accept: {key}/{action}").as_str())
         );
     }
 }

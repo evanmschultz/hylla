@@ -29,47 +29,69 @@
 
 mod artifact_profile;
 mod artifact_root;
+mod artifact_type;
 mod composite;
 mod enrich_claim;
+mod enrich_kinds;
 mod error;
 mod event_log;
 mod gate;
 mod granularity;
 mod harness;
+mod lagom_assets;
 mod lsp;
 mod lsp_session;
 mod migrate;
 mod node_type;
 mod phone_link;
+mod phone_link_addresses;
 mod profile_name;
 mod prompt;
 mod prompt_group;
 mod prompt_profile;
 mod prompt_seed;
+mod question_link;
 mod retry;
 mod routes;
 mod seed;
 mod session;
 mod settings;
 mod skills;
+mod skip_list;
 mod trust;
 mod unit_rules;
 mod util;
 mod vocab;
+mod workbench;
 mod workflow;
 
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
+pub use artifact_type::{
+    ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
+};
 pub use composite::{CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
+};
+pub use enrich_kinds::{
+    ENRICHMENT_KIND_RULES_KEY, EnrichmentKindRules, shipped_enrichment_kind_rules,
 };
 pub(crate) use error::SealDriverError;
 pub use error::{BackendError, SettingsError};
 pub use event_log::EventRow;
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
-pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
+pub use harness::{
+    ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, SEED_HARNESS_PROFILES,
+    shipped_harness_profiles,
+};
+pub use lagom_assets::{
+    AssetListing, AssetOrigin, CorruptAsset, DENY_SET_PREFIX, DenySetDocument, DenySetEntry,
+    FLOOR_ENV_SWITCH_ON, FLOOR_ENV_SWITCHES, LAGOM_POLICY_PREFIX, LagomAsset, LagomPolicyEntry,
+    ShippedDenySet, ShippedLagomPolicy, parse_deny_set, parse_lagom_policy, shipped_deny_sets,
+    shipped_lagom_policies, shipped_names,
+};
 pub use lsp::{InvalidLspDeclaration, LspCandidate, LspDeclaration, LspServer};
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
@@ -78,25 +100,37 @@ pub use lsp_session::{
 pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use phone_link::{
-    InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
-    is_unspecified_host, shipped_full_app_commands, shipped_phone_link,
+    InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning, TailscaleLookup,
+    is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
+    shipped_tailscale_lookup,
+};
+pub use phone_link_addresses::{
+    AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
 };
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
 pub use prompt_profile::{Description, DescriptionError, PromptProfile, PromptProfileError};
 pub use prompt_seed::{
-    BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, SkippedBody, SkippedProfile,
+    BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
+    SkippedProfile,
 };
+pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use retry::OpenLockBudget;
-pub use routes::AgentRouteRow;
+pub use routes::{AgentRouteRow, shipped_agent_routes};
+pub use seed::ShippedSeedReport;
 pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
+pub use skip_list::SkipListReadError;
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use unit_rules::{shipped_language_requirements, shipped_unit_rules};
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
+pub use workbench::{
+    InvalidWorkbench, WORKBENCH_KEY, WORKBENCH_VERSION, WorkbenchActive, WorkbenchError,
+    WorkbenchLayout, WorkbenchRegions, WorkbenchSide,
+};
 pub use workflow::WorkflowDef;
 
 /// The SINGLE canonical `settings.db` key prefix for a per-algo model-tiering
@@ -214,12 +248,17 @@ impl SettingsDb {
             .seal()?;
         // A fresh connection per attempt: a refused attempt's connection may
         // still carry the step transaction its failure rolled back.
+        // No SQLite wait during the open: it blocks the calling thread, so a
+        // same-task rival cannot release, and it multiplies the declared budget
+        // by `max_attempts`. The open waits only through the budget's own sleeps.
         let conn = retry::open_with_lock_budget(&budget, || async {
             let conn = db.connect().seal()?;
+            conn.busy_timeout(std::time::Duration::ZERO).seal()?;
             migrate::migrate(&conn).await?;
             Ok(conn)
         })
         .await?;
+        conn.busy_timeout(budget.busy_timeout()).seal()?;
         Ok(Self {
             conn,
             lock_budget: Some(budget),
@@ -271,7 +310,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 34);
+        assert_eq!(v, 39);
 
         for table in [
             "settings",
@@ -297,6 +336,9 @@ mod tests {
             "unit_language_rules",
             "enrichment_claims",
             "artifact_roots",
+            "artifact_types",
+            "prompt_group_types",
+            "artifact_type_default_prompt",
         ] {
             let mut rows = db
                 .conn()
@@ -435,7 +477,7 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.setting_set(
             &model_setting_key("summaries"),
-            &serde_json::json!({"model": "openai/gpt-x"}),
+            &serde_json::json!({"model": "openrouter/z-ai/glm-5.3-flash"}),
         )
         .await
         .expect("set");
@@ -448,6 +490,47 @@ mod tests {
             .filter_map(|e| strip_model_setting_prefix(&e.key))
             .collect();
         assert_eq!(recovered, ["summaries"]);
+    }
+
+    /// The declared lock wait reaches the connection the handle keeps, so every
+    /// statement after the open waits on a rival process instead of refusing.
+    /// Read back from SQLite itself: a race-based probe catches a missing wait
+    /// only when the race happens to land.
+    #[tokio::test]
+    async fn the_declared_busy_timeout_is_set_on_the_opened_connection() {
+        use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        cascade
+            .push(Layer::defaults("[storage.write]\nbusy_timeout_ms = 4321\n").expect("override"));
+        let declared =
+            hylla_config::resolve_storage_write_contention(&cascade).expect("contention");
+        let budget = OpenLockBudget::from_declared(&declared).expect("budget");
+        assert_eq!(
+            budget.busy_timeout(),
+            std::time::Duration::from_millis(4321)
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open_with_lock_budget(&path, budget)
+            .await
+            .expect("open");
+        let mut rows = db
+            .conn()
+            .query("PRAGMA busy_timeout", ())
+            .await
+            .expect("pragma");
+        let ms: i64 = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("some")
+            .get(0)
+            .expect("i64");
+        assert_eq!(ms, 4321);
     }
 
     /// Reads `PRAGMA user_version` as an `i64` (test helper).

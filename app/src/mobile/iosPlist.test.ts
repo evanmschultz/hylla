@@ -46,3 +46,55 @@ describe("iOS Info.plist", () => {
     expect(faceId?.trim()).toMatch(/\S{3,}/);
   });
 });
+
+const SRC_TAURI = path.resolve(__dirname, "../../../mobile/src-tauri");
+
+/** Every `CFBundleURLSchemes` string a plist registers, at any depth. */
+function urlSchemes(file: string): string[] {
+  const doc = new DOMParser().parseFromString(
+    readFileSync(path.join(SRC_TAURI, file), "utf8"),
+    "application/xml",
+  );
+  if (doc.querySelector("parsererror")) throw new Error(`${file} is not XML`);
+  return [...doc.querySelectorAll("key")]
+    .filter((k) => k.textContent === "CFBundleURLSchemes")
+    .flatMap((k) =>
+      [...(k.nextElementSibling?.querySelectorAll("string") ?? [])].map(
+        (s) => s.textContent ?? "",
+      ),
+    );
+}
+
+type Conf = {
+  bundle?: { iOS?: { infoPlist?: string } };
+  plugins?: { "hylla-link"?: { scheme?: string } };
+};
+
+function conf(file: string): Conf {
+  return JSON.parse(readFileSync(path.join(SRC_TAURI, file), "utf8")) as Conf;
+}
+
+describe("question link schemes", () => {
+  // The desktop's stable root sends `hylla://`, its dev root `hylla-dev://`
+  // (`crates/hylla-settings/src/question_link.rs`): each build registers only
+  // its own, so iOS can never hand one build the other's link.
+  it("each build registers exactly its own scheme and parses that one", () => {
+    const stable = conf("tauri.conf.json");
+    const dev = conf("tauri.dev.conf.json");
+    // The dev overlay replaces the template rather than adding to it.
+    expect(dev.bundle?.iOS?.infoPlist).not.toBe(stable.bundle?.iOS?.infoPlist);
+
+    for (const [build, want] of [
+      [stable, "hylla"],
+      [dev, "hylla-dev"],
+    ] as const) {
+      const plist =
+        build.bundle?.iOS?.infoPlist ?? stable.bundle?.iOS?.infoPlist;
+      expect(plist).toBeTruthy();
+      expect(urlSchemes(plist as string)).toEqual([want]);
+      expect(build.plugins?.["hylla-link"]?.scheme).toBe(want);
+    }
+    // Info.ios.plist merges into both builds, so a scheme there would reach both.
+    expect(urlSchemes("Info.ios.plist")).toEqual([]);
+  });
+});

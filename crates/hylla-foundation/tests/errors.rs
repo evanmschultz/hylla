@@ -84,7 +84,7 @@ async fn ingest_refuses_when_server_never_ready() {
 async fn cli_ingest_missing_server_error_reaches_user_with_install_hint() {
     let world = Foundation::new();
     world.declare_server("rust", ABSENT_SERVER, &[]).await;
-    let cli = hylla_cli::cmd::Cli::try_parse_from([
+    let mut argv = vec![
         "hylla",
         "--config",
         world.config.as_str(),
@@ -97,8 +97,15 @@ async fn cli_ingest_missing_server_error_reaches_user_with_install_hint() {
         ARTIFACT_ID,
         "--branch",
         BRANCH,
-    ])
-    .expect("setup: parse hylla ingest argv");
+        "--type",
+        ARTIFACT_TYPE,
+        "--prompt-profile",
+        PROMPT_SET,
+    ];
+    for pattern in FIXTURE_IGNORE {
+        argv.extend(["--ignore", pattern]);
+    }
+    let cli = hylla_cli::cmd::Cli::try_parse_from(argv).expect("setup: parse hylla ingest argv");
     let rendered = match hylla_cli::cmd::run(cli).await {
         Ok(_) => "hylla ingest exited successfully".to_owned(),
         Err(e) => format!("{e:#}"),

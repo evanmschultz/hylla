@@ -1,0 +1,359 @@
+//! `hylla settings` through the real binary, with no config file: reads mint
+//! nothing, writes validate before they land, and what is stored is exactly
+//! what the operator set.
+
+use std::path::Path;
+
+use camino::Utf8PathBuf;
+use hylla_settings::SettingsDb;
+use serde_json::{Value, json};
+
+mod settings_rows;
+
+use settings_rows::{hylla, settings_set, try_settings_set};
+
+fn json_out(data_dir: &Path, args: &[&str]) -> Value {
+    let out = hylla(data_dir)
+        .arg("--json")
+        .arg("settings")
+        .args(args)
+        .output()
+        .expect("run hylla settings");
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json report")
+}
+
+fn field<'a>(row: &'a Value, key: &str) -> &'a Value {
+    row["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .find(|f| f["key"] == json!(key))
+        .unwrap_or_else(|| panic!("no {key}: {row}"))
+}
+
+fn settings_db(data_dir: &Path) -> Utf8PathBuf {
+    Utf8PathBuf::from_path_buf(data_dir.join("settings.db")).expect("utf8")
+}
+
+async fn stored(data_dir: &Path, key: &str) -> Option<Value> {
+    SettingsDb::open(&settings_db(data_dir))
+        .await
+        .expect("open settings.db")
+        .setting_get(key)
+        .await
+        .expect("read row")
+        .map(|e| e.value)
+}
+
+fn refused(data_dir: &Path, key: &str, value: &str) -> String {
+    let out = try_settings_set(data_dir, key, value);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success(), "{key} {value} must refuse");
+    stderr
+}
+
+#[test]
+fn list_on_a_fresh_root_reads_shipped_and_mints_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let report = json_out(dir.path(), &["list"]);
+    let notify = report["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["key"] == json!("notify"))
+        .expect("notify listed");
+    let enabled = field(notify, "notify.enabled");
+    assert_eq!(enabled["value"], json!(false), "{report}");
+    assert_eq!(enabled["source"], json!("shipped"), "{report}");
+    assert!(
+        !settings_db(dir.path()).exists(),
+        "a read verb created settings.db"
+    );
+}
+
+#[test]
+fn get_on_a_fresh_root_reads_shipped_and_mints_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let got = json_out(dir.path(), &["get", "notify"]);
+    assert_eq!(field(&got, "notify.enabled")["source"], json!("shipped"));
+    assert!(
+        !settings_db(dir.path()).exists(),
+        "a read verb created settings.db"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reset_refuses_a_field_the_row_cannot_hold() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    settings_rows::declare_embedding(data);
+    for (key, bad) in [
+        ("models.embed_content", "embedding_dimm"),
+        ("providers.fixture", "base_urll"),
+        ("notify", "urll"),
+    ] {
+        let before = stored(data, key).await;
+        let out = hylla(data)
+            .args(["settings", "reset", key, bad])
+            .output()
+            .expect("run hylla settings reset");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{key} {bad} must refuse");
+        assert!(stderr.contains("is not a field of"), "{key}: {stderr}");
+        assert_eq!(stored(data, key).await, before, "{key}: a refusal wrote");
+    }
+    json_out(data, &["reset", "models.embed_content", "margin"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_get_refuse_and_reset_notify() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let declared = json!({"enabled": true, "kind": "ntfy", "url": "https://ntfy.sh/t",
+                          "timeout_ms": 5000, "connect_timeout_ms": 3000});
+    settings_set(data, "notify", &declared.to_string());
+
+    let got = json_out(data, &["get", "notify"]);
+    for (key, value) in declared.as_object().expect("object") {
+        let f = field(&got, &format!("notify.{key}"));
+        assert_eq!(&f["value"], value, "{got}");
+        assert_eq!(f["source"], json!("settings:notify"), "{got}");
+    }
+    assert_eq!(field(&got, "notify.token_env_var")["value"], Value::Null);
+    assert_eq!(stored(data, "notify").await, Some(declared.clone()));
+
+    let stderr = refused(data, "notify", r#"{"timeout_ms":0}"#);
+    assert!(stderr.contains("notify.timeout_ms"), "{stderr}");
+    assert_eq!(
+        stored(data, "notify").await,
+        Some(declared.clone()),
+        "a refusal wrote"
+    );
+
+    let stderr = refused(data, "notify", r#"{"urll":"x"}"#);
+    assert!(stderr.contains("unknown field"), "{stderr}");
+    assert!(stderr.contains("urll"), "{stderr}");
+    assert_eq!(stored(data, "notify").await, Some(declared));
+
+    json_out(data, &["reset", "notify"]);
+    assert_eq!(stored(data, "notify").await, None);
+    let got = json_out(data, &["get", "notify"]);
+    assert_eq!(field(&got, "notify.enabled")["source"], json!("shipped"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_keeps_the_row_sparse_and_reset_field_removes_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    settings_set(data, "notify", r#"{"timeout_ms":5000}"#);
+    settings_set(data, "notify", r#"{"connect_timeout_ms":3000}"#);
+    assert_eq!(
+        stored(data, "notify").await,
+        Some(json!({"timeout_ms": 5000, "connect_timeout_ms": 3000}))
+    );
+    json_out(data, &["reset", "notify", "timeout_ms"]);
+    assert_eq!(
+        stored(data, "notify").await,
+        Some(json!({"connect_timeout_ms": 3000}))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_and_provider_rows_are_whole_and_validated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    settings_rows::declare_embedding(data);
+    assert!(stored(data, "models.embed_content").await.is_some());
+    assert!(stored(data, "providers.fixture").await.is_some());
+
+    let stderr = refused(
+        data,
+        "models.embed_content",
+        r#"{"model":"fixture/x","embedding_dimm":8}"#,
+    );
+    assert!(stderr.contains("embedding_dimm"), "{stderr}");
+    let stderr = refused(
+        data,
+        "providers.fixture",
+        r#"{"base_url":"http://127.0.0.1:1/v1","auth_mode":"none","timeout_ms":0,"connect_timeout_ms":1}"#,
+    );
+    assert!(stderr.contains("providers.fixture.timeout_ms"), "{stderr}");
+
+    let got = json_out(data, &["get", "models.embed_content"]);
+    assert_eq!(
+        field(&got, "models.embed_content.embedding_dim")["source"],
+        json!("settings:models.embed_content")
+    );
+}
+
+/// DL-390, DL-394 item 3: every lagom ceiling a route names is a settings row.
+/// A fresh root reads the shipped definition and mints nothing; `set` stores a
+/// whole document after lagom's own reader and the sealed rule accept it; `get`
+/// shows what is stored and where it came from; `reset` returns to shipped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lagom_policy_is_a_settings_row_read_set_and_reset() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    const KEY: &str = "lagom.policy.summary";
+
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(
+        field(&got, "lagom.policy.summary.origin")["value"],
+        "default"
+    );
+    assert_eq!(field(&got, KEY)["source"], "shipped", "{got}");
+    assert!(
+        field(&got, KEY)["value"]["tools"]["hylla_submit_summary"].is_object(),
+        "{got}"
+    );
+    let listed = json_out(data, &["list"]);
+    let keys: Vec<&str> = listed["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter_map(|r| r["key"].as_str())
+        .collect();
+    for shipped in ["lagom.policy.orchestrator", KEY, "deny_set.claude-summary"] {
+        assert!(keys.contains(&shipped), "{shipped} not listed: {keys:?}");
+    }
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    let sealed = json!({"lagom_policy": 1, "default_presence": "drop", "tools": {"hylla_search": {"presence": "keep"}}});
+    for (bad, needle) in [
+        (
+            json!({"lagom_policy": 1, "default_presence": "keep"}).to_string(),
+            "open",
+        ),
+        (json!({"lagom_policy": 1}).to_string(), "default_presence"),
+        (
+            json!({"lagom_policy": 2, "default_presence": "drop"}).to_string(),
+            "format 2",
+        ),
+        (
+            json!({"lagom_policy": 1, "default_presence": "drop", "toolz": {}}).to_string(),
+            "toolz",
+        ),
+        ("summary.toml".to_owned(), "not JSON"),
+    ] {
+        let stderr = refused(data, KEY, &bad);
+        assert!(stderr.contains(needle), "{bad}: {stderr}");
+        assert!(stderr.contains("nothing was written"), "{stderr}");
+        assert_eq!(stored(data, KEY).await, None, "{bad}: a refusal wrote");
+    }
+
+    settings_set(data, KEY, &sealed.to_string());
+    // Stored in lagom's canonical form: every rule spelled out, so the row reads the same
+    // whichever lagom writes it next.
+    let canonical = json!({"lagom_policy": 1, "default_presence": "drop", "tools":
+        {"hylla_search": {"presence": "keep", "description": "passthrough"}}});
+    assert_eq!(stored(data, KEY).await, Some(canonical.clone()));
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(
+        field(&got, "lagom.policy.summary.origin")["value"],
+        "changed"
+    );
+    assert_eq!(field(&got, KEY)["value"], canonical, "{got}");
+    assert_eq!(
+        field(&got, KEY)["source"],
+        format!("settings:{KEY}"),
+        "{got}"
+    );
+
+    json_out(data, &["reset", KEY]);
+    assert_eq!(stored(data, KEY).await, None, "reset deletes the row");
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(
+        field(&got, "lagom.policy.summary.origin")["value"],
+        "default"
+    );
+}
+
+/// A deny set is a settings row too, and its env switches are screened at the
+/// write: a name off the list is refused naming the variable, never its value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deny_set_is_a_settings_row_and_an_env_value_is_screened() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    const KEY: &str = "deny_set.mine";
+
+    let stderr = refused(
+        data,
+        KEY,
+        r#"{"deny":[],"settings":{"env":{"ANTHROPIC_API_KEY":"sk-cli-leak"}}}"#,
+    );
+    assert!(stderr.contains("ANTHROPIC_API_KEY"), "{stderr}");
+    assert!(!stderr.contains("sk-cli-leak"), "{stderr}");
+
+    let declared = json!({"deny": ["Bash"], "argv_allow": ["claude"]});
+    settings_set(data, KEY, &declared.to_string());
+    assert_eq!(stored(data, KEY).await, Some(declared.clone()));
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(field(&got, "deny_set.mine.origin")["value"], "custom");
+    assert_eq!(field(&got, KEY)["value"], declared);
+
+    let out = hylla(data)
+        .args(["settings", "get", "deny_set.no-such"])
+        .output()
+        .expect("run hylla settings get");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("hylla settings list"),
+        "an unknown name points at the list"
+    );
+}
+
+/// One bad `lagom.policy.*` row does not take `list` down: the others still show, and the bad
+/// row is named as invalid with its reason and the fix. `get` on it still refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_names_a_bad_lagom_row_and_still_shows_the_others() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    const BAD: &str = "lagom.policy.broken";
+    SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db")
+        .setting_set(BAD, &json!({"lagom_policy": 1, "default_presence": "keep"}))
+        .await
+        .expect("a row another build wrote");
+
+    let listed = json_out(data, &["list"]);
+    let rows = listed["rows"].as_array().expect("rows");
+    let keys: Vec<&str> = rows.iter().filter_map(|r| r["key"].as_str()).collect();
+    for good in ["notify", "lagom.policy.summary", "deny_set.claude-summary"] {
+        assert!(keys.contains(&good), "{good} not listed: {keys:?}");
+    }
+    let bad = rows
+        .iter()
+        .find(|r| r["key"] == json!(BAD))
+        .unwrap_or_else(|| panic!("{BAD} not named: {keys:?}"));
+    assert_eq!(field(bad, "lagom.policy.broken.origin")["value"], "invalid");
+    let error = field(bad, "lagom.policy.broken.error")["value"]
+        .as_str()
+        .expect("reason");
+    assert!(error.contains("open"), "{error}");
+    assert!(
+        error.contains("hylla settings reset lagom.policy.broken"),
+        "{error}"
+    );
+
+    let out = hylla(data)
+        .args(["settings", "get", BAD])
+        .output()
+        .expect("run hylla settings get");
+    assert!(!out.status.success(), "get on a bad row must refuse");
+}
+
+#[test]
+fn an_unknown_key_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stderr = refused(dir.path(), "notfy", "{}");
+    assert!(stderr.contains("not a settings row"), "{stderr}");
+}

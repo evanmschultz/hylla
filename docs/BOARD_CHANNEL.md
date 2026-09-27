@@ -7,23 +7,28 @@ Off by default. Research preview in Claude Code.
 
 ## Turn it on
 
-In `hylla.toml`:
+Two parts:
 
-```toml
-[board.channel]
-enabled = true
-poll_interval_ms = 2000     # how often work.db is checked; required
-author = "orchestrator"     # whose questions to watch; see below
-```
+1. How often to check `work.db`, saved once:
 
-Or by env: `HYLLA_BOARD__CHANNEL__ENABLED=true`,
-`HYLLA_BOARD__CHANNEL__POLL_INTERVAL_MS=2000`,
-`HYLLA_BOARD__CHANNEL__AUTHOR=orchestrator`.
+   ```sh
+   hylla settings set board.channel '{"poll_interval_ms":2000}'
+   ```
 
-- **Unpinned serve** (the orchestrator): `author` is required.
-- **Pinned serve** (`--card-id` + `--agent-id`): watches its own card and
-  agent. Leave `author` out, or set it to the same agent.
-- A setting given while `enabled` is not `true` is refused.
+2. Whose questions to watch, per serve:
+
+   ```sh
+   hylla serve --board-channel orchestrator
+   ```
+
+- No flag: no channel. The saved row alone does nothing.
+- The flag with no saved row is refused, naming the command above.
+- **Pinned serve** (`--card-id` + `--agent-id`): the flag must name the same
+  agent. It then watches that card.
+- The author must be non-blank, with no leading or trailing spaces.
+
+The author is a flag, not a setting, because every serve on a data folder
+shares `settings.db`.
 
 ## Launch Claude with it
 
@@ -31,7 +36,7 @@ Or by env: `HYLLA_BOARD__CHANNEL__ENABLED=true`,
 claude --dangerously-load-development-channels server:<name>
 ```
 
-`<name>` is the hylla entry in `.mcp.json` (here: `hylla_researcher`).
+`<name>` is the hylla MCP server's name (in [`BOARD_SETUP.md`](BOARD_SETUP.md): `hylla_board`).
 
 Without the flag, Claude Code drops every event. Nothing breaks; the board
 still holds the answer.
@@ -53,5 +58,5 @@ evan answered: <question title>
 
 - Only answers written **after** the serve started are sent. Nothing is
   replayed after a restart; read the board for older ones.
-- Behind `lagom serve`, an event written in the first moment of startup —
-  while lagom runs its own `initialize` probe — can be lost.
+- Behind Hylla's built-in lagom gate, an event written in the first moment of
+  startup — while the gate runs its own `initialize` probe — can be lost.

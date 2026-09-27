@@ -20,6 +20,12 @@ thiserror = { workspace = true }
 camino = { workspace = true }
 url = { workspace = true }
 lagom-core = { workspace = true }
+# The gate a spawn's `.mcp.json` launches runs inside the Hylla binary itself (`lagom_gate`), so
+# lagom is linked, never installed. Same owned package and tag as lagom-core.
+lagom-proxy = { workspace = true }
+# The committed-band encoding a pinned `edge_version` is derived from, so the band
+# rule lives once. A leaf with no hylla deps.
+hylla-model = { path = "../hylla-model" }
 # Direct killpg(2) syscall for cross-platform process-GROUP teardown. Shelling
 # out to kill(1) misparses the negative-pgid group target on Linux util-linux
 # (needs `--`), silently leaking forked descendants → the CI hang (2026-07-14).

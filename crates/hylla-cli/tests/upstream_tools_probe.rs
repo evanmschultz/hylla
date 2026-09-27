@@ -2,9 +2,9 @@
 //! every tool definition it returns must carry a non-empty JSON-object `input_schema`.
 //!
 //! WHY THE SCHEMA IS THE ORACLE: `ToolDef`'s serde default substitutes `{}` for a missing schema,
-//! and a schema-less definition reaches `compile_authority_overlay` as a `CapabilityGap` that is
-//! only `eprintln!`d. A lost schema is therefore a lost argument pin with no refusal anywhere —
-//! the exact silent authority loss this probe exists to prevent.
+//! and a schema-less definition reaches `compile_authority_overlay` as a tool with no authority
+//! argument, so nothing is pinned. A lost schema is therefore a lost argument pin with no refusal
+//! anywhere — the exact silent authority loss this probe exists to prevent.
 //!
 //! Lives here rather than in `hylla-runtime` because `CARGO_BIN_EXE_hylla` is defined only for
 //! `hylla-cli`'s own test targets. Spawn shape follows `lagom_compat.rs`; the handshake itself is
@@ -72,7 +72,7 @@ fn upstream_tools_probe_returns_every_input_schema_intact() {
         assert!(
             !schema.is_empty(),
             "{}: input_schema is the empty object — the schema was dropped in transit and the \
-             serde default filled it in, which downstream becomes a merely-printed capability gap",
+             serde default filled it in, which downstream pins nothing",
             tool.name
         );
     }

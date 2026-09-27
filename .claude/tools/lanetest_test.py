@@ -1,0 +1,436 @@
+"""lanetest.py and the sweep arm that calls it, against real processes and a fake simctl.
+
+Real processes, because the guard under test is "kill only the exact process recorded": a stub pid
+could not show a reused pid surviving. simctl is a recorded fake (as in devices_test), so no case
+creates or deletes a real simulator, and a delete argv that was never issued proves a refusal.
+Every root is under BOX with CASCADE_REAP_CONFINE_ROOT set.
+"""
+
+import atexit
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lanetest as lt  # noqa: E402
+import reap  # noqa: E402
+
+BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="lanetest-test-box-")
+atexit.register(shutil.rmtree, BOX, True)
+os.environ[reap.CONFINE_VAR] = BOX
+os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
+os.environ.pop(reap.SESSION_ROOT_VAR, None)
+
+lt.LIBRARY = os.path.join(BOX, "Library")
+failures = []
+spawned = []
+# A pid that owned something and is gone (reaped), and one that certainly lives: this process.
+_gone = subprocess.Popen(["/usr/bin/true"])
+_gone.wait()
+DEAD, LIVE = _gone.pid, os.getpid()
+
+
+def fail(msg):
+    failures.append(msg)
+
+
+def cleanup():
+    for pid in spawned:
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+
+
+atexit.register(cleanup)
+
+
+class FakeSim:
+    """simctl with a fixed device list; records every argv."""
+
+    def __init__(self, names):
+        self.devices = {"com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
+            {"name": n, "udid": f"U-{n}", "state": "Booted" if n.startswith("iPhone") else "Shutdown",
+             "isAvailable": True} for n in names]}
+        self.calls = []
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
+            return (0, json.dumps({"devices": self.devices}), "")
+        if argv[:3] in (["xcrun", "simctl", "shutdown"], ["xcrun", "simctl", "delete"]):
+            return (0, "", "")
+        return (1, "", f"unexpected {argv}")
+
+    def deleted(self):
+        return [c[3] for c in self.calls if c[:3] == ["xcrun", "simctl", "delete"]]
+
+
+def new_root(name):
+    root = tempfile.mkdtemp(dir=BOX, prefix=name + "-")
+    reap.init_root(root, repo="/nonexistent-repo")
+    os.environ[reap.SCRATCH_VAR] = root
+    return root
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # A killed child of this process is a zombie until reaped; `ps` still lists it.
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return bool(state.stdout.strip()) and not state.stdout.strip().startswith("Z")
+
+
+def sleeper(job, root, role="app"):
+    pid = lt.spawn(job, ["/bin/sleep", "300"], role, root)
+    spawned.append(pid)
+    return pid
+
+
+def lsof_now():
+    return reap.lsof_snapshot()
+
+
+def release_stops_exactly_its_own():
+    root = new_root("own")
+    pid = sleeper("probe", root)
+    other = sleeper("probe2", root)
+    sim = FakeSim([f"cas-sim-probe-{DEAD}", f"cas-sim-probe-{LIVE}", f"cas-sim-probe2-{DEAD}",
+                   "iPhone 17 Pro", "iPhone 17e"])
+    rep = lt.release("probe", root, sim_runner=sim, lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(pid):
+        fail("release left the lane's recorded process running")
+    if not alive(other):
+        fail("release killed a process recorded for a DIFFERENT lane sharing the name prefix")
+    if os.path.lexists(lt.testdir("probe", root)):
+        fail(f"release left the test dir: {rep}")
+    if not os.path.isdir(lt.testdir("probe2", root)):
+        fail("release deleted a prefix-sibling lane's test dir")
+    if sim.deleted() != [f"U-cas-sim-probe-{DEAD}"]:
+        fail(f"release deleted simulators {sim.deleted()}, not exactly the dead-owner cas-sim-probe")
+
+
+def reused_pid_survives():
+    """A recorded pid whose identity no longer matches is someone else's process now."""
+    root = new_root("reuse")
+    pid = sleeper("reuse", root)
+    path = lt.testdir("reuse", root)
+    recs = lt.records(path)
+    recs[0]["start"] = "Thu Jan  1 00:00:00 1970"
+    with open(os.path.join(path, lt.PIDS), "w") as fh:
+        json.dump(recs, fh)
+    rep = lt.release("reuse", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not alive(pid):
+        fail("release killed a process whose start time differs from the recorded one")
+    if not os.path.isdir(path):
+        fail("release deleted a test dir while a recorded pid could not be proven ours")
+    if not rep["kept"]:
+        fail("release kept the reused pid without saying so")
+
+
+def refuses_unminted():
+    root = new_root("mint")
+    cases = {}
+    bare = lt.testdir("bare", root)
+    os.makedirs(os.path.join(bare, "data"))
+    cases["bare"] = bare
+    wrong = lt.testdir("wrong", root)
+    os.makedirs(wrong)
+    with open(os.path.join(wrong, lt.MARKER), "w") as fh:
+        fh.write("someone-else\n")
+    cases["wrong"] = wrong
+    outside = tempfile.mkdtemp(dir=BOX, prefix="outside-")
+    with open(os.path.join(outside, lt.MARKER), "w") as fh:
+        fh.write("link\n")
+    link = lt.testdir("link", root)
+    os.symlink(outside, link)
+    cases["link"] = link
+    # A marker that is a symlink proves nothing about who made the dir, whatever it names.
+    lnmark = lt.testdir("lnmark", root)
+    os.makedirs(lnmark)
+    named = os.path.join(outside, "named")
+    with open(named, "w") as fh:
+        fh.write("lnmark\n")
+    os.symlink(named, os.path.join(lnmark, lt.MARKER))
+    cases["lnmark"] = lnmark
+    plain = lt.testdir("plain", root)
+    with open(plain, "w") as fh:
+        fh.write("not a dir\n")
+    cases["plain"] = plain
+    cases["absent"] = lt.testdir("absent", root)
+    for job, path in cases.items():
+        sim = FakeSim([f"cas-sim-{job}-{DEAD}"])
+        rep = lt.release(job, root, sim_runner=sim, lsof=lsof_now)
+        if job != "absent" and (not os.path.lexists(path) or rep["deleted"]):
+            fail(f"release deleted {job}'s dir, which it did not mint")
+        if sim.deleted():
+            fail(f"release deleted {job}'s simulators with no test dir minted for it")
+    if not os.path.isfile(os.path.join(outside, lt.MARKER)):
+        fail("release followed a symlinked test dir")
+
+
+def held_dir_kept():
+    """A process working inside the dir that the lane did NOT record still keeps the dir."""
+    root = new_root("held")
+    _, data = lt.ensure("held", root)
+    squatter = subprocess.Popen(["/bin/sleep", "300"], cwd=data)
+    spawned.append(squatter.pid)
+    time.sleep(0.3)
+    rep = lt.release("held", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not os.path.isdir(data):
+        fail(f"release deleted a test dir a running process works in: {rep}")
+    if not alive(squatter.pid):
+        fail("release killed a process it never recorded")
+
+
+def library_state_cleared():
+    """The OS state a lane app wrote under its identifier goes; stable and dev state never does."""
+    root = new_root("lib")
+    mine, stable, dev = "app.hylla.test.lib", "app.hylla", "app.hylla.dev"
+    for ident in (mine, stable, dev):
+        for d in lt.LIBRARY_DIRS:
+            os.makedirs(os.path.join(lt.LIBRARY, d, ident), exist_ok=True)
+        os.makedirs(os.path.join(lt.LIBRARY, "Preferences"), exist_ok=True)
+        open(os.path.join(lt.LIBRARY, "Preferences", ident + ".plist"), "w").close()
+    lt.record_identifier("lib", mine, root)
+    try:
+        lt.record_identifier("evil", dev, root)
+        fail("record_identifier accepted the dev app's identifier")
+    except lt.LaneTestError:
+        pass
+    # A tampered record naming the dev identifier must still be refused at release.
+    path, _ = lt.ensure("evil", root)
+    with open(os.path.join(path, lt.IDENTIFIERS), "w") as fh:
+        json.dump([dev, stable], fh)
+    for job in ("lib", "evil"):
+        lt.release(job, root, sim_runner=FakeSim([]), lsof=lsof_now)
+    left = [d for d in lt.LIBRARY_DIRS if os.path.lexists(os.path.join(lt.LIBRARY, d, mine))]
+    if left or os.path.lexists(os.path.join(lt.LIBRARY, "Preferences", mine + ".plist")):
+        fail(f"release left the lane app's OS state: {left}")
+    for ident in (stable, dev):
+        if not all(os.path.isdir(os.path.join(lt.LIBRARY, d, ident)) for d in lt.LIBRARY_DIRS) or \
+                not os.path.isfile(os.path.join(lt.LIBRARY, "Preferences", ident + ".plist")):
+            fail(f"release deleted OS state of {ident}, which is not a lane test app")
+
+
+def job_names_map_one_to_one():
+    """F1: only names an identifier carries verbatim; F5: no trailing newline slips through."""
+    for bad in ("a.b", "a_b", "A", "A-B", "a-", "a.", "a_", "a--b", "-a", "a\n", "", "a b",
+                "x" * 61, "lane-tauri"):
+        if lt.valid_job(bad):
+            fail(f"valid_job accepted {bad!r}, which does not map one-to-one to an identifier")
+        try:
+            lt.testdir(bad, BOX)
+            fail(f"testdir accepted {bad!r}")
+        except (lt.LaneTestError, reap.ReapError):
+            pass
+    for good in ("a", "a-b", "lane2", "board-ask"):
+        if not lt.valid_job(good):
+            fail(f"control: valid_job refused {good!r}")
+    if _raises(lambda: reap._check_id("lane", "x\n")) is None:
+        fail("reap accepted a lane id with a trailing newline")
+
+
+def _raises(fn):
+    try:
+        fn()
+    except Exception as e:  # noqa: BLE001
+        return e
+    return None
+
+
+def identifiers_are_exact():
+    """M5b: the prefix itself and a longer word are not test identifiers."""
+    root = new_root("ids")
+    for bad in ("app.hylla.test", "app.hylla.testfoo", "app.hylla.testfoo.x", "app.hylla.test.x\n",
+                "app.hylla.test.A", "app.hylla", "app.hylla.dev"):
+        if _raises(lambda b=bad: lt.record_identifier("ids", b, root)) is None:
+            fail(f"record_identifier accepted {bad!r}")
+    if _raises(lambda: lt.record_identifier("ids", "app.hylla.test.ids", root)) is not None:
+        fail("control: record_identifier refused a real test identifier")
+
+
+def unusable_pids_refused():
+    """M9: pid 0 signals the caller's own group, 1 is launchd, a negative one a whole group."""
+    root = new_root("pids")
+    # DEAD: identity is read at record time, and a pid with nothing behind it has none to record.
+    for pid in (0, 1, -5, True, "123", DEAD):
+        if _raises(lambda p=pid: lt.record("pids", p, "app", root)) is None:
+            fail(f"record accepted pid {pid!r}")
+    if lt.records(lt.testdir("pids", root)):
+        fail("a refused pid still reached pids.json")
+
+
+def truly_reused_pid_survives():
+    """M29 + M4b: a live stranger at a recorded pid, holding nothing in the dir, is never killed."""
+    root = new_root("m29")
+    # Neither process holds anything in the test dir: only the identity check can keep the stranger.
+    first = subprocess.Popen(["/bin/sleep", "300"], cwd=BOX, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    spawned.append(first.pid)
+    time.sleep(1.2)  # lstart has one-second resolution
+    stranger = subprocess.Popen(["/bin/sleep", "300"], cwd=BOX, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+    spawned.append(stranger.pid)
+    path, _ = lt.ensure("m29", root)
+    a = lt.identity(first.pid)
+    s = lt.identity(stranger.pid)
+    for label, rec in (("reused pid", {"pid": stranger.pid, "start": a[0], "comm": a[1]}),
+                       ("executable differs", {"pid": stranger.pid, "start": s[0],
+                                               "comm": "/bin/cat"})):
+        with open(os.path.join(path, lt.PIDS), "w") as fh:
+            json.dump([{**rec, "role": "app"}], fh)
+        lt.release("m29", root, sim_runner=FakeSim([]), lsof=lsof_now)
+        if not alive(stranger.pid):
+            fail(f"release killed a stranger at a recorded pid ({label})")
+            return
+        if not os.path.isdir(path):
+            fail(f"release deleted the test dir though a recorded pid was not ours ({label})")
+            return
+
+
+def library_symlinks_kept():
+    """M7: a Library entry that is a symlink is never followed or removed."""
+    root = new_root("sym")
+    ident = "app.hylla.test.sym"
+    lt.record_identifier("sym", ident, root)
+    outside = tempfile.mkdtemp(dir=BOX, prefix="elsewhere-")
+    target_file = os.path.join(outside, "prefs.plist")
+    open(target_file, "w").close()
+    os.makedirs(os.path.join(lt.LIBRARY, "Preferences"), exist_ok=True)
+    os.makedirs(os.path.join(lt.LIBRARY, "Caches"), exist_ok=True)
+    plink = os.path.join(lt.LIBRARY, "Preferences", ident + ".plist")
+    dlink = os.path.join(lt.LIBRARY, "Caches", ident)
+    os.symlink(target_file, plink)
+    os.symlink(outside, dlink)
+    rep = lt.release("sym", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not os.path.islink(plink) or not os.path.islink(dlink):
+        fail("release removed a symlinked Library entry")
+    if not os.path.isfile(target_file):
+        fail("release followed a symlinked Library entry")
+    if rep["failed"]:
+        fail(f"release failed on a symlinked Library entry instead of keeping it: {rep['failed']}")
+
+
+def recheck_before_rmtree():
+    """M25: a dir that stops being ours between the first check and the delete is kept."""
+    root = new_root("m25")
+    path, _ = lt.ensure("m25", root)
+    real = lt._release_library
+
+    def swap_marker(p, report, dry_run):
+        real(p, report, dry_run)
+        with open(os.path.join(path, lt.MARKER), "w") as fh:
+            fh.write("someone-else\n")
+
+    lt._release_library = swap_marker
+    try:
+        lt.release("m25", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    finally:
+        lt._release_library = real
+    if not os.path.isdir(path):
+        fail("release deleted a dir whose marker changed after the first check")
+
+
+def ensure_refuses_existing():
+    """M28: ensure never adopts a dir it did not mint."""
+    root = new_root("m28")
+    path = lt.testdir("m28", root)
+    os.makedirs(path)
+    with open(os.path.join(path, "work.txt"), "w") as fh:
+        fh.write("someone's\n")
+    if _raises(lambda: lt.ensure("m28", root)) is None:
+        fail("ensure adopted an existing dir with no marker")
+    if os.path.exists(os.path.join(path, lt.MARKER)):
+        fail("ensure wrote its marker into a dir it did not mint")
+
+
+def keeper_needs_ttl():
+    root = new_root("ttl")
+    for ttl in (0, -1, None):
+        try:
+            lt.spawn_keeper("ttl", ttl, root)
+            fail(f"spawn_keeper accepted an unbounded TTL {ttl!r}")
+        except lt.LaneTestError:
+            pass
+
+
+def sweep_releases_only_dead_lanes():
+    """The sweep releases a dead lane's test runtime and keeps a live lane's."""
+    root = new_root("sweep")
+    repo = tempfile.mkdtemp(dir=BOX, prefix="repo-")
+    for a in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"],
+              ["config", "user.name", "t"], ["commit", "-q", "--allow-empty", "-m", "x"],
+              ["worktree", "add", "-q", "-b", "work/alive",
+               os.path.join(BOX, os.path.basename(repo) + "-lanes", "wt-alive")]):
+        subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
+    live_pid = sleeper("alive", root)
+    dead_pid = sleeper("dead", root)
+    os.makedirs(lt.testdir("ghost", root))
+    with open(lt.testdir("flat", root), "w") as fh:
+        fh.write("x\n")
+    lt.SIM_RUNNER = FakeSim([f"cas-sim-dead-{DEAD}", f"cas-sim-dead-{LIVE}", f"cas-sim-alive-{DEAD}",
+                             f"cas-sim-ghost-{LIVE}", f"cas-sim-ghost-{DEAD}",
+                             f"cas-sim-flat-{LIVE}", f"cas-sim-flat-{DEAD}", "iPhone 17 Pro"])
+    try:
+        env = dict(os.environ, **{reap.IDLE_VAR: "0"})
+        rep = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now,
+                         registry=os.path.join(root, "none.json"), session_scratch=None)
+    finally:
+        sims, lt.SIM_RUNNER = lt.SIM_RUNNER, None
+    time.sleep(0.2)
+    if alive(dead_pid) or os.path.lexists(lt.testdir("dead", root)):
+        fail(f"sweep left a dead lane's test runtime: {rep['kept']} {rep['failed']}")
+    if not alive(live_pid) or not os.path.isdir(lt.testdir("alive", root)):
+        fail("sweep released a LIVE lane's test runtime")
+    if sims.deleted() != [f"U-cas-sim-dead-{DEAD}"]:
+        fail(f"sweep deleted simulators {sims.deleted()}, not exactly the dead lane's dead-owner one")
+    if not os.path.isdir(lt.testdir("ghost", root)) or not os.path.isfile(lt.testdir("flat", root)):
+        fail("sweep deleted an unmarked or plain-file hylla-lanetest-* entry")
+    dry = reap.sweep(root=root, repo=repo, env=env, now=4e9, lsof=lsof_now, dry_run=True,
+                     registry=os.path.join(root, "none.json"), session_scratch=None)
+    if not alive(live_pid) or dry["deleted"]:
+        fail("a dry-run sweep changed something")
+
+    # Each ownership layer alone. A listing that names a lane git no longer registers: only the
+    # listing keeps it. A listing that missed a lane git does register: only the re-check keeps it.
+    for job, listing, why in (("ghostlane", {"ghostlane"}, "the listing"),
+                              ("alive", set(), "the re-check")):
+        if job == "ghostlane":
+            lt.ensure(job, root)
+        rep = {"deleted": [], "kept": [], "failed": [], "notes": []}
+        lt.SIM_RUNNER = FakeSim([])
+        try:
+            reap._sweep_testdir(lt.TESTDIR_PREFIX + job, os.path.realpath(root), repo, listing,
+                                lsof_now, lambda p: 0, False, rep)
+        finally:
+            lt.SIM_RUNNER = None
+        if not os.path.isdir(lt.testdir(job, root)):
+            fail(f"sweep released {job}'s test runtime, which only {why} said was owned")
+
+
+def main():
+    for case in (release_stops_exactly_its_own, reused_pid_survives, refuses_unminted,
+                 held_dir_kept, library_state_cleared, keeper_needs_ttl,
+                 sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
+                 unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
+                 recheck_before_rmtree, ensure_refuses_existing):
+        try:
+            case()
+        except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
+            fail(f"{case.__name__} crashed: {type(e).__name__}: {e}")
+    for f in failures:
+        print(f)
+    print(f"lanetest: {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

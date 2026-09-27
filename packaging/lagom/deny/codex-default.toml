@@ -24,12 +24,15 @@ deny = []
 # there redirects the whole isolation — measured: an argv-level `env VAR=…`
 # beats the environment handed to the child.
 #
-# These four are what `default_codex` itself launches with:
+# These are what the shipped `codex` profile (hylla-settings
+# `seed/harness_profiles.json`) launches with:
 #   codex                  the program. Name a wrapper or an absolute path here
 #                          if your route launches one; nothing else may run.
 #   exec                   the non-interactive subcommand.
 #   --json                 JSONL events, which OutputMode::CodexJsonl parses.
 #   --skip-git-repo-check  the isolated per-run workspace is never a git repo.
+#   --model                the route's model, attached; the model itself is
+#                          never named here, so changing it needs no floor edit.
 #
 # A FLAG'S VALUE ATTACHES TO ITS FLAG WITH `=` — `--model=gpt-5`, `-m=gpt-5` —
 # and is covered by vouching the flag. A GLUED short value (`-mgpt-5`) is
@@ -41,7 +44,7 @@ deny = []
 # Add a flag here to declare it safe for your route; Hylla enforces the list and
 # refuses the rest. This governs what a DECLARATION may carry into a spawn — it
 # is NOT the capability boundary, which is the lagom seal plus pinned arguments.
-argv_allow = ["codex", "exec", "--json", "--skip-git-repo-check"]
+argv_allow = ["codex", "exec", "--json", "--skip-git-repo-check", "--model"]
 
 # WHAT A DECLARATION MAY SET WITH `-c key=value`. This is the WHOLE gate on
 # `-c`/`--config`: the flag is judged by the KEY it sets, never listed in

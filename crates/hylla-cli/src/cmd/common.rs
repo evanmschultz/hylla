@@ -33,6 +33,18 @@ use hylla_settings::{OpenLockBudget, SettingsDb};
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 
+/// This `hylla` binary, as the gate every agent it spawns launches: absolute, so the harness's
+/// own cwd and `PATH` cannot pick another.
+///
+/// # Errors
+/// The running executable cannot be located or its path is not UTF-8.
+pub fn own_gate() -> anyhow::Result<hylla_harness::GateProgram> {
+    let exe = std::env::current_exe().context("locate the running hylla binary")?;
+    let exe = camino::Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| anyhow::anyhow!("hylla binary path is not UTF-8: {}", p.display()))?;
+    Ok(hylla_harness::GateProgram::new(exe)?)
+}
+
 /// Built-in defaults, least-specific layer of every cascade this crate
 /// builds. Deliberately MINIMAL — only `gdd.wal_dir`.
 ///
@@ -83,7 +95,7 @@ pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> 
 
 /// The folded shipped-definitions layer group, least specific in every cascade
 /// this crate builds.
-fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
+pub(crate) fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
     cascade
         .push(Layer::defaults(DEFAULT_CONFIG_TOML).context("build the built-in defaults layer")?);
     cascade
@@ -103,6 +115,10 @@ fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
     cascade.push(
         Layer::defaults(hylla_config::SPLIT_DEFAULTS_TOML)
             .context("build the content-split defaults layer")?,
+    );
+    cascade.push(
+        Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+            .context("build the work-limits defaults layer")?,
     );
     cascade.push(
         Layer::defaults(hylla_config::NOTIFY_DEFAULTS_TOML)
@@ -295,22 +311,36 @@ async fn compose_with_settings(
     let dirs = resolve_data_dirs(&bootstrap, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
 
-    let (settings_layer, provider_layer) = if path.is_file() {
+    let (settings_layer, provider_layer, component_layer) = if path.is_file() {
         let db = open_settings_at(&bootstrap, path).await?;
         (
             settings_model_layer(&db).await?,
             settings_provider_layer(&db).await?,
+            settings_component_layer(&db).await?,
         )
     } else {
-        (Layer::default(), Layer::default())
+        (Layer::default(), Layer::default(), Layer::default())
     };
 
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade)?;
     cascade.push(settings_layer);
     cascade.push(provider_layer);
+    cascade.push(component_layer);
     push_operator_overrides(&mut cascade, config_path, env)?;
     Ok(cascade)
+}
+
+/// Projects every registered component row (`notify`, `board.channel`) of an
+/// open `settings.db`. Fails LOUD naming the row, for the reason the model
+/// layer does.
+async fn settings_component_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
+    let rows = db
+        .setting_list(None)
+        .await
+        .context("list settings.db rows for the component config layer")?;
+    hylla_config::component_layer(rows.items.into_iter().map(|e| (e.key, e.value)))
+        .context("project settings.db component rows onto their config keypaths")
 }
 
 /// Resolves the five weighted-graph rerank tuning parameters (INV-117) from
@@ -383,7 +413,31 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     db.seed_default_ingest_declarations()
         .await
         .with_context(|| format!("seed the shipped unit rules and language servers into {path}"))?;
+    // From the root's flavor, not this binary's: a debug `hylla` writing to the
+    // installed app's root still sends links that open the stable phone app.
+    db.seed_question_link(dirs.flavor())
+        .await
+        .with_context(|| format!("seed the question link into {path}"))?;
     Ok(db)
+}
+
+/// The production `settings.db` for a READ, opened only when it exists. With no file there, an
+/// empty in-memory store stands in, so a read resolves exactly what a fresh install resolves —
+/// shipped definitions — and mints no state.
+///
+/// # Errors
+/// As [`open_settings_at`].
+pub async fn settings_for_read(config_path: Option<&Utf8Path>) -> anyhow::Result<SettingsDb> {
+    let cascade = build_cascade(config_path)?;
+    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
+    let path = &dirs.settings_db.path;
+    if path.is_file() {
+        open_settings_at(&cascade, path).await
+    } else {
+        SettingsDb::open_in_memory()
+            .await
+            .context("open an empty in-memory settings store")
+    }
 }
 
 /// Opens the persisted-trust store — the real settings.db `trusted_paths`
@@ -956,7 +1010,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: Some(dim),
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1150,6 +1207,116 @@ mod tests {
         );
         assert_eq!(provider.timeout_ms.value.get(), 30_000);
         assert_eq!(provider.connect_timeout_ms.value.get(), 5_000);
+    }
+
+    /// The question link `hylla serve` wires, opened through the one settings
+    /// path every CLI host takes, under a root named by a declaration file.
+    async fn served_link(dir: &std::path::Path, leaf: &str) -> String {
+        let config = camino::Utf8PathBuf::from_path_buf(dir.join(format!("{leaf}.toml"))).unwrap();
+        let root = dir.join(leaf);
+        std::fs::write(
+            &config,
+            format!(
+                "data_dir = {:?}\n",
+                root.to_str().expect("utf8 tempdir path")
+            ),
+        )
+        .unwrap();
+        let db = open_settings_db(Some(&config))
+            .await
+            .expect("open settings");
+        let link = db
+            .question_link()
+            .await
+            .expect("read")
+            .expect("seeded on open");
+        hylla_mcp::notify::question_url(&link, "hylla-work@main/question/q1")
+            .expect("link")
+            .to_string()
+    }
+
+    /// Whichever build this binary is, the installed app's root sends only
+    /// stable links and the dev app's root only dev ones: under a debug test
+    /// build the stable half is the one a binary-keyed rule would get wrong.
+    #[tokio::test]
+    async fn a_stable_root_never_sends_a_dev_link_and_a_dev_root_never_a_stable_one() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+
+        let stable = "hylla://question?id=hylla-work%40main%2Fquestion%2Fq1";
+        let dev = "hylla-dev://question?id=hylla-work%40main%2Fquestion%2Fq1";
+        assert_eq!(served_link(dir.path(), "io.hylla.app").await, stable);
+        assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, dev);
+
+        // A second open of each root, by any binary, leaves its scheme alone.
+        assert_eq!(served_link(dir.path(), "io.hylla.app").await, stable);
+        assert_eq!(served_link(dir.path(), "io.hylla.app-dev").await, dev);
+    }
+
+    /// A component row sits above the shipped definition and below env: the row
+    /// turns notify on, and an env declaration of one field still wins it.
+    #[tokio::test]
+    async fn a_component_row_beats_shipped_and_loses_to_env() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open settings.db");
+        db.setting_set(
+            hylla_config::NOTIFY_ROW,
+            &serde_json::json!({"enabled": true, "kind": "ntfy",
+                "url": "https://ntfy.example/t", "timeout_ms": 5000, "connect_timeout_ms": 3000}),
+        )
+        .await
+        .expect("write the notify row");
+
+        let env_var = "HYLLA_NOTIFY__TIMEOUT_MS";
+        let cascade = compose_with_settings(
+            Some(&config),
+            Layer::from_pairs(std::iter::once((env_var.to_owned(), "7".to_owned()))),
+        )
+        .await
+        .expect("composes");
+        let hylla_config::NotifyConfig::Enabled(sink) =
+            hylla_config::resolve_notify_config(&cascade).expect("resolves")
+        else {
+            panic!("the row turned notify on");
+        };
+        assert_eq!(
+            sink.url.provenance,
+            Provenance::Settings("notify".to_owned())
+        );
+        assert_eq!(sink.timeout_ms.value.get(), 7, "env must outrank the row");
+        assert_eq!(
+            sink.timeout_ms.provenance,
+            Provenance::Env(env_var.to_owned())
+        );
+    }
+
+    /// A component row that cannot be read back fails startup naming the row.
+    #[tokio::test]
+    async fn a_malformed_component_row_fails_loud_naming_the_row() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open settings.db");
+        db.setting_set(
+            hylla_config::BOARD_CHANNEL_ROW,
+            &serde_json::json!({"enabled": true}),
+        )
+        .await
+        .expect("write a stale row");
+        let err = compose_with_settings(Some(&config), Layer::default())
+            .await
+            .expect_err("a malformed row must refuse");
+        assert!(format!("{err:#}").contains("board.channel"), "{err:#}");
     }
 
     /// A stored row that cannot be read back FAILS LOUD naming the row —

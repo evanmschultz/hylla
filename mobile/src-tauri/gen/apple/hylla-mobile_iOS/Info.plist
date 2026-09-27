@@ -72,5 +72,16 @@
 			</array>
 		</dict>
 	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>io.hylla.mobile.question</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>hylla</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

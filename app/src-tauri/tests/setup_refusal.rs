@@ -64,7 +64,7 @@ fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
     let names_row = |line: &str| {
         line.contains("remote terminal:")
             && line.contains(&format!("`{}`", hylla_settings::PHONE_LINK_KEY))
-            && line.contains("Settings > Phone link")
+            && line.contains("Settings > Pairing")
     };
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut logged = Vec::new();

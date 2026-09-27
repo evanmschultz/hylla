@@ -42,7 +42,7 @@ impl fmt::Display for PairingError {
             Self::Link(e) => write!(f, "no pairing link to show: {e}"),
             Self::UnspecifiedHost(addr) => write!(
                 f,
-                "remote terminal is bound to {addr}, which a phone cannot dial; declare an explicit address to show a pairing link"
+                "Pairing listens on {addr}, which a phone cannot dial. Pick this computer's own address."
             ),
             Self::Fingerprint(e) => write!(f, "no key fingerprint to show: {e}"),
             Self::Qr(e) => write!(f, "no pairing QR code to show: {e}"),

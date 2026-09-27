@@ -6,7 +6,7 @@ type Props = {
   onOpen: () => void;
 };
 
-/** A Hylla surface that still lives in its own tab, reachable from the rail. */
+/** Where a live view cannot fit (the phone's drawer): one line and a way to open it. */
 export function FeatureLaunchPanel({ title, line, action, onOpen }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-3">

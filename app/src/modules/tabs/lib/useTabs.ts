@@ -1,4 +1,5 @@
 import { isMarkdownPath } from "@/lib/utils";
+import { VIEW_NAME } from "@/lib/viewNames";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   findLeafCwd,
@@ -42,9 +43,8 @@ export type TerminalTab = TabBase & {
 };
 
 /**
- * The first screen. Not a {@link FeatureKind}: those open as their own desktop
- * window via `${kind}.html`, and a welcome surface belongs in the workspace the
- * person is already looking at.
+ * The first screen. Not a {@link FeatureKind}: those are pages with their own
+ * data feeds that also run standalone, and a welcome surface has neither.
  */
 export type HomeTab = TabBase & {
   id: number;
@@ -52,7 +52,7 @@ export type HomeTab = TabBase & {
   title: string;
 };
 
-/** In-app graph and kanban: the phone cannot show a second window. */
+/** Graph and kanban, in the one app window on every build. */
 export type FeatureKind = "graph" | "kanban";
 
 export type FeatureTab = TabBase & {
@@ -147,10 +147,7 @@ export type Tab =
   | FeatureTab
   | HomeTab;
 
-const FEATURE_TITLE: Record<FeatureKind, string> = {
-  graph: "Graph",
-  kanban: "Kanban",
-};
+const FEATURE_TITLE: Record<FeatureKind, string> = VIEW_NAME;
 
 export type TabPatch = Partial<{
   title: string;

@@ -33,6 +33,14 @@ use tempfile::TempDir;
 pub const ARTIFACT_ID: &str = "hylla-foundation/fixture";
 pub const BRANCH: &str = "main";
 
+/// The artifact type and prompt set every fixture ingest declares.
+pub const ARTIFACT_TYPE: &str = "code";
+pub const PROMPT_SET: &str = "default";
+
+/// `go.mod` has no parse route, so the ingest leaves it out; gopls still reads
+/// it from the materialized workspace.
+pub const FIXTURE_IGNORE: &[&str] = &["go.mod"];
+
 /// Checked-in fixture root; copied into a fresh git repo per test.
 pub const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/foundation");
 
@@ -88,6 +96,11 @@ pub fn scope() -> Scope {
 
 /// Reads the checked-in fixture tree.
 pub fn fixture_files() -> Files {
+    files_under(FIXTURE_DIR)
+}
+
+/// Every file under a checked-in tree, keyed by its path relative to `dir`.
+pub fn files_under(dir: &str) -> Files {
     fn walk(root: &Utf8Path, dir: &Utf8Path, out: &mut Files) {
         for entry in std::fs::read_dir(dir).expect("setup: read fixture dir") {
             let entry = entry.expect("setup: fixture dir entry");
@@ -108,7 +121,7 @@ pub fn fixture_files() -> Files {
             }
         }
     }
-    let root = Utf8PathBuf::from(FIXTURE_DIR);
+    let root = Utf8PathBuf::from(dir);
     let mut out = Files::new();
     walk(&root, &root, &mut out);
     assert!(!out.is_empty(), "setup: fixture tree at {root} is empty");
@@ -225,6 +238,28 @@ impl GitRepo {
         self.branches.lock().expect("setup: branch map")[branch]
             .1
             .clone()
+    }
+
+    /// `branch`'s files the fixture ingest reads: [`FIXTURE_IGNORE`] removed by
+    /// the ingest's own matcher, so the artifact under test is exactly what
+    /// ingest was declared to take. Each pattern must drop a file, or the
+    /// declaration has drifted from the fixture.
+    pub fn ingested_files(&self, branch: &str) -> Files {
+        let ignore =
+            hylla_ingest::CallIgnore::new(FIXTURE_IGNORE).expect("setup: fixture ignore compiles");
+        let (kept, dropped): (Files, Files) = self
+            .files(branch)
+            .into_iter()
+            .partition(|(path, _)| !ignore.ignores(Utf8Path::new(path)));
+        for pattern in FIXTURE_IGNORE {
+            let one = hylla_ingest::CallIgnore::new(&[pattern]).expect("setup: pattern compiles");
+            assert!(
+                dropped.keys().any(|p| one.ignores(Utf8Path::new(p))),
+                "setup: fixture ignore `{pattern}` matches no file on `{branch}`"
+            );
+        }
+        assert!(!kept.is_empty(), "setup: fixture ignore drops every file");
+        kept
     }
 
     /// Points HEAD at `branch` and makes the worktree + index match it.
@@ -366,7 +401,9 @@ impl Foundation {
                 allow_dirty,
                 doi: None,
                 split_max_chars: None,
-                prompt_profile: None,
+                artifact_type: ARTIFACT_TYPE.to_owned(),
+                prompt_profile: PROMPT_SET.to_owned(),
+                ignore: FIXTURE_IGNORE.iter().map(|p| (*p).to_owned()).collect(),
             },
         )
         .await

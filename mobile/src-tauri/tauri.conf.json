@@ -45,5 +45,10 @@
       "minimumSystemVersion": "15.0",
       "infoPlist": "ios-template/Info.identity.plist"
     }
+  },
+  "plugins": {
+    "hylla-link": {
+      "scheme": "hylla"
+    }
   }
 }

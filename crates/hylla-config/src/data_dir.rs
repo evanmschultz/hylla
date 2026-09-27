@@ -39,19 +39,16 @@ pub const HYLLA_APP_ID: &str = "io.hylla.app";
 /// (`HYLLA_DATA_DIR` env / `data_dir` TOML).
 const DATA_DIR_KEY: &str = "data_dir";
 
+/// The environment spelling of [`DATA_DIR_KEY`]. Named so a process handing its OWN resolved
+/// root to a child it spawns writes the one variable this cascade reads, never a copy of it.
+pub const DATA_DIR_VAR: &str = "HYLLA_DATA_DIR";
+
 /// The cascade key holding a most-specific corpus-db path override.
 const DB_PATH_KEY: &str = "storage.db_path";
 
 /// The `:memory:` in-process sentinel — an ephemeral libsql db, never a
 /// filesystem path; passed through unchanged.
 const MEMORY_SENTINEL: &str = ":memory:";
-
-/// The cascade key holding the lagom policy-asset root
-/// (`HYLLA_LAGOM__POLICY_ROOT` env / `lagom.policy_root` TOML).
-///
-/// Deliberately NOT under [`DataDirs::root`]: policy assets are DECLARED
-/// inputs, not Hylla-owned state, so there is no default to place there.
-pub const POLICY_ROOT_KEY: &str = "lagom.policy_root";
 
 /// Marks a process as a test run that must never reach the real data root.
 ///
@@ -90,10 +87,6 @@ pub enum PathProvenance {
     DbPathOverride(Provenance),
     /// Corpus db: the `:memory:` in-process sentinel.
     Memory,
-    /// Lagom policy-asset root: the cascade [`POLICY_ROOT_KEY`], verbatim.
-    /// Inner = the layer that supplied the key. The ONLY provenance this
-    /// root can carry — an undeclared policy root has no path at all.
-    PolicyRootKey(Provenance),
 }
 
 /// A resolved path paired with the reason it has the value it has.
@@ -180,7 +173,7 @@ impl DataDirs {
     /// (`agent-runs/` beneath [`DataDirs::root`]).
     ///
     /// Hylla-owned short-lived scratch state, NOT a user declaration — so it
-    /// has a default under the root, unlike [`resolve_policy_root`]. Derived
+    /// has a default under the root. Derived
     /// from the root and never from [`DataDirs::corpus_db`]: a
     /// `storage.db_path` override moves the CORPUS db only, so run trees must
     /// not follow the corpus off-root, mirroring [`DataDirs::settings_db`].
@@ -203,7 +196,7 @@ impl DataDirs {
     /// resume re-run work already paid for.
     ///
     /// Hylla-owned derived state, not a user declaration — hence a default
-    /// under the root, unlike [`resolve_policy_root`]. Derived from the root
+    /// under the root. Derived from the root
     /// and never from [`DataDirs::corpus_db`]: a `storage.db_path` override
     /// moves the CORPUS db only, so a corpus parked on a shared volume must not
     /// scatter cache entries beside it.
@@ -231,7 +224,7 @@ impl DataDirs {
     /// workspace.
     ///
     /// Hylla-owned short-lived scratch state, not a user declaration — hence a
-    /// default under the root, unlike [`resolve_policy_root`]. Derived from the
+    /// default under the root. Derived from the
     /// root and never from [`DataDirs::corpus_db`]: a `storage.db_path`
     /// override moves the CORPUS db only.
     ///
@@ -271,34 +264,6 @@ pub fn resolve_data_dirs(
         corpus_db,
         settings_db,
         blobs,
-    })
-}
-
-/// Resolve the lagom policy-asset root from the cascade.
-///
-/// A FREE FUNCTION rather than a [`DataDirs`] field for the reason spelled
-/// out on [`DataDirs::audit_db`]: additive, so no literal `DataDirs { .. }`
-/// construction in the workspace churns.
-///
-/// Undeclared = [`ConfigError::MissingPolicyRoot`], NEVER a guessed path.
-/// Hylla chooses no location the user did not declare, and a plausible
-/// default under [`DataDirs::root`] would be exactly the hardcode this
-/// function exists to refuse.
-pub fn resolve_policy_root(cascade: &crate::Cascade) -> Result<ResolvedPath, ConfigError> {
-    let Some(resolved) = cascade.resolve_optional::<String>(POLICY_ROOT_KEY)? else {
-        return Err(ConfigError::MissingPolicyRoot {
-            key: POLICY_ROOT_KEY.to_owned(),
-        });
-    };
-    // Empty = cwd-relative asset loads under FALSE declared provenance.
-    if resolved.value.trim().is_empty() {
-        return Err(ConfigError::EmptyPathValue {
-            key: POLICY_ROOT_KEY.to_owned(),
-        });
-    }
-    Ok(ResolvedPath {
-        path: Utf8PathBuf::from(resolved.value),
-        provenance: PathProvenance::PolicyRootKey(resolved.provenance),
     })
 }
 
@@ -393,11 +358,48 @@ fn resolve_corpus_db(
     })
 }
 
+/// The leaf marker a dev build's data root carries.
+const DEV_SUFFIX: &str = "-dev";
+
+/// Which build a data root belongs to.
+///
+/// Read from the root, never from the running binary: a debug CLI pointed at
+/// the installed app's root is a stable host, and one pointed at a `-dev` root
+/// is a dev host. Anything that must not cross between the two — a push link
+/// that opens the stable or the dev phone app — keys on this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataFlavor {
+    /// The installed release's root, and any root named without the marker.
+    Stable,
+    /// A root whose leaf carries the `-dev` marker a debug build appends.
+    Dev,
+}
+
+impl DataFlavor {
+    /// Dev iff the root's leaf ends in the marker [`resolve_data_dirs`] appends
+    /// for a debug build — the same constant, so the two cannot disagree.
+    #[must_use]
+    pub fn of_root(root: &Utf8Path) -> Self {
+        match root.file_name() {
+            Some(leaf) if leaf.ends_with(DEV_SUFFIX) => Self::Dev,
+            _ => Self::Stable,
+        }
+    }
+}
+
+impl DataDirs {
+    /// Which build this root belongs to; see [`DataFlavor`].
+    #[must_use]
+    pub fn flavor(&self) -> DataFlavor {
+        DataFlavor::of_root(&self.root.path)
+    }
+}
+
 /// Append `-dev` to `leaf` in debug builds, leave it unchanged in release —
 /// so dev-mode data (repo-cloners) never collides with an installed release.
 fn with_dev_suffix(leaf: &str) -> String {
     if cfg!(debug_assertions) {
-        format!("{leaf}-dev")
+        format!("{leaf}{DEV_SUFFIX}")
     } else {
         leaf.to_owned()
     }
@@ -437,6 +439,47 @@ mod tests {
         cascade
     }
 
+    /// The flavor follows the root a host resolved, whatever the binary: a
+    /// debug test binary naming the installed app's root is a stable host.
+    #[test]
+    fn the_flavor_is_read_from_the_root_not_the_binary() {
+        let stable = cascade_from(&[(DATA_DIR_VAR, "/Library/io.hylla.app")]);
+        let dev = cascade_from(&[(DATA_DIR_VAR, "/Library/io.hylla.app-dev")]);
+        assert_eq!(
+            resolve_data_dirs(&stable, None).unwrap().flavor(),
+            DataFlavor::Stable
+        );
+        assert_eq!(
+            resolve_data_dirs(&dev, None).unwrap().flavor(),
+            DataFlavor::Dev
+        );
+        // A fed base takes the build's own marker, and reads back as that build.
+        let fed = resolve_data_dirs(
+            &Cascade::new(),
+            Some(Utf8Path::new("/Library/io.hylla.app")),
+        )
+        .unwrap();
+        let built = if cfg!(debug_assertions) {
+            DataFlavor::Dev
+        } else {
+            DataFlavor::Stable
+        };
+        assert_eq!(fed.flavor(), built);
+        // Only the leaf counts: a `-dev` parent does not make a stable root dev.
+        assert_eq!(
+            DataFlavor::of_root(Utf8Path::new("/x-dev/io.hylla.app")),
+            DataFlavor::Stable
+        );
+    }
+
+    /// A child handed [`DATA_DIR_VAR`] resolves the root its parent resolved, verbatim.
+    #[test]
+    fn the_data_dir_var_is_the_spelling_this_cascade_reads() {
+        let cascade = cascade_from(&[(DATA_DIR_VAR, "/parent/resolved/root")]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("resolves");
+        assert_eq!(dirs.root.path, Utf8PathBuf::from("/parent/resolved/root"));
+    }
+
     /// (a) An injected `HYLLA_DATA_DIR` is the root verbatim, with NO `-dev`
     /// suffix even in a debug build, and carries env provenance.
     #[test]
@@ -464,57 +507,6 @@ mod tests {
         assert_eq!(
             dirs.blobs.path,
             Utf8PathBuf::from("/custom/hylla/state/blobs")
-        );
-    }
-
-    /// (1) A declared policy root resolves to exactly that path, carrying
-    /// provenance naming the layer that supplied it.
-    #[test]
-    fn declared_policy_root_resolves_verbatim_with_layer_provenance() {
-        let cascade = cascade_from(&[("HYLLA_LAGOM__POLICY_ROOT", "/declared/packaging/lagom")]);
-
-        let resolved = resolve_policy_root(&cascade).expect("declared key resolves");
-
-        assert_eq!(
-            resolved.path,
-            Utf8PathBuf::from("/declared/packaging/lagom")
-        );
-        assert_eq!(
-            resolved.provenance,
-            PathProvenance::PolicyRootKey(Provenance::Env("HYLLA_LAGOM__POLICY_ROOT".to_owned()))
-        );
-    }
-
-    /// (2) Control for the clause above: the SAME cascade shape with the key
-    /// omitted returns a typed error naming the key, and NO path — in
-    /// particular nothing under a data root the cascade also declares.
-    #[test]
-    fn undeclared_policy_root_is_a_typed_error_naming_the_key_never_a_path() {
-        let cascade = cascade_from(&[("HYLLA_DATA_DIR", "/custom/hylla/state")]);
-
-        let err = resolve_policy_root(&cascade).expect_err("undeclared must not resolve");
-
-        assert!(
-            matches!(&err, ConfigError::MissingPolicyRoot { key } if key == POLICY_ROOT_KEY),
-            "expected MissingPolicyRoot naming {POLICY_ROOT_KEY}, got {err:?}"
-        );
-        // The declared data root is genuinely resolvable, so a fallback under
-        // it was AVAILABLE and still must not have been taken.
-        let dirs = resolve_data_dirs(&cascade, None).expect("data root resolves");
-        assert_eq!(dirs.root.path, Utf8PathBuf::from("/custom/hylla/state"));
-    }
-
-    /// Guard: a declared-but-empty policy root would load assets
-    /// cwd-relative under FALSE declared provenance.
-    #[test]
-    fn empty_policy_root_value_is_rejected_rather_than_used_verbatim() {
-        let cascade = cascade_from(&[("HYLLA_LAGOM__POLICY_ROOT", "   ")]);
-
-        let err = resolve_policy_root(&cascade).expect_err("empty must not resolve");
-
-        assert!(
-            matches!(&err, ConfigError::EmptyPathValue { key } if key == POLICY_ROOT_KEY),
-            "expected EmptyPathValue naming {POLICY_ROOT_KEY}, got {err:?}"
         );
     }
 

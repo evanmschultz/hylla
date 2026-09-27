@@ -111,6 +111,22 @@ pub mod analogy {
             /// Number of vectors the embedder actually returned.
             actual: usize,
         },
+        /// Two vectors of different widths: a cosine over them would compare
+        /// only their common prefix, so the score would be fabricated. Checked
+        /// whether or not a width was declared.
+        #[error(
+            "embedding width mismatch: `{first}` has {first_width} values, `{other}` has {other_width}"
+        )]
+        EmbeddingWidthMismatch {
+            /// The concept whose width every other vector is held to.
+            first: smol_str::SmolStr,
+            /// Its vector length.
+            first_width: usize,
+            /// The first concept found at a different width.
+            other: smol_str::SmolStr,
+            /// That concept's vector length.
+            other_width: usize,
+        },
     }
 }
 

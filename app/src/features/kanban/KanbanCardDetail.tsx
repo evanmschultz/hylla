@@ -41,6 +41,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  useEffect,
   useId,
   useRef,
   useState,
@@ -227,6 +228,21 @@ function jumpTo(e: MouseEvent<HTMLAnchorElement>, domId: string): void {
   target.focus();
 }
 
+/**
+ * Moves focus to the question a tapped push named — its answer box when it is
+ * open — and brings it into view. `false` when the panel does not hold it.
+ */
+function focusLinkedQuestion(questionId: string): boolean {
+  const panel = document.querySelector('[data-testid="kanban-card-detail"]');
+  const item = [
+    ...(panel?.querySelectorAll<HTMLElement>("[data-question-id]") ?? []),
+  ].find((el) => el.dataset.questionId === questionId);
+  if (item === undefined) return false;
+  (item.querySelector<HTMLElement>("textarea") ?? item).focus();
+  item.scrollIntoView?.({ block: "center" });
+  return true;
+}
+
 function QuestionItem({
   cardId,
   question,
@@ -235,6 +251,7 @@ function QuestionItem({
   client,
   onAnswered,
   boxRef,
+  linked,
 }: {
   cardId: string;
   question: KanbanQuestion;
@@ -243,6 +260,8 @@ function QuestionItem({
   client: HyllaClient;
   onAnswered: (outcome: CardAnswerOutcome) => void;
   boxRef?: Ref<HTMLTextAreaElement>;
+  /** The question a tapped push opened. */
+  linked: boolean;
 }): ReactElement {
   const open = question.answers.length === 0;
   const { headline, detail } = questionText(question);
@@ -258,7 +277,10 @@ function QuestionItem({
       aria-labelledby={headingId}
       data-question-id={question.id}
       data-question-open={open}
-      className="flex flex-col gap-2 rounded-md border px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring"
+      data-question-linked={linked || undefined}
+      className={`flex flex-col gap-2 rounded-md border px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring ${
+        linked ? "border-primary" : ""
+      }`}
     >
       <h4 id={headingId} className="text-base font-medium break-words">
         {headline}
@@ -335,6 +357,7 @@ function Entries({
  * @param onClose the developer dismissed the panel (Esc, overlay, close button)
  * @param onAnswered an answer was accepted, so the board is stale
  * @param onCloseAutoFocus where focus goes on close; defaults to Radix's own
+ * @param focusQuestionId the question a tapped push opened; focus lands on it
  */
 export function KanbanCardDetail({
   card,
@@ -342,12 +365,14 @@ export function KanbanCardDetail({
   onClose,
   onAnswered,
   onCloseAutoFocus,
+  focusQuestionId = null,
 }: {
   card: DetailCard | null;
   client: HyllaClient;
   onClose: () => void;
   onAnswered: () => void;
   onCloseAutoFocus?: (e: Event) => void;
+  focusQuestionId?: string | null;
 }): ReactElement {
   const firstBox = useRef<HTMLTextAreaElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -359,6 +384,15 @@ export function KanbanCardDetail({
   const board = card !== null && isBoardCard(card);
   const savedText =
     saved !== null && saved.cardId === card?.id ? saved.text : null;
+
+  // A tap naming another question on the card already open: no open event
+  // fires, so focus moves here.
+  const cardOpen = card !== null;
+  useEffect(() => {
+    if (cardOpen && focusQuestionId !== null) {
+      focusLinkedQuestion(focusQuestionId);
+    }
+  }, [cardOpen, focusQuestionId]);
 
   const answered = (cardId: string, outcome: CardAnswerOutcome): void => {
     setSaved({ cardId, text: answeredMessage(outcome) });
@@ -376,6 +410,14 @@ export function KanbanCardDetail({
           data-card-kind={board ? "board" : "step"}
           className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-md"
           onOpenAutoFocus={(e) => {
+            // A tapped push named one question: land there first.
+            if (
+              focusQuestionId !== null &&
+              focusLinkedQuestion(focusQuestionId)
+            ) {
+              e.preventDefault();
+              return;
+            }
             // An open question is why the developer is here: land on its box.
             if (firstBox.current !== null) {
               e.preventDefault();
@@ -433,6 +475,7 @@ export function KanbanCardDetail({
                       client={client}
                       onAnswered={(outcome) => answered(card.id, outcome)}
                       boxRef={q === firstOpen ? firstBox : undefined}
+                      linked={q.id === focusQuestionId}
                     />
                   ))}
                 </ul>

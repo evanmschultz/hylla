@@ -37,8 +37,9 @@ impl Eligibility {
 /// Why a node was classified [`Eligibility::Ineligible`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IneligibleReason {
-    /// The declaration classes the node's kind `graph_only`: structure the
-    /// graph keeps (statements, analysis sites) that is never summarized.
+    /// The declaration classes the node's kind `graph_only`, or a kind rule
+    /// declares it not summarized: structure the graph keeps (statements,
+    /// analysis sites, lockfile packages) that is never summarized.
     GraphOnly,
     /// A reference to code outside this artifact that Hylla did not ingest the
     /// body of: nothing to ground a summary in.
@@ -93,9 +94,11 @@ pub enum EligibilityError {
         /// Its stored kind.
         kind: SmolStr,
     },
-    /// Neither a parser kind nor one Hylla's own builders mint.
+    /// Neither a parser kind, one Hylla's own builders mint, nor a declared
+    /// kind rule.
     #[error(
-        "node `{node}` has kind `{kind}`, which is neither a declared parser kind nor a builder kind"
+        "node `{node}` has kind `{kind}`, which is neither a declared parser kind, a builder kind, \
+         nor named by the declared enrichment kind rules"
     )]
     UnknownKind {
         /// The unclassifiable node.
@@ -110,6 +113,15 @@ pub enum EligibilityError {
         /// The repeated language.
         language: String,
     },
+    /// A kind rule naming a parser or builder kind: those classes come from
+    /// elsewhere, so the rule could never take effect.
+    #[error(
+        "enrichment kind rule `{kind}` names a parser or builder kind, which the rule cannot govern"
+    )]
+    ShadowedKindRule {
+        /// The kind the rule names.
+        kind: String,
+    },
 }
 
 impl EligibilityError {
@@ -121,7 +133,8 @@ impl EligibilityError {
             EligibilityError::Undeclared { kind, .. }
             | EligibilityError::Unroutable { kind, .. }
             | EligibilityError::UnknownKind { kind, .. } => Some(kind.as_str()),
-            EligibilityError::DuplicateLanguage { .. } => None,
+            EligibilityError::DuplicateLanguage { .. }
+            | EligibilityError::ShadowedKindRule { .. } => None,
         }
     }
 }
@@ -179,6 +192,7 @@ fn builder_kind(kind: &str) -> Option<Eligibility> {
 pub struct DeclaredEligibilityPolicy {
     rules: BTreeMap<String, UnitRules>,
     language_of: LanguageOf,
+    kind_rules: BTreeMap<String, bool>,
 }
 
 impl DeclaredEligibilityPolicy {
@@ -199,7 +213,31 @@ impl DeclaredEligibilityPolicy {
                 return Err(EligibilityError::DuplicateLanguage { language });
             }
         }
-        Ok(Self { rules, language_of })
+        Ok(Self {
+            rules,
+            language_of,
+            kind_rules: BTreeMap::new(),
+        })
+    }
+
+    /// Adds the declared class of kinds no language declares — what ingest's
+    /// surface builders mint — as `(exact kind, summarized)`. A kind neither
+    /// here nor classified elsewhere stays an [`EligibilityError::UnknownKind`].
+    ///
+    /// # Errors
+    /// [`EligibilityError::ShadowedKindRule`] for a rule naming a parser or
+    /// builder kind: it would be silently outranked.
+    pub fn with_kind_rules(
+        mut self,
+        kind_rules: impl IntoIterator<Item = (String, bool)>,
+    ) -> Result<Self, EligibilityError> {
+        for (kind, summarized) in kind_rules {
+            if kind.starts_with(PARSER_KIND_PREFIX) || builder_kind(&kind).is_some() {
+                return Err(EligibilityError::ShadowedKindRule { kind });
+            }
+            self.kind_rules.insert(kind, summarized);
+        }
+        Ok(self)
     }
 
     fn declared_class(
@@ -232,6 +270,13 @@ impl EligibilityPolicy for DeclaredEligibilityPolicy {
         let kind = node.kind.as_str();
         if let Some(fixed) = builder_kind(kind) {
             return Ok(fixed);
+        }
+        if let Some(summarized) = self.kind_rules.get(kind) {
+            return Ok(if *summarized {
+                Eligibility::Summarizable
+            } else {
+                Eligibility::Ineligible(IneligibleReason::GraphOnly)
+            });
         }
         let Some(parser_kind) = kind.strip_prefix(PARSER_KIND_PREFIX) else {
             return Err(EligibilityError::UnknownKind {
@@ -412,6 +457,47 @@ mod tests {
         ];
         for (kind, expect) in cases {
             assert_eq!(policy.classify(&node_with_kind(kind)), Ok(expect), "{kind}");
+        }
+    }
+
+    /// A surface kind is classed by the declared kind rules, and one they do
+    /// not name still refuses.
+    #[test]
+    fn surface_kinds_follow_the_declared_kind_rules() {
+        let policy = fixture_policy()
+            .with_kind_rules([
+                ("build.Lockfile.Cargo".to_string(), false),
+                ("ci.Workflow".to_string(), true),
+            ])
+            .expect("no shadowing");
+        let lockfile = policy
+            .classify(&node_with_kind("build.Lockfile.Cargo"))
+            .expect("declared");
+        assert_eq!(
+            lockfile,
+            Eligibility::Ineligible(IneligibleReason::GraphOnly)
+        );
+        assert!(lockfile.satisfies_containment());
+        assert_eq!(
+            policy.classify(&node_with_kind("ci.Workflow")),
+            Ok(Eligibility::Summarizable)
+        );
+        assert!(matches!(
+            policy.classify(&node_with_kind("build.Dockerfile")),
+            Err(EligibilityError::UnknownKind { .. })
+        ));
+    }
+
+    #[test]
+    fn a_kind_rule_naming_a_parser_or_builder_kind_is_refused() {
+        for kind in ["code.function", "container.crate", "doc.Section"] {
+            assert_eq!(
+                fixture_policy()
+                    .with_kind_rules([(kind.to_string(), false)])
+                    .map(|_| ()),
+                Err(EligibilityError::ShadowedKindRule { kind: kind.into() }),
+                "{kind}"
+            );
         }
     }
 

@@ -7,7 +7,7 @@
 //! A kind the declaration does not name is an error, never a default class: a
 //! guessed class would silently embed or summarize the wrong nodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -94,6 +94,84 @@ pub enum UnitRuleError {
     /// A container declaration named no kind, so its nodes would carry none.
     #[error("container declaration names no kind")]
     EmptyContainerKind,
+    /// A call-hierarchy kind the declaration does not class a `unit`.
+    #[error(
+        "call-hierarchy kind `{kind}` for language `{language}` is not declared a unit, so it is never asked about"
+    )]
+    CallHierarchyKindNotUnit { language: String, kind: String },
+    /// A re-export declaration naming no statement kind or no name kind would
+    /// ask the server about nothing while reading as declared.
+    #[error(
+        "re-export declaration for language `{language}` names no {missing} kind, so no re-export would ever be asked about"
+    )]
+    EmptyReExportRule {
+        language: String,
+        missing: &'static str,
+    },
+}
+
+/// Where a language re-exports a name, as syntax: the statements that do it
+/// and the names inside them a language server is asked to place.
+///
+/// Every field but `files` is a grammar kind of the language's parser, node or
+/// token, never a keyword or a text pattern, so the rule reads the same tree the
+/// graph is built from.
+///
+/// Only EXPOSED names are placed. A module a path passes through is where a
+/// name comes from, not something exposed: placing it would make a module
+/// depend on its own parent. A QUALIFIER is a named node directly followed by
+/// a `separators` token or directly preceded by a `sources` token; its names
+/// are placed only when nothing beside it places one — a glob exposes the
+/// module its qualifier names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReExportRule {
+    /// Statement kinds that can re-export: Rust `use_declaration`, TypeScript
+    /// `export_statement`.
+    pub statements: BTreeSet<String>,
+    /// A node or token kind the statement must hold as a direct child to
+    /// re-export, when the statement kind alone also covers what does not:
+    /// Rust's `visibility_modifier`, TypeScript's `from`. `None` when every
+    /// such statement re-exports.
+    #[serde(default)]
+    pub requires_child: Option<String>,
+    /// Kinds whose position is put to the server.
+    pub names: BTreeSet<String>,
+    /// Tokens joining a path: what precedes one is a qualifier, so a path
+    /// places its last segment (Rust `::`, Python `.`).
+    #[serde(default)]
+    pub separators: BTreeSet<String>,
+    /// Tokens introducing the module names come from: what follows one is a
+    /// qualifier (Python and TypeScript `from`).
+    #[serde(default)]
+    pub sources: BTreeSet<String>,
+    /// Kinds never read, for statements or names: a statement in a function
+    /// body binds a local, and a visibility path exposes nothing.
+    #[serde(default)]
+    pub skip: BTreeSet<String>,
+    /// File names whose statements re-export; empty for every file.
+    #[serde(default)]
+    pub files: BTreeSet<String>,
+}
+
+impl ReExportRule {
+    /// The first empty half of the rule, named for `language`.
+    ///
+    /// # Errors
+    /// [`UnitRuleError::EmptyReExportRule`] naming what is missing.
+    pub fn check(&self, language: &str) -> Result<(), UnitRuleError> {
+        let missing = if self.statements.is_empty() {
+            "statement"
+        } else if self.names.is_empty() {
+            "name"
+        } else {
+            return Ok(());
+        };
+        Err(UnitRuleError::EmptyReExportRule {
+            language: language.to_string(),
+            missing,
+        })
+    }
 }
 
 /// The spelling a declaration uses for a stored parser kind (the part after
@@ -188,11 +266,19 @@ impl LanguageContainer {
     }
 }
 
-/// One language's declared kind → class map.
+/// One language's declared kind → class map, plus the kinds a language server's
+/// call hierarchy is asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitRules {
     language: String,
     classes: BTreeMap<String, UnitClass>,
+    /// A separate declaration from the class: a type is a `unit` for embedding
+    /// yet names no callable, and a server may refuse the question outright
+    /// rather than answer it empty (gopls: "X is not a function").
+    call_hierarchy: BTreeSet<String>,
+    /// `None` when the language re-exports nothing a server can place, or its
+    /// rule is not declared: no re-export of it is then asked about.
+    re_exports: Option<ReExportRule>,
 }
 
 impl UnitRules {
@@ -217,7 +303,65 @@ impl UnitRules {
             }
             classes.insert(kind, class);
         }
-        Ok(Self { language, classes })
+        Ok(Self {
+            language,
+            classes,
+            call_hierarchy: BTreeSet::new(),
+            re_exports: None,
+        })
+    }
+
+    /// Declares where this language re-exports, replacing any rule held.
+    ///
+    /// # Errors
+    /// [`UnitRuleError::EmptyReExportRule`] when either half names nothing.
+    pub fn with_re_exports(mut self, rule: Option<ReExportRule>) -> Result<Self, UnitRuleError> {
+        if let Some(rule) = &rule {
+            rule.check(&self.language)?;
+        }
+        self.re_exports = rule;
+        Ok(self)
+    }
+
+    /// The declared re-export rule, if any.
+    pub fn re_exports(&self) -> Option<&ReExportRule> {
+        self.re_exports.as_ref()
+    }
+
+    /// Declares the kinds a call hierarchy is asked about, replacing any held.
+    #[must_use]
+    pub fn with_call_hierarchy(mut self, kinds: impl IntoIterator<Item = String>) -> Self {
+        self.call_hierarchy = kinds.into_iter().collect();
+        self
+    }
+
+    /// Whether a call hierarchy is asked about `kind`.
+    pub fn asks_call_hierarchy(&self, kind: &str) -> bool {
+        self.call_hierarchy.contains(kind)
+    }
+
+    /// Every kind a call hierarchy is asked about, ordered.
+    pub fn call_hierarchy_kinds(&self) -> impl Iterator<Item = &str> {
+        self.call_hierarchy.iter().map(String::as_str)
+    }
+
+    /// The first call-hierarchy kind not declared a `unit`: the call pass asks
+    /// only about units, so such a declaration could never be honoured.
+    ///
+    /// # Errors
+    /// [`UnitRuleError::CallHierarchyKindNotUnit`] naming language and kind.
+    pub fn check_call_hierarchy(&self) -> Result<(), UnitRuleError> {
+        match self
+            .call_hierarchy
+            .iter()
+            .find(|kind| self.classes.get(*kind) != Some(&UnitClass::Unit))
+        {
+            Some(kind) => Err(UnitRuleError::CallHierarchyKindNotUnit {
+                language: self.language.clone(),
+                kind: kind.clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The language this declaration covers.
@@ -368,6 +512,63 @@ mod tests {
             LanguageContainer::new("  ", ContainerScope::Directory),
             Err(UnitRuleError::EmptyContainerKind)
         );
+    }
+
+    #[test]
+    fn call_hierarchy_kinds_are_declared_apart_from_the_class() {
+        let r = rules().with_call_hierarchy(["function_item".to_string()]);
+        assert!(r.asks_call_hierarchy("function_item"));
+        assert!(!r.asks_call_hierarchy("impl_item"));
+        assert_eq!(r.check_call_hierarchy(), Ok(()));
+        assert!(
+            !rules().asks_call_hierarchy("function_item"),
+            "none held by default"
+        );
+        assert_eq!(
+            rules()
+                .with_call_hierarchy(["impl_item".to_string()])
+                .check_call_hierarchy(),
+            Err(UnitRuleError::CallHierarchyKindNotUnit {
+                language: "rust".into(),
+                kind: "impl_item".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_re_export_rule_naming_nothing_is_refused() {
+        let kinds = |k: &[&str]| k.iter().map(|s| (*s).to_string()).collect();
+        let rule = ReExportRule {
+            statements: kinds(&["use_declaration"]),
+            requires_child: Some("visibility_modifier".into()),
+            names: kinds(&["identifier"]),
+            separators: kinds(&["::"]),
+            ..ReExportRule::default()
+        };
+        let held = rules()
+            .with_re_exports(Some(rule.clone()))
+            .expect("whole rule");
+        assert_eq!(held.re_exports(), Some(&rule));
+        assert_eq!(rules().re_exports(), None, "none held by default");
+        for (statements, names, missing) in [
+            (kinds(&[]), kinds(&["identifier"]), "statement"),
+            (kinds(&["use_declaration"]), kinds(&[]), "name"),
+        ] {
+            let err = rules()
+                .with_re_exports(Some(ReExportRule {
+                    statements,
+                    names,
+                    ..ReExportRule::default()
+                }))
+                .expect_err("half a rule");
+            assert_eq!(
+                err,
+                UnitRuleError::EmptyReExportRule {
+                    language: "rust".into(),
+                    missing,
+                }
+            );
+        }
     }
 
     #[test]

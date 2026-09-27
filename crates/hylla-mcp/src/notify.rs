@@ -57,6 +57,29 @@ impl QuestionSummary {
     }
 }
 
+/// The host part of every question link; the phone opens the question named
+/// by the `id` query parameter (`app/src/mobile/questionLink.ts`).
+const QUESTION_LINK_HOST: &str = "question";
+/// The query parameter holding the question's work-graph node id.
+const QUESTION_LINK_ID: &str = "id";
+
+/// `<scheme>://question?id=<node id>`: the tap target opening `question` in the
+/// phone app `link` names. The id rides percent-encoded in the query because a
+/// node id holds `/` and `@`.
+///
+/// # Errors
+/// [`NotifyError::Header`] naming `link` when the scheme cannot start a URL.
+pub fn question_url(
+    link: &hylla_settings::QuestionLink,
+    question: &str,
+) -> Result<Url, NotifyError> {
+    let mut url = Url::parse(&format!("{}://{QUESTION_LINK_HOST}", link.scheme()))
+        .map_err(|_| NotifyError::Header { what: "link" })?;
+    url.query_pairs_mut()
+        .append_pair(QUESTION_LINK_ID, question);
+    Ok(url)
+}
+
 /// What a notify attempt did when it did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotifyReceipt {

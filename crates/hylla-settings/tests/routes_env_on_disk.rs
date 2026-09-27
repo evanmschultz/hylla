@@ -197,12 +197,13 @@ fn route(agent_type: &str, args: Vec<String>, env_names: Vec<String>) -> AgentRo
         kind: "claude-code".to_owned(),
         profile_name: "claude".to_owned(),
         model: "opus".to_owned(),
-        base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+        base_policy_ref: "researcher".to_owned(),
         upstream_command: "claude".to_owned(),
         upstream_args: args,
         upstream_env_names: env_names,
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: None,
+        effort: None,
     }
 }
 

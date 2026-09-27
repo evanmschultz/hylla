@@ -1,3 +1,4 @@
+import { VIEW_NAME } from "@/lib/viewNames";
 import { FileExplorer, type FileExplorerHandle } from "@/modules/explorer";
 import {
   SourceControlPanel,
@@ -10,8 +11,7 @@ import {
   HierarchyCircle01Icon,
   KanbanIcon,
 } from "@hugeicons/core-free-icons";
-import type { ComponentProps, RefObject } from "react";
-import { FeatureLaunchPanel } from "./FeatureLaunchPanel";
+import type { ComponentProps, ReactNode, RefObject } from "react";
 import type { SidebarPanel } from "./types";
 
 /** What a panel needs from the shell. The shell never decides which panels exist. */
@@ -29,7 +29,8 @@ export type SidebarPanelContext = {
   onOpenDiff: ComponentProps<typeof SourceControlPanel>["onOpenDiff"];
   onOpenGitGraph: () => void;
   onNavigateToPath: (path: string) => void;
-  onOpenFeature: (kind: FeatureKind) => void;
+  /** The live view, or on the phone a way to open it. The shell owns both. */
+  featurePanel: (kind: FeatureKind, label: string) => ReactNode;
 };
 
 export type HyllaSidebarPanel = SidebarPanel<SidebarPanelContext>;
@@ -78,30 +79,43 @@ export const SIDEBAR_PANELS: readonly HyllaSidebarPanel[] = [
   },
   {
     id: "graph",
-    label: "Graph",
+    label: VIEW_NAME.graph,
     icon: HierarchyCircle01Icon,
     group: "secondary",
-    render: (ctx) => (
-      <FeatureLaunchPanel
-        title="Knowledge graph"
-        line="Your code as a graph you can walk."
-        action="Open the graph"
-        onOpen={() => ctx.onOpenFeature("graph")}
-      />
-    ),
+    render: (ctx) => ctx.featurePanel("graph", VIEW_NAME.graph),
   },
   {
     id: "board",
-    label: "Board",
+    label: VIEW_NAME.kanban,
     icon: KanbanIcon,
     group: "secondary",
-    render: (ctx) => (
-      <FeatureLaunchPanel
-        title="Board"
-        line="Work in flight, by column."
-        action="Open the board"
-        onOpen={() => ctx.onOpenFeature("kanban")}
-      />
-    ),
+    render: (ctx) => ctx.featurePanel("kanban", VIEW_NAME.kanban),
   },
 ];
+
+/** The view id a feature goes by, in a sidebar and in the main area alike. */
+export const FEATURE_VIEW: Record<FeatureKind, string> = {
+  graph: "graph",
+  kanban: "board",
+};
+
+export const KIND_OF_VIEW: ReadonlyMap<string, FeatureKind> = new Map(
+  (Object.keys(FEATURE_VIEW) as FeatureKind[]).map((k) => [FEATURE_VIEW[k], k]),
+);
+
+/** The phone's drawer cannot hold a live view, so it offers to open one. */
+export const FEATURE_LAUNCH: Record<
+  FeatureKind,
+  { title: string; line: string; action: string }
+> = {
+  graph: {
+    title: "Knowledge graph",
+    line: "Your code as a graph you can walk.",
+    action: `Open the ${VIEW_NAME.graph.toLowerCase()}`,
+  },
+  kanban: {
+    title: VIEW_NAME.kanban,
+    line: "Work in flight, by column.",
+    action: `Open the ${VIEW_NAME.kanban.toLowerCase()}`,
+  },
+};

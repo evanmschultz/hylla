@@ -1,6 +1,7 @@
 //! `calls` edges from each language server's call hierarchy.
 //!
-//! Every declared unit of a served language is asked for its outgoing calls;
+//! Every unit of a served language whose kind the language declares a
+//! call-hierarchy kind is asked for its outgoing calls;
 //! each callee the server names is attached to the innermost declared unit
 //! whose span holds the callee's name. A callee outside every unit of the
 //! graph — the standard library, an uningested dependency — gets no node and
@@ -36,6 +37,15 @@ pub enum CallEdgeError {
     /// The units to query could not be gathered.
     #[error(transparent)]
     Symbols(#[from] SymbolError),
+    /// A served language holds units but declares no kind its call hierarchy
+    /// is asked about, so every call edge of it would be dropped unasked.
+    #[error(
+        "`{language}` has a language server but declares no call-hierarchy unit kind: declare which unit kinds are callables"
+    )]
+    NoCallHierarchyKinds {
+        /// Parser language name.
+        language: String,
+    },
     /// A server refused or failed a readiness probe or call-hierarchy query
     /// within its declared bounds.
     #[error("`{language}` server `{command}`: {cause}")]
@@ -135,6 +145,9 @@ pub async fn build(
     depth: &ContainmentDepth,
 ) -> Result<CallEdges, CallEdgeError> {
     let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
+    // Every unit resolves an answer; only a declared callable is asked. A type
+    // is a unit too, and gopls refuses it outright ("X is not a function")
+    // rather than answering it empty.
     let mut by_language = symbols::collect(
         &served,
         units,
@@ -142,8 +155,16 @@ pub async fn build(
         nodes,
         depth,
         EmbeddingUnits::is_unit as symbols::Select,
-        EmbeddingUnits::is_unit as symbols::Select,
+        EmbeddingUnits::asks_call_hierarchy as symbols::Select,
     )?;
+    if let Some(language) = by_language
+        .keys()
+        .find(|language| !units.declares_call_hierarchy(language))
+    {
+        return Err(CallEdgeError::NoCallHierarchyKinds {
+            language: language.clone(),
+        });
+    }
     let (queries, unnamed_units) = symbols::plan(&mut by_language, import_uses);
 
     let texts = Arc::new(symbols::texts(&by_language));
@@ -254,7 +275,9 @@ fn outgoing(
         probe.character,
     )?;
     let mut callees = Vec::new();
+    let mut progress = symbols::QueryProgress::new("calls", language, plan.queries.len());
     for query in &plan.queries {
+        progress.tick();
         let targets = client.prepare_call_hierarchy(
             root.join(&query.path).as_str(),
             text(&query.path),

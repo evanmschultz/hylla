@@ -12,8 +12,14 @@
 //! staleness up to the artifact node.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 
-use hylla_model::{Edge, EdgeFamily, Node, NodeId};
+use hylla_llm::EmbedOutcome;
+use hylla_llm::fallback::{FallbackAction, FallbackEvent, FallbackField};
+use hylla_model::{Edge, EdgeFamily, EnrichmentStatus, HashHex, Node, NodeId, Snapshot};
+use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
+
+use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, EmbeddingLowerError};
 
 /// What the carry-over decided, for the ingest report.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -95,11 +101,163 @@ pub fn carry_summaries(
     report
 }
 
+/// One carried summary that owes a vector on its node's new generation.
+///
+/// The old vector closed with the old generation, and a summary is always
+/// embedded (DL-320 item 3), so a carried text without one is unfindable by
+/// what it means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedSummary {
+    node_id: NodeId,
+    version_start: Snapshot,
+    content_fingerprint: HashHex,
+    summary: String,
+}
+
+impl CarriedSummary {
+    /// The text to embed, byte-identical to what enrichment embedded.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.summary
+    }
+}
+
+/// Every candidate node holding an accepted, non-empty summary — after
+/// [`carry_summaries`], exactly the carried ones, since ingest builds nodes
+/// bare. Mirrors the storage gate so no write it refuses is ever planned.
+#[must_use]
+pub fn carried_summaries(nodes: &[Node]) -> Vec<CarriedSummary> {
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let enrichment = node.enrichment.as_ref()?;
+            (enrichment.status == EnrichmentStatus::Enriched && !enrichment.summary.is_empty())
+                .then(|| CarriedSummary {
+                    node_id: node.core.id.clone(),
+                    version_start: node.version.version_start,
+                    content_fingerprint: node.core.content_fingerprint(),
+                    summary: enrichment.summary.clone(),
+                })
+        })
+        .collect()
+}
+
+/// The event names the DECLARED policy, so a reader sees what the user chose;
+/// the outcome is the refusal, because no content policy applies to a summary.
+fn over_cap_event(
+    node_id: &NodeId,
+    tokens: Option<usize>,
+    cap: usize,
+    fallback: ContentFallback,
+    model: &str,
+    run_id: &str,
+) -> FallbackEvent {
+    FallbackEvent {
+        node: node_id.to_string(),
+        field: FallbackField::Summary,
+        model: model.to_owned(),
+        tokens: tokens.map(|count| u64::try_from(count).expect("usize fits u64")),
+        cap,
+        policy: fallback.policy_token().to_owned(),
+        outcome: FallbackAction::Reject,
+        run_id: run_id.to_owned(),
+    }
+}
+
+/// Over-cap carried summaries found by the local counter before any provider
+/// call, so a refusal spends no tokens on the content batch it would discard.
+///
+/// # Errors
+/// [`EmbeddingLowerError::CarriedSummaryOverCap`], one event per offender.
+pub fn refuse_carried_over_cap_preflight(
+    runtime: &ContentEmbeddingRuntime,
+    carried: &[CarriedSummary],
+    run_id: &str,
+) -> Result<(), EmbeddingLowerError> {
+    let cap = runtime.guard().effective_cap();
+    let events: Vec<FallbackEvent> = carried
+        .iter()
+        .filter_map(|target| {
+            let tokens = runtime.token_counter().count(target.text());
+            (tokens > cap).then(|| {
+                over_cap_event(
+                    &target.node_id,
+                    Some(tokens),
+                    cap,
+                    runtime.fallback(),
+                    runtime.model(),
+                    run_id,
+                )
+            })
+        })
+        .collect();
+    if events.is_empty() {
+        Ok(())
+    } else {
+        Err(EmbeddingLowerError::CarriedSummaryOverCap { events })
+    }
+}
+
+/// Lowers provider outcomes for [`carried_summaries`] into summary-facet
+/// writes, all or nothing.
+///
+/// # Errors
+/// A count or width mismatch, and any over-cap summary: a summary that fitted
+/// when accepted but no longer fits the declared model is a capacity failure
+/// to surface, never a vector to drop.
+pub fn lower_carried_summaries(
+    targets: Vec<CarriedSummary>,
+    outcomes: Vec<EmbedOutcome>,
+    dimension: NonZeroU32,
+    fallback: ContentFallback,
+    model: &str,
+    run_id: &str,
+) -> Result<Vec<EmbeddingWrite>, EmbeddingLowerError> {
+    if outcomes.len() != targets.len() {
+        return Err(EmbeddingLowerError::OutcomeCountMismatch {
+            expected: targets.len(),
+            actual: outcomes.len(),
+        });
+    }
+    let width = usize::try_from(dimension.get()).expect("configured u32 dimension fits usize");
+    let mut writes = Vec::with_capacity(targets.len());
+    let mut events = Vec::new();
+    for (target, outcome) in targets.into_iter().zip(outcomes) {
+        match outcome {
+            EmbedOutcome::Embedded(vector) if vector.len() != width => {
+                return Err(EmbeddingLowerError::VectorDimensionMismatch {
+                    node_id: target.node_id,
+                    expected: dimension,
+                    actual: vector.len(),
+                });
+            }
+            EmbedOutcome::Embedded(vector) => writes.push(EmbeddingWrite {
+                node_id: target.node_id,
+                facet: EmbeddingFacet::Summary,
+                expected_version_start: target.version_start,
+                expected_content_fingerprint: target.content_fingerprint,
+                outcome: EmbeddingOutcome::Embedded(vector),
+            }),
+            EmbedOutcome::TooLong { tokens, cap } => events.push(over_cap_event(
+                &target.node_id,
+                tokens,
+                cap,
+                fallback,
+                model,
+                run_id,
+            )),
+        }
+    }
+    if !events.is_empty() {
+        return Err(EmbeddingLowerError::CarriedSummaryOverCap { events });
+    }
+    Ok(writes)
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, Enrichment, EnrichmentStatus, NodeCore, NodeIdBuilder, Scope,
-        Snapshot, SnapshotWindow,
+        ArtifactRef, ConfidenceTier, Enrichment, NodeCore, NodeIdBuilder, Scope, SnapshotWindow,
     };
 
     use super::*;
@@ -263,6 +421,23 @@ mod tests {
         );
     }
 
+    /// A changed trait re-summarises its implementor, and a changed exposed
+    /// name the barrel re-exporting it, though neither dependant's bytes moved
+    /// (DL-398 item 3, DL-348 item 3).
+    #[test]
+    fn a_changed_trait_or_re_exported_name_re_summarises_its_dependant() {
+        for verb in ["implements", "re-exports"] {
+            let previous = previous_of(vec![
+                summarized("used", "old"),
+                summarized("user", "user body"),
+            ]);
+            let mut candidate = vec![node("used", "new"), node("user", "user body")];
+            let edges = vec![edge("user", "used", EdgeFamily::DependsOn, Some(verb))];
+            carry_summaries(&previous, &mut candidate, &edges);
+            assert_eq!(summary_of(&candidate, "user"), None, "{verb}");
+        }
+    }
+
     /// Mutual recursion is a cycle in the dependency graph: it must settle,
     /// and both members must go stale when one of them changes.
     #[test]
@@ -276,6 +451,170 @@ mod tests {
         carry_summaries(&previous, &mut candidate, &edges);
         assert_eq!(summary_of(&candidate, "ping"), None);
         assert_eq!(summary_of(&candidate, "pong"), None);
+    }
+
+    const DIM: NonZeroU32 = NonZeroU32::new(2).expect("non-zero");
+
+    fn carried_world() -> Vec<CarriedSummary> {
+        let (previous, mut candidate, edges) = world();
+        carry_summaries(&previous, &mut candidate, &edges);
+        carried_summaries(&candidate)
+    }
+
+    #[test]
+    fn only_carried_summaries_owe_a_vector_anchored_at_the_new_generation() {
+        let (previous, mut candidate, edges) = world();
+        carry_summaries(&previous, &mut candidate, &edges);
+        let unrelated = candidate
+            .iter()
+            .find(|n| n.core.id == id("unrelated"))
+            .expect("node in candidate");
+        assert_eq!(
+            carried_summaries(&candidate),
+            vec![CarriedSummary {
+                node_id: id("unrelated"),
+                version_start: unrelated.version.version_start,
+                content_fingerprint: unrelated.core.content_fingerprint(),
+                summary: "summary of unrelated".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn an_ineligible_mark_is_not_a_summary_to_embed() {
+        let mut marked = summarized("marked", "body");
+        marked.enrichment.as_mut().expect("summarized").status =
+            EnrichmentStatus::EnrichmentIneligible;
+        assert!(carried_summaries(&[marked]).is_empty());
+    }
+
+    /// Storage refuses a summary vector over an empty summary, so planning one
+    /// would fail the whole ingest on a write nobody can make.
+    #[test]
+    fn an_empty_accepted_summary_is_not_a_summary_to_embed() {
+        let mut blank = summarized("blank", "body");
+        blank.enrichment.as_mut().expect("summarized").summary = String::new();
+        assert!(carried_summaries(&[blank]).is_empty());
+    }
+
+    #[test]
+    fn an_embedded_carried_summary_lowers_to_a_summary_facet_write() {
+        let writes = lower_carried_summaries(
+            carried_world(),
+            vec![EmbedOutcome::Embedded(vec![0.5, 0.5])],
+            DIM,
+            ContentFallback::Reject,
+            "model",
+            "run",
+        )
+        .expect("lowers");
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].node_id, id("unrelated"));
+        assert_eq!(writes[0].facet, EmbeddingFacet::Summary);
+        assert_eq!(
+            writes[0].outcome,
+            EmbeddingOutcome::Embedded(vec![0.5, 0.5])
+        );
+    }
+
+    #[test]
+    fn an_over_cap_carried_summary_refuses_the_batch_naming_the_declared_policy() {
+        for (declared, token) in [
+            (ContentFallback::Reject, "reject"),
+            (ContentFallback::Split, "split"),
+        ] {
+            let error = lower_carried_summaries(
+                carried_world(),
+                vec![EmbedOutcome::TooLong {
+                    tokens: Some(9),
+                    cap: 4,
+                }],
+                DIM,
+                declared,
+                "model",
+                "run",
+            )
+            .expect_err("an over-cap summary is never dropped");
+            let EmbeddingLowerError::CarriedSummaryOverCap { events } = error else {
+                panic!("expected a carried-summary capacity refusal: {error:?}");
+            };
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].field, FallbackField::Summary);
+            assert_eq!(events[0].node, id("unrelated").to_string());
+            assert_eq!(events[0].policy, token, "the event names what was declared");
+            assert_eq!(events[0].outcome, FallbackAction::Reject);
+        }
+    }
+
+    fn one_long_summary() -> Vec<CarriedSummary> {
+        let mut long = summarized("long", "body");
+        long.enrichment.as_mut().expect("summarized").summary = "word ".repeat(64);
+        carried_summaries(&[summarized("short", "body"), long])
+    }
+
+    #[test]
+    fn the_preflight_refuses_an_over_cap_carried_summary_under_the_declared_policy() {
+        let runtime =
+            crate::testing::capped_text_embedding_runtime(16, hylla_llm::FallbackPolicy::Split);
+        let error = refuse_carried_over_cap_preflight(&runtime, &one_long_summary(), "run")
+            .expect_err("a summary over the cap is refused before any provider call");
+        let EmbeddingLowerError::CarriedSummaryOverCap { events } = error else {
+            panic!("expected a carried-summary capacity refusal: {error:?}");
+        };
+        assert_eq!(events.len(), 1, "only the long summary: {events:?}");
+        assert_eq!(events[0].node, id("long").to_string());
+        assert_eq!(events[0].policy, "split");
+        assert_eq!(events[0].cap, 16);
+        assert!(events[0].tokens.is_some_and(|t| t > 16), "{events:?}");
+    }
+
+    #[test]
+    fn the_preflight_passes_summaries_within_the_cap() {
+        let runtime =
+            crate::testing::capped_text_embedding_runtime(16, hylla_llm::FallbackPolicy::Reject);
+        refuse_carried_over_cap_preflight(
+            &runtime,
+            &carried_summaries(&[summarized("short", "body")]),
+            "run",
+        )
+        .expect("a summary within the cap passes");
+    }
+
+    #[test]
+    fn a_wrong_width_or_count_refuses_the_batch() {
+        let width = lower_carried_summaries(
+            carried_world(),
+            vec![EmbedOutcome::Embedded(vec![0.5])],
+            DIM,
+            ContentFallback::Reject,
+            "model",
+            "run",
+        );
+        assert!(
+            matches!(
+                width,
+                Err(EmbeddingLowerError::VectorDimensionMismatch { actual: 1, .. })
+            ),
+            "{width:?}"
+        );
+        let count = lower_carried_summaries(
+            carried_world(),
+            Vec::new(),
+            DIM,
+            ContentFallback::Reject,
+            "model",
+            "run",
+        );
+        assert!(
+            matches!(
+                count,
+                Err(EmbeddingLowerError::OutcomeCountMismatch {
+                    expected: 1,
+                    actual: 0
+                })
+            ),
+            "{count:?}"
+        );
     }
 
     /// A first ingest has no base: nothing to carry, and no panic.

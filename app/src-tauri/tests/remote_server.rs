@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
-use hylla_app_lib::modules::remote::{start_if_declared, LinkStore, LinkTtls};
+use hylla_app_lib::modules::remote::{
+    decide_pair_request, pair_requests, start_if_declared, LinkStore, LinkTtls, PairDecided,
+};
 use hylla_config::{Cascade, Layer};
 use hylla_remote_link::client::SealedClient;
-use hylla_remote_link::handshake::{Initiator, StaticKeypair};
+use hylla_remote_link::handshake::{match_code, Initiator, StaticKeypair};
 use hylla_remote_link::link::PairingLink;
 use hylla_remote_link::pacing::KeystrokePolicy;
 use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
@@ -247,12 +249,37 @@ async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is
     }
 
     // A reply is not admission: only CONFIRM admits, the desktop says so with a
-    // sealed ADMIT carrying its declared bounds, and then SESSIONS arrives
-    // sealed. No PTY is open here.
+    // sealed ADMIT carrying its declared bounds, and the phone then waits for
+    // the owner. Only after Allow does a RESUME get SESSIONS, sealed. No PTY is
+    // open here.
     let phone = StaticKeypair::generate().expect("a phone key");
-    let mut client = SealedClient::pair(&link, &phone, "integration phone", "/ws")
+    let mut waiting = SealedClient::pair(&link, &phone, "integration phone", "/ws")
         .await
-        .expect("the genuine pairing admits");
+        .expect("the genuine pairing admits it to wait");
+    let asked = pair_requests();
+    let own_code = match_code(waiting.session().handshake_hash()).expect("a match code");
+    assert_eq!(
+        asked
+            .iter()
+            .map(|r| (r.label.as_str(), r.code.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("integration phone", own_code.as_str())]
+    );
+    assert_eq!(
+        decide_pair_request(&asked[0].id, true)
+            .await
+            .expect("the phone is waiting"),
+        PairDecided::Paired
+    );
+    tokio::time::timeout(Duration::from_secs(10), waiting.owner_answer())
+        .await
+        .expect("the answer in time")
+        .expect("the owner's Allow");
+    let bounds = waiting.bounds().clone();
+    let mut client = SealedClient::resume(&waiting.pinned(), &phone, "/ws")
+        .await
+        .expect("the allowed phone resumes");
+    assert_eq!(&bounds, client.bounds());
     let buckets = RecordBuckets::new(vec![61, 700, 9001, 65519]).expect("buckets");
     let declared = LinkBounds {
         max_frame: MAX_FRAME,

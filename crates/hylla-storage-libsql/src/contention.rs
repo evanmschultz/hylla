@@ -147,9 +147,9 @@ enum Failure {
 /// family.
 fn classify(err: &LibsqlError) -> Failure {
     match err {
-        LibsqlError::Backend(libsql::Error::SqliteFailure(code, _)) => match *code & 0xff {
-            5 | 6 => Failure::Lock,
-            0 | 100 | 101 => Failure::LostCode,
+        LibsqlError::Backend(source) => match source.sqlite_code().map(|code| code & 0xff) {
+            Some(5 | 6) => Failure::Lock,
+            Some(0 | 100 | 101) => Failure::LostCode,
             _ => Failure::Other,
         },
         _ => Failure::Other,
@@ -221,7 +221,7 @@ mod tests {
     }
 
     fn failure(code: i32) -> LibsqlError {
-        LibsqlError::Backend(libsql::Error::SqliteFailure(code, "x".into()))
+        LibsqlError::from(libsql::Error::SqliteFailure(code, "x".into()))
     }
 
     #[test]
@@ -292,10 +292,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 4);
         assert!(
-            matches!(
-                err,
-                LibsqlError::Backend(libsql::Error::SqliteFailure(100, _))
-            ),
+            matches!(err, LibsqlError::Backend(ref e) if e.sqlite_code() == Some(100)),
             "{err:?}"
         );
     }
@@ -311,10 +308,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 1);
         assert!(
-            matches!(
-                err,
-                LibsqlError::Backend(libsql::Error::SqliteFailure(101, _))
-            ),
+            matches!(err, LibsqlError::Backend(ref e) if e.sqlite_code() == Some(101)),
             "{err:?}"
         );
     }
@@ -333,10 +327,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 2);
         assert!(
-            matches!(
-                err,
-                LibsqlError::Backend(libsql::Error::SqliteFailure(19, _))
-            ),
+            matches!(err, LibsqlError::Backend(ref e) if e.sqlite_code() == Some(19)),
             "{err:?}"
         );
     }

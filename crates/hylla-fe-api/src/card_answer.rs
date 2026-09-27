@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, ConfigError, DataDirs};
+use hylla_runtime::GateProgram;
 use hylla_runtime::run::{DeclaredRunError, DeclaredRunHost, resume_as_developer};
 use hylla_settings::{GateStatus, SettingsDb, SettingsError};
 use hylla_storage::StorageError;
@@ -97,7 +98,7 @@ pub struct CardAnswerRunner {
     settings: SettingsDb,
     work: WorkGraph,
     developer: Author,
-    /// Why every resume would fail on a declaration, `None` when none would. Resolved at open
+    /// Why every resume would fail on a run bound, `None` when none would. Resolved at open
     /// because a cascade's layers are fixed when it is built, so the answer-time value is the same;
     /// shared because every refused answer returns it.
     undeclared: Option<Arc<ConfigError>>,
@@ -106,7 +107,8 @@ pub struct CardAnswerRunner {
 impl CardAnswerRunner {
     /// Opens `work.db` where `dirs` puts it, the file the resumed run's projection opens, so the
     /// answer and the run's board rows share one graph. `developer` authors every answer and the
-    /// rows the resumed run projects.
+    /// rows the resumed run projects; `gate` is the host's own binary, which every spawned agent's
+    /// MCP entry launches.
     ///
     /// # Errors
     /// `work.db` cannot be opened, or its write-contention declaration is absent or invalid.
@@ -116,14 +118,21 @@ impl CardAnswerRunner {
         dirs: DataDirs,
         cascade: Cascade,
         developer: Author,
+        gate: GateProgram,
     ) -> Result<Self, WorkError> {
         let work = WorkGraph::open(&dirs, &cascade).await?;
         // Not a refusal to open: a host that is never answered needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
-            .and_then(|_| hylla_config::resolve_policy_root(&cascade))
             .err()
             .map(Arc::new);
-        let host = DeclaredRunHost::new(settings.clone(), audit, dirs, cascade, developer.clone());
+        let host = DeclaredRunHost::new(
+            settings.clone(),
+            audit,
+            dirs,
+            cascade,
+            developer.clone(),
+            gate,
+        );
         Ok(Self {
             host,
             settings,

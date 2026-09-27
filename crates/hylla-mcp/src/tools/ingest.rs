@@ -10,8 +10,8 @@
 //! [`PdfiumDocLoader`] at that path when set; this crate has no `--config`
 //! file of its own to thread through (unlike `hylla-cli`), so the cascade
 //! here is env-only. When the key is unset, `doc_loader` stays `None` and a
-//! PDF/EPUB the walk encounters is reported as a `SkipReason::
-//! NoDocLoaderConfigured` skip rather than failing the whole ingest.
+//! PDF the walk finds refuses the whole ingest before any write, naming the
+//! setting and the ignore fix.
 //!
 //! [`StorageAdapter`] exists because [`hylla_ingest::IngestPipeline`] is
 //! generic over an OWNED `S: Storage` (it stores the value directly, not
@@ -41,9 +41,10 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::embedding::{ContentFallback, EmbeddingLowerError};
 use hylla_ingest::pipeline::EmbeddingExecutionError;
+use hylla_ingest::skiplist::{SkipList, SkipListReport};
 use hylla_ingest::{
-    EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline, LanguageServerMissing,
-    LanguageServers, ServerCandidate, SkipReason, SkippedFile,
+    CallIgnore, CallIgnoreError, EmbeddingUnits, EmbeddingUnitsError, IngestError, IngestPipeline,
+    LanguageServerMissing, LanguageServers, ServerCandidate, SkipReason, SkippedFile,
 };
 use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
 use hylla_model::{
@@ -126,9 +127,17 @@ pub(crate) enum IngestToolError {
     /// be read from settings.db.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] UnitDeclarationError),
+    /// The declared skip list could not be read, or its row is malformed.
+    /// Raised before any write.
+    #[error("read the declared ingest skip list: {0}")]
+    SkipList(#[source] hylla_settings::SkipListReadError),
     /// The declared prompt profile did not resolve. Raised before any write.
     #[error(transparent)]
     PromptProfile(#[from] ProfileResolveError),
+    /// A declared ignore pattern is not gitignore syntax. Raised before any
+    /// read.
+    #[error(transparent)]
+    CallIgnore(#[from] CallIgnoreError),
     /// The checkout this ingest's root-relative path ids resolve against could
     /// not be canonicalized or recorded. LOUD, not best-effort: without the row
     /// every later GDD leg on this artifact refuses with
@@ -197,6 +206,19 @@ pub async fn declared_embedding_units(
     settings: &hylla_settings::SettingsDb,
 ) -> Result<EmbeddingUnits, UnitDeclarationError> {
     Ok(EmbeddingUnits::new(settings.unit_rules_all().await?)?)
+}
+
+/// The skip list settings.db declares, as the ingest crate's own type, so every
+/// host skips by the one row the user holds.
+///
+/// # Errors
+/// The row read failed, or the row is malformed.
+pub async fn declared_skip_list(
+    settings: &hylla_settings::SettingsDb,
+) -> Result<SkipList, hylla_settings::SkipListReadError> {
+    Ok(SkipList::from_declaration(
+        settings.ingest_skip_list().await?,
+    ))
 }
 
 /// Every server declaration in settings.db, in declared candidate order, plus
@@ -305,6 +327,12 @@ pub fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_inge
         // both before any session is configured; nothing reads what is set here.
         process_id: None,
         initialization_options: None,
+        // Server status extensions have no declaration surface yet, so none is
+        // sent and readiness is decided by probing alone.
+        experimental_capabilities: None,
+        ready_failures: Vec::new(),
+        // No declared bound yet: bage's own default tail.
+        stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }
 }
 
@@ -313,6 +341,13 @@ pub fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_inge
 fn language_server_missing_data(missing: &LanguageServerMissing) -> serde_json::Value {
     let mut data = serde_json::to_value(missing).expect("LanguageServerMissing serializes");
     data["type"] = serde_json::Value::from("language_server_missing");
+    data
+}
+
+/// A typed refusal as JSON-RPC error `data`, tagged with `kind`.
+fn typed_data(kind: &str, refusal: &impl serde::Serialize) -> serde_json::Value {
+    let mut data = serde_json::to_value(refusal).expect("a refusal serializes");
+    data["type"] = serde_json::Value::from(kind);
     data
 }
 
@@ -359,7 +394,12 @@ impl From<IngestToolError> for rmcp::ErrorData {
             IngestToolError::PromptProfile(inner) if inner.is_declaration_refusal() => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
-            IngestToolError::PromptProfileUnresolvable { .. } => {
+            IngestToolError::PromptProfileUnresolvable { .. } | IngestToolError::CallIgnore(_) => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            // A malformed stored row is fixed by rewriting it, and the message
+            // names the key; a failed read is not the caller's.
+            IngestToolError::SkipList(hylla_settings::SkipListReadError::Declaration(_)) => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             // A per-call split size is the caller's declaration, and each
@@ -380,6 +420,25 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 Some(language_server_missing_data(missing)),
             );
         }
+        // Fixed by the caller's ignore list or a different declaration; the
+        // full file lists ride as data, the message stays short.
+        if let IngestToolError::Ingest(inner) = &err {
+            match inner.as_ref() {
+                IngestError::Unparseable(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("unparseable", refusal)),
+                    );
+                }
+                IngestError::TypeDoesNotCover(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("type_does_not_cover", refusal)),
+                    );
+                }
+                _ => {}
+            }
+        }
         // Over-cap content is fixed by the caller — a larger declared cap or
         // smaller content — so the offending node list must reach them.
         if let IngestToolError::Ingest(inner) = &err
@@ -392,6 +451,7 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 stage.as_ref(),
                 EmbeddingLowerError::OverCapRefused { .. }
                     | EmbeddingLowerError::SplitDeferred { .. }
+                    | EmbeddingLowerError::CarriedSummaryOverCap { .. }
             )
         {
             return rmcp::ErrorData::invalid_params(message, None);
@@ -564,6 +624,132 @@ impl Storage for StorageAdapter {
         self.0.graph_head(scope).await
     }
 
+    async fn record_external_facts(
+        &self,
+        facts: &[hylla_storage::ExternalFact],
+    ) -> Result<(), StorageError> {
+        self.0.record_external_facts(facts).await
+    }
+
+    async fn list_external_facts(
+        &self,
+        doi: &str,
+    ) -> Result<Vec<hylla_storage::ExternalFact>, StorageError> {
+        self.0.list_external_facts(doi).await
+    }
+
+    async fn record_doi_binding(
+        &self,
+        doi: &str,
+        scope: &Scope,
+        node_id: &NodeId,
+    ) -> Result<(), StorageError> {
+        self.0.record_doi_binding(doi, scope, node_id).await
+    }
+
+    async fn doi_bindings(
+        &self,
+        doi: &str,
+    ) -> Result<Vec<hylla_storage::DoiBinding>, StorageError> {
+        self.0.doi_bindings(doi).await
+    }
+
+    async fn record_activation(
+        &self,
+        ids: &[NodeId],
+        snapshot: Snapshot,
+    ) -> Result<(), StorageError> {
+        self.0.record_activation(ids, snapshot).await
+    }
+
+    async fn activations(
+        &self,
+        ids: &[NodeId],
+    ) -> Result<std::collections::HashMap<NodeId, hylla_storage::Activation>, StorageError> {
+        self.0.activations(ids).await
+    }
+
+    async fn total_retrievals(&self) -> Result<u64, StorageError> {
+        self.0.total_retrievals().await
+    }
+
+    async fn apply_enrichment_submit(
+        &self,
+        changes: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        summary_embedding: Vec<f32>,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0
+            .apply_enrichment_submit(changes, expect, summary_embedding)
+            .await
+    }
+
+    async fn apply_concept_refine(
+        &self,
+        write: hylla_storage::ConceptRefineWrite,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0.apply_concept_refine(write).await
+    }
+
+    async fn advance_working(
+        &self,
+        req: hylla_storage::WorkingAdvance,
+    ) -> Result<hylla_storage::WorkingAdvanceReport, StorageError> {
+        self.0.advance_working(req).await
+    }
+
+    async fn advance_working_set(
+        &self,
+        ops: Vec<hylla_storage::WorkingSetOp>,
+    ) -> Result<Vec<hylla_storage::WorkingAdvanceReport>, StorageError> {
+        self.0.advance_working_set(ops).await
+    }
+
+    async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, StorageError> {
+        self.0.max_working_seq_in_band(scope, id, band).await
+    }
+
+    async fn promote_working(
+        &self,
+        req: hylla_storage::PromoteWorking,
+    ) -> Result<hylla_storage::PromoteReport, StorageError> {
+        self.0.promote_working(req).await
+    }
+
+    async fn reconcile_working_band(
+        &self,
+        r: &ArtifactRef,
+        head_band: i64,
+    ) -> Result<hylla_storage::ReconcileReport, StorageError> {
+        self.0.reconcile_working_band(r, head_band).await
+    }
+
+    async fn abandon_working_band(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<hylla_storage::AbandonReport, StorageError> {
+        self.0.abandon_working_band(r).await
+    }
+
+    async fn working_band_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<hylla_storage::WorkingBandState>, StorageError> {
+        // The pipeline's open-edit-session refusal reads this; the trait's
+        // default answers "no session", which would let ingest run over an
+        // agent's live edit.
+        self.0.working_band_state(r).await
+    }
+
+    fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.0.node_ids(q)
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.0.vector()
     }
@@ -620,17 +806,21 @@ pub struct IngestParams {
     /// default that only applied when named would not be a default.
     #[serde(default)]
     pub mode: IngestMode,
-    /// The user-named prompt profile this corpus's summaries resolve under —
-    /// `math-books`, `rust-project`, whatever the user created. No vocabulary
-    /// is compiled in. Declared, it is checked BEFORE any write against the
-    /// kinds THIS ingest will summarize: a profile holding no body for one
-    /// refuses naming the kind, its files and the saved profiles that hold one,
-    /// and a success records it against this
-    /// artifact@branch so every later enrichment is asked under it. Omitted,
-    /// the profile recorded for this artifact@branch applies; with none
-    /// recorded, nothing is substituted.
+    /// What this artifact IS: `code`, `docs`, `paper`, `ebook`, or a type the
+    /// user declared (see `hylla_artifact_type_list`). REQUIRED. Every kind
+    /// the walk finds must be one the type covers, or nothing is ingested.
+    pub artifact_type: String,
+    /// The prompt set this corpus is summarized under — `default`,
+    /// `math-books`, whatever the user created — declared to serve
+    /// `artifact_type`. REQUIRED on every call; nothing is filled in. Checked
+    /// BEFORE any write against the kinds THIS ingest will summarize, and
+    /// recorded against this artifact@branch so enrichment is asked under it.
+    pub prompt_profile: String,
+    /// Gitignore-style patterns to leave out of THIS ingest, beyond
+    /// `.gitignore`. Not saved: pass them every call. This is how a file Hylla
+    /// cannot parse, or a kind the type does not cover, is left out.
     #[serde(default)]
-    pub prompt_profile: Option<String>,
+    pub ignore: Vec<String>,
     /// Content-split size in characters for THIS ingest, overriding the size
     /// this server's content-embedding declaration carries (DL-319: settable
     /// globally AND per ingest).
@@ -664,6 +854,111 @@ impl From<SkippedFile> for SkippedFileDto {
             reason: match skip.reason {
                 SkipReason::NoDocLoaderConfigured => "no_doc_loader_configured",
             },
+        }
+    }
+}
+
+/// Files named per group before the rest are only counted, so a committed
+/// vendored tree of thousands of files cannot flood the tool result.
+const NOT_READ_FILES_NAMED: usize = 20;
+
+/// Files under one top-level entry the main walk left out for one reason —
+/// mirrors [`hylla_ingest::NotReadGroup`], with the file list folded.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NotReadGroupDto {
+    /// `never_ingested` (`.env`), `skip_list`, `hidden`, `build_surface` or
+    /// `dependency_data` (a lockfile).
+    pub reason: &'static str,
+    /// `true` when another reader ingests these files (`build_surface`,
+    /// `dependency_data`); `false` when nothing reads them.
+    pub read_another_way: bool,
+    /// The top-level entry: `vendor/` for a directory, the name for a file.
+    pub group: String,
+    /// How many files the group holds.
+    pub file_count: usize,
+    /// The first files, root-relative, in path order.
+    pub files: Vec<String>,
+    /// Files counted in `file_count` but not listed in `files`.
+    pub files_not_named: usize,
+}
+
+/// Groups listed per reason before the rest are only counted: a root of
+/// thousands of skip-listed files is thousands of one-file groups.
+const NOT_READ_GROUPS_NAMED: usize = 20;
+
+/// The groups of one reason past [`NOT_READ_GROUPS_NAMED`], counted, not listed.
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NotReadFoldedDto {
+    /// As [`NotReadGroupDto::reason`].
+    pub reason: &'static str,
+    /// As [`NotReadGroupDto::read_another_way`].
+    pub read_another_way: bool,
+    /// Groups of this reason not listed in `not_read`.
+    pub groups: usize,
+    /// Files in those groups.
+    pub files: usize,
+}
+
+fn not_read_reason_name(reason: hylla_ingest::NotReadReason) -> &'static str {
+    match reason {
+        hylla_ingest::NotReadReason::NeverIngested => "never_ingested",
+        hylla_ingest::NotReadReason::SkipList => "skip_list",
+        hylla_ingest::NotReadReason::Hidden => "hidden",
+        hylla_ingest::NotReadReason::BuildSurface => "build_surface",
+        hylla_ingest::NotReadReason::DependencyData => "dependency_data",
+    }
+}
+
+/// Lists the first [`NOT_READ_GROUPS_NAMED`] groups of each reason and counts
+/// the rest per reason. Groups arrive sorted by reason.
+fn fold_not_read(
+    groups: Vec<hylla_ingest::NotReadGroup>,
+) -> (Vec<NotReadGroupDto>, Vec<NotReadFoldedDto>) {
+    let mut listed = Vec::new();
+    let mut folded: Vec<NotReadFoldedDto> = Vec::new();
+    let mut run: Option<(hylla_ingest::NotReadReason, usize)> = None;
+    for group in groups {
+        let seen = match run {
+            Some((reason, n)) if reason == group.reason => n,
+            _ => 0,
+        };
+        run = Some((group.reason, seen + 1));
+        if seen < NOT_READ_GROUPS_NAMED {
+            listed.push(NotReadGroupDto::from(group));
+            continue;
+        }
+        let reason = not_read_reason_name(group.reason);
+        match folded.last_mut() {
+            Some(last) if last.reason == reason => {
+                last.groups += 1;
+                last.files += group.files.len();
+            }
+            _ => folded.push(NotReadFoldedDto {
+                reason,
+                read_another_way: group.reason.is_read_another_way(),
+                groups: 1,
+                files: group.files.len(),
+            }),
+        }
+    }
+    (listed, folded)
+}
+
+impl From<hylla_ingest::NotReadGroup> for NotReadGroupDto {
+    fn from(group: hylla_ingest::NotReadGroup) -> Self {
+        let file_count = group.files.len();
+        Self {
+            reason: not_read_reason_name(group.reason),
+            read_another_way: group.reason.is_read_another_way(),
+            group: group.group,
+            file_count,
+            files: group
+                .files
+                .into_iter()
+                .take(NOT_READ_FILES_NAMED)
+                .map(|f| f.to_string())
+                .collect(),
+            files_not_named: file_count.saturating_sub(NOT_READ_FILES_NAMED),
         }
     }
 }
@@ -834,6 +1129,145 @@ impl From<hylla_ingest::UnservedLanguage> for UnservedLanguageDto {
     }
 }
 
+/// One served language whose `implements` edges were never asked for. Zero such
+/// edges reads the same as "nothing implements anything", so an agent is told
+/// which languages it cannot read that way.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ImplementsGapDto {
+    /// Parser language name, lowercase.
+    pub language: String,
+    /// `server_cannot_answer`: the server offers no implementation lookup.
+    /// `nothing_declared_implementable`: the language's declared rules mark no
+    /// type as implementable, so nothing was asked.
+    pub reason: String,
+}
+
+impl From<hylla_ingest::ImplementsGap> for ImplementsGapDto {
+    fn from(g: hylla_ingest::ImplementsGap) -> Self {
+        let reason = match g.reason {
+            hylla_ingest::ImplementsGapReason::ServerCannotAnswer => "server_cannot_answer",
+            hylla_ingest::ImplementsGapReason::NothingDeclaredImplementable => {
+                "nothing_declared_implementable"
+            }
+        };
+        Self {
+            language: g.language,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// One body-less container declaration with no edge to its body: its summary,
+/// and every summary above it, is grounded in nothing the body says.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeclaredBodyGapDto {
+    /// The declaration's node id.
+    pub node_id: String,
+    /// `server_placed_nowhere`: the server named no body inside the ingested
+    /// tree. `name_absent_from_span`: the declaration's name is not in its own
+    /// bytes, so there was nowhere to ask.
+    pub reason: String,
+}
+
+impl From<hylla_ingest::DeclaredBodyGap> for DeclaredBodyGapDto {
+    fn from(g: hylla_ingest::DeclaredBodyGap) -> Self {
+        let reason = match g.reason {
+            hylla_ingest::DeclaredBodyGapReason::ServerPlacedNowhere => "server_placed_nowhere",
+            hylla_ingest::DeclaredBodyGapReason::NameAbsentFromSpan => "name_absent_from_span",
+        };
+        Self {
+            node_id: g.node_id,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// One exposed name, or a statement with none, left with no edge to what it
+/// exposes: the node holding it is summarised without what it forwards.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReExportGapDto {
+    /// The re-exporting node's id.
+    pub node_id: String,
+    /// Root-relative path of the file holding the statement.
+    pub path: String,
+    /// One-based line of the name, or of the statement when it has none.
+    pub line: u32,
+    /// The name's source text; absent when the statement has no name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `server_placed_nowhere`: the server defined this name nowhere.
+    /// `no_name_to_place`: the statement names only keywords.
+    /// `re_exports_itself`: the server placed the name only at the
+    /// re-exporting node.
+    pub reason: String,
+}
+
+impl From<hylla_ingest::ReExportGap> for ReExportGapDto {
+    fn from(g: hylla_ingest::ReExportGap) -> Self {
+        let reason = match g.reason {
+            hylla_ingest::ReExportGapReason::ServerPlacedNowhere => "server_placed_nowhere",
+            hylla_ingest::ReExportGapReason::NoNameToPlace => "no_name_to_place",
+            hylla_ingest::ReExportGapReason::ReExportsItself => "re_exports_itself",
+        };
+        Self {
+            node_id: g.node_id,
+            path: g.path,
+            line: g.line,
+            name: g.name,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// One declared skip-list list, wire-shaped.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeclaredSkipListDto {
+    /// The literals, as declared.
+    pub literals: Vec<String>,
+    /// The layer that set them: `built-in default` or `settings:ingest.skip`.
+    pub provenance: String,
+}
+
+impl From<hylla_ingest::skiplist::DeclaredList> for DeclaredSkipListDto {
+    fn from(d: hylla_ingest::skiplist::DeclaredList) -> Self {
+        Self {
+            literals: d.literals,
+            provenance: d.provenance,
+        }
+    }
+}
+
+/// The skip list this ingest applied, list by list.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SkipListDeclaredDto {
+    /// Exact file names.
+    pub filenames: DeclaredSkipListDto,
+    /// Directory names, matched at any depth.
+    pub dirs: DeclaredSkipListDto,
+    /// Extensions, matched ignoring ASCII case.
+    pub extensions: DeclaredSkipListDto,
+}
+
+/// The skip list an ingest applied. The files it dropped are named once, in
+/// `not_read` under reason `skip_list`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SkipListDto {
+    /// The list as applied; `None` only on a report that predates it.
+    pub declared: Option<SkipListDeclaredDto>,
+}
+
+impl From<SkipListReport> for SkipListDto {
+    fn from(r: SkipListReport) -> Self {
+        Self {
+            declared: r.declared.map(|list| SkipListDeclaredDto {
+                filenames: list.filenames.into(),
+                dirs: list.dirs.into(),
+                extensions: list.extensions.into(),
+            }),
+        }
+    }
+}
+
 /// One unit the declared content split divided into `_N` pieces, wire-shaped.
 ///
 /// Reported because the original id is GONE: an agent holding it finds nothing,
@@ -925,11 +1359,36 @@ pub struct IngestOutput {
     /// by declaration is absent: it lost nothing, and naming it would bury the
     /// language that did.
     pub unserved_languages: Vec<UnservedLanguageDto>,
+    /// Served languages whose `implements` edges were never asked for, and why.
+    /// Empty means every served language was asked.
+    pub implements_gaps: Vec<ImplementsGapDto>,
+    /// Body-less container declarations (Rust's `mod x;`) left with no edge to
+    /// their body. Each is summarised from nothing, and so is every container
+    /// above it. Empty means every such declaration was linked.
+    pub declared_body_gaps: Vec<DeclaredBodyGapDto>,
+    /// Re-exporting statements (`pub use`, `export … from`, `from m import`)
+    /// left with no edge to what they expose. Empty means every one was linked.
+    pub re_export_gaps: Vec<ReExportGapDto>,
+    /// The skip list applied and every file it kept out of the walk.
+    pub skip_list: SkipListDto,
     /// The declared character size units were split at, and every unit that
     /// split. `None` limit with an empty list means nothing could split.
     pub split_max_chars: Option<usize>,
     /// Every unit the split divided. Empty means nothing exceeded the size.
     pub content_splits: Vec<ContentSplitDto>,
+    /// Summary vectors written for summaries this ingest carried forward
+    /// unchanged; not counted in `content_embedded`.
+    pub carried_summary_vectors: u64,
+    /// The ignore patterns this call declared, beyond `.gitignore`.
+    pub ignore_patterns: Vec<String>,
+    /// Files those patterns left out; not counted in `files_walked`.
+    pub files_ignored_by_call: u64,
+    /// Files the main walk left out, by reason and top-level entry — some not
+    /// read at all, some read another way; not counted in `files_walked`.
+    pub not_read: Vec<NotReadGroupDto>,
+    /// Per reason, how many groups and files `not_read` does not list. Empty
+    /// means `not_read` lists every group.
+    pub not_read_folded: Vec<NotReadFoldedDto>,
     /// The prompt profile this artifact is summarized under after this ingest —
     /// declared here or recorded by an earlier one — normalized to the key the
     /// registry compares on. `None` means neither exists; never a profile this
@@ -953,6 +1412,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             .embedding
             .ineligible()
             .map(|omissions| omissions.iter().map(IneligibleOmissionDto::from).collect());
+        let (not_read, not_read_folded) = fold_not_read(r.not_read.groups);
         Self {
             files_walked: r.files_walked,
             files_ingested: r.files_ingested,
@@ -973,6 +1433,22 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .into_iter()
                 .map(UnservedLanguageDto::from)
                 .collect(),
+            implements_gaps: r
+                .implements_gaps
+                .into_iter()
+                .map(ImplementsGapDto::from)
+                .collect(),
+            declared_body_gaps: r
+                .declared_body_gaps
+                .into_iter()
+                .map(DeclaredBodyGapDto::from)
+                .collect(),
+            re_export_gaps: r
+                .re_export_gaps
+                .into_iter()
+                .map(ReExportGapDto::from)
+                .collect(),
+            skip_list: r.skip_list.into(),
             split_max_chars: r.content_splits.limit_chars,
             content_splits: r
                 .content_splits
@@ -980,6 +1456,11 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .into_iter()
                 .map(ContentSplitDto::from)
                 .collect(),
+            carried_summary_vectors: r.carried_summary_vectors,
+            ignore_patterns: r.ignore_patterns,
+            files_ignored_by_call: r.files_ignored_by_call,
+            not_read,
+            not_read_folded,
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
@@ -1002,6 +1483,8 @@ impl HyllaServer {
         description = "Privileged: ingests an artifact into the graph (full tier only). \
                        WARNING: ingestion runs language servers, which EXECUTE code from the \
                        ingested source. Ingest only trusted code. \
+                       Every call names artifact_type and prompt_profile. A file Hylla cannot \
+                       parse refuses the whole ingest before any write; leave it out with ignore. \
                        Hylla does not check language project-config files such as tsconfig.json: \
                        a malformed one neither fails this call nor appears in its result, and the \
                        language server's own complaint about it is not relayed."
@@ -1063,9 +1546,8 @@ impl HyllaServer {
 
         // Read BEFORE the first corpus read; the gate itself runs inside the
         // pipeline, after the walk and before the first write, on the kinds
-        // THIS ingest will summarize. An omitted declaration keeps the profile
-        // this artifact was last ingested under: the choice belongs to the
-        // corpus, not to one call.
+        // THIS ingest will summarize. The type and prompt set are required on
+        // every call, so no earlier ingest's choice is carried over.
         let language_containers = match &self.settings {
             Some(settings) => settings
                 .unit_language_containers()
@@ -1073,25 +1555,21 @@ impl HyllaServer {
                 .map_err(|e| IngestToolError::UnitDeclarations(e.into()))?,
             None => Default::default(),
         };
-        let prompt_profile = match (&params.prompt_profile, &self.settings) {
-            (None, None) => None,
-            (Some(declared), None) => {
-                return Err(IngestToolError::PromptProfileUnresolvable {
-                    profile: declared.clone(),
-                });
-            }
-            (declared, Some(settings)) => {
-                let taxonomy = self.prompt_taxonomy().await?;
-                hylla_prompt::resolve_ingest_profile(
-                    &taxonomy,
-                    settings,
-                    &artifact,
-                    declared.as_deref(),
-                    SUMMARIZE_ACTION,
-                )
-                .await?
-            }
+        let call_ignore = CallIgnore::new(&params.ignore)?;
+        let Some(settings) = &self.settings else {
+            return Err(IngestToolError::PromptProfileUnresolvable {
+                profile: params.prompt_profile.clone(),
+            });
         };
+        let taxonomy = self.prompt_taxonomy().await?;
+        let declaration = hylla_prompt::resolve_ingest_declaration(
+            &taxonomy,
+            settings,
+            &params.artifact_type,
+            &params.prompt_profile,
+            SUMMARIZE_ACTION,
+        )
+        .await?;
 
         let storage = self.storage_arc();
 
@@ -1128,21 +1606,29 @@ impl HyllaServer {
                 .map_err(IngestToolError::UnitDeclarations)?,
             None => EmbeddingUnits::default(),
         };
-        let mut pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
-            .with_language_servers(language_servers)
-            .with_session_pool(self.lsp_session_pool.clone())
-            .with_language_containers(language_containers)
-            .with_embedding_units(embedding_units);
+        // A server built without settings.db holds no row, so the shipped
+        // definition applies — the list every host applies to an absent row.
+        let skip_list = match &self.settings {
+            Some(settings) => declared_skip_list(settings)
+                .await
+                .map_err(IngestToolError::SkipList)?,
+            None => SkipList::shipped(),
+        };
+        let mut pipeline = declaration.install(
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
+                .with_language_servers(language_servers)
+                .with_session_pool(self.lsp_session_pool.clone())
+                .with_language_containers(language_containers)
+                .with_embedding_units(embedding_units)
+                .with_call_ignore(call_ignore)
+                .with_skip_list(skip_list),
+        );
         // Withholding the embedder is what makes `structural` structural; the
         // pipeline still fail-louds on eligible content rather than publishing
         // it vector-less.
         if let Some(runtime) = content_embedding {
             pipeline = pipeline.with_content_embedding(runtime);
         }
-        if let Some(gate) = &prompt_profile {
-            pipeline = pipeline.with_plan_gate(std::sync::Arc::new(gate.clone()));
-        }
-
         let report = pipeline
             .ingest(&repo, artifact.clone(), snapshot)
             .await
@@ -1179,7 +1665,7 @@ impl HyllaServer {
         // holds no absolute path. A server built WITHOUT settings.db has nowhere
         // to put it and no GDD disk leg to read it — the trust gate rides the
         // same handle — so there is no consumer to starve.
-        if let Some(settings) = &self.settings {
+        {
             let root = std::fs::canonicalize(repo.as_std_path())
                 .map_err(|e| IngestToolError::ArtifactRoot(Box::new(e)))
                 .and_then(|p| {
@@ -1201,25 +1687,21 @@ impl HyllaServer {
             // the corpus transaction, because the corpus and settings are
             // separate databases by ruling. A failure here is loud and a
             // re-ingest re-records it.
-            if let Some(resolved) = &prompt_profile {
-                settings
-                    .artifact_prompt_profile_set(
-                        artifact.artifact_id.as_str(),
-                        artifact.branch.as_str(),
-                        resolved.group(),
-                    )
-                    .await
-                    .map_err(IngestToolError::ArtifactProfile)?;
-            }
+            settings
+                .artifact_prompt_profile_set(
+                    artifact.artifact_id.as_str(),
+                    artifact.branch.as_str(),
+                    declaration.group(),
+                )
+                .await
+                .map_err(IngestToolError::ArtifactProfile)?;
         }
 
         let mut output: IngestOutput = report.into();
         // The NORMALIZED key, not the raw declaration: NFC is what the registry
         // compares on, so echoing the input would let a caller read back a
         // spelling no lookup would ever match.
-        output.prompt_profile = prompt_profile
-            .as_ref()
-            .map(|resolved| resolved.group().as_str().to_owned());
+        output.prompt_profile = Some(declaration.group().as_str().to_owned());
         Ok(output)
     }
 }
@@ -1296,6 +1778,86 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// A large left-out group names its first files and counts the rest, so
+    /// the tool result stays small and still says how many were left out.
+    #[test]
+    fn a_large_not_read_group_is_folded_and_counted() {
+        let mut not_read = hylla_ingest::NotRead::default();
+        for i in 0..NOT_READ_FILES_NAMED + 7 {
+            not_read.push(
+                hylla_ingest::NotReadReason::SkipList,
+                camino::Utf8PathBuf::from(format!("vendor/f{i:03}.jl")),
+            );
+        }
+        not_read.push(
+            hylla_ingest::NotReadReason::DependencyData,
+            camino::Utf8PathBuf::from("Cargo.lock"),
+        );
+        let dtos: Vec<NotReadGroupDto> = not_read
+            .groups
+            .into_iter()
+            .map(NotReadGroupDto::from)
+            .collect();
+        let vendor = &dtos[0];
+        assert_eq!(vendor.reason, "skip_list");
+        assert!(!vendor.read_another_way);
+        assert_eq!(vendor.file_count, NOT_READ_FILES_NAMED + 7);
+        assert_eq!(vendor.files.len(), NOT_READ_FILES_NAMED);
+        assert_eq!(vendor.files_not_named, 7);
+        let lock = &dtos[1];
+        assert_eq!(lock.reason, "dependency_data");
+        assert!(lock.read_another_way);
+        assert_eq!((lock.file_count, lock.files_not_named), (1, 0));
+    }
+
+    /// Thousands of one-file groups at the root list the first groups of each
+    /// reason and count the rest, reason by reason.
+    #[test]
+    fn many_not_read_groups_are_folded_per_reason_and_counted() {
+        let mut not_read = hylla_ingest::NotRead::default();
+        for i in 0..NOT_READ_GROUPS_NAMED + 3000 {
+            not_read.push(
+                hylla_ingest::NotReadReason::SkipList,
+                camino::Utf8PathBuf::from(format!("img{i:05}.png")),
+            );
+        }
+        for i in 0..NOT_READ_GROUPS_NAMED + 2 {
+            not_read.push(
+                hylla_ingest::NotReadReason::Hidden,
+                camino::Utf8PathBuf::from(format!(".d{i:03}/a")),
+            );
+            not_read.push(
+                hylla_ingest::NotReadReason::Hidden,
+                camino::Utf8PathBuf::from(format!(".d{i:03}/b")),
+            );
+        }
+        not_read.push(
+            hylla_ingest::NotReadReason::DependencyData,
+            camino::Utf8PathBuf::from("Cargo.lock"),
+        );
+
+        let (listed, folded) = fold_not_read(not_read.groups);
+        assert_eq!(listed.len(), 2 * NOT_READ_GROUPS_NAMED + 1);
+        assert_eq!(listed.last().map(|g| g.reason), Some("dependency_data"));
+        assert_eq!(
+            folded,
+            [
+                NotReadFoldedDto {
+                    reason: "skip_list",
+                    read_another_way: false,
+                    groups: 3000,
+                    files: 3000,
+                },
+                NotReadFoldedDto {
+                    reason: "hidden",
+                    read_another_way: false,
+                    groups: 2,
+                    files: 4,
+                },
+            ]
+        );
+    }
 
     /// The pool policy an ingest observes is the one settings.db declares,
     /// and absent when the row is removed.
@@ -1438,7 +2000,9 @@ mod tests {
                     .to_string(),
             ),
             mode: IngestMode::Embeddings,
-            prompt_profile: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             split_max_chars: None,
         }
     }
@@ -1763,6 +2327,106 @@ mod tests {
         assert_eq!(json["unserved_languages"][1]["files"], 1);
     }
 
+    /// Go's missing `implements` edges are named on the wire an agent reads,
+    /// with the reason, so zero edges is never read as "nothing implements".
+    #[test]
+    fn ingest_output_names_every_implements_gap_on_the_wire() {
+        let report = hylla_ingest::IngestReport {
+            implements_gaps: vec![
+                hylla_ingest::ImplementsGap {
+                    language: "go".to_owned(),
+                    reason: hylla_ingest::ImplementsGapReason::NothingDeclaredImplementable,
+                },
+                hylla_ingest::ImplementsGap {
+                    language: "zig".to_owned(),
+                    reason: hylla_ingest::ImplementsGapReason::ServerCannotAnswer,
+                },
+            ],
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(json["implements_gaps"][0]["language"], "go");
+        assert_eq!(
+            json["implements_gaps"][0]["reason"],
+            "nothing_declared_implementable"
+        );
+        assert_eq!(json["implements_gaps"][1]["language"], "zig");
+        assert_eq!(json["implements_gaps"][1]["reason"], "server_cannot_answer");
+    }
+
+    /// A body-less declaration left with no edge to its body is named on the
+    /// wire with the reason, so its ungrounded summary is never read as complete.
+    #[test]
+    fn ingest_output_names_every_declared_body_gap_on_the_wire() {
+        let report = hylla_ingest::IngestReport {
+            declared_body_gaps: vec![
+                hylla_ingest::DeclaredBodyGap {
+                    node_id: "a".to_owned(),
+                    reason: hylla_ingest::DeclaredBodyGapReason::NameAbsentFromSpan,
+                },
+                hylla_ingest::DeclaredBodyGap {
+                    node_id: "b".to_owned(),
+                    reason: hylla_ingest::DeclaredBodyGapReason::ServerPlacedNowhere,
+                },
+            ],
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(json["declared_body_gaps"][0]["node_id"], "a");
+        assert_eq!(
+            json["declared_body_gaps"][0]["reason"],
+            "name_absent_from_span"
+        );
+        assert_eq!(json["declared_body_gaps"][1]["node_id"], "b");
+        assert_eq!(
+            json["declared_body_gaps"][1]["reason"],
+            "server_placed_nowhere"
+        );
+    }
+
+    /// A re-export left with no edge to what it exposes is named on the wire
+    /// with where it is and why.
+    #[test]
+    fn ingest_output_names_every_re_export_gap_on_the_wire() {
+        let gap = |line, name: Option<&str>, reason| hylla_ingest::ReExportGap {
+            node_id: "a".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            line,
+            name: name.map(str::to_owned),
+            reason,
+        };
+        let report = hylla_ingest::IngestReport {
+            re_export_gaps: vec![
+                gap(1, None, hylla_ingest::ReExportGapReason::NoNameToPlace),
+                gap(
+                    2,
+                    Some("nothere"),
+                    hylla_ingest::ReExportGapReason::ServerPlacedNowhere,
+                ),
+                gap(
+                    3,
+                    Some("./index"),
+                    hylla_ingest::ReExportGapReason::ReExportsItself,
+                ),
+            ],
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        let json = serde_json::to_value(&out).expect("serialize");
+        let gaps = &json["re_export_gaps"];
+        assert_eq!(gaps[0]["path"], "src/lib.rs");
+        assert_eq!(gaps[0]["line"], 1);
+        assert_eq!(gaps[0]["node_id"], "a");
+        assert_eq!(gaps[0]["reason"], "no_name_to_place");
+        assert!(gaps[0].get("name").is_none(), "{gaps}");
+        assert_eq!(gaps[1]["reason"], "server_placed_nowhere");
+        assert_eq!(gaps[1]["name"], "nothere");
+        assert_eq!(gaps[2]["reason"], "re_exports_itself");
+        assert_eq!(gaps[2]["name"], "./index");
+    }
+
     /// The load-bearing acceptance behavior: ingesting a real fixture
     /// repo through the tool populates the graph with real, non-zero counts.
     #[tokio::test]
@@ -1784,7 +2448,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -1835,7 +2501,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -1948,7 +2616,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2020,7 +2690,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2053,6 +2725,22 @@ mod tests {
         );
     }
 
+    /// The caller fixes an over-cap carried summary by declaring a larger
+    /// model, so it renders as their input, never an opaque internal error.
+    #[test]
+    fn a_carried_summary_over_cap_refusal_is_invalid_params() {
+        let err = IngestToolError::from(IngestError::<DocLoadError>::EmbeddingAfterReconcile {
+            reconcile: Box::new(hylla_storage::ReconcileReport::empty()),
+            source: EmbeddingExecutionError::Preflight(Box::new(
+                EmbeddingLowerError::CarriedSummaryOverCap { events: Vec::new() },
+            )),
+        });
+        assert_eq!(
+            rmcp::ErrorData::from(err).code,
+            rmcp::model::ErrorCode::INVALID_PARAMS
+        );
+    }
+
     /// A refusal the caller cannot act on is as bad as a silent one: it must
     /// say WHICH node and WHY, on the wire error the MCP caller actually sees.
     ///
@@ -2080,7 +2768,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2203,7 +2893,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "paper".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await;
@@ -2250,7 +2942,9 @@ mod tests {
             version: version.into(),
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
-            prompt_profile: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             split_max_chars: None,
         };
 
@@ -2330,7 +3024,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2396,6 +3092,112 @@ mod tests {
         );
     }
 
+    /// GUARD: [`StorageAdapter`] overrides EVERY [`Storage`] method. It is the
+    /// only handle the MCP ingest path holds, so an inherited default is the
+    /// real adapter's behaviour silently replaced by the trait's — the method
+    /// set is ranged over from the trait's own bytes, never counted, so a NEW
+    /// trait method reddens this until it is forwarded.
+    #[test]
+    fn the_ingest_adapter_forwards_every_storage_method() {
+        let trait_methods = crate::testing::storage_trait_methods();
+        assert!(
+            !trait_methods.is_empty(),
+            "the trait scan found no methods, so it read the wrong bytes"
+        );
+        let forwarded = crate::testing::method_names_in_block(
+            include_str!("ingest.rs"),
+            "impl Storage for StorageAdapter",
+        );
+        assert_eq!(
+            trait_methods.difference(&forwarded).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "StorageAdapter inherits a Storage default instead of forwarding to the real adapter"
+        );
+        assert_eq!(
+            forwarded.difference(&trait_methods).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "StorageAdapter overrides a name the trait does not declare, so one scan is wrong"
+        );
+    }
+
+    /// An open GDD edit session refuses an MCP ingest before any write, exactly
+    /// as it refuses a CLI ingest: the refusal reads the working band THROUGH
+    /// [`StorageAdapter`].
+    #[tokio::test]
+    async fn mcp_ingest_refuses_over_an_open_edit_session() {
+        use hylla_model::{NodeQuery, Scope};
+        use hylla_storage::WorkingAdvance;
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-edit-session", "main").unwrap();
+        let params = |version: &str| IngestParams {
+            repo: repo_path.clone(),
+            artifact_id: "github.com/hylla-io/mcp-edit-session".into(),
+            branch: "main".into(),
+            version: version.into(),
+            blob_root: Some(blob_root.clone()),
+            mode: IngestMode::Embeddings,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+            split_max_chars: None,
+        };
+        server.run_ingest(params("0.0.1")).await.expect("ingest");
+
+        let nodes: Vec<_> =
+            futures::StreamExt::collect::<Vec<_>>(server.storage().nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            }))
+            .await;
+        let original = nodes
+            .into_iter()
+            .map(|r| r.expect("node row"))
+            .find(|n| n.core.locator.is_some())
+            .expect("a located ingested node");
+        let region = original.core.locator.as_ref().unwrap().region_hash.clone();
+        let mut edited = original.clone();
+        edited.core.content = Some("EDITED".to_string());
+        server
+            .storage()
+            .advance_working(WorkingAdvance {
+                node: edited,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: region,
+            })
+            .await
+            .expect("open an edit session");
+
+        let err = server
+            .run_ingest(params("0.0.2"))
+            .await
+            .expect_err("an open edit session must refuse the ingest");
+        assert!(
+            matches!(
+                &err,
+                IngestToolError::Ingest(inner)
+                    if matches!(inner.as_ref(), IngestError::EditSessionOpen { .. })
+            ),
+            "{err:?}"
+        );
+        let head = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &original.core.id)
+            .await
+            .expect("head node");
+        assert_eq!(
+            head.core.content.as_deref(),
+            Some("EDITED"),
+            "the agent's edit survives the refused ingest"
+        );
+    }
+
     /// A denied wire name is rejected before the pipeline ever
     /// runs — proven the same way `tools::gdd`'s out-of-scope test proves
     /// the write-side gate, but for the tool-identity gate `hylla_ingest`
@@ -2444,7 +3246,9 @@ mod tests {
                 version: "1.2.3".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2488,7 +3292,9 @@ mod tests {
                 version: "1.2.3-rc.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2543,7 +3349,9 @@ mod tests {
                     version: v.into(),
                     blob_root: Some(blob_root.clone()),
                     mode: IngestMode::Embeddings,
-                    prompt_profile: None,
+                    artifact_type: "code".into(),
+                    prompt_profile: "default".into(),
+                    ignore: Vec::new(),
                     split_max_chars: None,
                 })
                 .await
@@ -2620,7 +3428,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2754,6 +3564,39 @@ mod tests {
         );
     }
 
+    /// The skip list reaches the agent: the lists as applied, with provenance,
+    /// and every skipped file with the literal that dropped it.
+    #[test]
+    fn the_skip_list_and_every_skipped_file_reach_the_output() {
+        let mut declared = SkipList::from_literals(&["drop.txt"], &["vendor"], &[]);
+        declared.filenames.provenance = "settings:ingest.skip".to_owned();
+        let mut not_read = hylla_ingest::NotRead::default();
+        not_read.push(hylla_ingest::NotReadReason::SkipList, "vendor/a.go".into());
+        let report = hylla_ingest::IngestReport {
+            skip_list: SkipListReport {
+                declared: Some(Box::new(declared)),
+            },
+            not_read,
+            ..Default::default()
+        };
+        let out = serde_json::to_value(IngestOutput::from(report)).expect("serialize");
+        assert_eq!(
+            out["skip_list"],
+            serde_json::json!({
+                "declared": {
+                    "filenames": {"literals": ["drop.txt"], "provenance": "settings:ingest.skip"},
+                    "dirs": {"literals": ["vendor"], "provenance": "built-in default"},
+                    "extensions": {"literals": [], "provenance": "built-in default"},
+                },
+            })
+        );
+        assert_eq!(out["not_read"][0]["reason"], "skip_list");
+        assert_eq!(
+            out["not_read"][0]["files"],
+            serde_json::json!(["vendor/a.go"])
+        );
+    }
+
     /// Vectorless runs must stay distinguishable from configured-and-empty ones:
     /// `null` is "no omission surface exists", `[]` is "nothing was omitted".
     /// Collapsing them would make an unreported omission indistinguishable from
@@ -2830,6 +3673,8 @@ mod tests {
             "branch": "main",
             "version": "0.0.1",
             "blob_root": blob_root,
+            "artifact_type": "code",
+            "prompt_profile": "default",
         }))
         .expect("a wire payload carrying no mode still parses");
         assert_eq!(params.mode, IngestMode::Full, "omission means full");
@@ -2889,7 +3734,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root.clone()),
                 mode: IngestMode::Embeddings,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -2910,7 +3757,9 @@ mod tests {
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Structural,
-                prompt_profile: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 split_max_chars: None,
             })
             .await
@@ -3003,9 +3852,24 @@ mod tests {
             "version": "0.0.1",
             "blob_root": blob_root,
             "mode": "embeddings",
+            "artifact_type": "code",
             "prompt_profile": profile,
         }))
         .expect("declared profile params")
+    }
+
+    /// `group` serves the `code` type, so a declaration of it type-checks.
+    async fn serve_code(
+        settings: &hylla_settings::SettingsDb,
+        group: &hylla_settings::ProfileName,
+    ) {
+        settings
+            .prompt_group_types_set(
+                group,
+                &[hylla_settings::ProfileName::parse("code").unwrap()],
+            )
+            .await
+            .expect("serve code");
     }
 
     /// Declares `group` and gives every coordinate the taxonomy requires a
@@ -3024,6 +3888,7 @@ mod tests {
                 .await
                 .expect("seed body");
         }
+        serve_code(settings, group).await;
     }
 
     /// An ingest declaring a COVERED profile runs and echoes the normalized
@@ -3114,54 +3979,21 @@ mod tests {
         );
     }
 
-    /// The profile belongs to the artifact: a later ingest that declares none
-    /// keeps the recorded one rather than dropping to no profile.
-    #[tokio::test]
-    async fn a_reingest_declaring_no_profile_keeps_the_recorded_one() {
-        let settings = crate::testing::unit_declared_settings().await;
-        let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
-        seed_covered_profile(&settings, &group).await;
-        let (server, _storage, blob_dir) = server_over_settings(settings.clone()).await;
-        let repo = fixture_repo();
-        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
-            .expect("utf8 tempdir")
-            .to_string();
-        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
-            .expect("utf8 tempdir")
-            .to_string();
-        let artifact_id = "github.com/hylla-io/mcp-profile-kept";
-
-        server
-            .run_ingest(declared_profile_params(
-                &repo_path,
-                artifact_id,
-                &blob_root,
-                "math-books",
-            ))
-            .await
-            .expect("first ingest");
-        assert_eq!(
-            settings
-                .artifact_prompt_profile_get(artifact_id, "main")
-                .await
-                .expect("read"),
-            Some(group.clone())
-        );
-
-        let again = server
-            .run_ingest(IngestParams {
-                repo: repo_path,
-                artifact_id: artifact_id.into(),
-                branch: "main".into(),
-                version: "0.0.2".into(),
-                blob_root: Some(blob_root),
-                mode: IngestMode::Embeddings,
-                split_max_chars: None,
-                prompt_profile: None,
-            })
-            .await
-            .expect("a re-ingest declaring nothing runs");
-        assert_eq!(again.prompt_profile.as_deref(), Some("math-books"));
+    /// Neither the type nor the prompt set is ever filled in: a call missing
+    /// either is refused at the wire, before the tool runs.
+    #[test]
+    fn a_call_missing_the_type_or_prompt_set_is_refused() {
+        let base = serde_json::json!({
+            "repo": "/r", "artifact_id": "a", "branch": "main", "version": "0.0.1",
+            "artifact_type": "code", "prompt_profile": "default",
+        });
+        serde_json::from_value::<IngestParams>(base.clone()).expect("both declared");
+        for missing in ["artifact_type", "prompt_profile"] {
+            let mut params = base.clone();
+            params.as_object_mut().unwrap().remove(missing);
+            let err = serde_json::from_value::<IngestParams>(params).expect_err("refused");
+            assert!(err.to_string().contains(missing), "{err}");
+        }
     }
 
     /// A declared profile missing a body this walk needs REFUSES, names
@@ -3174,6 +4006,7 @@ mod tests {
         let settings = crate::testing::unit_declared_settings().await;
         let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
         settings.group_create(&group).await.expect("create group");
+        serve_code(&settings, &group).await;
         let (server, storage, blob_dir) = server_over_settings(settings).await;
         let repo = fixture_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
@@ -3211,24 +4044,18 @@ mod tests {
     }
 
     /// THE TOOL'S WIRE CODE splits the profile gate's two classes. A profile
-    /// holding no body is the caller's to fix (-32602); a pin row the store
-    /// cannot read is not, and -32602 there sends them editing bodies against a
-    /// fault no edit reaches (-32603). Both through the tool entry point, so the
-    /// conversion is the one a client meets.
+    /// holding no body is the caller's to fix (-32602); a stored taxonomy row
+    /// the store cannot read is not, and -32602 there sends them editing bodies
+    /// against a fault no edit reaches (-32603). Both through the tool entry
+    /// point, so the conversion is the one a client meets.
     #[tokio::test]
     async fn the_ingest_tool_answers_a_refused_profile_and_a_store_fault_apart() {
         let settings = crate::testing::unit_declared_settings().await;
         let group = hylla_settings::ProfileName::parse("math-books").expect("profile name");
         settings.group_create(&group).await.expect("create group");
-        let faulted = "github.com/hylla-io/mcp-profile-corrupt-pin";
-        settings
-            .setting_set(
-                &hylla_settings::artifact_prompt_profile_key(faulted, "main").expect("key"),
-                &serde_json::json!({"artifact_id": "elsewhere", "branch": "main", "profile": "x"}),
-            )
-            .await
-            .expect("plant a pin row naming another pair");
-        let (server, storage, blob_dir) = server_over_settings(settings).await;
+        serve_code(&settings, &group).await;
+        let faulted = "github.com/hylla-io/mcp-profile-corrupt-taxonomy";
+        let (server, storage, blob_dir) = server_over_settings(settings.clone()).await;
         let repo = fixture_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
             .expect("utf8 tempdir")
@@ -3255,20 +4082,23 @@ mod tests {
             wire.message
         );
 
-        let params: IngestParams = serde_json::from_value(serde_json::json!({
-            "repo": repo_path,
-            "artifact_id": faulted,
-            "branch": "main",
-            "version": "0.0.1",
-            "blob_root": blob_root,
-            "mode": "embeddings",
-        }))
-        .expect("params");
+        settings
+            .setting_set(
+                &hylla_settings::node_type_key("code.function_item"),
+                &serde_json::json!({"not": "a node type"}),
+            )
+            .await
+            .expect("plant a taxonomy row no reader admits");
         let wire = server
-            .hylla_ingest_tool(Parameters(params))
+            .hylla_ingest_tool(Parameters(declared_profile_params(
+                &repo_path,
+                faulted,
+                &blob_root,
+                "math-books",
+            )))
             .await
             .map(|_| ())
-            .expect_err("an unreadable pin row faults");
+            .expect_err("an unreadable taxonomy row faults");
         assert!(wire.message.contains("settings"), "{}", wire.message);
         assert_eq!(
             wire.code,

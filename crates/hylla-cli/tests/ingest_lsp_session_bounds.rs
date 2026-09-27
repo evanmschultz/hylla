@@ -89,6 +89,10 @@ async fn declared_initialize_timeout_is_the_bound_that_fires() {
             "github.com/hylla-io/session-bounds-fixture",
             "--branch",
             "main",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ])
         .output()
         .expect("spawn hylla");

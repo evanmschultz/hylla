@@ -552,11 +552,18 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// CONTENT no registry admits — a schema-synthesized string is a valid `String` and is not a
 /// declared mode token, group name, variable name or workflow identity — nor a phone link a
 /// synthesized `enabled: true` with no address could declare. Reaching any of these proves the
-/// parameters deserialized.
+/// parameters deserialized. The board tools' card, column and question refusals come from the
+/// same stage: a synthesized string names no declared column and no stored card or question.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 6] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 12] = [
+    ("artifact-type-not-found", "name"),
+    ("invalid-covers", "name"),
+    ("prompt-set-not-found", "name"),
+    ("card-not-found", "card_id"),
+    ("column-undeclared", "column"),
+    ("question-not-found", "question_id"),
     ("invalid-harness-mode", "field"),
     ("invalid-phone-link", "refused"),
     ("invalid-prompt-group", "hylla_error"),
@@ -744,9 +751,18 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
         Some(&json!(-32602)),
         "{wire_name}: Sm refusal code changed: {response}"
     );
+    // A board-state write names the board, not settings, in its refusal.
+    let tag = if matches!(
+        wire_name,
+        "hylla_card_move" | "hylla_card_archive" | "hylla_card_unarchive"
+    ) {
+        "board-write-forbidden"
+    } else {
+        "settings-admin-forbidden"
+    };
     assert_eq!(
         response.pointer("/error/data/hylla_error"),
-        Some(&json!("settings-admin-forbidden")),
+        Some(&json!(tag)),
         "{wire_name}: Sm refusal tag changed: {response}"
     );
     assert!(
@@ -788,7 +804,8 @@ fn write_cli_config(root: &tempfile::TempDir) -> std::path::PathBuf {
     std::fs::write(
         &config_path,
         format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+            // The corpus stays under the root: a workflow run refuses an overridden one.
+            "data_dir = {:?}\n\n{}",
             data_dir.to_str().expect("utf8 data dir"),
             hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
         ),
@@ -867,6 +884,10 @@ fn run_pipe_helper(mode: &str) {
             None,
             Duration::from_secs(1),
             Duration::from_secs(1),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(8).expect("nonzero embedding dimension"),
+                request: false,
+            },
         )
         .expect("bounded helper embedder");
         let embedding = ContentEmbeddingRuntime::new(

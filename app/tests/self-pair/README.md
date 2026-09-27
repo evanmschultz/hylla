@@ -28,8 +28,7 @@ Those are the developer's own phone and app.
    `custom-protocol` Tauri builds in dev mode and the window points at a Vite
    dev server.
 2. **A data dir of its own**, via `HYLLA_DATA_DIR`. The phone link lives in
-   that dir's `settings.db` row `phone_link`, never in `desktop-settings.toml`
-   or the environment. Turn it on with `listen` = `127.0.0.1:<port>` through
+   that dir's `settings.db` row `phone_link`. Turn it on with `listen` = `127.0.0.1:<port>` through
    `remote_link_settings_save` or `hylla_admin_phone_link_set` — a simulator
    shares the host's loopback, so the phone reaches it and the port never
    touches the LAN.
@@ -48,9 +47,8 @@ Those are the developer's own phone and app.
 Executed 2026-09-21 in `lanes/cas-wt-selfpair`, WebDriver port 4971, link port
 4973, simulator `731B0E4F-FA0D-477E-9B57-94D49D436499` (iPhone 17, iOS 26.4).
 
-That run declared the link through a `bind` line in `desktop-settings.toml`,
-which is no longer read. Today a link that is off answers `{"state":"off"}`,
-and once the `phone_link` row is on:
+A link that is off answers `{"state":"off"}`, and once the `phone_link` row is
+on:
 
 ```
 {"state":"on","link":"http://127.0.0.1:4973/#v=2&k=…&p=…&h=5000",

@@ -35,6 +35,11 @@ pub use rename::{RenameError, RenamePlan, rename_changeset};
 pub use bage::region::EditResult;
 pub use bage::session::{DeleteResult, MoveResult};
 
+// `CoordinatorError` carries bage's session error in public variants; a
+// downstream crate must be able to name it to build or branch on them.
+pub use bage::session::{LeftPath, Residue, SessionError};
+pub use bage::wal::WalError;
+
 // The whole-file legs mint a graph file node whose `kind` is classified from
 // the path via bage's own total `Lang::for_path`; re-exported so the minting
 // site (`hylla-mcp`) uses the SAME language mapping bage's parse floor will,

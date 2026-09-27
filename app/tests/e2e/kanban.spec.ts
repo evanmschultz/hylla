@@ -278,7 +278,7 @@ test.describe("kanban board (live devserver)", () => {
       if (!strip) return false;
       return strip.scrollWidth > strip.clientWidth;
     });
-    // Only enforced at the narrowest viewport, where a 78vw column width means
+    // Only enforced at the narrowest viewport, where a 78% column width means
     // any two declared columns overflow.
     if (testInfo.project.name === "mobile-375x667") {
       expect(
@@ -303,7 +303,7 @@ test.describe("kanban board (live devserver)", () => {
     await expect(board).toHaveAttribute("data-tone", "error");
     await expect(feed).toBeVisible();
     await expect(feed).toHaveAttribute("data-tone", "error");
-    await expect(page.getByRole("heading", { name: "Kanban" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Board" })).toBeVisible();
     await expect(page.getByTestId("kanban-board")).toHaveCount(0);
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });

@@ -210,6 +210,7 @@ fn step_of_card(card: &NodeId, key: &str, run_key: &str) -> Result<String, Kanba
 ///
 /// # Errors
 /// A card with no run, a key the projection did not write, or storage failure.
+#[cfg(feature = "card-answer")]
 pub(crate) async fn card_run_step(
     work: &WorkGraph,
     card: &NodeId,
@@ -288,6 +289,8 @@ pub async fn kanban_board(
         // carries a column field, and one with neither has no place on the board.
         let run_node = match (step_of, card.column) {
             (Some(run_node), None) => run_node,
+            // Archived means off the board; the card and its thread stay stored.
+            (None, Some(_)) if card.archived => continue,
             (None, Some(column)) => {
                 let title = card
                     .title
@@ -606,6 +609,35 @@ mod tests {
                 outcomes: Vec::new(),
             }]
         );
+    }
+
+    /// An archived card leaves the desktop board; unarchived, it returns.
+    #[tokio::test]
+    async fn an_archived_card_is_off_the_board_until_unarchived() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let author = || Author::new("orch").unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "old".into(),
+                    author: author(),
+                    title: "Old".into(),
+                    column: "todo".into(),
+                    body: "done with".into(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let archived = work.archive_card(&card, author()).await.unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        assert!(board.free_cards.is_empty(), "{:?}", board.free_cards);
+
+        work.unarchive_card(&archived, author()).await.unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        assert_eq!(board.free_cards.len(), 1);
     }
 
     /// A follow-up names the question it replies to; a `caused_by` edge to

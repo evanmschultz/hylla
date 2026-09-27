@@ -39,7 +39,7 @@ use futures::StreamExt as _;
 use hylla_concept::handlers::corpus_concept_namespace;
 use hylla_gdd::reingest::reingest_intersection_working_set;
 use hylla_gdd::resolve::InMemoryLocatorResolver;
-use hylla_gdd::{AppliedEdit, CoordinatorError, EditResult, Lang, ReingestError};
+use hylla_gdd::{AppliedEdit, CoordinatorError, EditResult, Lang, ReingestError, Residue};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeError, EdgeFamily, EdgeQuery, HashHex, Locator, Node,
     NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
@@ -692,6 +692,29 @@ pub(crate) enum GddToolError {
         /// `artifact_id@branch` the leg was for.
         artifact: String,
     },
+    /// A file leg's caller path is not a plain artifact-root-relative path.
+    /// Accepting an absolute one would mint an absolute path id into the graph;
+    /// accepting `..` would give one file two ids, or name a file outside the
+    /// artifact.
+    #[error("path {path:?} must be a file path relative to the artifact root: {reason}")]
+    PathNotRootRelative {
+        /// The path as the caller sent it.
+        path: String,
+        /// Which rule it broke.
+        reason: &'static str,
+    },
+    /// A root-relative caller path resolves, through a symlink, to a file outside
+    /// the artifact's recorded checkout. The trust table alone cannot catch
+    /// this when the symlink target is ALSO trusted.
+    #[error("path {path:?} resolves to {resolved}, outside the artifact root {root}")]
+    PathEscapesArtifactRoot {
+        /// The path as the caller sent it.
+        path: String,
+        /// Where it actually resolves.
+        resolved: String,
+        /// The recorded checkout it must stay inside.
+        root: String,
+    },
     /// The target node has no [`hylla_model::Locator`] — it is not
     /// byte-addressable (e.g. a PDF page, SPEC §6.6), so there is no region
     /// a file-leg edit can anchor against.
@@ -714,23 +737,21 @@ pub(crate) enum GddToolError {
     /// locator anchored against.
     #[error("region_hash conflict for {path:?}: {reason}")]
     RegionConflict { path: String, reason: String },
-    /// Any other `Coordinator`/`Session` failure (format/lint/parse/IO, and a
-    /// WAL failure outside the post-write clear) the shared edit-session
-    /// surfaced. Every failure reaching here left the file's bytes untouched.
+    /// Any other `Coordinator`/`Session` failure (format/lint/parse/IO/WAL)
+    /// the shared edit-session surfaced; bage undid the op, so the disk is as
+    /// the op found it — unless the message says `left behind`, which names
+    /// each path or intent the undo could not finish.
     #[error("gdd session error: {0}")]
     Session(String),
-    /// The edit LANDED on disk and bage then failed clearing its WAL intent,
-    /// so the surviving intent will REVERT those bytes at the next recovery.
-    /// Carries its own tag because the recovery is the opposite of a reject's:
-    /// the caller owns a durable mutation to reconcile, not a retry.
-    #[error(
-        "edit landed on {path:?} but its WAL intent could not be cleared \
-         (recovery will revert it): {reason}"
-    )]
+    /// The change LANDED on disk, bage then failed clearing its WAL intent,
+    /// and the graph was not folded. Recovery keeps the change. Carries its
+    /// own tag because the recovery is the opposite of a reject's: the caller
+    /// owns a durable mutation to reconcile, not a retry.
+    #[error("edit landed on {path:?} but the graph was not updated: {reason}")]
     PostEditWalDangling {
         /// The file whose new bytes landed.
         path: String,
-        /// The WAL failure that left the intent behind.
+        /// The coordinator's report, naming the WAL failure.
         reason: String,
     },
     /// Folding the landed `EditResult` back into the node's locator failed.
@@ -1153,13 +1174,18 @@ impl From<CoordinatorError> for GddToolError {
             CoordinatorError::Drift { path } => GddToolError::Drift { path },
             CoordinatorError::Exists { path } => GddToolError::Exists { path },
             CoordinatorError::NotFound { path } => GddToolError::NotFound { path },
-            ref e @ CoordinatorError::PostCommitWalClear { ref path, .. } => {
+            ref e @ CoordinatorError::LandedWalNotCleared { ref path, .. } => {
                 GddToolError::PostEditWalDangling {
                     path: path.clone(),
                     reason: e.to_string(),
                 }
             }
-            other => GddToolError::Session(other.to_string()),
+            other @ (CoordinatorError::Resolve(_)
+            | CoordinatorError::Session(_)
+            | CoordinatorError::LeftBehind { .. }
+            | CoordinatorError::RecoverLeftPaths { .. }
+            | CoordinatorError::PostEditRead { .. }
+            | CoordinatorError::PostEditDrift { .. }) => GddToolError::Session(other.to_string()),
         }
     }
 }
@@ -1167,9 +1193,10 @@ impl From<CoordinatorError> for GddToolError {
 /// F3 (sol r2): TRUE iff a bage `apply_edit` outcome represents a DURABLE on-disk
 /// mutation — it SUCCEEDED (`Ok`: bytes written + read-back verified), or it failed
 /// AFTER the commit already wrote the file: the two read-back variants observe the
-/// POST-write bytes, and [`CoordinatorError::PostCommitWalClear`] is the commit's
-/// own WAL clear failing past the write. Every remaining reject is caught before
-/// that file's bytes land → FALSE. The reserve-settle consults this to RETAIN the
+/// POST-write bytes, [`CoordinatorError::LandedWalNotCleared`] is the WAL clear
+/// failing past the write, and a [`CoordinatorError::LeftBehind`] whose residue
+/// names a PATH may still hold this edit's bytes. Every remaining reject leaves
+/// the disk as found → FALSE. The reserve-settle consults this to RETAIN the
 /// trusted-root pin on ANY post-mutation edit failure (never release a root the
 /// artifact demonstrably wrote under to a rival).
 ///
@@ -1181,8 +1208,13 @@ fn applied_landed_disk(applied: &Result<AppliedEdit, CoordinatorError>) -> bool 
     match err {
         CoordinatorError::PostEditRead { .. }
         | CoordinatorError::PostEditDrift { .. }
-        | CoordinatorError::PostCommitWalClear { .. } => true,
+        | CoordinatorError::LandedWalNotCleared { .. } => true,
+        CoordinatorError::LeftBehind { residue, .. } => residue.iter().any(|r| match r {
+            Residue::NotUndone { .. } | Residue::ChangedSince { .. } => true,
+            Residue::IntentNotCleared { .. } => false,
+        }),
         CoordinatorError::Resolve(_)
+        | CoordinatorError::RecoverLeftPaths { .. }
         | CoordinatorError::RegionConflict { .. }
         | CoordinatorError::Drift { .. }
         | CoordinatorError::Exists { .. }
@@ -1235,6 +1267,14 @@ impl From<GddToolError> for rmcp::ErrorData {
             e @ GddToolError::UnmappedGitHead { .. } => rmcp::ErrorData::invalid_params(
                 e.to_string(),
                 Some(serde_json::json!({ "hylla_error": "unmapped_git_head" })),
+            ),
+            e @ GddToolError::PathNotRootRelative { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "path_not_root_relative" })),
+            ),
+            e @ GddToolError::PathEscapesArtifactRoot { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "path_escapes_artifact_root" })),
             ),
             // D7/D8 caller-fault (a rival session's write) → `invalid_params` with a
             // stable machine tag, mirroring the trust-binding-mismatch contract.
@@ -1292,10 +1332,9 @@ impl From<GddToolError> for rmcp::ErrorData {
             // bare `internal_error`. Stays `internal_error` (a genuine server-side
             // fault, not caller-fault `invalid_params`), but now with a recovery
             // payload. The Display string still names the hash for logs.
-            // The file write LANDED and its WAL intent survived: machine-driven
-            // recovery has to reconcile durable bytes that the next `recover` will
-            // revert, so the wire error carries a stable tag and the path rather
-            // than making a client string-parse it off a generic session error.
+            // The file write LANDED with no graph fold: machine-driven recovery
+            // must reconcile durable bytes, so the path travels as a structured
+            // field rather than making a client string-parse a session error.
             ref e @ GddToolError::PostEditWalDangling { ref path, .. } => {
                 rmcp::ErrorData::internal_error(
                     e.to_string(),
@@ -1353,7 +1392,8 @@ pub enum GraphEditLeg {
     /// Whole-file create: lands a new file through the Coordinator and mints
     /// one whole-file graph node for it.
     CreateFile {
-        /// The path to create.
+        /// The path to create, relative to the artifact root. Absolute paths,
+        /// `..`, `.` and anything resolving outside the root are refused.
         path: String,
         /// The full content of the new file.
         content: String,
@@ -1361,7 +1401,7 @@ pub enum GraphEditLeg {
     /// Whole-file delete: drift-gated unlink; closes the version window of
     /// every open node under `path`.
     DeleteFile {
-        /// The path to delete.
+        /// The path to delete, relative to the artifact root.
         path: String,
         /// The raw_hash the live bytes must still match.
         expected_raw_hash: String,
@@ -1369,9 +1409,9 @@ pub enum GraphEditLeg {
     /// Whole-file move: drift-gated relocate; closes the source path's open
     /// nodes and mints a whole-file node at the destination.
     MoveFile {
-        /// The source path.
+        /// The source path, relative to the artifact root.
         from: String,
-        /// The destination path.
+        /// The destination path, relative to the artifact root.
         to: String,
         /// The raw_hash the live source bytes must still match.
         expected_raw_hash: String,
@@ -1411,14 +1451,9 @@ pub struct GraphEditParams {
 pub struct GraphEditOutput {
     /// The node that was edited.
     pub node_id: String,
-    /// The file the edit landed in, IN THE SAME TERMS AS `node_id`.
-    ///
-    /// `edit_region` addresses an existing node, whose path ids are relative to
-    /// the artifact root (DL-348 item 4), so it answers the ROOT-RELATIVE path —
-    /// the string that appears in the graph, not a directory on this machine.
-    /// `create_file` / `move_file` mint a node from the path the CALLER supplied
-    /// and echo that same string back, so an absolute argument yields an
-    /// absolute path and an absolute `node_id` with it.
+    /// The file the edit landed in, IN THE SAME TERMS AS `node_id`: relative to
+    /// the artifact root, the string the graph holds, never a directory on this
+    /// machine. Every leg answers the same way, so a caller has one name per file.
     pub path: String,
     /// Inclusive starting byte offset of the changed range.
     pub changed_start: u64,
@@ -1804,7 +1839,7 @@ impl HyllaServer {
     /// Runs one file-leg GDD edit op (SPEC §6.7.5/§6.7.6).
     #[tool(
         name = "hylla_graph_edit",
-        description = "File-first GDD edit leg: edit_region lands a region-anchored edit; create_file/delete_file/move_file drive bage's whole-file lifecycle ops. Every leg reflects its change in the graph in the same call. After the trust gate, edit_region and create_file/move_file DESTINATION refuse (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md) proceed in bage whole-file/markdown mode, and delete_file/move_file SOURCE are unaffected."
+        description = "File-first GDD edit leg: edit_region lands a region-anchored edit; create_file/delete_file/move_file drive bage's whole-file lifecycle ops. Every path is relative to the artifact root; absolute paths and escapes are refused. Every leg reflects its change in the graph in the same call. After the trust gate, edit_region and create_file/move_file DESTINATION refuse (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md) proceed in bage whole-file/markdown mode, and delete_file/move_file SOURCE are unaffected."
     )]
     async fn hylla_graph_edit_tool(
         &self,
@@ -2130,6 +2165,37 @@ impl HyllaServer {
             return Ok(path.to_owned());
         }
         Ok(self.artifact_workdir(artifact).await?.join(path))
+    }
+
+    /// A file leg's CALLER path, split into the id the graph keys on and the
+    /// file on this machine.
+    ///
+    /// The caller names a file the way the graph does — relative to the artifact
+    /// root — so the minted path id matches what ingest mints for the same file.
+    /// The containment check runs on the CANONICAL target because a lexically
+    /// clean path can still leave the root through a symlink, and the trust gate
+    /// passes that whenever the link target is trusted too.
+    async fn resolve_leg_path(
+        &self,
+        artifact: &ArtifactRef,
+        raw: &str,
+    ) -> Result<LegPath, GddToolError> {
+        let rel = root_relative(raw)?;
+        let root = self.artifact_workdir(artifact).await?;
+        let disk = root.join(&rel);
+        let root_canon = canonicalize_for_trust(root.as_str())?;
+        let resolved = canonicalize_for_trust(disk.as_str())?;
+        if !resolved.starts_with(&root_canon) {
+            return Err(GddToolError::PathEscapesArtifactRoot {
+                path: raw.to_string(),
+                resolved: resolved.into_string(),
+                root: root_canon.into_string(),
+            });
+        }
+        Ok(LegPath {
+            rel: rel.into_string(),
+            disk: disk.into_string(),
+        })
     }
 
     /// The in-process adopted-band key for `(artifact_id, branch, band)` (finding
@@ -2606,8 +2672,8 @@ impl HyllaServer {
         //
         // F3 (sol r2): drive it OUT of the settle body so the settle learns whether
         // bytes LANDED. `apply_edit`'s post-write variants (`PostEditRead`,
-        // `PostEditDrift`, `PostCommitWalClear`) mean the file was ALREADY
-        // rewritten — a subsequent re-ingest failure must RETAIN the trusted-root
+        // `PostEditDrift`, `LandedWalNotCleared`, a path-naming `LeftBehind`) mean
+        // the file may ALREADY be rewritten — a subsequent re-ingest failure must RETAIN the trusted-root
         // pin (never release it to a rival); every earlier reject leaves the bytes
         // untouched (`applied_landed_disk` = false → released).
         let applied = self.gdd().apply_edit(&resolver, &node_id, new_text);
@@ -2724,13 +2790,14 @@ impl HyllaServer {
         // bytes. S1: the trust DECISION runs here; the first-write CAS is deferred
         // to `reserve` just before the disk write (so the scope/Exists rejects
         // below never leave a pin).
-        let plan = self.trust_gate(&path, &artifact).await?;
+        let LegPath { rel: path, disk } = self.resolve_leg_path(&artifact, &path).await?;
+        let plan = self.trust_gate(&disk, &artifact).await?;
         // L2 (DL-40 · DL-60 fork 8): AFTER trust, refuse a CODE-language create
         // whose language has no configured LSP; doc + config grammars (`.txt`,
         // `LICENSE`, `Cargo.toml`, `*.yml`, `Makefile`, …) are exempt and proceed
         // in bage's whole-file/structural mode. Nothing pinned yet. Classifies the
         // CANONICAL target the trust gate resolved (finding 8), not the raw alias.
-        self.lsp_gate(plan.target_path().unwrap_or(&path)).await?;
+        self.lsp_gate(plan.target_path().unwrap_or(&disk)).await?;
         let kind = file_node_kind(&path);
         self.scope().check_write(kind)?;
 
@@ -2764,7 +2831,7 @@ impl HyllaServer {
         // `next_working`/locator/open failure must RETAIN the trusted-root pin
         // (never release it to a rival). An `Exists`/format/parse reject writes
         // NOTHING (`Ok` = false → released).
-        let created = self.gdd().create_file(&path, &content);
+        let created = self.gdd().create_file(&disk, &content);
         let mutated = created.is_ok();
         // DL-86: file bytes landed → an abort now PROMOTES the pin, never releases.
         if mutated {
@@ -2776,7 +2843,9 @@ impl HyllaServer {
         // open all settle the held reserve (RELEASE pre-mutation, RETAIN once the
         // file landed).
         let outcome: Result<GraphEditOutput, GddToolError> = async {
-            let edit = created?;
+            // bage answers with the disk path; the graph keys on the relative one.
+            let mut edit = created?;
+            edit.path = path.clone();
 
             // Open ABOVE any CLOSED history this identity already holds in the
             // band (a prior create→delete on the same path), not blindly at seq
@@ -2867,7 +2936,8 @@ impl HyllaServer {
         // / graph close / disk unlink — no state is read or mutated first. S1: the
         // trust DECISION runs here; the first-write CAS is deferred to `reserve`
         // just before the graph close (so the scope/drift rejects never leave a pin).
-        let plan = self.trust_gate(&path, &artifact).await?;
+        let LegPath { rel: path, disk } = self.resolve_leg_path(&artifact, &path).await?;
+        let plan = self.trust_gate(&disk, &artifact).await?;
         let nodes = self.open_nodes_at(&scope, &path).await?;
         // Scope-gate every kind before ANY mutation (SPEC §1.1.16).
         for n in &nodes {
@@ -2898,7 +2968,7 @@ impl HyllaServer {
         // Drift gate WITHOUT unlinking, ahead of the graph close: a stale hash
         // rejects touching neither graph nor disk (keeps the graph node open on
         // drift), so the close below never fires on a drifted delete.
-        self.gdd().verify_raw_hash(&path, &expected_raw_hash)?;
+        self.gdd().verify_raw_hash(&disk, &expected_raw_hash)?;
 
         // S1: RESERVE the trusted-root bind immediately before the first mutation
         // (the graph close) — a rival artifact loses the CAS, rejected pre-mutation.
@@ -2940,11 +3010,11 @@ impl HyllaServer {
             // racing the tiny window since `verify_raw_hash` is the file-first
             // residual every leg tolerates (V7 reconcile backstop), never a
             // single-writer divergence.
-            let deleted = self.gdd().delete_file(&path, &expected_raw_hash)?;
+            self.gdd().delete_file(&disk, &expected_raw_hash)?;
 
             Ok(GraphEditOutput {
                 node_id: String::new(),
-                path: deleted.path,
+                path,
                 changed_start: 0,
                 changed_end: 0,
                 new_region_hash: String::new(),
@@ -2995,14 +3065,23 @@ impl HyllaServer {
         // any coordinator/disk op. S1: the trust DECISIONS run here; the first-write
         // CAS for each endpoint is deferred to `reserve` just before the disk move
         // (so the scope/Exists rejects below never leave a pin).
-        let plan_from = self.trust_gate(&from, &artifact).await?;
-        let plan_to = self.trust_gate(&to, &artifact).await?;
+        let LegPath {
+            rel: from,
+            disk: from_disk,
+        } = self.resolve_leg_path(&artifact, &from).await?;
+        let LegPath {
+            rel: to,
+            disk: to_disk,
+        } = self.resolve_leg_path(&artifact, &to).await?;
+        let plan_from = self.trust_gate(&from_disk, &artifact).await?;
+        let plan_to = self.trust_gate(&to_disk, &artifact).await?;
         // L2 (DL-40 · DL-60 fork 8): AFTER trust, LSP-gate ONLY the DESTINATION (it
         // mints a code-kind node, like `create`); the SOURCE is a hash-gated
         // whole-file relocate with no structural claim — a REMOVAL leg, never
         // gated. Doc + config dest grammars are exempt. Classifies the CANONICAL
         // destination the trust gate resolved (finding 8), not the raw alias.
-        self.lsp_gate(plan_to.target_path().unwrap_or(&to)).await?;
+        self.lsp_gate(plan_to.target_path().unwrap_or(&to_disk))
+            .await?;
         let to_kind = file_node_kind(&to);
         self.scope().check_write(to_kind)?;
         let from_nodes = self.open_nodes_at(&scope, &from).await?;
@@ -3050,7 +3129,9 @@ impl HyllaServer {
         // `next_working`/locator/fold failure must RETAIN BOTH trusted-root pins
         // (never release to a rival). A drift/Exists/NotFound reject moves NOTHING
         // (`Ok` = false → released).
-        let moved = self.gdd().move_file(&from, &to, &expected_raw_hash);
+        let moved = self
+            .gdd()
+            .move_file(&from_disk, &to_disk, &expected_raw_hash);
         let mutated = moved.is_ok();
         // DL-86: disk relocate landed → an abort now PROMOTES both pins.
         if mutated {
@@ -3062,7 +3143,9 @@ impl HyllaServer {
         // locator builds, the source `ok_or_else`, AND the fold each settle BOTH
         // held reserves (RELEASE pre-mutation, RETAIN once the relocate landed).
         let outcome: Result<GraphEditOutput, GddToolError> = async {
-            let moved = moved?;
+            // bage answers with the disk path; the graph keys on the relative one.
+            let mut moved = moved?;
+            moved.dest.path = to.clone();
 
             // The destination identity may hold CLOSED history (a move INTO a
             // previously-deleted path): `to_id` rides as a `fresh_ids` consult so
@@ -5224,6 +5307,47 @@ impl SessionPath {
     }
 }
 
+/// One file-leg path in both terms it is needed in.
+#[derive(Debug)]
+struct LegPath {
+    /// Relative to the artifact root: what the graph keys on and the caller sees.
+    rel: String,
+    /// The recorded checkout joined to `rel`: what bage and the trust gate touch.
+    disk: String,
+}
+
+/// Refuses any caller path that is absolute, climbs with `..`, or names the root
+/// itself, and answers it rebuilt from its components, so `pkg//a.go`,
+/// `./pkg/a.go` and `pkg/a.go/` all mint the one id `pkg/a.go`.
+fn root_relative(raw: &str) -> Result<Utf8PathBuf, GddToolError> {
+    let refuse = |reason| GddToolError::PathNotRootRelative {
+        path: raw.to_string(),
+        reason,
+    };
+    let path = Utf8Path::new(raw);
+    if raw.is_empty() {
+        return Err(refuse("it is empty"));
+    }
+    if path.is_absolute() || path.has_root() {
+        return Err(refuse("it is absolute"));
+    }
+    let mut rel = Utf8PathBuf::new();
+    for component in path.components() {
+        match component {
+            camino::Utf8Component::Normal(part) => rel.push(part),
+            camino::Utf8Component::CurDir => {}
+            camino::Utf8Component::ParentDir => return Err(refuse("it contains '..'")),
+            camino::Utf8Component::RootDir | camino::Utf8Component::Prefix(_) => {
+                return Err(refuse("it is absolute"));
+            }
+        }
+    }
+    if rel.as_str().is_empty() {
+        return Err(refuse("it names the root itself, not a file"));
+    }
+    Ok(rel)
+}
+
 /// Canonicalizes `path` to its real on-disk form (resolving symlinks + `..`)
 /// for the DL-12 trust check. A create / move-destination leaf need not exist
 /// yet: on `NotFound`, canonicalize the existing PARENT (which resolves every
@@ -6216,6 +6340,24 @@ mod tests {
         HyllaServer::new(binding, Arc::new(storage)).with_trust(temp_trust().await)
     }
 
+    /// Records `dir` as `artifact`'s checkout in the server's own settings.db, the
+    /// row ingest writes, so the file legs can resolve root-relative paths.
+    async fn record_root(server: &HyllaServer, artifact: &ArtifactRef, dir: &std::path::Path) {
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir).expect("canonicalize"))
+            .expect("utf8 root");
+        server
+            .trust()
+            .expect("a file leg test wires a settings.db")
+            .db
+            .artifact_root_set(
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                &root,
+            )
+            .await
+            .expect("record artifact root");
+    }
+
     /// The load-bearing acceptance behavior: an `edit_region` edit
     /// prepares/commits through the tool AND the graph reflects it in the
     /// same call — the live file's bytes change, and the reingested node's
@@ -6479,6 +6621,241 @@ mod tests {
         );
     }
 
+    /// The file legs take the path the way the graph holds it. A create lands
+    /// under the recorded checkout, and the id, the stored locator and the answer
+    /// all carry the relative path — the same id ingest mints for that file.
+    #[tokio::test]
+    async fn tools_gdd_file_legs_take_and_answer_root_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("pkg")).unwrap();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
+
+        let out = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: "pkg/new.go".into(),
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect("root-relative create");
+        let id = NodeIdBuilder::new(&artifact).segment("pkg/new.go").build();
+        assert_eq!(out.node_id, id.to_string());
+        assert_eq!(out.path, "pkg/new.go");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("pkg/new.go")).unwrap(),
+            SRC,
+            "bytes land under the recorded checkout, never under cwd"
+        );
+        let minted = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(
+            minted.core.locator.as_ref().unwrap().file_path.as_str(),
+            "pkg/new.go",
+            "the stored locator carries no machine path"
+        );
+
+        let moved = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::MoveFile {
+                    from: "pkg/new.go".into(),
+                    to: "moved.go".into(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+            ))
+            .await
+            .expect("root-relative move");
+        assert_eq!(moved.path, "moved.go");
+        let to_id = NodeIdBuilder::new(&artifact).segment("moved.go").build();
+        let dest = server.storage().get_node(&scope, &to_id).await.unwrap();
+        assert_eq!(
+            dest.core.locator.as_ref().unwrap().file_path.as_str(),
+            "moved.go"
+        );
+
+        let deleted = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: "moved.go".into(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+            ))
+            .await
+            .expect("root-relative delete");
+        assert_eq!(deleted.path, "moved.go");
+        assert!(!dir.path().join("moved.go").exists(), "delete unlinked");
+        assert!(
+            server.storage().get_node(&scope, &to_id).await.is_err(),
+            "delete found and closed the node the relative path names"
+        );
+    }
+
+    /// Every spelling of one file mints one id, so a caller cannot open a second
+    /// graph row over a file by writing its path differently.
+    #[test]
+    fn tools_gdd_root_relative_normalizes_to_one_spelling() {
+        for raw in [
+            "pkg/a.go",
+            "./pkg/a.go",
+            "pkg//a.go",
+            "pkg/./a.go",
+            "pkg/a.go/",
+        ] {
+            assert_eq!(
+                root_relative(raw).expect(raw),
+                Utf8PathBuf::from("pkg/a.go"),
+                "{raw:?}"
+            );
+        }
+    }
+
+    /// An absolute path, `..`, the root itself or an empty path is refused on
+    /// every file leg before anything is read or written — whether or not it
+    /// would land inside the root, because an absolute id is exactly what the
+    /// graph must never hold.
+    #[tokio::test]
+    async fn tools_gdd_file_legs_refuse_paths_that_are_not_root_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("main.go");
+        std::fs::write(&existing, SRC).unwrap();
+        let abs_inside = existing.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
+
+        let bad = [
+            abs_inside.clone(),
+            "../escape.go".to_string(),
+            "pkg/../main.go".to_string(),
+            ".".to_string(),
+            String::new(),
+        ];
+        for path in &bad {
+            let legs = [
+                GraphEditLeg::CreateFile {
+                    path: path.clone(),
+                    content: SRC.into(),
+                },
+                GraphEditLeg::DeleteFile {
+                    path: path.clone(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+                GraphEditLeg::MoveFile {
+                    from: path.clone(),
+                    to: "dest.go".into(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+                GraphEditLeg::MoveFile {
+                    from: "main.go".into(),
+                    to: path.clone(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+            ];
+            for leg in legs {
+                let err = server
+                    .run_graph_edit(params(&artifact, leg))
+                    .await
+                    .expect_err("a non-root-relative path must refuse");
+                assert!(
+                    matches!(err, GddToolError::PathNotRootRelative { .. }),
+                    "{path:?}: expected PathNotRootRelative, got {err:?}"
+                );
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), SRC);
+        assert!(!dir.path().join("dest.go").exists(), "nothing moved");
+        assert!(
+            !dir.path().parent().unwrap().join("escape.go").exists(),
+            "nothing escaped"
+        );
+        assert!(scope_is_empty(&server, &scope).await, "no row staged");
+        let tag = rmcp::ErrorData::from(GddToolError::PathNotRootRelative {
+            path: "/x".into(),
+            reason: "it is absolute",
+        })
+        .data
+        .expect("machine tag");
+        assert_eq!(tag["hylla_error"], "path_not_root_relative");
+    }
+
+    /// A lexically clean relative path that leaves the root through a symlink
+    /// is refused, even though the symlink target is itself TRUSTED — the trust
+    /// table cannot see this escape, only the root check can.
+    #[tokio::test]
+    async fn tools_gdd_file_legs_refuse_a_symlink_escape_from_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("victim.go"), SRC).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("out")).unwrap();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        // temp_trust trusts the whole temp dir, so `outside` IS trusted.
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, root.path()).await;
+
+        let legs = [
+            GraphEditLeg::CreateFile {
+                path: "out/new.go".into(),
+                content: SRC.into(),
+            },
+            GraphEditLeg::DeleteFile {
+                path: "out/victim.go".into(),
+                expected_raw_hash: RAW_HASH.into(),
+            },
+            GraphEditLeg::MoveFile {
+                from: "out/victim.go".into(),
+                to: "stolen.go".into(),
+                expected_raw_hash: RAW_HASH.into(),
+            },
+        ];
+        for leg in legs {
+            let err = server
+                .run_graph_edit(params(&artifact, leg))
+                .await
+                .expect_err("a symlink escape must refuse");
+            assert!(
+                matches!(err, GddToolError::PathEscapesArtifactRoot { .. }),
+                "expected PathEscapesArtifactRoot, got {err:?}"
+            );
+        }
+        assert!(!outside.path().join("new.go").exists(), "nothing created");
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("victim.go")).unwrap(),
+            SRC,
+            "nothing deleted or moved"
+        );
+        assert!(!root.path().join("stolen.go").exists());
+        assert!(scope_is_empty(&server, &scope).await, "no row staged");
+    }
+
+    /// A file leg with no recorded checkout refuses by name rather than
+    /// resolving the relative path against this process's cwd.
+    #[tokio::test]
+    async fn tools_gdd_file_leg_without_a_recorded_root_refuses() {
+        let artifact = artifact();
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: "Cargo.toml".into(),
+                    content: "x".into(),
+                },
+            ))
+            .await
+            .expect_err("no artifact_roots row must refuse");
+        assert!(
+            matches!(err, GddToolError::ArtifactRootUnknown { .. }),
+            "expected ArtifactRootUnknown, got {err:?}"
+        );
+    }
+
     /// THE LOOP: read a region through MCP, derive the replacement FROM what was
     /// read, edit with it, and read again to see the landed bytes — the whole
     /// cycle with no builtin file tool anywhere in it.
@@ -6637,8 +7014,8 @@ mod tests {
         // and predicts working(2, 1); storage enforces the derived head band 2 —
         // they MATCH, so the create lands with NO SessionBandMismatch (pre-fix:
         // column band 1 → predicted working(1, 1) → typed SessionBandMismatch).
-        let new_path = dir.path().join("new.go");
-        let new_path_str = new_path.to_str().unwrap().to_string();
+        record_root(&server, &artifact, dir.path()).await;
+        let new_path_str = "new.go".to_string();
         let out = server
             .run_graph_edit(params(
                 &artifact,
@@ -6716,6 +7093,7 @@ mod tests {
         let server = server_with(n, scope, ScopeBinding::unrestricted())
             .await
             .with_commit_identity(commit_identity());
+        record_root(&server, &artifact, dir.path()).await;
 
         server
             .run_graph_edit(params(
@@ -6889,7 +7267,7 @@ mod tests {
             "the edit diverged main.go from committed HEAD"
         );
         let newf = dir.path().join("newfile.go");
-        create(&server, &artifact, newf.to_str().unwrap(), "package x\n").await;
+        create(&server, &artifact, "newfile.go", "package x\n").await;
         assert!(newf.exists(), "the session created newfile.go on disk");
 
         // Abandon.
@@ -7036,7 +7414,7 @@ mod tests {
             .await
             .expect("session-2 edit diverges main.go");
         let newf = dir.path().join("newfile.go");
-        create(&server, &artifact, newf.to_str().unwrap(), "package x\n").await;
+        create(&server, &artifact, "newfile.go", "package x\n").await;
 
         // Simulate the crash window: `git_restore_session` ALREADY ran (files back
         // to HEAD) but `abandon_working_band` did NOT (rows still open).
@@ -7066,7 +7444,8 @@ mod tests {
     #[tokio::test]
     async fn tools_gdd_abandon_refuses_external_recreate_of_a_session_removed_path() {
         let (server, dir, artifact) = commit_repo_server().await;
-        let del_path = dir.path().join("del.go").to_str().unwrap().to_string();
+        let del_path = "del.go".to_string();
+        let del_disk = dir.path().join("del.go");
 
         // Commit del.go into HEAD ("package main\n").
         server
@@ -7112,7 +7491,7 @@ mod tests {
             .expect("delete del.go");
 
         // External writer RECREATES the deleted path with DIFFERENT bytes.
-        std::fs::write(&del_path, "package EXTERNAL\n").unwrap();
+        std::fs::write(&del_disk, "package EXTERNAL\n").unwrap();
 
         // No force → the recreate is a loud Drift refuse (a HEAD restore would
         // clobber it), touching nothing.
@@ -7125,7 +7504,7 @@ mod tests {
             "external recreate of a removed path is a loud refuse, got {err}"
         );
         assert_eq!(
-            std::fs::read_to_string(&del_path).unwrap(),
+            std::fs::read_to_string(&del_disk).unwrap(),
             "package EXTERNAL\n",
             "the refuse left the external file untouched (no silent clobber)"
         );
@@ -7139,7 +7518,7 @@ mod tests {
             .await
             .expect("forced abandon");
         assert_eq!(
-            std::fs::read_to_string(&del_path).unwrap(),
+            std::fs::read_to_string(&del_disk).unwrap(),
             "package main\n",
             "force restored committed HEAD bytes over the external recreate"
         );
@@ -9559,6 +9938,7 @@ mod tests {
         let server = server_with(n, scope, ScopeBinding::unrestricted())
             .await
             .with_commit_identity(commit_identity());
+        record_root(&server, &artifact, dir.path()).await;
         (server, dir, artifact)
     }
 
@@ -9574,7 +9954,7 @@ mod tests {
     async fn tools_gdd_commit_delete_of_committed_file_stages_the_removal() {
         let (server, dir, artifact) = commit_repo_server().await;
         let scope = Scope::Artifact(artifact.clone());
-        let del_path = dir.path().join("del.go").to_str().unwrap().to_string();
+        let del_path = "del.go".to_string();
 
         // Session 1: create del.go + commit → committed, present in the git tree.
         server
@@ -9661,8 +10041,8 @@ mod tests {
     async fn tools_gdd_commit_move_stages_source_removal_and_dest_add() {
         let (server, dir, artifact) = commit_repo_server().await;
         let scope = Scope::Artifact(artifact.clone());
-        let from_path = dir.path().join("a.go").to_str().unwrap().to_string();
-        let to_path = dir.path().join("b.go").to_str().unwrap().to_string();
+        let from_path = "a.go".to_string();
+        let to_path = "b.go".to_string();
 
         server
             .run_graph_edit(params(
@@ -9732,7 +10112,7 @@ mod tests {
             .run_graph_edit(params(
                 &artifact,
                 GraphEditLeg::CreateFile {
-                    path: sh.to_str().unwrap().to_string(),
+                    path: "run.sh".into(),
                     content: "#!/bin/sh\necho hi\n".into(),
                 },
             ))
@@ -9767,7 +10147,7 @@ mod tests {
             .run_graph_edit(params(
                 &artifact,
                 GraphEditLeg::CreateFile {
-                    path: dir.path().join("f.go").to_str().unwrap().to_string(),
+                    path: "f.go".into(),
                     content: "package main\n".into(),
                 },
             ))
@@ -10101,11 +10481,12 @@ mod tests {
     async fn tools_gdd_create_file_on_text_path_proceeds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.txt");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "notes.txt".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         server
             .run_graph_edit(params(
@@ -10140,11 +10521,12 @@ mod tests {
     async fn tools_gdd_create_file_on_config_grammar_proceeds_without_lsp() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Cargo.toml");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "Cargo.toml".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         server
             .run_graph_edit(params(
@@ -10180,11 +10562,12 @@ mod tests {
     async fn tools_gdd_create_file_missing_code_lsp_refuses() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.py");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "main.py".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         let err = server
             .run_graph_edit(params(
@@ -10223,7 +10606,7 @@ mod tests {
         // bage's raw_hash is content-addressed (path-independent), so a Text file
         // holding SRC has the SAME raw hash the .go fixture computed.
         std::fs::write(&path, SRC).unwrap();
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "notes.txt".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -10231,6 +10614,7 @@ mod tests {
         // Seed a committed whole-file text node directly.
         let n = node(id.clone(), scope.clone(), &path_str, "doc.File");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         server
             .run_graph_edit(params(
@@ -10260,11 +10644,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("a.go");
         let to = dir.path().join("b.py");
-        let from_str = from.to_str().unwrap().to_string();
-        let to_str = to.to_str().unwrap().to_string();
+        let from_str = "a.go".to_string();
+        let to_str = "b.py".to_string();
 
         let artifact = artifact();
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
         // A real graphed-and-on-disk source in a REGISTERED language (`go`).
         create(&server, &artifact, &from_str, SRC).await;
 
@@ -10298,11 +10683,12 @@ mod tests {
     async fn tools_gdd_create_file_lands_bytes_and_mints_a_file_node() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "new.go".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         let out = server
             .run_graph_edit(params(
@@ -10354,12 +10740,13 @@ mod tests {
     async fn tools_gdd_create_file_rejects_an_out_of_scope_kind_and_touches_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "new.go".to_string();
 
         let artifact = artifact();
         let mut binding = ScopeBinding::unrestricted();
         binding.kinds_deny = std::collections::HashSet::from([String::from("file.Source")]);
         let server = empty_server(binding).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         let err = server
             .run_graph_edit(params(
@@ -10411,11 +10798,12 @@ mod tests {
     async fn tools_gdd_create_file_after_ingest_opens_working_band_not_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "new.go".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         let out = server
             .run_graph_edit(params(
@@ -10465,8 +10853,8 @@ mod tests {
         let from = dir.path().join("old.go");
         let to = dir.path().join("new.go");
         std::fs::write(&from, SRC).unwrap();
-        let from_str = from.to_str().unwrap().to_string();
-        let to_str = to.to_str().unwrap().to_string();
+        let from_str = "old.go".to_string();
+        let to_str = "new.go".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -10477,6 +10865,7 @@ mod tests {
         // Seed the source as a COMMITTED (ingested) file node at committed(1)
         // whose locator anchors SRC's real hashes (RAW_HASH), + head band 1.
         let (server, storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
         let mut seeded = node(from_id.clone(), scope.clone(), &from_str, "file.Source");
         seeded.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
         storage
@@ -10539,12 +10928,12 @@ mod tests {
     #[tokio::test]
     async fn tools_gdd_create_then_edit_after_ingest_stays_in_working_band() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("new.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "new.go".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
         let id = NodeIdBuilder::new(&artifact)
             .segment(path_str.as_str())
             .build();
@@ -10589,7 +10978,7 @@ mod tests {
     async fn tools_gdd_create_over_open_identity_rejects_leaving_no_stranded_disk_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("live.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "live.go".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -10600,6 +10989,7 @@ mod tests {
         // disk — the exact divergence a graph-write reject must not deepen.
         let existing = node(id.clone(), scope.clone(), &path_str, "file.Source");
         let server = server_with(existing, scope.clone(), ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
         assert!(!path.exists(), "precondition: no file on disk");
 
         let err = server
@@ -10626,11 +11016,12 @@ mod tests {
     async fn tools_gdd_delete_file_with_stale_hash_hard_rejects_touching_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "main.go".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
         create(&server, &artifact, &path_str, SRC).await;
 
         let err = server
@@ -10669,13 +11060,14 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "new.go".to_string();
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact)
             .segment(path_str.as_str())
             .build();
         let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         create(&server, &artifact, &path_str, SRC).await; // opens working(1, 1)
         assert_eq!(
@@ -10742,13 +11134,14 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "new.go".to_string();
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact)
             .segment(path_str.as_str())
             .build();
         let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         create(&server, &artifact, &path_str, SRC).await; // working(1, 1)
         server
@@ -10829,12 +11222,13 @@ mod tests {
         let f1 = dir.path().join("f1.go");
         let f2 = dir.path().join("f2.go");
         let f3 = dir.path().join("f3.go");
-        let f1_str = f1.to_str().unwrap().to_string();
-        let f2_str = f2.to_str().unwrap().to_string();
-        let f3_str = f3.to_str().unwrap().to_string();
+        let f1_str = "f1.go".to_string();
+        let f2_str = "f2.go".to_string();
+        let f3_str = "f3.go".to_string();
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         let f1_id = NodeIdBuilder::new(&artifact)
             .segment(f1_str.as_str())
@@ -10923,13 +11317,14 @@ mod tests {
     async fn tools_gdd_delete_racing_edit_never_diverges() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "main.go".to_string();
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact)
             .segment(path_str.as_str())
             .build();
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         create(&server, &artifact, &path_str, SRC).await; // node open working(0, 1)
 
@@ -11005,13 +11400,14 @@ mod tests {
     async fn tools_gdd_delete_waits_for_same_artifact_shared_guard() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "main.go".to_string();
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact)
             .segment(path_str.as_str())
             .build();
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         create(&server, &artifact, &path_str, SRC).await;
         let held_shared = server.gdd_edit_guard(&artifact).await;
@@ -11078,7 +11474,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.go");
         std::fs::write(&path, SRC).unwrap();
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "main.go".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -11113,6 +11509,7 @@ mod tests {
             .expect("artifact HEAD at committed(1)");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(temp_trust().await);
+        record_root(&server, &artifact, dir.path()).await;
 
         server
             .run_graph_edit(params(
@@ -11174,12 +11571,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("old.go");
         let to = dir.path().join("new.go");
-        let from_str = from.to_str().unwrap().to_string();
-        let to_str = to.to_str().unwrap().to_string();
+        let from_str = "old.go".to_string();
+        let to_str = "new.go".to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
         create(&server, &artifact, &from_str, SRC).await;
 
         let from_id = NodeIdBuilder::new(&artifact)
@@ -11818,14 +12216,14 @@ mod tests {
     #[tokio::test]
     async fn tools_gdd_create_edit_delete_recreate_never_overlaps_windows() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("main.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "main.go".to_string();
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact)
             .segment(path_str.as_str())
             .build();
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         create(&server, &artifact, &path_str, SRC).await; // opens working(1, 1)
         server
@@ -11888,14 +12286,14 @@ mod tests {
     #[tokio::test]
     async fn tools_gdd_create_delete_recreate_does_not_resurrect_the_closed_row() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("main.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "main.go".to_string();
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact)
             .segment(path_str.as_str())
             .build();
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         create(&server, &artifact, &path_str, SRC).await; // opens working(1, 1)
         server
@@ -11954,16 +12352,15 @@ mod tests {
     #[tokio::test]
     async fn tools_gdd_move_into_previously_deleted_path_opens_above_closed_history() {
         let dir = tempfile::tempdir().unwrap();
-        let dst = dir.path().join("dst.go");
-        let src = dir.path().join("src.go");
-        let dst_str = dst.to_str().unwrap().to_string();
-        let src_str = src.to_str().unwrap().to_string();
+        let dst_str = "dst.go".to_string();
+        let src_str = "src.go".to_string();
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let dst_id = NodeIdBuilder::new(&artifact)
             .segment(dst_str.as_str())
             .build();
         let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
 
         // Dst path lives then dies — leaves a CLOSED row at dst_id.
         create(&server, &artifact, &dst_str, SRC).await; // dst working(1, 1)
@@ -12015,7 +12412,6 @@ mod tests {
         std::fs::write(&existing, SRC).unwrap();
         let existing_str = existing.to_str().unwrap().to_string();
         let new_path = dir.path().join("new.go");
-        let new_str = new_path.to_str().unwrap().to_string();
 
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -12037,6 +12433,9 @@ mod tests {
             .expect("apply");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(empty_trust().await);
+        record_root(&server, &artifact, dir.path()).await;
+        let new_str = "new.go".to_string();
+        let existing_rel = "main.go".to_string();
 
         // edit_region — file bytes untouched.
         let err = server
@@ -12087,7 +12486,7 @@ mod tests {
             .run_graph_edit(params(
                 &artifact,
                 GraphEditLeg::DeleteFile {
-                    path: existing_str.clone(),
+                    path: existing_rel.clone(),
                     expected_raw_hash: RAW_HASH.into(),
                 },
             ))
@@ -12104,7 +12503,7 @@ mod tests {
             .run_graph_edit(params(
                 &artifact,
                 GraphEditLeg::MoveFile {
-                    from: existing_str.clone(),
+                    from: existing_rel.clone(),
                     to: new_str.clone(),
                     expected_raw_hash: RAW_HASH.into(),
                 },
@@ -12128,7 +12527,7 @@ mod tests {
     async fn tools_gdd_denied_repo_refuses_with_denied_decision() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "new.go".to_string();
         let artifact = artifact();
 
         let canon = std::fs::canonicalize(dir.path()).unwrap();
@@ -12145,6 +12544,7 @@ mod tests {
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db));
+        record_root(&server, &artifact, dir.path()).await;
 
         let err = server
             .run_graph_edit(params(
@@ -12197,17 +12597,25 @@ mod tests {
         let artifact = artifact();
         let storage = LibsqlStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
+        // The recorded checkout IS the symlink, so the disk path the leg builds
+        // is lexically outside the trusted root.
+        db.artifact_root_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            Utf8Path::new(link.to_str().unwrap()),
+        )
+        .await
+        .unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db));
 
         // The leaf does not exist yet, so the gate anchors on the (symlinked)
         // parent, canonicalizes IT to the real root, and finds it trusted.
-        let via_link = link.join("new.go");
         server
             .run_graph_edit(params(
                 &artifact,
                 GraphEditLeg::CreateFile {
-                    path: via_link.to_str().unwrap().to_string(),
+                    path: "new.go".into(),
                     content: SRC.into(),
                 },
             ))
@@ -12252,10 +12660,11 @@ mod tests {
     async fn tools_gdd_trusted_root_bound_to_a_refuses_artifact_b_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.go");
-        let path_str = path.to_str().unwrap().to_string();
+        let path_str = "new.go".to_string();
         let server = server_trusting(dir.path(), Some("github.com/me/A")).await;
 
         let artifact_b = ArtifactRef::new("untrusted/B", "main").unwrap();
+        record_root(&server, &artifact_b, dir.path()).await;
         let err = server
             .run_graph_edit(params(
                 &artifact_b,
@@ -12293,12 +12702,15 @@ mod tests {
         let server = server_trusting(dir.path(), None).await;
 
         let art_a = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let art_c = ArtifactRef::new("github.com/me/C", "main").unwrap();
+        record_root(&server, &art_a, dir.path()).await;
+        record_root(&server, &art_c, dir.path()).await;
         // First write TOFU-binds the root to A.
         server
             .run_graph_edit(params(
                 &art_a,
                 GraphEditLeg::CreateFile {
-                    path: first.to_str().unwrap().to_string(),
+                    path: "a.go".into(),
                     content: SRC.into(),
                 },
             ))
@@ -12307,12 +12719,11 @@ mod tests {
         assert!(first.exists(), "first write landed");
 
         // Second write, DIFFERENT artifact, same trusted root → mismatch.
-        let art_c = ArtifactRef::new("github.com/me/C", "main").unwrap();
         let err = server
             .run_graph_edit(params(
                 &art_c,
                 GraphEditLeg::CreateFile {
-                    path: second.to_str().unwrap().to_string(),
+                    path: "b.go".into(),
                     content: SRC.into(),
                 },
             ))
@@ -12329,7 +12740,7 @@ mod tests {
             .run_graph_edit(params(
                 &art_a,
                 GraphEditLeg::CreateFile {
-                    path: second.to_str().unwrap().to_string(),
+                    path: "b.go".into(),
                     content: SRC.into(),
                 },
             ))
@@ -12372,18 +12783,18 @@ mod tests {
         // Root left UNBOUND by the failed A call → a create for a DIFFERENT
         // artifact B now binds it and lands.
         let art_b = ArtifactRef::new("github.com/me/B", "main").unwrap();
-        let path = dir.path().join("b.go").to_str().unwrap().to_string();
+        record_root(&server, &art_b, dir.path()).await;
         server
             .run_create_file(
                 Scope::Artifact(art_b.clone()),
                 art_b,
-                path.clone(),
+                "b.go".into(),
                 SRC.into(),
             )
             .await
             .expect("failed A write left the root unbound, so B binds and lands");
         assert!(
-            std::path::Path::new(&path).exists(),
+            dir.path().join("b.go").exists(),
             "B create landed under the (now B-bound) root"
         );
     }
@@ -12441,11 +12852,12 @@ mod tests {
             .settle_reservations(guard_b, false, Ok::<(), GddToolError>(()))
             .await;
         let art_c = ArtifactRef::new("github.com/me/C", "main").unwrap();
+        record_root(&server, &art_c, dir.path()).await;
         let err = server
             .run_create_file(
                 Scope::Artifact(art_c.clone()),
                 art_c,
-                dir.path().join("c.go").to_str().unwrap().to_string(),
+                "c.go".into(),
                 SRC.into(),
             )
             .await
@@ -13128,6 +13540,97 @@ mod tests {
         );
     }
 
+    fn wal_error() -> hylla_gdd::WalError {
+        hylla_gdd::WalError::Io {
+            op: "remove",
+            path: "bage-intent-00.wal".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        }
+    }
+
+    fn landed_wal_not_cleared() -> CoordinatorError {
+        CoordinatorError::LandedWalNotCleared {
+            path: "/repo/main.go".into(),
+            source: wal_error(),
+        }
+    }
+
+    fn left_behind(residue: Residue) -> CoordinatorError {
+        CoordinatorError::LeftBehind {
+            cause: Box::new(CoordinatorError::RegionConflict {
+                path: "/repo/main.go".into(),
+                reason: "stale region".into(),
+            }),
+            residue: vec![residue],
+        }
+    }
+
+    /// The coordinator's landed-then-failed variant must reach the wire under
+    /// its own tag; falling through to the generic session arm would tell the
+    /// caller to retry an edit that landed.
+    #[test]
+    fn a_landed_wal_not_cleared_maps_to_the_landed_tool_error() {
+        let err = GddToolError::from(landed_wal_not_cleared());
+        assert!(
+            matches!(
+                err,
+                GddToolError::PostEditWalDangling { ref path, .. } if path == "/repo/main.go"
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// The settle keeps the trusted-root pin only when bytes landed, so the
+    /// post-write clear failure must count as landed and a pre-write reject
+    /// must not.
+    #[test]
+    fn a_landed_wal_not_cleared_counts_as_a_landed_edit() {
+        assert!(applied_landed_disk(&Err(landed_wal_not_cleared())));
+        assert!(!applied_landed_disk(&Err(
+            CoordinatorError::RegionConflict {
+                path: "/repo/main.go".into(),
+                reason: "conflict".into(),
+            }
+        )));
+        assert!(!applied_landed_disk(&Err(CoordinatorError::Session(
+            hylla_gdd::SessionError::Conflict {
+                path: "/repo/main.go".into(),
+                reason: "lint".into(),
+            }
+        ))));
+    }
+
+    /// Residue naming a PATH may still hold the edit's bytes, so the pin is
+    /// kept; a stray intent alone left the disk as found, so it is released.
+    /// Either way the cause and the residue reach the caller.
+    #[test]
+    fn a_left_behind_edit_counts_as_landed_only_when_a_path_was_left() {
+        let path = |p: &str| p.to_string();
+        assert!(applied_landed_disk(&Err(left_behind(
+            Residue::ChangedSince {
+                path: path("/repo/main.go")
+            }
+        ))));
+        assert!(applied_landed_disk(&Err(left_behind(Residue::NotUndone {
+            path: path("/repo/main.go"),
+            source: Box::new(hylla_gdd::SessionError::Usage("put-back refused".into())),
+        }))));
+        assert!(!applied_landed_disk(&Err(left_behind(
+            Residue::IntentNotCleared {
+                id: "00".into(),
+                source: wal_error(),
+            }
+        ))));
+
+        let text = GddToolError::from(left_behind(Residue::ChangedSince {
+            path: path("/repo/main.go"),
+        }))
+        .to_string();
+        assert!(text.contains("stale region"), "{text}");
+        assert!(text.contains("left behind"), "{text}");
+        assert!(text.contains("changed since"), "{text}");
+    }
+
     /// F4 (sol BLOCKER): a trust decision REVOKED in the gate->write window must be
     /// re-checked at write time. An already-bound root yields a `Reservable` plan
     /// (F2); if the root is DENIED before `reserve` runs, the write-time recheck
@@ -13198,12 +13701,21 @@ mod tests {
         let server = server_trusting(real.path(), None).await;
 
         let artifact = artifact();
-        let via_link = link.join("new.go");
+        let other = ArtifactRef::new("github.com/me/other", "main").unwrap();
+        // Both checkouts are recorded AS the symlink, so every disk path the legs
+        // build is lexically outside the trusted root.
+        let link_utf8 = Utf8Path::new(link.to_str().unwrap());
+        let db = &server.trust().unwrap().db;
+        for art in [&artifact, &other] {
+            db.artifact_root_set(art.artifact_id.as_str(), art.branch.as_str(), link_utf8)
+                .await
+                .unwrap();
+        }
         server
             .run_graph_edit(params(
                 &artifact,
                 GraphEditLeg::CreateFile {
-                    path: via_link.to_str().unwrap().to_string(),
+                    path: "new.go".into(),
                     content: SRC.into(),
                 },
             ))
@@ -13216,12 +13728,11 @@ mod tests {
         // A different artifact via the symlink now mismatches the TOFU binding
         // recorded against the REAL root (proving the bind keyed on the canonical
         // root, not the symlink string).
-        let other = ArtifactRef::new("github.com/me/other", "main").unwrap();
         let err = server
             .run_graph_edit(params(
                 &other,
                 GraphEditLeg::CreateFile {
-                    path: link.join("z.go").to_str().unwrap().to_string(),
+                    path: "z.go".into(),
                     content: SRC.into(),
                 },
             ))
@@ -14104,7 +14615,7 @@ mod tests {
     ) -> Result<(), GddToolError> {
         let scope = Scope::Artifact(target.clone());
         let repo_path = repo(dir);
-        let file = dir.path().join("f.go").to_str().unwrap().to_string();
+        let file = "f.go".to_string();
         let aid = || Some(target.artifact_id.to_string());
         let br = || Some(target.branch.to_string());
         match leg {
@@ -14386,14 +14897,14 @@ mod tests {
         let target = artifact();
         let scope = Scope::Artifact(target.clone());
         let (server, dir) = bound_server(&target, Some(shadow())).await;
-        let path = dir.path().join("new.go").to_str().unwrap().to_string();
+        record_root(&server, &target, dir.path()).await;
 
         server
-            .run_create_file(scope, target.clone(), path.clone(), SRC.into())
+            .run_create_file(scope, target.clone(), "new.go".into(), SRC.into())
             .await
             .expect("bound own-target create_file must succeed");
         assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
+            std::fs::read_to_string(dir.path().join("new.go")).unwrap(),
             SRC,
             "bound own-target create landed bytes on disk"
         );
@@ -14479,6 +14990,7 @@ mod tests {
         let server = server_with(n, scope.clone(), binding)
             .await
             .with_commit_identity(commit_identity());
+        record_root(&server, &artifact, dir.path()).await;
 
         // (1) Session 1: first edit → working(1, 1).
         server
@@ -14667,7 +15179,7 @@ mod tests {
         // server creates helper.go, minting a fresh whole-file working node that
         // the SAME commit-2 promotes — the bound-create×promote seam, untested
         // where create+commit only ran UNBOUND.
-        let helper_path = dir.path().join("helper.go").to_str().unwrap().to_string();
+        let helper_path = "helper.go".to_string();
         server
             .run_graph_edit(params(
                 &artifact,

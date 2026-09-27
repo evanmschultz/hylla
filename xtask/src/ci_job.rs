@@ -447,6 +447,13 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
             // The device sweep deletes simulators and containers; its refusals need the same lock.
             cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
+            // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
+            // a refusal that has quietly stopped firing.
+            cmd(
+                root,
+                "python3",
+                &["-B", ".claude/hooks/cargo_target_guard_test.py"],
+            ),
         ],
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
         // indirection has masked an exit status. Absolute, because a relative program path is
@@ -1380,6 +1387,23 @@ mod tests {
             .into_iter()
             .map(|s| s.label)
             .collect()
+    }
+
+    /// A Python suite dropped from `lint` is a set of refusals no gate runs.
+    #[test]
+    fn lint_runs_every_guard_suite() {
+        let l = labels("lint");
+        for suite in [
+            ".claude/tools/reap_test.py",
+            ".claude/tools/worktrees_test.py",
+            ".claude/tools/land_test.py",
+            ".claude/tools/targetgc_test.py",
+            ".claude/tools/devices_test.py",
+            ".claude/hooks/cargo_target_guard_test.py",
+        ] {
+            let want = format!("python3 -B {suite}");
+            assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
+        }
     }
 
     /// Watch mode never exits, and a project missing from the list is a suite no gate runs.

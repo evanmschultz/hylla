@@ -10,6 +10,7 @@
 import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConceptPane } from "./ConceptPane";
+import { pointerReachesHost } from "./pointerReach";
 import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
 import {
@@ -987,7 +988,11 @@ export function GraphCanvas({
               const angle = (step / PICK_PROBE_DIRECTIONS) * Math.PI * 2;
               const x = point.x + Math.cos(angle) * reach;
               const y = point.y + Math.sin(angle) * reach;
-              if (!overdrawn(point, x, y)) return [x, y];
+              if (
+                !overdrawn(point, x, y) &&
+                pointerReachesHost(host, bounds.x + x, bounds.y + y)
+              )
+                return [x, y];
               if (ring === 0) break;
             }
           }

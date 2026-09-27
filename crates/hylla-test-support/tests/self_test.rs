@@ -700,6 +700,9 @@ const INGEST_OWNED_OUTBOUND_KINDS_MIRROR: &[(EdgeFamily, &str)] = &[
     (EdgeFamily::Contains, ""),
     (EdgeFamily::DependsOn, "imports"),
     (EdgeFamily::DependsOn, "references"),
+    (EdgeFamily::DependsOn, "calls"),
+    (EdgeFamily::DependsOn, "implements"),
+    (EdgeFamily::DependsOn, "re-exports"),
     (EdgeFamily::DependsOn, "depends_on"),
 ];
 

@@ -34,6 +34,10 @@ pub mod view;
 /// block itself lives in, so this needs no `tools/mod.rs` beyond the
 /// per-tool files and this declaration.
 pub mod tools {
+    /// `hylla_admin_artifact_type_{list,get,create,update,delete,default_set}`
+    /// and `hylla_admin_prompt_set_types_set` — orch-only artifact-type
+    /// registry administration.
+    pub mod admin_artifact_types;
     /// `hylla_admin_group_{create,get,list,delete}` — construction-stage
     /// orch-only prompt-group administration.
     pub mod admin_groups;
@@ -392,6 +396,15 @@ pub struct HyllaServer {
     /// The work graph the card tools read and write. `None` = those tools
     /// refuse by name: an unwired board and an empty one are different states.
     work: Option<std::sync::Arc<hylla_work::WorkGraph>>,
+    /// Declared size limits on orchestrator board writes. `None` = those
+    /// writes refuse by name rather than run unbounded.
+    work_limits: Option<hylla_work::WorkLimits>,
+    /// Where a question to the developer is pushed. `None` = questions refuse
+    /// by name, so an unwired push is never mistaken for a disabled one.
+    notify: Option<hylla_config::NotifyConfig>,
+    /// The phone app a push opens, read from this root's settings. `None` =
+    /// pushes carry no tap target rather than a guessed one.
+    question_link: Option<hylla_settings::QuestionLink>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
@@ -611,6 +624,9 @@ impl HyllaServer {
             eligibility: None,
             pairing_units: None,
             work: None,
+            work_limits: None,
+            notify: None,
+            question_link: None,
             card_pin: None,
             board_channel: None,
             prompt_profile: None,
@@ -788,6 +804,40 @@ impl HyllaServer {
         self
     }
 
+    /// Wires the declared size limits the orchestrator's board writes obey.
+    #[must_use]
+    pub fn with_work_limits(mut self, limits: hylla_work::WorkLimits) -> Self {
+        self.work_limits = Some(limits);
+        self
+    }
+
+    pub(crate) fn work_limits(&self) -> Option<&hylla_work::WorkLimits> {
+        self.work_limits.as_ref()
+    }
+
+    /// Wires the declared sink questions to the developer are pushed to.
+    #[must_use]
+    pub fn with_notify(mut self, notify: hylla_config::NotifyConfig) -> Self {
+        self.notify = Some(notify);
+        self
+    }
+
+    pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
+        self.notify.as_ref()
+    }
+
+    /// Wires the phone app a question push opens when tapped; `None`, the
+    /// root declares none, sends pushes with no tap target.
+    #[must_use]
+    pub fn with_question_link(mut self, link: Option<hylla_settings::QuestionLink>) -> Self {
+        self.question_link = link;
+        self
+    }
+
+    pub(crate) fn question_link(&self) -> Option<&hylla_settings::QuestionLink> {
+        self.question_link.as_ref()
+    }
+
     /// Pins this serve to one card and author; every card call is checked
     /// against it, and orch-only tools refuse.
     #[must_use]
@@ -871,10 +921,11 @@ impl HyllaServer {
         prompt_profile::Taxonomy::over(declaration, self.settings.as_ref()).await
     }
 
-    /// Replays any GDD edit-session WAL intent a prior process left dangling
-    /// (crash between a prepare and its commit), converging every affected
-    /// file + the graph and clearing the WAL. A no-op on a clean/empty home,
-    /// so it is always safe to call once on startup.
+    /// Replays any GDD edit-session WAL intent a prior process left, keeping
+    /// landed changes, undoing unfinished ones, and clearing the WAL. A no-op
+    /// on a clean/empty home, so it is always safe to call once on startup.
+    /// A path recovery left as found fails it with
+    /// [`hylla_gdd::CoordinatorError::RecoverLeftPaths`], the only record of it.
     pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
         self.gdd.recover()
     }
@@ -945,6 +996,7 @@ impl HyllaServer {
             + Self::admin_prompts_tool_router()
             + Self::admin_node_types_tool_router()
             + Self::admin_groups_tool_router()
+            + Self::admin_artifact_types_tool_router()
             + Self::admin_workflows_tool_router()
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
@@ -965,10 +1017,14 @@ impl HyllaServer {
     /// gate actually cares about (does a denied tool ever appear in the list).
     fn visible_router_tools(&self) -> Vec<rmcp::model::Tool> {
         let scope = self.scope();
+        // A card-pinned serve refuses every board-state write, so it is never
+        // offered one.
+        let card_pinned = self.card_pin().is_some();
         Self::combined_tool_router()
             .list_all()
             .into_iter()
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
+            .filter(|tool| !(card_pinned && tools::card::is_board_state_write(tool.name.as_ref())))
             .collect()
     }
 
@@ -984,16 +1040,28 @@ impl HyllaServer {
         if registry::find(request.name.as_ref())
             .is_some_and(|spec| spec.authority == AuthorityClass::Sm)
         {
+            let board_write = tools::card::is_board_state_write(request.name.as_ref());
+            let code = if board_write {
+                tools::card::BOARD_WRITE_FORBIDDEN
+            } else {
+                "settings-admin-forbidden"
+            };
             authority_gate::enforce_orch_only(
                 request.name.as_ref(),
                 self.scope().authority.as_ref(),
             )
             .map_err(|err| {
+                let message = if board_write {
+                    format!(
+                        "`{}` is orchestrator-only; an agent cannot move or archive a board card",
+                        request.name
+                    )
+                } else {
+                    err.to_string()
+                };
                 rmcp::ErrorData::invalid_params(
-                    err.to_string(),
-                    Some(serde_json::json!({
-                        "hylla_error": "settings-admin-forbidden",
-                    })),
+                    message,
+                    Some(serde_json::json!({ "hylla_error": code })),
                 )
             })?;
             // A card pin marks an agent spawn even with no artifact tuple bound,
@@ -1005,9 +1073,7 @@ impl HyllaServer {
                         request.name,
                         pin.card_id()
                     ),
-                    Some(serde_json::json!({
-                        "hylla_error": "settings-admin-forbidden",
-                    })),
+                    Some(serde_json::json!({ "hylla_error": code })),
                 ));
             }
         }
@@ -1016,8 +1082,10 @@ impl HyllaServer {
     }
 
     /// This server's live run id, starting the run on first use. The run is
-    /// keyed to the initialized client's name so a reader can find a session's
-    /// stream without knowing the server-minted id.
+    /// keyed to the pinned agent when a card pin names one, else to the
+    /// initialized client's name, so a reader can find a session's stream
+    /// without knowing the server-minted id — and whoever killed that agent can
+    /// close the run the killed server could not.
     async fn live_run_id(
         &self,
         audit: &hylla_audit::AuditDb,
@@ -1030,11 +1098,15 @@ impl HyllaServer {
                     audit_write_failed("tool call arrived before client initialization")
                 })?;
                 let run_id = uuid::Uuid::new_v4().to_string();
+                let agent_id = self.card_pin().map_or_else(
+                    || client.client_info.name.clone(),
+                    |pin| pin.agent_id().to_owned(),
+                );
                 audit
                     .start_live_run(&hylla_audit::LiveRunStart {
                         run_id: run_id.clone(),
                         workflow_id: None,
-                        agent_id: client.client_info.name.clone(),
+                        agent_id,
                         run_kind: "mcp-serve".to_owned(),
                         step_key: None,
                         harness: format!(
@@ -1234,7 +1306,35 @@ pub enum ServeStdioError {
     /// The declared board channel could not start or stopped with an error.
     #[error(transparent)]
     BoardChannel(#[from] board_channel::BoardChannelError),
+    /// The session ended but its `audit.db` run could not be closed, so it would read as still
+    /// running.
+    #[error("close audit run {run_id} as `{outcome}`")]
+    AuditClose {
+        /// The live run left open.
+        run_id: String,
+        /// The outcome it should have been closed with.
+        outcome: String,
+        /// Why the close failed.
+        #[source]
+        source: hylla_audit::AuditError,
+    },
+    /// The clock gave no end time to close the session's audit run with.
+    #[error("close audit run {run_id}: no end time ({detail})")]
+    AuditCloseClock {
+        /// The live run left open.
+        run_id: String,
+        /// The clock's failure.
+        detail: String,
+    },
 }
+
+/// The live run's outcome when its session ends on the client closing the pipe.
+const SESSION_EXITED: &str = "exited";
+/// The live run's outcome when its session ends on an error.
+const SESSION_FAILED: &str = "failed";
+/// xxHash64 of the empty byte string. A live session keeps no transcript file: its stream is its
+/// own `tool_calls` rows.
+const NO_TRANSCRIPT_XXH64: &str = "ef46db3751d8e999";
 
 /// Serves `server` over stdio (`transport-io`) until the client disconnects
 /// (stdin EOF) or the service task ends.
@@ -1250,7 +1350,62 @@ pub enum ServeStdioError {
 ///
 /// A declared board channel takes its "already seen" snapshot BEFORE the
 /// handshake, so an answer written while the client connects is still pushed.
+///
+/// However the session ends, a live `audit.db` run it opened is closed with
+/// that ending — never left reading as running.
 pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
+    let audit = server.audit.clone();
+    let live_run = std::sync::Arc::clone(&server.live_run);
+    let served = serve_session(server).await;
+    let closed = match (audit, live_run.get()) {
+        (Some(audit), Some(run_id)) => close_live_run(&audit, run_id, served.is_ok()).await,
+        _ => Ok(()),
+    };
+    match (served, closed) {
+        (Err(served), Err(closed)) => {
+            tracing::error!(error = %closed, "the failed session's audit run stays open");
+            Err(served)
+        }
+        (Err(served), Ok(())) => Err(served),
+        (Ok(()), closed) => closed,
+    }
+}
+
+async fn close_live_run(
+    audit: &hylla_audit::AuditDb,
+    run_id: &str,
+    clean: bool,
+) -> Result<(), ServeStdioError> {
+    let outcome = if clean {
+        SESSION_EXITED
+    } else {
+        SESSION_FAILED
+    };
+    let failed = |source| ServeStdioError::AuditClose {
+        run_id: run_id.to_owned(),
+        outcome: outcome.to_owned(),
+        source,
+    };
+    let ended_ms = epoch_ms().map_err(|err| ServeStdioError::AuditCloseClock {
+        run_id: run_id.to_owned(),
+        detail: err.message.to_string(),
+    })?;
+    audit
+        .finish_live_run(
+            run_id,
+            &hylla_audit::LiveRunFinish {
+                ended_ms,
+                outcome: outcome.to_owned(),
+                usage_json: "{}".to_owned(),
+                transcript_xxh64: NO_TRANSCRIPT_XXH64.to_owned(),
+            },
+        )
+        .await
+        .map(|_| ())
+        .map_err(failed)
+}
+
+async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
     use rmcp::ServiceExt as _;
 
     let watcher = match (&server.board_channel, &server.work) {
@@ -1300,6 +1455,69 @@ mod tests {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         Arc::new(storage)
+    }
+
+    /// A session's live run is closed with how the session ended: `exited` on a clean end,
+    /// `failed` on an error — and a run still holding a pending call refuses loudly rather than
+    /// losing that call.
+    #[tokio::test]
+    async fn a_live_run_closes_with_the_sessions_real_ending() {
+        let audit = hylla_audit::AuditDb::open_in_memory().await.expect("audit");
+        for (run_id, clean, expected) in [("clean", true, "exited"), ("broken", false, "failed")] {
+            audit
+                .start_live_run(&hylla_audit::LiveRunStart {
+                    run_id: run_id.to_owned(),
+                    workflow_id: None,
+                    agent_id: "client".to_owned(),
+                    run_kind: "mcp-serve".to_owned(),
+                    step_key: None,
+                    harness: "client/0".to_owned(),
+                    model: String::new(),
+                    started_ms: 1,
+                })
+                .await
+                .expect("start");
+            close_live_run(&audit, run_id, clean).await.expect("close");
+            let run = audit
+                .runs_by_agent("client", None)
+                .await
+                .expect("runs")
+                .items
+                .into_iter()
+                .find(|r| r.run_id == run_id)
+                .expect("row");
+            assert_eq!(run.outcome, expected);
+            assert!(run.ended_ms.is_some());
+        }
+
+        audit
+            .start_live_run(&hylla_audit::LiveRunStart {
+                run_id: "mid-call".to_owned(),
+                workflow_id: None,
+                agent_id: "client".to_owned(),
+                run_kind: "mcp-serve".to_owned(),
+                step_key: None,
+                harness: "client/0".to_owned(),
+                model: String::new(),
+                started_ms: 1,
+            })
+            .await
+            .expect("start");
+        audit
+            .start_live_tool_call(
+                "mid-call",
+                &hylla_audit::LiveToolCallStart {
+                    ts_ms: 2,
+                    tool_name: "t".to_owned(),
+                    args_json: "{}".to_owned(),
+                },
+            )
+            .await
+            .expect("pending call");
+        assert!(matches!(
+            close_live_run(&audit, "mid-call", true).await,
+            Err(ServeStdioError::AuditClose { .. })
+        ));
     }
 
     /// Compile-time proof `HyllaServer` actually implements `ServerHandler`
@@ -3554,6 +3772,10 @@ mod tests {
     #[test]
     fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
         const HEADERS: &[(&str, &str)] = &[
+            (
+                "tools/admin_artifact_types.rs",
+                include_str!("tools/admin_artifact_types.rs"),
+            ),
             (
                 "tools/admin_groups.rs",
                 include_str!("tools/admin_groups.rs"),

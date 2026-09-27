@@ -14666,3 +14666,416 @@ licence and `WHY` rules of §2 and DL-357 are unchanged.
 Broken if: a dependency added, or a feature enabling new crates, with no recorded approval and
 justification; a justification with no maintenance or advisory evidence; a reimplementation of a
 maintained crate's job with no justification; "avoids a dependency" given as the reason for either.
+
+## DL-383 · PROOF BAR, PROMPT OVERLAP, ARTIFACT TYPE, GDD COPIES, CONCEPT AGENTS, FUSION, GIX, FIXTURES (dev-ruled 2026-09-25)
+
+Answers to the MVP status audit's blocking questions (audit run wf_41d675a6-941).
+
+1. **Proof bar.** Summaries and concepts count as proven only after a real, RECORDED model run by a
+   spawned Claude Code agent authenticated through the user's Claude Code OAuth login (subscription),
+   never an API key. Scripted placeholder text proves the loop, not the feature.
+2. **Prompt overlap.** Component and profile names are unique, checked at CREATION: a profile whose
+   components would give two bodies for the same kind is refused loudly at create or update, naming
+   both. After an edit or delete removes the clash, the same create is allowed. The simplest check
+   that prevents the state; never a resolution rule at ingest time.
+3. **Artifact type is a required ingest argument (refines DL-378 item 8).** Ingest takes an explicit
+   artifact TYPE (code, ebook, paper, …). Hylla checks the type against what the files actually are
+   and fails loudly on a mismatch. A prompt set declares which artifact types it serves; using one on
+   the wrong type (a code prompt set on an ebook) is refused. Several prompt sets may serve one type.
+   A user may declare their own default prompt set per type; nothing is an invisible default. Type,
+   prompt set and ingestion break points (splitting/chunking rules) are connected and checked
+   together: flexible, but secure. Clarified the same day:
+   - **The prompt set is ALWAYS a required argument**, never filled in by Hylla. In the app it is a
+     visible, pre-set field the user can see and change; over MCP or the CLI it is passed every call.
+   - **Artifact types are an open registry**, seeded with code, markdown/docs, paper and ebook as
+     editable rows; users declare their own. An undeclared type is refused loudly.
+   - **One rule decides every refusal:** Hylla programmatically finds every kind in the non-ignored
+     files (a code repo holds several languages plus TOML, YAML, Markdown…). Every kind found must be
+     covered by the declared type's rules AND by the prompt set's block types. Anything uncovered is
+     a loud refusal before any write, naming the files and kinds. The user then adds those
+     extensions to the call's ignore list (beyond .gitignore), switches to a built-in or their own
+     prompt set that covers them, and calls again.
+   - **Two separate refusals, both loud and whole-ingest, never "ingest what fits":**
+     (a) *Cannot parse:* a file Hylla cannot turn into nodes and a graph refuses the ingest. A
+     missing language server says which server to install and to try again; a format Hylla does not
+     support (e.g. Julia, an unknown doc format) says so and asks the user to open an issue.
+     Parsing is NOT user-configurable; prompts are. (b) *No rules for it:* a parsable kind with no
+     prompt-set body refuses until the user makes rules for it — they may reuse other components.
+   - **The prompt set arg** is pre-filled visibly in the app from the user's saved per-type choice.
+9. **Pairing (dev).** No import of the old toml address: the user picks it again, and the old
+   `[remote_terminal]` config leftovers are cleaned out of the code. Dev re-pairs every time until
+   pairing is solid. When pairing changes in a breaking way, stable removes the old pairing and
+   forces a re-pair the same way.
+10. **Model choice for the FIRST proof run only (2026-09-26). This is NOT a rule going forward and
+    is never hardcoded.**
+    - For tonight's run: summaries use Claude Code **Haiku** over the user's OAuth subscription, and
+      concept mapping uses **Sonnet** at low effort.
+    - **Opus** tests retrieval, and the orchestrator spot-checks the results, including against
+      graphify.
+    - Afterwards the orchestrator brings the developer the results, especially the agent failures in
+      summaries and concepts, and he decides whether to change anything. Keep enrichment spend small
+      until it is proven.
+11. **Lagom limits EVERY agent's MCP (2026-09-26).** This applies to every agent Hylla spawns, not
+    only concept agents. The defaults are user-configurable declarations; users can loosen them.
+    - **Summary agents:** no search, and write access to ONE node, the one they were given.
+    - **Concept agents:** read and write concept nodes and edges only, scoped to one artifact or
+      database.
+    - Cross-database concept indexes are roadmap (RM36).
+4. **GDD copies.** Made with the system `git` program (GDD repos are trusted), unless testing and
+   research show gix is simpler and safer — least code that can break wins. Merge back fast-forwards a
+   clean checkout and refuses a dirty one by name.
+5. **Concepts.** The concept judge runs as a spawned Claude agent on the same route shape as
+   summaries. `hylla_submit_concepts` goes through the embeddings prefilter and the LLM verdict.
+6. **Fusion.** The unused Rust fusion module is retired; naive and bage fusion ship as workflow
+   definitions.
+7. **Remote git ingest.** gix clone/network features are approved once the DL-382 dependency report
+   is written.
+8. **Fixtures.** The public fixture repos are published once their content is prepared locally.
+
+Broken if: a summary or concept feature called proven with no recorded OAuth Claude run; an overlap
+detected only at ingest; an ingest accepted without an artifact type, or with a prompt set declared
+for another type; an invisible default prompt set; an ingest that skips an unparseable file
+instead of refusing; a breaking pairing change that leaves a stale pairing silently in place.
+
+## DL-384 · AGENTS START WITH EVERYTHING OFF; OPENAI-COMPATIBLE MODELS RETURN FOR INGEST WORK (dev-ruled 2026-09-26)
+
+**Partly supersedes DL-193.** DL-193 said summary and concept generation run only as spawned harness
+agents. That is narrowed here.
+
+1. **Agents start with everything off, and only what the role needs is added.** Hylla's default
+   declaration for each spawned agent turns off every harness feature and tool the role does not
+   need, then adds back only what it does. These are shipped DEFAULTS, editable by the user. They are
+   never compiled in, and users may turn anything back on.
+2. **Claude Code is the only harness this is done for at MVP.** The same work for other harnesses is
+   roadmap. The docs say so, and they also say:
+   - when a harness adds a feature that is on by default, Hylla's defaults lag until we update them;
+   - every Hylla update that changes these defaults shows what changed and why.
+3. **OpenAI-compatible "thinking" models return as a first-class route** for ingestion work:
+   summaries, concept mapping and remapping, and database maintenance. They are declared exactly the
+   way embeddings are (an openai-compat endpoint and a model the user declares). The DEFAULT stays
+   Claude Code on the user's subscription. Harness-only routes remain for GDD and other agentic
+   work.
+4. **Proof.** Integration tests run each kind of work (summaries, concepts) at least twice through
+   the developer's OpenRouter key. The model is a recent open-weights model served by a provider
+   headquartered in California (e.g. Together AI). The orchestrator picks it and reports the choice.
+
+Broken if: a spawned agent whose default carries a harness feature its role does not use; a
+default change shipped with no stated what and why; ingestion work that cannot be declared onto an
+openai-compat route; the openai-compat route shipped without the integration runs recorded.
+
+## DL-385 · A CODEX ROUTE ALWAYS DECLARES ITS MODEL (dev-ruled 2026-09-26)
+
+1. **A route that spawns Codex must name a model.** A Codex declaration with no model is refused
+   before spawn, naming the missing field. Hylla never lets Codex fall back to its own default.
+2. **Why:** Codex's own default model moves with its releases and the user's config. An unnamed model
+   means a run whose model nobody chose and nobody can reproduce, which is a silent default (§1).
+
+Broken if: a Codex route that spawns with no declared model; a refusal that does not name the field.
+
+## DL-386 · A DECLARED, OPT-IN PLAIN-TEXT ROUTE; STRUCTURED FILES BY RULE; OWNED-PACKAGE BUMPS REACH MAIN (dev-ruled 2026-09-26)
+
+**Amends DL-383 item 3 and SPEC INV-218** ("no plain-text fallback; parsing never user-configurable").
+The default is still a whole-ingest refusal; this adds one declared way out.
+
+1. **Opt-in plain-text route.** The refusal names a flag. Re-run with it and text files go through
+   Hylla's own generic splitter. It is written in-house from the idea of LangChain's recursive
+   splitter, benbrandt/text-splitter, semchunk (MIT) and Unstructured (Apache-2.0), with credit and
+   no copied code. It breaks at blank lines, then lines, then spaces, then characters, only as far as
+   the declared size (DL-319) needs.
+2. **Loud and labelled.** The ingest report warns that the result is weaker and asks for help doing
+   better. Every such node, and the artifact metadata, carries the label `plain-text` with the
+   splitter version and the size used.
+3. **Zero overlap, as a recorded CHOICE.** Nodes never share bytes (content stored once, DL-348
+   item 7). Standard tooling often overlaps to hedge against uncertain breaks; measured studies
+   found no gain (Chroma chunking evaluation; arXiv 2601.14123). The choice is expected to be
+   refined: overlap in the embedding input only, an optional overlapping mode, or a maintained
+   splitter dependency are all open (RM48). Any change needs reproducible real data, benchmarks,
+   papers or proven projects (CONTRIBUTING.md). Note: a concept agent prompted with graph context
+   already sees its node's immediate neighbours' summaries.
+4. **Structured files get a real route, chosen by DECLARED file rules, never by a model.** Rules are
+   shipped defaults the user can edit, deterministic, so ingest stays reproducible. Lock files are
+   dependency data (the lockfile surface). `.jsonl` splits one record per line: each line is one
+   complete JSON value in that format. Pretty-printed `.json` is parsed by its grammar. `.env` is
+   never ingested; `.env.example` is.
+5. **External readers are roadmap (RM49), and the name is open.** A reader is a declared command
+   returning byte ranges only, checked before any write. Hylla's own splitter is the first. The
+   word "plugin" is NOT used (Anthropic uses it), nor "mod". The wider idea of a Hylla that users
+   adapt without a recompile is RM50.
+6. **An owned-package release reaches main.** When `bage` or `lagom` merges a fix with green CI
+   and a release tag, Hylla bumps its pin in a lane, passes its own checks, and merges to main in
+   the same push, so main and every lane after it build against the new version. A released fix
+   that Hylla does not pin is not a fix (DL-307).
+
+Still open for the developer: whether the opt-in can also be SAVED per file pattern in settings,
+and whether yarn.lock, go.sum and poetry.lock get lockfile routes now.
+
+Broken if: a plain-text split with no flag declared; a `plain-text` node without its label; stored
+overlap between nodes; a model choosing a file's route; an ingested `.env`; an owned-package fix
+released upstream while Hylla main still pins the old tag.
+
+## DL-387 · A SUMMARY AGENT SEES ONLY ITS PROMPT AND WRITES ONLY ITS NODE; SAVED OPT-IN; LOCKFILES; ENV SWITCHES (dev-ruled 2026-09-26)
+
+1. **A summary agent does ONE thing: summarise ONE node.**
+   - Everything it needs is IN ITS PROMPT: the node's own content, plus the summaries of its
+     immediate children and dependencies (DL-348 item 2). Nothing else.
+   - It can read nothing else: no search, no node reads, no ready feed, no other context tool.
+   - It can write to exactly ONE node, its own. A write to any other node is refused.
+   - This holds the same on BOTH routes: a Claude Code harness agent and a raw openai-compat model,
+     which by nature can only return its summary. Both must work.
+   - Lagom exists to enforce this. If an agent can do more, first check how Hylla USES lagom; if
+     lagom itself cannot express the limit, fix lagom (DL-307).
+2. **The plain-text opt-in (DL-386) can also be SAVED** per project and file pattern in settings. It
+   is still the user's declaration, and the loud warning still shows on every ingest.
+3. **yarn.lock, go.sum and poetry.lock get lockfile routes now**, as dependency data like
+   Cargo.lock. The compiled skip list that held them goes; whatever is still skipped is a declared,
+   reported list.
+4. **Known non-secret env switches may carry values, from a fixed allow-list, in role default
+   files only** (amends DL-164 for these names only). Example: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+   Every other declared env value is still refused.
+
+Broken if: a summary agent that can read beyond its prompt or write beyond its node, on either
+route; a saved opt-in applied with no warning; a lockfile of those three formats skipped silently;
+an env value stored for a name off the allow-list.
+
+## DL-388 · "READER" NAMES A DECLARED FORMAT PARSER; THE SPLITTER NEVER BREAKS A GRAPHEME (dev-ruled 2026-09-26)
+
+1. **The word is "reader".** A reader is a declared command that reads a file format Hylla does not
+   parse itself and returns byte ranges (RM49). Hylla's own plain-text splitter is the first
+   reader. The words "plugin" and "mod" stay unused.
+2. **The plain-text splitter never cuts inside a user-perceived character** (a grapheme: a
+   multi-part emoji, a flag, a combining accent). The developer approves a Unicode segmentation
+   dependency for this, subject to the DL-382 written justification (licence, advisories, yank
+   history, maintenance) recorded when it is added.
+
+Broken if: a splitter chunk that begins or ends inside a grapheme cluster; the dependency added
+without its written justification.
+
+## DL-389 · OUR DEV AND TEST CHAT MODEL IS GLM 5.3 FLASH ON TOGETHER, VIA OPENROUTER (dev-settled 2026-09-26)
+
+Answers DL-384 item 4. This is the model Hylla's own development, live test tiers and e2e declare
+for OpenAI-compatible chat work (summaries, concepts, verdicts). It is a DEFAULT and FIXTURE choice,
+never compiled product policy: users still declare their own.
+
+1. **Model:** `z-ai/glm-5.3-flash` (open weights, MIT, Zhipu), through OpenRouter
+   (`https://openrouter.ai/api/v1`, key variable `OPENROUTER_API_KEY`).
+2. **Host pinned:** Together AI (San Francisco), with
+   `request_extra = {"provider":{"only":["together"],"allow_fallbacks":false,"require_parameters":true}}`
+   so a request never falls back to another host.
+3. **Second choice:** `deepseek/deepseek-v4.1-flash`, also on Together.
+4. **Embeddings are unchanged:** `openai/text-embedding-3-small` on OpenRouter.
+
+Broken if: a local dev, live-tier or e2e declaration naming a different chat model with no
+recorded reason; a chat request in those tiers without the Together pin.
+
+## DL-390 · EVERY SETTING IN settings.db, NOTHING IN FILES: DEFAULTS, DENY SETS, SKILLS, ENV (dev-ruled 2026-09-26)
+
+**Reaffirms DL-361 item 2 and settles `docs/evidence/NO_TOML_PLAN_2026-09-22.md` O1-O7.** His words:
+"ALL settings live in hylla settings db (sqlite!) NO fucking toml file!" and "everything in fucking
+settings db!" No TOML, no `.hylla/` config files, no per-host config file of any kind.
+
+1. **Settings live in settings.db, on stock SQLite (DL-363).** Every host — CLI, MCP server, desktop,
+   devserver, phone — reads its settings from rows. A setting is changed through the app or the
+   orchestrator MCP, never by editing a file.
+2. **Defaults ship as definitions inside Hylla; a user's change is a row** (O6 option b). Reading
+   creates nothing; a new release's defaults reach existing installs; the app shows each value as
+   "default" or "changed", with Reset.
+3. **Deny sets move into settings.db** (O4), shipped as defaults, editable in the app.
+4. **Skills are JSON in settings.db** (O5): built-ins ship as JSON definitions, user skills are rows.
+5. **The environment carries only what cannot live in the database** (O3 option b): where the data
+   folder is (`HYLLA_DATA_DIR` or the platform default, `-dev` for debug builds), secret VALUES read at
+   call time, the log level, and test switches. Ordinary settings are not overridable from env.
+6. **The phone has its own settings.db, using the same settings crate** (O7 option a, DL-362).
+7. **Open-question owners:** O1 bootstrap and O2 secrets follow the plan's recommendations
+   (orchestrator-ruled); O8 child-app settings stays open.
+
+Broken if: any Hylla host reading a setting from a TOML or other config file; a `.hylla/` config
+file any host needs; an ordinary setting overridable from env; a default copied into a row on read.
+
+## DL-391 · WE TALK THROUGH THE BOARD; THE ORCHESTRATOR RUNS IN TMUX IN A HYLLA TAB; SELF-HOSTED PUSH (dev-ruled 2026-09-26)
+
+1. **The board is how the developer and the orchestrator talk, and it comes first.** Questions,
+   decisions and findings are board nodes (work.db), asked through MCP and answered in the desktop
+   app or the phone. A node can be archived or deleted in one clear, consistent way, so nothing is
+   lost the way prose notes get lost. Decisions found in old chat are NOT treated as rulings until
+   they are raised as board questions and answered.
+2. **The orchestrator runs in tmux inside a Hylla (stable) terminal tab.** The developer reaches it
+   from the Mac, and from the phone through its terminal mirror. An app restart or update must not
+   end the session; Hylla re-attaches to tmux. rmux, zellij and herdr are researched later as
+   options. Supersedes the 2026-09-25 "Ghostty only, no tmux" working rule and amends DL-347's
+   "rmux-style" wording to this.
+3. **Phone push is ntfy SELF-HOSTED on the developer's Mac, reached over Tailscale** (ruled
+   2026-09-25), never the public ntfy.sh. The notify target is a setting in settings.db.
+
+Broken if: a decision recorded only in prose with no board node; an app update that kills the
+orchestrator's session; a push sent through a public ntfy server.
+
+## DL-392 · WORKFLOW AGENTS RUN ON OPUS; SONNET ONLY FOR SIMPLE READ-ONLY TASKS (dev-ruled 2026-09-26)
+
+**Narrows DL-364 item 1** ("read-only agents run on Sonnet"). His words: "Sonnet is ONLY for simple
+read only tasks and I mean simple! The rest of all workflow agents need to be opus!"
+
+1. Every workflow agent runs on Opus 5.5.
+2. The one exception is a SIMPLE read-only task — a lookup, a count, reading one known file — which
+   may run on Sonnet. A read-only task that researches, reviews, verifies or has to dig is not
+   simple and runs on Opus.
+3. When unsure, Opus. Effort is still chosen per task; never haiku or luna (DL-364 stands there).
+
+Broken if: a workflow agent that builds, reviews, verifies, plans or researches dispatched on anything
+but Opus.
+
+## DL-393 · RUSQLITE APPROVED; iOS WAKE-UP RELAY ALLOWED; CONCEPT AGENTS ON CONTAINERS, VERDICT WITH CONFIDENCE (dev-ruled 2026-09-26)
+
+Answered as board questions (DL-391 item 1).
+
+1. **rusqlite `=0.40.2` with `libsqlite3-sys =0.38.2`, `bundled`, is APPROVED** as the stock-SQLite
+   binding for DL-363 (DL-382 approval). Building it for iOS is still unproven; the first mobile unit
+   proves it or reports why not.
+2. **Phone push AMENDS DL-391 item 3:** the self-hosted ntfy may send the iOS wake-up through
+   ntfy.sh (`upstream-base-url`). What leaves the developer's machines is a topic hash, message ids
+   and timing only; the question text never does, and the phone fetches it from the Mac over
+   Tailscale. Everything else in DL-391 item 3 stands. Go is already installed; nothing to add.
+   Hylla's own Apple push remains a later option.
+3. **Concept extract agents run on CONTAINERS only** — modules, packages, files and up — never on
+   every unit and never one per artifact (answers the DL-383 item 5 plan).
+4. **A concept verdict is yes/no PLUS a confidence 0-1**, kept only above a per-model threshold, as
+   the existing `Verdict` type already carries.
+
+Broken if: a second SQLite binding added without approval; question text in a relay payload; an
+extract agent spawned per function-level unit; a verdict stored with no confidence.
+
+## DL-394 · go.mod GETS A bage GRAMMAR; TERAX FILES AND LAGOM LIMITS MOVE INTO settings.db (dev-ruled 2026-09-26)
+
+Answered as board questions (DL-391 item 1).
+
+1. **go.mod is ingested, through a real grammar in bage.** bage adds `tree-sitter-go-mod` (MIT) —
+   approved as a new bage dependency (DL-382) — so go.mod yields syntax nodes for ingest AND GDD
+   editing. It is released in bage and Hylla bumps to it (DL-307, DL-386 item 6). Until then a Go
+   repo needs `--ignore go.mod`, which is a gap, not the design. The same question for other
+   manifests with no grammar is raised per manifest, never assumed.
+2. **The app's `terax-*.json` setting files migrate STRAIGHT into settings.db** (DL-390), once, with
+   their values carried over — no renamed intermediate files. Narrows DL-344's rename-and-migrate
+   for those files only; every other DL-344 rename stands.
+3. **Lagom's limits live in settings.db, and Hylla hands lagom a generated policy at spawn** (DL-390).
+   The shipped `packaging/lagom/*.toml` become seed definitions, not files a host reads at run time.
+   Anything lagom cannot take this way is fixed in lagom (DL-307).
+4. **The parked `lanetools` lane is deleted**; its per-lane CPU split (`CARGO_BUILD_JOBS`) is added to
+   `lanes.py` as its own change.
+
+Broken if: a Go repo that must ignore go.mod after the bage bump lands; a `hylla-*.json` app settings
+file; a lagom limit read from a file at run time.
+
+## DL-395 · APPROXIMATE SEARCH PICK BY RESEARCH; PHONE READS THE THEME; A TYPE DECLARES ITS SPLITTER; YAML REFUSE-THEN-PARSE (dev-ruled 2026-09-26)
+
+Answered as board questions (DL-391 item 1).
+
+1. **Approximate vector search (DL-348 item 8) after the SQLite move:** pick whichever of sqlite-vec's
+   approximate mode or a Rust HNSW crate gives the BETTER RESULTS once stable, and it must have
+   strong community support and hard, active development. Chosen by research and benchmark, not
+   by age; if the pick is young its docs say it may be flaky. Until it lands, asking for approximate
+   search fails loudly.
+2. **Every paired phone may READ the desktop theme by default** (`theme_authority_snapshot`,
+   read-only). Changing it still needs a declaration.
+3. **An artifact TYPE declares its splitter and size** — this is what DL-383 item 3's "break points
+   connected and checked together" means. Ingest refuses a type / prompt set / splitter mismatch
+   before any write.
+4. **The workflow-YAML check refuses YAML features it cannot read now** (anchors, aliases), and is
+   rewritten on a real YAML parser as its own lane, after checking which parser keeps the comments
+   the checks read.
+
+Broken if: an approximate index picked without a benchmark; a phone refused a theme read; an
+artifact type with no declared splitter; a workflow YAML alias silently accepted.
+
+## DL-396 · APPROXIMATE VECTOR SEARCH IS DiskANN3 (dev-ruled 2026-09-26)
+
+**Supersedes DL-395 item 1's option set.** Research found neither named option met the bar:
+sqlite-vec's approximate mode had no commits in 90 days and one author; the Rust HNSW crates either
+cannot delete a vector (`hnsw_rs`) or are archived or dead. The developer chose DiskANN3.
+
+1. **Approximate search uses Microsoft's `diskann` crate (DiskANN3; pure Rust, MIT)**, approved as a
+   new dependency (DL-382). Pin exactly; its API is pre-1.0 and breaks often, so its docs say it may
+   be flaky and each bump is a deliberate move.
+2. **The index is stored in the corpus SQLite database** through Hylla's own `DataProvider`. Writes
+   join `apply()`'s transaction, or the provider proves it cannot drift from the rows. A vector
+   whose node is deleted is never returned (DL-348, "a deleted node's embedding window closes with
+   it"), including the stale neighbour ids DiskANN leaves after an in-place delete.
+3. **It never silently under-returns** (DL-348 item 8): a filtered query (artifact, branch, open
+   window or temporal pin) that returns fewer than asked says so, and exact search stays the default.
+4. **Every tuning knob is declared** (graph degree, search list size, quantization), never compiled.
+5. **It lands after the SQLite move** (DL-363) and is benchmarked in `hylla-bench` against exact
+   search, including recall after heavy deletes and under selective filters, and the iOS build is
+   proven or reported.
+
+Broken if: an approximate result that includes a deleted node; a filtered approximate query that
+returns short without saying so; a DiskANN knob a user cannot declare.
+
+## DL-397 · HYLLA SURFACES ARE PANES IN ONE WINDOW; THE BOARD IS CALLED "BOARD" (dev-ruled 2026-09-26)
+
+1. **Terminal, board and graph are panes in ONE app window, themed like the rest** — never a separate
+   window. They live in the Hylla sidebar, expand into the main area, and can be moved, swapped and
+   minimized. Layout persists in settings.db (DL-390). Builds on the two-sidebar ruling of
+   2026-09-20.
+2. **The work board is called "Board"** in every user-facing place — tab, heading, sidebar, palette,
+   docs. "Kanban" is not a product word.
+
+Broken if: a Hylla surface opening in its own window; a user-facing "Kanban" label.
+
+## DL-398 · RE-EXPORTS AND `implements` ARE DEPENDENCIES (dev-ruled 2026-09-26)
+
+Extends DL-348 items 2-3 ("a summary's context is its immediate children and dependencies").
+
+1. **A re-export is a dependency.** A file that re-exports a name (Rust `pub use`, Python
+   `from .x import y`, TS `export … from`) gets a dependency edge, resolved by the language server,
+   to where that name is defined. Its summary waits for, and includes, what it exposes.
+2. **`implements` is a dependency.** A type's summary waits for, and includes, the summary of the
+   trait or interface it implements.
+3. Both follow each language's DECLARED rules, never a compiled per-language case, and a change to
+   the depended-on node re-summarises the dependant (DL-348 item 3).
+
+Broken if: a barrel or `__init__` file summarised before what it re-exports; a type summarised
+before the trait or interface it implements.
+
+## DL-399 · THE APP STANDS ALONE; THE CLI STAYS FOR THE ORG SERVER AND SCRIPTING; NO TUI (dev-ruled 2026-09-26)
+
+Considered and rejected: removing the CLI so the app is the only binary.
+
+1. **The desktop app needs nothing else installed.** Its own binary serves MCP and runs the lagom gate
+   (DL-394 item 3); no `hylla` or `lagom` on PATH is required by anything the app starts. Lagom is a
+   linked dependency, never a separate install.
+2. **The CLI stays**, because the org server runs headless and scripting (CI, hooks, automation) needs
+   it. It is the same crates, not a second product.
+3. **No TUI.**
+
+Broken if: a desktop-only install that fails for want of a `hylla` or `lagom` on PATH; a
+headless deployment that needs a display.
+
+## DL-400 · CLI SIZE GOAL REBASELINED TO 46 MiB; rust-version TRACKS THE TOOLCHAIN (dev-ruled 2026-09-26)
+
+1. **The full-CLI size tripwire moves from 45 to 46 MiB** (rebaselining DL-314 under DL-111). Measured
+   at `f07af6235`: 47,736,672 bytes = 45.53 MiB. History: 42.99 (09-23/09-25) → 44.93 (09-26 midday)
+   → 45.53. lagom's four crates add ~79 KiB `.text`; a build with the gate stubbed out is 45.43 MiB.
+   The growth is the day's new Hylla functionality, not removable bloat. The HTTP/2 feature of
+   `reqwest` (h2 ≈ 204 KiB `.text`) was considered and kept pending measurement.
+2. **The workspace `rust-version` equals the pinned toolchain** (`rust-toolchain.toml`, 1.98.1): the
+   declared floor is the only compiler we build and test with.
+3. **Owed to lagom (DL-307):** lagom-proxy inherits `tokio = { features = ["full"] }`; it declares only
+   the tokio features it uses.
+
+Broken if: a size goal raised without the measured numbers; a `rust-version` older than the
+toolchain.
+
+## DL-401 · SIZE IS REPORTED, NEVER A GATE; UNUSED AND DUPLICATE DEPENDENCIES FAIL (dev-ruled 2026-09-26)
+
+**Supersedes the size goals of DL-314 and DL-400 item 1** as gates. His words: "the size cap doesn't
+really matter. We just don't want bloat or spaghetti nasty code or deps we don't need."
+
+1. **Binary size is REPORTED on every gate run — the size and the biggest growth — and never fails a
+   gate.** The number is information, not a veto (DL-111 stands).
+2. **What actually fails:** a dependency declared but unused, and two versions of the same crate in one
+   build, each unless an entry records why (a `WHY` beside it). New dependencies still need approval
+   (DL-382).
+3. A research pass measures the release app and CLI piece by piece, checks release-build settings,
+   lists unused and duplicate dependencies, and compares with Tauri apps carrying similar engines.
+   Nothing is cut without the developer.
+
+Broken if: a gate failing on binary size alone; an unused or duplicated dependency passing a gate
+with no recorded reason.

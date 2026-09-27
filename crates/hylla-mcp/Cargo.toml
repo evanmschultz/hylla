@@ -32,6 +32,9 @@ hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-config = { path = "../hylla-config" }
 hylla-settings = { path = "../hylla-settings" }
+# the declared-provider client builder, a leaf over hylla-config + hylla-llm: no path to
+# hylla-runtime (DL-186 mint guard).
+hylla-chat-client = { path = "../hylla-chat-client" }
 # audit.db read surface: hylla_audit_query_* MCP tools (§14.5)
 hylla-audit = { path = "../hylla-audit" }
 # work.db card surface: hylla_card_* / hylla_board_get.

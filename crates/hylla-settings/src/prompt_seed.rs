@@ -13,6 +13,8 @@
 //!
 //! The shipped data is the caller's; this module owns only how it lands.
 
+use std::collections::BTreeSet;
+
 use libsql::{Transaction, Value};
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
@@ -242,6 +244,120 @@ impl SettingsDb {
         .await?;
         commit_migration_tx(tx).await?;
         Ok(report)
+    }
+}
+
+/// The shipped prompt definitions that stand beneath the stored rows (DL-390
+/// item 2): what [`SettingsDb::seed_prompt_defaults`] would write now, read
+/// without writing anything.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShippedPromptLayer {
+    /// Shipped components that stand: stored, or never seeded and so never
+    /// deleted.
+    pub components: BTreeSet<ProfileName>,
+    /// Shipped bodies under a standing component that no stored row shadows
+    /// and no user deleted.
+    pub bodies: Vec<(ProfileName, BodySeed)>,
+}
+
+impl ShippedPromptLayer {
+    /// The standing shipped body at one coordinate.
+    #[must_use]
+    pub fn body(&self, group: &ProfileName, node_type: &str, action: &str) -> Option<&str> {
+        self.bodies
+            .iter()
+            .find(|(g, b)| g == group && b.node_type == node_type && b.action == action)
+            .map(|(_, b)| b.template.as_str())
+    }
+}
+
+impl SettingsDb {
+    /// Which of `shipped` stands beneath the stored rows.
+    ///
+    /// A seed record with no row is a user's deletion and hides the shipped
+    /// definition; no record means the definition was never written, so it
+    /// stands. The records are read BEFORE the rows: a seed committing between
+    /// the two reads then shows its row, never a false deletion.
+    ///
+    /// # Errors
+    /// Driver failures, or a stored group that is not a usable name.
+    pub async fn prompt_shipped_layer(
+        &self,
+        shipped: &[ComponentSeed],
+    ) -> Result<ShippedPromptLayer, SettingsError> {
+        let mut seeded_groups = BTreeSet::new();
+        let mut seeded_bodies = BTreeSet::new();
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT seed_set, seed_key FROM shipped_seed_rows
+                 WHERE seed_set IN ('prompt_groups', 'prompt_templates')",
+                (),
+            )
+            .await
+            .seal()?;
+        while let Some(row) = rows.next().await.seal()? {
+            let set: String = row.get(0).seal()?;
+            let key: String = row.get(1).seal()?;
+            if set == "prompt_groups" {
+                seeded_groups.insert(key);
+            } else {
+                seeded_bodies.insert(key);
+            }
+        }
+        drop(rows);
+
+        let mut stored_groups = BTreeSet::new();
+        let mut rows = self
+            .conn()
+            .query("SELECT name FROM prompt_groups", ())
+            .await
+            .seal()?;
+        while let Some(row) = rows.next().await.seal()? {
+            stored_groups.insert(row.get::<String>(0).seal()?);
+        }
+        drop(rows);
+
+        let mut stored_bodies = BTreeSet::new();
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT prompt_group, node_type, action FROM prompt_templates",
+                (),
+            )
+            .await
+            .seal()?;
+        while let Some(row) = rows.next().await.seal()? {
+            stored_bodies.insert((
+                row.get::<String>(0).seal()?,
+                row.get::<String>(1).seal()?,
+                row.get::<String>(2).seal()?,
+            ));
+        }
+        drop(rows);
+
+        let mut layer = ShippedPromptLayer::default();
+        for component in shipped {
+            let name = component.name.as_str();
+            let stands = stored_groups.contains(name) || !seeded_groups.contains(name);
+            if !stands {
+                continue;
+            }
+            layer.components.insert(component.name.clone());
+            for body in &component.bodies {
+                let shadowed = stored_bodies.contains(&(
+                    name.to_owned(),
+                    body.node_type.clone(),
+                    body.action.clone(),
+                ));
+                // Seeded with no row: the user deleted it.
+                if shadowed || seeded_bodies.contains(&body_key(&component.name, body)?) {
+                    continue;
+                }
+                layer.bodies.push((component.name.clone(), body.clone()));
+            }
+        }
+        Ok(layer)
     }
 }
 
@@ -483,6 +599,94 @@ mod tests {
             vec![name("markdown")]
         );
         assert!(second.profiles_skipped.is_empty(), "{second:?}");
+    }
+
+    /// The layer is what a seed WOULD write, read without writing: every
+    /// shipped definition stands on a fresh file, a stored row shadows its
+    /// shipped body, a user's deletion hides it, and a body a later release
+    /// adds still stands. Reading mints no row and no seed record.
+    #[tokio::test]
+    async fn the_shipped_layer_stands_beneath_rows_and_respects_deletions() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let (components, profiles) = release_one();
+        let rust = name("rust");
+
+        let fresh = db.prompt_shipped_layer(&components).await.expect("layer");
+        assert!(fresh.components.contains(&rust));
+        assert_eq!(
+            fresh.body(&rust, "code.function", "summarize"),
+            Some("fn v1")
+        );
+        assert_eq!(
+            fresh.body(&rust, "code.module", "summarize"),
+            Some("mod v1")
+        );
+        assert!(db.group_list(None).await.expect("list").items.is_empty());
+        assert!(
+            db.prompt_list(None, None)
+                .await
+                .expect("list")
+                .items
+                .is_empty()
+        );
+        assert_eq!(
+            db.seed_prompt_defaults(&components, &profiles)
+                .await
+                .expect("the layer read recorded nothing, so everything still seeds")
+                .bodies_inserted,
+            2
+        );
+
+        db.prompt_upsert(&rust, "code.function", "summarize", "my edit")
+            .await
+            .expect("edit");
+        assert!(
+            db.prompt_delete(&rust, "code.module", "summarize")
+                .await
+                .expect("delete")
+        );
+        let seeded = db.prompt_shipped_layer(&components).await.expect("layer");
+        assert!(
+            seeded.components.contains(&rust),
+            "a stored component stands"
+        );
+        assert_eq!(
+            seeded.body(&rust, "code.function", "summarize"),
+            None,
+            "a stored row must shadow the shipped body"
+        );
+        assert_eq!(
+            seeded.body(&rust, "code.module", "summarize"),
+            None,
+            "a deleted shipped body came back"
+        );
+
+        let (mut later, _) = release_one();
+        later[0].bodies.push(body("code.test", "test v2"));
+        let later_layer = db.prompt_shipped_layer(&later).await.expect("layer");
+        assert_eq!(
+            later_layer.body(&rust, "code.test", "summarize"),
+            Some("test v2"),
+            "a body a later release adds must stand"
+        );
+
+        assert!(
+            db.prompt_delete(&rust, "code.function", "summarize")
+                .await
+                .expect("clear")
+        );
+        assert!(
+            db.profile_delete(&name("code"))
+                .await
+                .expect("delete profile")
+        );
+        assert!(db.group_delete(&rust).await.expect("delete component"));
+        let gone = db.prompt_shipped_layer(&later).await.expect("layer");
+        assert!(
+            !gone.components.contains(&rust),
+            "a deleted shipped component came back"
+        );
+        assert!(gone.bodies.is_empty(), "{gone:?}");
     }
 
     /// A shipped profile whose component the user deleted before it ever

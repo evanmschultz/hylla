@@ -1,19 +1,23 @@
 export { DesktopSessions } from "./DesktopSessions";
+export { FeatureLaunchPanel } from "./FeatureLaunchPanel";
 export {
+  LEGACY_LAYOUT_KEYS,
   movePanel,
   otherSide,
   readSidebarLayout,
   resolveSidebarLayout,
   SIDEBAR_GROUP_LABEL,
   SIDEBAR_LAYOUT_STORAGE_KEY,
-  writeSidebarLayout,
 } from "./layout";
+export { PhoneDrawerSection } from "./PhoneDrawerSection";
 export {
+  FEATURE_LAUNCH,
+  FEATURE_VIEW,
   type HyllaSidebarPanel,
+  KIND_OF_VIEW,
   SIDEBAR_PANELS,
   type SidebarPanelContext,
 } from "./panels";
-export { PhoneDrawerSection } from "./PhoneDrawerSection";
 export { SidebarDock } from "./SidebarDock";
 export { SIDEBAR_RAIL_HEIGHT, SidebarRail } from "./SidebarRail";
 export type {

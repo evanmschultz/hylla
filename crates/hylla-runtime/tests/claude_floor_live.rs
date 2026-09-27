@@ -201,7 +201,24 @@ fn profile(run: &SeededRunDir, home: &Path) -> HarnessProfile {
     env.insert("PATH".to_string(), require_env("PATH"));
     env.insert("HOME".to_string(), home.to_string_lossy().into_owned());
     env.insert("USER".to_string(), require_env("USER"));
-    let mut p = hylla_harness::default_claude();
+    // The SHIPPED claude profile, the shipped enrichment route's model placed, lowered by the
+    // production lowering — what a fresh install spawns.
+    let model = hylla_settings::shipped_agent_routes()
+        .expect("the shipped routes parse")
+        .into_iter()
+        .find(|r| r.agent_type == "enrichment")
+        .expect("the enrichment route ships")
+        .model;
+    let mut declared = hylla_settings::shipped_harness_profiles()
+        .expect("the shipped profiles parse")
+        .into_iter()
+        .find(|p| p.name == "claude")
+        .expect("claude ships");
+    for arg in &mut declared.argv {
+        *arg = arg.replace(hylla_settings::MODEL_PLACEHOLDER, &model);
+    }
+    let mut p =
+        hylla_runtime::routes::to_harness_profile(&declared).expect("the shipped profile lowers");
     p.env = env;
     p.config_seed.config_dir = run.claude();
     p.config_seed.mcp_seed = serde_json::json!({ "mcpServers": {} });
@@ -276,7 +293,7 @@ async fn control(tmp: &Path, id: &str, plant: impl FnOnce(&Bed)) -> Spawn {
         allow: Vec::new(),
         args: Vec::new(),
         settings: serde_json::Map::new(),
-        argv_allow: shipped_vouch(),
+        argv_allow: shipped_floor().await.argv_allow().to_vec(),
         config_allow: Vec::new(),
     }
     .into();
@@ -352,16 +369,15 @@ async fn seeded(base: &Path, id: &str) -> SeededRunDir {
         .expect("seed the run dir")
 }
 
-/// What `packaging/lagom/deny/claude-default.toml` vouches, read off the asset so a test cannot
-/// drift from the file a real route loads.
-fn shipped_vouch() -> Vec<String> {
-    hylla_runtime::routes::load_deny_set(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packaging/lagom/deny/claude-default.toml"),
-    )
-    .expect("the shipped floor loads")
-    .argv_allow()
-    .to_vec()
+/// The shipped `claude-default` floor, resolved the way a real route resolves it, so a test cannot
+/// drift from what a spawn gets.
+async fn shipped_floor() -> hylla_harness::BuiltinDenySet {
+    let db = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("open settings");
+    hylla_runtime::routes::resolve_deny_set(&db, "claude-floor-live", "claude-default")
+        .await
+        .expect("the shipped floor resolves")
 }
 
 /// A plugin whose hooks append `PLUGIN_HOOK` to `log` on session start and on every prompt.
@@ -420,17 +436,13 @@ async fn a_declared_plugin_dir_runs_shell_under_the_floor_and_the_vouch_gate_ref
 
     // The shipped floor's OWN launch flags, so the control differs from the refusal in the vouch
     // list ALONE — every other byte of the floor is the shipped one.
-    let shipped = hylla_runtime::routes::load_deny_set(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packaging/lagom/deny/claude-default.toml"),
-    )
-    .expect("the shipped floor loads");
+    let shipped = shipped_floor().await;
     let mut doc = hylla_harness::DenySetDocument {
         deny: shipped.as_slice().to_vec(),
         allow: shipped.allow().to_vec(),
         args: shipped.args().to_vec(),
         settings: shipped.settings().clone(),
-        argv_allow: shipped_vouch(),
+        argv_allow: shipped.argv_allow().to_vec(),
         config_allow: Vec::new(),
     };
     doc.argv_allow.push("--plugin-dir".to_string());
@@ -467,11 +479,7 @@ async fn the_shipped_floor_keeps_parent_config_and_bash_out_of_a_real_spawn() {
     require_opt_in();
     let tmp = tempfile::tempdir().expect("tempdir");
     let tmp = tmp.path();
-    let floor = hylla_runtime::routes::load_deny_set(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packaging/lagom/deny/claude-default.toml"),
-    )
-    .expect("the shipped floor loads");
+    let floor = shipped_floor().await;
 
     // CONTROL: the channels no model decision touches.
     let c = control(tmp, "c-mechanical", plant_mechanical).await;
@@ -626,7 +634,7 @@ async fn a_bare_word_after_the_floor_refuses_while_a_well_formed_declaration_sti
         allow: Vec::new(),
         args: vec!["--tools".to_string(), String::new()],
         settings: serde_json::Map::new(),
-        argv_allow: shipped_vouch(),
+        argv_allow: shipped_floor().await.argv_allow().to_vec(),
         config_allow: Vec::new(),
     }
     .into();

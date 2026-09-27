@@ -404,6 +404,27 @@ pub enum SettingsError {
         source: Box<hylla_config::ConfigError>,
     },
 
+    /// A declared `agent_routes.effort` is blank or holds whitespace. It reaches the harness as
+    /// one `--effort=<level>` token, so either shape would launch at a level nobody named.
+    /// Refused at the write so the mistake surfaces where it was made, not at the next run.
+    #[error("agent_routes.effort is not a usable level: {reason}")]
+    InvalidRouteEffort {
+        /// Which half of the rule the level broke.
+        reason: &'static str,
+    },
+
+    /// A `harness_profiles.env_names` element is not a canonical variable NAME.
+    /// Same contract as [`SettingsError::InvalidRouteEnvName`]: the element is
+    /// never carried, `position` locates it.
+    #[error("harness_profiles.env_names element {position} is not a variable name: {source}")]
+    InvalidProfileEnvName {
+        /// The offending element's index in the declared vector.
+        position: usize,
+        /// The shared validator's refusal, naming the column and the rule only.
+        #[source]
+        source: Box<hylla_config::ConfigError>,
+    },
+
     /// `harness_delete` targeted a profile that `agent_routes` rows still name.
     /// Deleting it would strand every one of those declarations with a referent
     /// the assembly path cannot resolve at spawn time, so the delete is refused
@@ -418,6 +439,46 @@ pub enum SettingsError {
         /// The profile the delete targeted (v11 PK).
         name: String,
         /// `agent_routes.agent_type` of every referencing route, ascending.
+        agent_types: Vec<String>,
+    },
+
+    /// A lagom ceiling or deny set failed the rule every door applies: an
+    /// unusable name, a document lagom refuses, an open ceiling, or a floor env
+    /// entry that is not a listed switch. Nothing was written.
+    #[error("{kind} {name:?} refused: {reason}")]
+    InvalidLagomAsset {
+        /// Which kind of document.
+        kind: crate::LagomAsset,
+        /// The name it was to be stored under.
+        name: String,
+        /// The rule it broke. Names a variable, never an env value.
+        reason: String,
+    },
+
+    /// A route names a ceiling or deny set that no row and no shipped
+    /// definition declares, so the spawn could not resolve it.
+    #[error(
+        "agent_routes.{column} names {kind} {name:?}, which is not declared; \
+         `hylla settings list` shows the declared names"
+    )]
+    UnknownLagomAsset {
+        /// Which kind of document.
+        kind: crate::LagomAsset,
+        /// The route column that named it.
+        column: &'static str,
+        /// The name that resolved to nothing.
+        name: String,
+    },
+
+    /// A reset targeted a ceiling or deny set with no shipped default that
+    /// routes still name; removing it would strand them.
+    #[error("{kind} {name:?} is still named by agent routes {agent_types:?}")]
+    LagomAssetInUse {
+        /// Which kind of document.
+        kind: crate::LagomAsset,
+        /// The name the reset targeted.
+        name: String,
+        /// `agent_type` of every route naming it, ascending.
         agent_types: Vec<String>,
     },
 
@@ -523,8 +584,13 @@ impl SettingsError {
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }
-            | Self::InvalidRouteEnvName { .. } => true,
-            Self::PromptNotFound { .. }
+            | Self::InvalidRouteEnvName { .. }
+            | Self::InvalidRouteEffort { .. }
+            | Self::InvalidProfileEnvName { .. }
+            | Self::InvalidLagomAsset { .. }
+            | Self::UnknownLagomAsset { .. } => true,
+            Self::LagomAssetInUse { .. }
+            | Self::PromptNotFound { .. }
             | Self::UnsupportedSchemaVersion { .. }
             | Self::CorruptRow(_)
             | Self::TrustReserveLost { .. }

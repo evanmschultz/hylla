@@ -17,6 +17,9 @@ hylla-model = { path = "../hylla-model" }
 # exactly what the resolver refuses; a second spelling of the rule here is how a
 # row gets accepted that nothing can then serve.
 hylla-llm = { path = "../hylla-llm" }
+# The lagom ceilings routes name live here as rows, parsed and checked by lagom's own document
+# reader at every write, so the store refuses exactly what a spawn would.
+lagom-core = { workspace = true }
 libsql = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

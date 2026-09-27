@@ -49,6 +49,8 @@ pub(super) const PATH: &str = "/rpc";
 /// Commands a paired phone may invoke: exact names, or `prefix|*` for every
 /// command of one plugin. Required once a bind is declared.
 pub const COMMANDS_KEY: &str = "remote_terminal.commands";
+/// Where a person edits [`COMMANDS_KEY`]; a refusal names this, not the key.
+pub const COMMANDS_PLACE: &str = "Settings > Pairing > What the phone may start";
 /// Frames one connection may have waiting for the phone to read. Required once
 /// a bind is declared.
 pub const OUTBOUND_FRAMES_KEY: &str = "remote_terminal.outbound_frames";
@@ -327,11 +329,11 @@ impl Dispatcher {
 
     async fn dispatch(&self, cmd: &str, args: Args, out: Outbound) -> Result<Reply, String> {
         if !self.allow.admits(cmd) {
-            return Err(format!("{cmd:?} is not declared in {COMMANDS_KEY}"));
+            return Err(format!("{cmd:?} is not declared in {COMMANDS_PLACE}"));
         }
         let Some(arm) = self.arms.get(cmd) else {
             return Err(format!(
-                "{cmd:?} is declared in {COMMANDS_KEY} but is not yet remotable"
+                "{cmd:?} is declared in {COMMANDS_PLACE} but is not yet remotable"
             ));
         };
         arm(args, out).await
@@ -502,8 +504,8 @@ mod tests {
 
     use super::frames::{DesktopFrame, PhoneFrame};
     use super::{
-        CallLimits, Dispatcher, Outbound, Reply, Table, COMMANDS_KEY, CONCURRENT_CALLS_KEY,
-        OUTBOUND_FRAMES_KEY, PATH,
+        CallLimits, Dispatcher, Outbound, Reply, Table, COMMANDS_KEY, COMMANDS_PLACE,
+        CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY, PATH,
     };
     use crate::modules::remote::auth::OriginAllowList;
     use crate::modules::remote::mock_app_handle;
@@ -673,12 +675,12 @@ mod tests {
                 err_naming(
                     &undeclared,
                     3,
-                    &["\"secrets_get\"", "is not declared in", COMMANDS_KEY]
+                    &["\"secrets_get\"", "is not declared in", COMMANDS_PLACE]
                 ),
                 err_naming(
                     &unimplemented,
                     4,
-                    &["\"plugin:dialog|open\"", COMMANDS_KEY, "not yet remotable"]
+                    &["\"plugin:dialog|open\"", COMMANDS_PLACE, "not yet remotable"]
                 ),
                 err_naming(&bare_prefix, 5, &["\"plugin:dialog|\"", "is not declared in"]),
                 foreign,
@@ -851,7 +853,7 @@ mod tests {
         async fn phone(&self) -> Ws {
             let shown = self
                 .shared
-                .pairing(self.addr, std::time::SystemTime::now())
+                .pairing(self.addr, &[], std::time::SystemTime::now())
                 .expect("a pairing")
                 .link();
             let link =
@@ -2120,7 +2122,7 @@ mod tests {
                 answers.push(err_naming(
                     &answer,
                     id,
-                    &["is not declared in", COMMANDS_KEY],
+                    &["is not declared in", COMMANDS_PLACE],
                 ));
             }
             answers

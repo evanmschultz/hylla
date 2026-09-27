@@ -1,4 +1,5 @@
 import { IS_MAC, MOD_PROP } from "@/lib/platform";
+import { VIEW_NAME } from "@/lib/viewNames";
 
 /**
  * Single source of truth for keyboard shortcuts.
@@ -35,6 +36,11 @@ export type ShortcutId =
   | "view.zoomOut"
   | "view.zoomReset"
   | "view.zenMode"
+  | "view.minimize"
+  | "view.moveLeft"
+  | "view.moveRight"
+  | "hylla.showBoard"
+  | "hylla.showGraph"
   | "ai.toggle"
   | "ai.toggleMini"
   | "ai.askSelection"
@@ -312,6 +318,44 @@ export const SHORTCUTS: Shortcut[] = [
     label: "Toggle zen mode",
     group: "View",
     defaultBindings: [{ [MOD_PROP]: true, shift: true, key: "'" }],
+  },
+  // This app's key handler runs before the editor's and the terminal's, so a
+  // view key they use would be taken from them. `viewKeys.test.ts` holds
+  // these free of CodeMirror's defaults, vim mode and the terminal.
+  {
+    id: "hylla.showBoard",
+    label: `Show ${VIEW_NAME.kanban.toLowerCase()}`,
+    group: "View",
+    defaultBindings: [{ [MOD_PROP]: true, alt: true, shift: true, key: "b" }],
+  },
+  {
+    id: "hylla.showGraph",
+    label: `Show ${VIEW_NAME.graph.toLowerCase()}`,
+    group: "View",
+    defaultBindings: [{ [MOD_PROP]: true, alt: true, shift: true, key: "g" }],
+  },
+  // The view holding focus in the main area.
+  {
+    id: "view.minimize",
+    label: "Minimize view",
+    group: "View",
+    defaultBindings: [{ [MOD_PROP]: true, alt: true, shift: true, key: "m" }],
+  },
+  {
+    id: "view.moveLeft",
+    label: "Move view left",
+    group: "View",
+    defaultBindings: [
+      { [MOD_PROP]: true, alt: true, shift: true, key: "ArrowLeft" },
+    ],
+  },
+  {
+    id: "view.moveRight",
+    label: "Move view right",
+    group: "View",
+    defaultBindings: [
+      { [MOD_PROP]: true, alt: true, shift: true, key: "ArrowRight" },
+    ],
   },
   {
     id: "editor.save",

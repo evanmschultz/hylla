@@ -138,7 +138,9 @@ async fn ingest_declaring(
             doi: None,
             split_max_chars: split_max_chars
                 .map(|c| NonZeroUsize::new(c).expect("a positive per-ingest size")),
-            prompt_profile: None,
+            artifact_type: "code".to_owned(),
+            prompt_profile: "default".to_owned(),
+            ignore: Vec::new(),
         },
     )
     .await

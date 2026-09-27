@@ -34,7 +34,7 @@ async fn file_bytes_reproduce_exactly_from_graph() {
     let nodes = world.nodes().await;
     let edges = world.edges().await;
     let mut mismatched = BTreeMap::new();
-    for (path, bytes) in world.git.files(BRANCH) {
+    for (path, bytes) in world.git.ingested_files(BRANCH) {
         let rebuilt: String = leaves(&nodes, &edges, &path)
             .iter()
             .filter_map(|n| n.core.content.as_deref())
@@ -61,7 +61,12 @@ async fn content_stored_once() {
         .iter()
         .filter_map(|n| n.core.content.as_ref().map(String::len))
         .sum();
-    let artifact: usize = world.git.files(BRANCH).values().map(Vec::len).sum();
+    let artifact: usize = world
+        .git
+        .ingested_files(BRANCH)
+        .values()
+        .map(Vec::len)
+        .sum();
     assert!(
         stored == artifact,
         "nodes store {stored} content bytes for a {artifact}-byte artifact; every byte is stored \

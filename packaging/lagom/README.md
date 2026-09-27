@@ -10,13 +10,16 @@ lagom is the *consumer-side* sealed sandbox layered on top — an integrator
 narrows the surface a given agent role can even see, before Hylla's own
 scope check ever runs.
 
-This directory ships three sealed projections narrowing the Hylla MCP
-surface per agent role:
+This directory ships sealed projections narrowing the Hylla MCP surface per
+agent role:
 
 | Projection | Role | Keeps | Drops |
 |---|---|---|---|
 | [`researcher.toml`](./researcher.toml) | strictly non-mutating exploration (`hylla_search.reinforce=false` is pinned and hidden) | search/nav/node/analytics/skill tools | activation telemetry, `hylla_ingest`, `hylla_graph_edit`, `hylla_shadow_*`, `hylla_submit_summary`, `hylla_submit_concepts` |
-| [`enrichment.toml`](./enrichment.toml) | the agent-driven enrichment fleet | the enrichment trio (`hylla_enrichment_context`/`hylla_submit_summary`/`hylla_enrichment_ready`) + `hylla_search` + `hylla_node_full` | everything else |
+| [`summary.toml`](./summary.toml) | one summary agent, one node (the shipped `enrichment` route) | `hylla_submit_summary` only, its `node_id` and `caller_id` pinned per spawn | everything else, the ready feed and context read included |
+| [`concept.toml`](./concept.toml) | one concept agent over the summaries in its prompt | `hylla_submit_concepts` only, its artifact and branch pinned | everything else |
+| [`enrichment.toml`](./enrichment.toml) | an agent that drains the frontier itself (not the shipped route) | the enrichment trio (`hylla_enrichment_context`/`hylla_submit_summary`/`hylla_enrichment_ready`) | everything else |
+| [`orchestrator.toml`](./orchestrator.toml) | a hand-launched orchestrator; **mint it, never wire it directly** (below) | `hylla_board_get`, `hylla_card_move`, `hylla_card_archive`, `hylla_card_unarchive` + the corpus reads, each pinned to one artifact+branch+snapshot | every corpus write, GDD, shadow, ingest, admin, settings, workflow run, and the pinned card tools |
 | [`gdd-editor.toml`](./gdd-editor.toml) | **non-operational legacy projection pending WFAUTH-2/3 + G12b** | legacy `hylla_graph_edit`, shadow copy/diff/merge, search/nav | current mode-2 edit tools, `hylla_gdd_commit`/`abandon`/`resume`, and correct spawned serve authority |
 
 Each file is a **sealed allowlist**: `default-presence = "drop"` means every
@@ -44,47 +47,60 @@ even *see*; `ScopeBinding` narrows what the *server* will actually do.
 
 ## Install
 
-```sh
-cargo install --git https://github.com/hylla-io/lagom lagom-cli --tag v0.1.0
-```
-
-(Or from a local clone: `cargo install --path crates/lagom-cli`, or
-`cargo build --release -p lagom-cli` for a `./target/release/lagom` binary.)
+Nothing. lagom is linked into `hylla`. Every gated entry runs
+`/abs/path/to/hylla lagom-gate refire --record <mint.json> -- <upstream>`, so no
+`lagom` on PATH is needed or used.
 
 ## Wiring a projection into `.mcp.json`
 
-lagom wraps the real `hylla serve` invocation, trailing it after `--`; the
-env block a harness gives the `lagom` entry is what the spawned `hylla`
-child inherits (lagom does not scrub or rewrite env — see the caveats
-below). See [`.mcp.json.example`](../../.mcp.json.example) at the repo root
-for a worked example wiring `researcher.toml`:
+Mint it (below). The printed entry is the wiring; see
+[`.mcp.json.example`](../../.mcp.json.example) at the repo root. The env block a
+harness gives the entry is what the spawned `hylla serve` child inherits.
 
-```json
-{
-  "mcpServers": {
-    "hylla": {
-      "command": "lagom",
-      "args": [
-        "serve",
-        "--config",
-        "packaging/lagom/researcher.toml",
-        "--",
-        "hylla",
-        "serve"
-      ],
-      "env": { "...": "Hylla's env vars go here — the child inherits them" }
-    }
-  }
-}
-```
-
-Swap `researcher.toml` for `enrichment.toml` to bind the currently supported
-enrichment role. **Do not wire `gdd-editor.toml` yet:** it is a fail-closed
+A workflow step declaring a `for_each` fan-out (the shipped `enrich` definition
+names the ready feed, the context tool and `node_id`) never needs this: Hylla
+reads the declared feed and each item's context itself, and mints each summary agent a session that keeps only its own write. **Do not wire `gdd-editor.toml` yet:** it is a fail-closed
 legacy inventory that omits current edit/commit/resume/abandon tools and the
 spawned server still lacks WFAUTH-2/3 authority materialization/pinning. G12b
-will replace it with a live-registry-derived lock before dogfood. Add
-`"--audit", "<path>.jsonl", "--run-id", "<id>"` before the trailing `--` for
-a refirable JSONL trace (`lagom refire`).
+will replace it with a live-registry-derived lock before dogfood.
+
+## Minting a session you launch yourself
+
+A workflow spawn is minted for you. A session you start by hand is not. Mint it:
+
+```sh
+hylla --config /abs/hylla.toml policy mint \
+  --ceiling orchestrator \
+  --artifact-id github.com/me/repo --branch main --version-pin @LATEST \
+  --serve unbound --session orch-1 > orch.mcp.json
+```
+
+- Stdout is the `mcpServers` entry. Merge it into the session's `.mcp.json`.
+- It launches this `hylla` binary's gate over a persisted record, under
+  `<data-dir>/agent-runs/runs/session-<name>/lagom/mint.json`.
+- Every kept corpus read has `artifact_id`, `branch` and `version_pin` pinned:
+  hidden from the agent and overwritten on every call.
+- `--version-pin @LATEST` resolves to one snapshot at mint time. Re-mint to move it.
+- A session name is used once. Reuse is refused.
+- `--upstream-env NAME` passes a variable the served `hylla` needs. Its value is
+  read for the mint's probe only; the entry carries `${NAME}`.
+
+**Why `--serve unbound` for the orchestrator.** `hylla_board_get` is
+orchestrator-only, and `hylla serve` refuses every orchestrator-only tool once it
+binds an authority tuple. So the orchestrator's branch boundary is lagom's pin
+alone; the server does not re-check it. `--serve bound` adds the server-side check
+for a ceiling that keeps no orchestrator-only tool.
+
+**Board writes.** The orchestrator moves, archives and unarchives cards here. Those
+three name their card `card_key`, so they need no card pin. Archive hides a card from
+`hylla_board_get` and deletes nothing; `include_archived` shows it again.
+
+**Who may archive.** Only the orchestrator. The board writes are orchestrator-only: a
+card-pinned agent serve refuses them for every card, its own included, and
+`workflow-step.toml` does not keep them.
+
+**Not kept here yet.** `hylla_card_create` and `hylla_question_ask` take a `card_id`
+argument, which the gate reads as needing a card pin, so this ceiling drops them.
 
 ## Caveats specific to wrapping Hylla's rmcp stdio server
 
@@ -102,6 +118,11 @@ a refirable JSONL trace (`lagom refire`).
 - **Single-page drift probe.** The probe issues one `tools/list` with no
   cursor follow-up, so Hylla must keep returning its full tool table in one
   page (the current `rmcp` wiring already does).
-- **No upstream env flag.** lagom's CLI has no `--env` — the spawned `hylla`
-  child inherits lagom's own process env in full. Non-issue here since
-  Hylla is the trusted upstream being wrapped, not an untrusted third party.
+- **No upstream env flag.** The spawned `hylla serve` child inherits the
+  gate's own process env in full. Non-issue here since Hylla is the trusted
+  upstream being wrapped, not an untrusted third party.
+- **A pre-flight failure closes stdout.** When the gate cannot start (missing
+  record, upstream spawn, probe, drift) it writes the cause to stderr and exits;
+  the harness sees a closed connection. lagom's own CLI answers the harness's
+  `initialize` with the cause instead, but that reply is not in `lagom-proxy`'s
+  library API, so the built-in gate cannot give it.

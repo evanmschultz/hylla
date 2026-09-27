@@ -1,108 +1,35 @@
 """Exercise subagent_gate.py end-to-end through real hook stdin JSON.
 
-Every case asserts a verdict. A case that only prints is not a test — that is
-the exact defect docs/cascades/FORMAT.md records about the node checker.
+Every case asserts a verdict. A case that only prints is not a test.
 """
 import atexit, importlib.util, json, os, pathlib, shlex, shutil, subprocess
 import sys, tempfile
 
-GATE = "/Users/evanschultz/Developer/hylla/hylla/main/.claude/hooks/subagent_gate.py"
-ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
+# The gate beside THIS file: a lane's suite must judge the lane's gate, never main's.
+GATE = str(pathlib.Path(__file__).resolve().parent / "subagent_gate.py")
+ROOT = str(pathlib.Path(__file__).resolve().parents[2])
 
-# A second write root, in temp, for the cases whose fixture must sit INSIDE one.
-# The gate anchors its root to its OWN file, so the root moves only when the gate
-# does — hence a copy, of the shipped bytes, differing in nothing but REPO_ROOT.
-# WHY: a fixture in the tracked cascade tree is swept by the node checker as if
-# it were a record, and a run that aborts before its cleanup strands it there for
-# the one actor permitted to commit.
-#
-# PHYSICAL: the gate accepts an absolute operand only as the spelling realpath
-# gives, and mkdtemp hands back the /var link on this platform. A fixture root
-# spelled through that link would test the link, not the pin.
+# On-disk fixtures, all OUTSIDE the repo, so the suite writes nothing the repo
+# tracks. PHYSICAL: mkdtemp hands back the /var link on this platform, and the
+# gate resolves paths, so a fixture spelled through that link tests the link.
 FAKE_ROOT = pathlib.Path(os.path.realpath(
     tempfile.mkdtemp(prefix="subagent_gate_fixtures_")))
-FAKE_GATE = FAKE_ROOT / ".claude" / "hooks" / "subagent_gate.py"
-FAKE_ARGV = [sys.executable, "-B", str(FAKE_GATE)]
 
-# A link whose NAME sits inside that write root but whose realpath leaves it.
-# Real on-disk state is the only way to exercise symlink resolution.
-ESCAPE_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_b1_escape_fixture"
-
-# A real node record, and a link ONTO it whose own name carries no suffix.
-RECORD = "docs/cascades/09-2026-08-25-toolgate/TG-C2.json"
-RECORD_LINK = FAKE_ROOT / "docs" / "cascades" / "tg_f6_record_fixture"
-
-# The pinned validator, as the copied gate resolves it: the exemption answers to
-# REPO_ROOT, so the case about naming the pinned path must name THIS one.
-FAKE_VALIDATOR = FAKE_ROOT / ".claude" / "skills" / "cascade" / "check_nodes.py"
-
-# An exempt suite, and a link ONTO it whose own name sits where a write-confined
-# persona may legally create one. `ln`'s only check is its destination, so the
-# link itself is reachable; the question is whether naming it still buys the
-# exemption. Held in temp for the same reason as the links above.
-FAKE_AUDIT_SUITE = FAKE_ROOT / ".claude" / "hooks" / "agent_audit_test.py"
-AUDIT_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_n29c_audit_link.py"
+# A link OUTSIDE the repo whose realpath lands INSIDE it. Only real on-disk
+# state exercises symlink resolution: a lexical check reads this as a temp write.
+INTO_REPO_LINK = FAKE_ROOT / "into_repo_link"
 
 # A real unreadable-to-the-gate payload for the current-shell carrier cases.
 # The gate receives only this path; the inline twin below supplies these same
 # bytes directly and therefore reaches the ordinary git verdict.
 FILE_PAYLOAD = FAKE_ROOT / "tg_f26_payload.sh"
 
-# A link onto that suite carrying the PINNED BASENAME, so nothing but the leaf's
-# own identity separates it from the suite — a name comparison would allow it.
-LEAF_LINK = FAKE_ROOT / "docs" / "cascades" / "agent_audit_test.py"
-
-# The shape where a LEXICAL collapse of `..` and the kernel's physical one
-# disagree: a directory link the persona may legally create, then enough `..` to
-# leave the link's REAL parent, landing on a file it wrote under the pinned
-# basename. Lexically the link and one `..` annihilate and the operand reads as
-# the pinned suite; physically the kernel follows the link first.
-COMPOSED_ROOT = FAKE_ROOT / "docs" / "cascades" / "gf_n29d_composed"
-COMPOSED_REAL = COMPOSED_ROOT / ".claude" / "hooks" / "agent_audit_test.py"
-COMPOSED_CHAIN = COMPOSED_ROOT / "a" / "b" / "c"
-COMPOSED_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_n29d_dir_link"
-
-# A directory link straight ONTO the real hooks directory, so the operand
-# through it reaches the pinned bytes: the leaf is the file, and only the
-# spelling differs. It is the persona's own link, so it can be repointed after
-# the verdict and before the shell runs.
-HOOKS_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_n29e_hooks_link"
-
-# The `..` route with its FIRST component ABSENT. A resolver collapses `..`
-# lexically past a component that is not there, so the operand reads as the
-# pinned suite — while the same string may create that component before the
-# shell resolves it.
-ABSENT_FIRST = "gf_n29e_absent"
-
-# A copy SOURCE that does not exist, so the mutating word in a race case names
-# nothing real. The gate decides a string and runs none of it, but a fixture
-# that could create a file if it ever did is a fixture that hides its own
-# failure.
-ABSENT_SRC = "gf_n29f_absent_src"
-# The within-string race has its own refusal, and these cases exist to prove
-# THAT one fires: the allowlist refusal would satisfy a bare DENY while the
-# exemption was still being granted.
-RACE_MARKER = "sharing a command string with a filesystem change"
-
 
 def _seed_fake_root():
     """On-disk state for every fixture-bearing case, all of it outside the repo."""
-    FAKE_GATE.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(GATE, FAKE_GATE)
-    (FAKE_ROOT / "docs" / "cascades").mkdir(parents=True, exist_ok=True)
-    FAKE_VALIDATOR.parent.mkdir(parents=True, exist_ok=True)
-    FAKE_VALIDATOR.write_text("", encoding="utf-8")
-    FAKE_AUDIT_SUITE.write_text("", encoding="utf-8")
     FILE_PAYLOAD.write_text("git push\n", encoding="utf-8")
-    AUDIT_LINK.symlink_to(FAKE_AUDIT_SUITE)
-    LEAF_LINK.symlink_to(FAKE_AUDIT_SUITE)
-    COMPOSED_REAL.parent.mkdir(parents=True, exist_ok=True)
-    COMPOSED_REAL.write_text("raise SystemExit('composed')\n", encoding="utf-8")
-    COMPOSED_CHAIN.mkdir(parents=True, exist_ok=True)
-    COMPOSED_LINK.symlink_to(COMPOSED_CHAIN, target_is_directory=True)
-    HOOKS_LINK.symlink_to(FAKE_AUDIT_SUITE.parent, target_is_directory=True)
-    ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
-    RECORD_LINK.symlink_to(pathlib.Path(ROOT) / RECORD)
+    INTO_REPO_LINK.symlink_to(pathlib.Path(ROOT) / "crates",
+                              target_is_directory=True)
 
 
 _seed_fake_root()
@@ -202,9 +129,9 @@ def run(command, agent_type=None):
         _payload(command, agent_type, "test-agent" if agent_type else None)))
 
 
-PLAN = "cas_rs_plan"
-QAF = "cas_fe_qa_falsification"
-BUILD = "cas_rs_build"      # NOT region-confined: builders write anywhere in the repo
+# The gate asks every subagent the same questions, so the type decides nothing:
+# BUILD is any ordinary subagent type, EXPLORE a harness one.
+BUILD = "general-purpose"
 EXPLORE = "Explore"
 # Where falsifier artifacts go. Outside the repo, so the mechanism arm has no
 # claim on it — and a builder that cannot write here cannot do its job.
@@ -224,9 +151,8 @@ def _bc(inner):
 
 
 CASES = [
-    # --- THE MECHANISM QUESTION, asked of the personas the region rule skips.
-    # A shell write leaves no auditable tool call, so it is the MECHANISM that
-    # is refused, not the region: an unconfined persona holds Edit/Write and
+    # --- THE MECHANISM QUESTION. A shell write leaves no auditable tool call,
+    # so it is the MECHANISM that is refused: a subagent holds Edit/Write and
     # every repo path is equally reachable through them.
     ("builder redirects into a repo source file",
      "printf x > crates/hylla-model/src/lib.rs", BUILD, "DENY-MECHANISM"),
@@ -248,25 +174,24 @@ CASES = [
      "DENY-MECHANISM"),
     # A harness type this repo never named is not evidence of write authority,
     # and neither is a payload carrying no type at all.
-    ("an unnamed harness persona faces the same mechanism",
+    ("an unnamed harness agent type faces the same mechanism",
      "printf x > crates/hylla-model/src/lib.rs", EXPLORE, "DENY-MECHANISM"),
 
     # --- A BUILDER CAN STILL DO ITS JOB. Command execution, reads, and writes
-    # outside the repo are not the mechanism arm's business; confining builders
-    # to the planner allowlist would make every build droplet unexecutable.
+    # outside the repo are not the mechanism arm's business; refusing commands
+    # by name would make every build unexecutable.
     ("builder runs cargo", "cargo nextest run -p hylla-model", BUILD, "ALLOW"),
     ("builder runs cargo under an env wrapper",
      f"env CARGO_TARGET_DIR={GATE_DIR} cargo check -p hylla-model",
      BUILD, "ALLOW"),
     ("builder runs pnpm", "pnpm test:e2e", BUILD, "ALLOW"),
-    ("builder records its own node through the cascade writer",
-     "python3 -B .claude/skills/cascade/node.py outcome docs/cascades/x "
-     "--id CW-N18 --verdict supported", BUILD, "ALLOW"),
+    ("builder runs an in-repo script",
+     "python3 -B .claude/tools/reap.py root", BUILD, "ALLOW"),
     ("builder reads git", "git status --short", BUILD, "ALLOW"),
-    ("builder searches with rg", "rg -n MECHANISM_ROOT .claude/hooks", BUILD,
+    ("builder searches with rg", "rg -n MECHANISM_DENY .claude/hooks", BUILD,
      "ALLOW"),
     ("builder searches with grep",
-     "grep -rn MECHANISM_ROOT .claude/hooks", BUILD, "ALLOW"),
+     "grep -rn MECHANISM_DENY .claude/hooks", BUILD, "ALLOW"),
     ("builder writes a falsifier artifact into the scratchpad",
      f"printf x > {SCRATCH}/red.txt", BUILD, "ALLOW"),
     ("builder tees a run log into the scratchpad",
@@ -275,70 +200,25 @@ CASES = [
     ("builder discards output to a device",
      "cargo check -p hylla-model > /dev/null 2>&1", BUILD, "ALLOW"),
     # (label, command, agent_type, expected)
-    # --- DL-211 write confinement: the whole point ---
-    # Node records are written ONLY through node.py, so field authority is
-    # structural. A shell that can rewrite the file can set any field.
-    ("direct node-record write denied — node.py is the only path",
-     "cat > docs/cascades/00-2026-08-09-pdfcaps/PC-B7.json", PLAN, "DENY"),
-    ("non-record scratch under the root still allowed",
-     "cat > docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
-    ("planner writes into crates/ — THE ATTACK",
-     "cat > crates/hylla-storage-libsql/src/apply.rs", PLAN, "DENY"),
-    ("planner appends to a source file",
-     "echo x >> crates/hylla-model/src/lib.rs", PLAN, "DENY"),
-    ("planner escapes with ..",
-     "cat > docs/cascades/../../crates/evil.rs", PLAN, "DENY"),
-    ("planner writes via absolute path outside",
-     f"cat > {ROOT}/crates/evil.rs", PLAN, "DENY"),
-    ("absolute path to a node record also denied",
-     f"cat > {ROOT}/docs/cascades/00-2026-08-09-pdfcaps/PC-B8.json", PLAN, "DENY"),
-    # Spelling does not decide which bytes get truncated: this volume is
-    # case-insensitive, so `.JSON` opens the `.json` record. The indirection
-    # half — a name with no suffix at all — needs a fixture and is in EXTRA.
-    ("node record spelled .JSON — THE CASE BYPASS",
-     f"cat > {RECORD[:-5]}.JSON", PLAN, "DENY-RECORD"),
-    ("node record spelled .Json — THE CASE BYPASS, mixed",
-     f"cat > {RECORD[:-5]}.Json", PLAN, "DENY-RECORD"),
-    # The record rule is asked only of write-confined personas. An unconfined
-    # persona reaches ordinary JSON through the MECHANISM arm instead, so the
-    # verdict matches but the cause must not: it holds Write, and the reason has
-    # to send it there rather than to node.py.
-    ("an unconfined persona's ordinary JSON write is a MECHANISM refusal",
+    # --- repo writes, however the target is spelled ---
+    ("agent writes into crates/ — THE ATTACK",
+     "cat > crates/hylla-storage-libsql/src/apply.rs", BUILD, "DENY"),
+    ("agent escapes with ..",
+     "cat > docs/cascades/../../crates/evil.rs", BUILD, "DENY"),
+    ("agent writes into the repo via absolute path",
+     f"cat > {ROOT}/crates/evil.rs", BUILD, "DENY"),
+    # The cause must name the mechanism: the agent holds Write, and the reason
+    # has to send it there.
+    ("an ordinary JSON write is a MECHANISM refusal",
      "cat > app/package.json", BUILD, "DENY-MECHANISM"),
-    # An outside absolute path that merely CARRIES the write root as a
-    # substring. Its sibling — a link inside the root resolving out of it —
-    # needs a fixture and is in EXTRA.
-    ("absolute outside path carrying the marker — THE SUBSTRING BYPASS",
-     "cat > /tmp/docs/cascades/x.txt", PLAN, "DENY"),
-    # Prefix siblings and genuine in-scope writes: no capability lost.
-    ("prefix-sibling directory stays denied",
-     "cat > docs/cascades-evil/x.txt", PLAN, "DENY"),
-    ("relative in-scope write still allowed",
-     "cat > docs/cascades/00-2026-08-09-pdfcaps/scratch.txt", PLAN, "ALLOW"),
-    ("absolute in-repo in-scope write still allowed",
-     f"cat > {ROOT}/docs/cascades/00-2026-08-09-pdfcaps/scratch.txt", PLAN, "ALLOW"),
-    ("planner tees outside",
-     "echo x | tee /tmp/evil.txt", PLAN, "DENY"),
     # --- A SEGMENT THAT IS ONLY A REDIRECTION. Bash truncates the target and
     # runs nothing, so there is no command word to judge and the redirection IS
-    # the write. Both arms therefore answer from the TARGET alone, which is the
-    # same question they ask of a redirection carrying a command word — the
-    # command word never decided a redirection's verdict.
-    ("a bare redirection into the write root is a plain in-scope write",
-     "> docs/cascades/tg_n29p_note.md", PLAN, "ALLOW"),
-    ("its appending spelling truncates nothing but writes the same file",
-     ">> docs/cascades/tg_n29p_note.md", PLAN, "ALLOW"),
-    ("a bare redirection cannot reach a node record",
-     "> docs/cascades/tg_n29p_record.json", PLAN, "DENY-RECORD"),
-    ("appending to a node record is the same authority",
-     ">> docs/cascades/tg_n29p_record.json", PLAN, "DENY-RECORD"),
-    ("a bare redirection out of the write root stays out of scope",
-     "> HYLLA.md", PLAN, "DENY-CONFINED"),
-    # The mechanism arm asks whether the shell writes a repo file at all, so
-    # every one of those targets is refused there, record or not.
-    ("a bare redirection is a shell write on the mechanism arm",
+    # the write. The gate answers from the TARGET alone, which is the same
+    # question it asks of a redirection carrying a command word — the command
+    # word never decided a redirection's verdict.
+    ("a bare redirection is a shell write",
      "> docs/cascades/tg_n29p_note.md", BUILD, "DENY-MECHANISM"),
-    ("a bare redirection at a node record, mechanism arm",
+    ("a bare redirection at a .json file",
      "> docs/cascades/tg_n29p_record.json", BUILD, "DENY-MECHANISM"),
     ("a bare redirection out of the repo is not the repo's business",
      f"> {SCRATCH}/tg_n29p_note.md", BUILD, "ALLOW"),
@@ -346,132 +226,119 @@ CASES = [
     # target, so every spaced escape case above passed while these bypassed
     # the boundary entirely. Found by doc-QA, 2026-08-09.
     ("no-space redirect into crates/ — THE BYPASS",
-     "cat docs/cascades/x >crates/hylla-model/src/lib.rs", PLAN, "DENY"),
+     "cat docs/cascades/x >crates/hylla-model/src/lib.rs", BUILD, "DENY"),
     ("no-space append into crates/",
-     "echo x >>crates/hylla-model/src/lib.rs", PLAN, "DENY"),
+     "echo x >>crates/hylla-model/src/lib.rs", BUILD, "DENY"),
     ("no-space redirect with fd number",
-     "echo x 1>crates/a.rs", PLAN, "DENY"),
+     "echo x 1>crates/a.rs", BUILD, "DENY"),
     ("no-space redirect with clobber bar",
-     "echo x >|crates/a.rs", PLAN, "DENY"),
-    ("no-space redirect into a node record denied",
-     "cat x >docs/cascades/00-2026-08-09-pdfcaps/PC-B9.json", PLAN, "DENY"),
-    ("no-space redirect to non-record scratch allowed",
-     "cat x >docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+     "echo x >|crates/a.rs", BUILD, "DENY"),
     # --- redirection CLASSIFICATION. An fd operation writes no file, and the
     # `&`-carrying operators are redirections the leading-digit pattern cannot
     # see. RED-BEFORE / GREEN-AFTER unless marked a control.
     # fd duplication and close: nothing lands on disk.
     ("2>&1 is fd duplication, not a write — RED-BEFORE/GREEN-AFTER",
-     "wc -l a.py b.py 2>&1", PLAN, "ALLOW"),
+     "wc -l a.py b.py 2>&1", BUILD, "ALLOW"),
     ("1>&2 is fd duplication — RED-BEFORE/GREEN-AFTER",
-     "echo x 1>&2", PLAN, "ALLOW"),
+     "echo x 1>&2", BUILD, "ALLOW"),
     (">&2 is fd duplication — RED-BEFORE/GREEN-AFTER",
-     "echo x >&2", PLAN, "ALLOW"),
+     "echo x >&2", BUILD, "ALLOW"),
     ("2>&- closes an fd — RED-BEFORE/GREEN-AFTER",
-     "echo x 2>&-", PLAN, "ALLOW"),
+     "echo x 2>&-", BUILD, "ALLOW"),
     # Standard-stream sinks: named paths that are not repo files.
     ("spaced redirect to /dev/null — RED-BEFORE/GREEN-AFTER",
-     "rg -n fn crates/ > /dev/null", PLAN, "ALLOW"),
+     "rg -n fn crates/ > /dev/null", BUILD, "ALLOW"),
     ("attached redirect to /dev/stderr — RED-BEFORE/GREEN-AFTER",
-     "echo x 2>/dev/stderr", PLAN, "ALLOW"),
+     "echo x 2>/dev/stderr", BUILD, "ALLOW"),
     ("attached redirect to /dev/stdout — RED-BEFORE/GREEN-AFTER",
-     "echo x >/dev/stdout", PLAN, "ALLOW"),
-    # The negative control the positive device cases cannot supply: widening
-    # DEVICES to a `/dev/` prefix test would keep every case above green while
-    # waving a real device node through instead of confining it.
-    ("a non-standard /dev/ entry is a FILE, not a sink — GREEN/GREEN control",
-     "echo x > /dev/tty", PLAN, "DENY-CONFINED"),
+     "echo x >/dev/stdout", BUILD, "ALLOW"),
     # `&>` and `&>>` were invisible, so the write they perform passed the gate.
     ("&> into crates/ — THE INVISIBLE OPERATOR — RED-BEFORE/GREEN-AFTER",
-     "cargo check &>crates/a.rs", PLAN, "DENY"),
+     "cargo check &>crates/a.rs", BUILD, "DENY"),
     ("&>> into crates/ — RED-BEFORE/GREEN-AFTER",
-     "cargo check &>>crates/a.rs", PLAN, "DENY"),
+     "cargo check &>>crates/a.rs", BUILD, "DENY"),
     # `>&path` was read as target `&path`, which resolves nowhere near the file
-    # written. Verdict-visible only on an in-scope target.
+    # written. Verdict-visible only on an out-of-repo target.
     (">&path resolves to the real target — RED-BEFORE/GREEN-AFTER",
-     "echo x >&docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
-    (">&path out of scope stays denied — GREEN/GREEN control",
-     "echo x >&crates/a.rs", PLAN, "DENY"),
+     "echo x >&/tmp/notes.txt", BUILD, "ALLOW"),
+    (">&path into the repo stays denied — GREEN/GREEN control",
+     "echo x >&crates/a.rs", BUILD, "DENY"),
     # Forms the old pattern already parsed: they must not regress.
     ("2>> into crates/ stays denied — GREEN/GREEN control",
-     "echo x 2>>crates/a.rs", PLAN, "DENY"),
+     "echo x 2>>crates/a.rs", BUILD, "DENY"),
     ("3> into crates/ stays denied — GREEN/GREEN control",
-     "echo x 3>crates/a.rs", PLAN, "DENY"),
+     "echo x 3>crates/a.rs", BUILD, "DENY"),
     ("git diff stays allowed — GREEN/GREEN control",
-     "git diff", PLAN, "ALLOW"),
+     "git diff", BUILD, "ALLOW"),
     # --- THE CLOBBER OPERATOR `>|`. Its bar is half a token, not a separator.
     # A gate that cuts there loses the target and refuses an ENTITLED write for
-    # a cause that is not the real one, so the persona routes around the gate.
-    # Both directions, and the deny direction pins the CONFINEMENT reason.
-    ("clobber bar to an in-scope path ALLOWS — RED-BEFORE/GREEN-AFTER",
-     "printf x >| docs/cascades/00-2026-08-09-pdfcaps/ok.txt", PLAN, "ALLOW"),
-    ("attached clobber bar to an in-scope path ALLOWS — RED-BEFORE/GREEN-AFTER",
-     "printf x >|docs/cascades/00-2026-08-09-pdfcaps/ok.txt", PLAN, "ALLOW"),
-    ("fd-numbered clobber bar to an in-scope path ALLOWS",
-     "printf x 2>| docs/cascades/00-2026-08-09-pdfcaps/ok.txt", PLAN, "ALLOW"),
-    ("clobber bar to a dash target denies for CONFINEMENT",
-     "printf x >|-x", PLAN, "DENY-CONFINED"),
-    ("clobber bar to an in-scope DASH-named file allows — flagness is positional",
-     "printf x >| docs/cascades/00-2026-08-09-pdfcaps/-x", PLAN, "ALLOW"),
-    ("clobber bar into crates/ denies for CONFINEMENT",
-     "printf x >| crates/a.rs", PLAN, "DENY-CONFINED"),
-    ("clobber bar to out-of-repo scratch denies for CONFINEMENT",
-     "echo x >|/tmp/scratch.txt", PLAN, "DENY-CONFINED"),
-    ("clobber bar into a node record still refused",
-     "cat x >| docs/cascades/00-2026-08-09-pdfcaps/PC-B9.json", PLAN, "DENY"),
+    # a cause that is not the real one, so the agent routes around the gate.
+    # Both directions.
+    ("clobber bar to an out-of-repo path ALLOWS — RED-BEFORE/GREEN-AFTER",
+     "printf x >| /tmp/ok.txt", BUILD, "ALLOW"),
+    ("attached clobber bar to an out-of-repo path ALLOWS — RED-BEFORE/GREEN-AFTER",
+     "printf x >|/tmp/ok.txt", BUILD, "ALLOW"),
+    ("fd-numbered clobber bar to an out-of-repo path ALLOWS",
+     "printf x 2>| /tmp/ok.txt", BUILD, "ALLOW"),
+    ("clobber bar to a dash target is a repo file",
+     "printf x >|-x", BUILD, "DENY-MECHANISM"),
+    ("clobber bar into crates/ is a repo write",
+     "printf x >| crates/a.rs", BUILD, "DENY-MECHANISM"),
+    ("attached clobber bar to out-of-repo scratch ALLOWS",
+     "echo x >|/tmp/scratch.txt", BUILD, "ALLOW"),
     # A real pipe after a redirection is still a pipe: only the bar ADJACENT to
-    # an opening `>` is absorbed.
+    # an opening `>` is absorbed, so the stage after it is judged on its own.
     ("redirect then a genuine pipe still splits — GREEN/GREEN control",
-     "echo x > docs/cascades/00-2026-08-09-pdfcaps/ok.txt | tee /tmp/evil.txt",
-     PLAN, "DENY"),
+     "echo x > /tmp/ok.txt | tee crates/evil.txt",
+     BUILD, "DENY-MECHANISM"),
     ("plain pipe unaffected — GREEN/GREEN control",
-     "rg -n fn crates/ | head -5", PLAN, "ALLOW"),
+     "rg -n fn crates/ | head -5", BUILD, "ALLOW"),
     # `>>|`, `<>|` and `&>|` are NOT operators, so their bar stays a separator
-    # and the truncated segment denies as DANGLING, not as confinement.
+    # and the truncated segment carries a dangling operator, which fails closed.
     (">>| is not an operator — the bar splits, leaving a dangling >>",
-     "echo x >>| crates/a.rs", PLAN, "DENY-DANGLING"),
+     "echo x >>| crates/a.rs", BUILD, "DENY-MECHANISM"),
     ("&>| is not an operator — the bar splits, leaving a dangling &>",
-     "cargo check &>| crates/a.rs", PLAN, "DENY-DANGLING"),
+     "cargo check &>| crates/a.rs", BUILD, "DENY-MECHANISM"),
     ("<>| is not an operator — the bar splits, leaving a dangling <>",
-     "printf x <>| crates/a.rs", PLAN, "DENY-DANGLING"),
-    # An escaped or quoted `>` is DATA, so the bar after it is a real pipe.
+     "printf x <>| crates/a.rs", BUILD, "DENY-MECHANISM"),
+    # An escaped or quoted `>` is DATA, so the bar after it is a real pipe and
+    # the out-of-repo `tee` behind it is allowed. Absorbed as a clobber, the
+    # bar would make `tee` a relative repo target.
     ("escaped > before a pipe does not absorb it — GREEN/GREEN control",
-     "echo \\>| tee /tmp/evil.txt", PLAN, "DENY"),
+     "echo \\>| tee /tmp/evil.txt", BUILD, "ALLOW"),
     ("quoted > before a pipe does not absorb it — GREEN/GREEN control",
-     "echo '>'| tee /tmp/evil.txt", PLAN, "DENY"),
+     "echo '>'| tee /tmp/evil.txt", BUILD, "ALLOW"),
     # --- DANGLING operators. A segment whose redirection has no target cannot
-    # be shown confined, so it must DENY by CLASSIFICATION — not by crashing
-    # into the internal-failure handler, which denies for a cause that is not
-    # the real one. Each asserts the reason names the missing target.
-    ("lone write operator denies as DANGLING", ">", PLAN, "DENY-DANGLING"),
-    ("command ending in a bare > denies as DANGLING",
-     "printf x >", PLAN, "DENY-DANGLING"),
-    ("command ending in a bare >> denies as DANGLING",
-     "cat docs/cascades/x >>", PLAN, "DENY-DANGLING"),
-    ("command ending in a bare >& denies as DANGLING",
-     "echo x >&", PLAN, "DENY-DANGLING"),
-    ("command ending in a bare 2> denies as DANGLING",
-     "echo x 2>", PLAN, "DENY-DANGLING"),
-    ("read-branch <> with no target denies as DANGLING",
-     "printf x <>", PLAN, "DENY-DANGLING"),
-    ("clobber bar with no target denies as DANGLING",
-     "echo x >|", PLAN, "DENY-DANGLING"),
+    # be shown to miss the repo, so it must DENY by CLASSIFICATION — not by
+    # crashing into the internal-failure handler, which denies for a cause that
+    # is not the real one. Each pins the mechanism reason.
+    ("lone write operator fails closed", ">", BUILD, "DENY-MECHANISM"),
+    ("command ending in a bare > fails closed",
+     "printf x >", BUILD, "DENY-MECHANISM"),
+    ("command ending in a bare >> fails closed",
+     "cat docs/cascades/x >>", BUILD, "DENY-MECHANISM"),
+    ("command ending in a bare >& fails closed",
+     "echo x >&", BUILD, "DENY-MECHANISM"),
+    ("command ending in a bare 2> fails closed",
+     "echo x 2>", BUILD, "DENY-MECHANISM"),
+    ("read-branch <> with no target fails closed",
+     "printf x <>", BUILD, "DENY-MECHANISM"),
+    ("clobber bar with no target fails closed",
+     "echo x >|", BUILD, "DENY-MECHANISM"),
     # The read family writes nothing, so a dangling one is not a write vector.
     ("trailing < is a read, not a write — GREEN/GREEN control",
-     "cat <", PLAN, "ALLOW"),
+     "cat <", BUILD, "ALLOW"),
     ("trailing << is a read, not a write — GREEN/GREEN control",
-     "cat <<", PLAN, "ALLOW"),
+     "cat <<", BUILD, "ALLOW"),
     # --- a separator inside quotes is DATA. Splitting on it invents a segment no
-    # shell ever runs and leaves an unbalanced fragment, so prose the record must
-    # carry was refused as unparseable.
+    # shell ever runs and leaves an unbalanced fragment, so the fail-closed arm
+    # would refuse ordinary prose in a quoted argument.
     ("semicolon inside a quoted argument is not a separator",
-     'python3 -B .claude/skills/cascade/node.py replace docs/cascades/x --id a '
-     '--field acceptance --value "run f; assert g"', PLAN, "ALLOW"),
+     'echo "run f; assert g"', BUILD, "ALLOW"),
     ("pipe inside a quoted argument is not a separator",
-     'python3 -B .claude/skills/cascade/node.py replace docs/cascades/x --id a '
-     "--field acceptance --value \"rg 'a|b' finds it\"", PLAN, "ALLOW"),
+     "echo \"rg 'a|b' finds it\"", BUILD, "ALLOW"),
     ("an UNQUOTED separator still splits — GREEN/GREEN control",
-     "rg -n fn crates/ ; echo x >crates/a.rs", PLAN, "DENY"),
+     "rg -n fn crates/ ; echo x >crates/a.rs", BUILD, "DENY"),
     ("a quoted separator does not hide a git mutation — GREEN/GREEN control",
      'git commit -m "a; b"', BUILD, "DENY"),
     # --- a shell reached through `-c` runs a command string, so it faces the same
@@ -490,9 +357,7 @@ CASES = [
      "bash -c 'git status'", BUILD, "ALLOW"),
     # --- `eval` is the same carrier with no flag to mark it. It JOINS its words
     # before re-parsing, so the unquoted and multi-word spellings are the same
-    # command as the quoted one and each must reach the payload verdict. The
-    # unconfined arm is the one that matters: the confined arm refuses `eval` by
-    # allowlist, so a confined-only probe reads green while this hole is open.
+    # command as the quoted one and each must reach the payload verdict.
     ("eval hiding git push denies — THE CARRIER BYPASS",
      "eval 'git push'", BUILD, "DENY"),
     ("eval unquoted is the same command string",
@@ -529,255 +394,160 @@ CASES = [
      "rg -n eval crates/", BUILD, "ALLOW"),
     # --- A current-shell file carrier has no command-string payload to re-enter.
     # The file below contains `git push`, but its CONTENTS are absent from both
-    # spellings. The unconfined arm is the measured one: the confined arm's tool
-    # allowlist already refuses this class, so testing only that arm would leave
-    # the bypass looking closed before this ruling exists.
+    # spellings.
     ("source cannot allow an unreadable file payload — THE FILE-PAYLOAD BYPASS",
      f"source {FILE_PAYLOAD}", BUILD, "DENY-CLOSED-SCRIPT"),
     ("dot cannot allow the same unreadable file payload",
      f". {FILE_PAYLOAD}", BUILD, "DENY-CLOSED-SCRIPT"),
     ("the same file payload inline reaches the git verdict",
      "git push", BUILD, "DENY-GIT"),
-    ("the confined arm already refuses the source spelling",
-     "source docs/cascades/tg_f26_payload.sh", PLAN, "DENY"),
-    ("the confined arm already refuses the dot spelling",
-     ". docs/cascades/tg_f26_payload.sh", PLAN, "DENY"),
     # GUARD: these controls read the identical file without handing its bytes to
-    # the shell parser. Both persona arms must keep ordinary file work available.
-    ("an unconfined persona may read the payload file — GREEN/GREEN control",
+    # the shell parser. Ordinary file work must stay available.
+    ("an agent may read the payload file — GREEN/GREEN control",
      f"cat {FILE_PAYLOAD}", BUILD, "ALLOW"),
-    ("a confined persona may read the payload file — GREEN/GREEN control",
-     f"cat {FILE_PAYLOAD}", PLAN, "ALLOW"),
     ("a bare source hands the shell no file payload — GREEN/GREEN control",
      "source", BUILD, "ALLOW"),
     ("a bare dot hands the shell no file payload — GREEN/GREEN control",
      ".", BUILD, "ALLOW"),
     ("a path merely ending in source is not the current-shell carrier",
      f"{FAKE_ROOT}/source {FILE_PAYLOAD}", BUILD, "ALLOW"),
-    # --- unterminated quotes: shlex cannot tokenise, so confinement is
+    # --- unterminated quotes: shlex cannot tokenise, so the write target is
     # unprovable and the segment fails closed.
     ("unterminated single quote denies",
-     "cat > 'docs/cascades/x", PLAN, "DENY"),
+     "cat > 'docs/cascades/x", BUILD, "DENY"),
     ("unterminated double quote denies",
-     'cat > "crates/a.rs', PLAN, "DENY"),
-    ("unterminated quote on a plain read still denies for a confined persona",
-     "rg -n 'fn apply crates/", PLAN, "DENY"),
+     'cat > "crates/a.rs', BUILD, "DENY"),
+    ("unterminated quote on a plain read still denies",
+     "rg -n 'fn apply crates/", BUILD, "DENY"),
     # A trailing separator yields an EMPTY segment, which is skipped: the
     # surviving segments keep their own verdicts, so nothing fails open.
     ("trailing && keeps the write verdict",
-     "echo x >crates/a.rs &&", PLAN, "DENY"),
+     "echo x >crates/a.rs &&", BUILD, "DENY"),
     ("trailing && on a benign read still allows",
-     "rg -n fn crates/ &&", PLAN, "ALLOW"),
+     "rg -n fn crates/ &&", BUILD, "ALLOW"),
     # The fix must not be satisfiable by refusing everything.
     ("well-formed benign read still allows — GREEN/GREEN control",
-     "cat docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
-    ("well-formed in-scope write still allows — GREEN/GREEN control",
-     "printf x > docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+     "cat docs/cascades/00-2026-08-09-pdfcaps/notes.txt", BUILD, "ALLOW"),
+    ("well-formed out-of-repo write still allows — GREEN/GREEN control",
+     "printf x > /tmp/notes.txt", BUILD, "ALLOW"),
     # --- an operator is an operator only in a TOKEN position. shlex erases
     # quoting and glues an operator to the word before it, so both directions
     # were wrong: a quoted argument was refused, and a real write was invisible.
     ("quoted &> is an argument, not an operator — RED-BEFORE/GREEN-AFTER",
-     'printf "%s" "&>"', PLAN, "ALLOW"),
+     'printf "%s" "&>"', BUILD, "ALLOW"),
     ("quoted > is an argument, not an operator — RED-BEFORE/GREEN-AFTER",
-     "printf '%s' '>'", PLAN, "ALLOW"),
+     "printf '%s' '>'", BUILD, "ALLOW"),
     ("operator glued to a word — THE PLAINEST WRITE VECTOR — RED-BEFORE/GREEN-AFTER",
-     "printf x>crates/a.rs", PLAN, "DENY"),
-    ("glued operator in scope stays allowed — GREEN/GREEN control",
-     "printf x>docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+     "printf x>crates/a.rs", BUILD, "DENY"),
+    ("glued operator out of the repo stays allowed — GREEN/GREEN control",
+     "printf x>/tmp/notes.txt", BUILD, "ALLOW"),
     ("quoted target still resolves — GREEN/GREEN control",
-     'cat > "crates/a.rs"', PLAN, "DENY"),
+     'cat > "crates/a.rs"', BUILD, "DENY"),
     # bash opens `<>` for reading AND writing; `<`, `<<<`, `<&` only read.
     ("read-write redirection is a write — RED-BEFORE/GREEN-AFTER",
-     "printf x <>crates/a.rs", PLAN, "DENY"),
-    ("read-write redirection in scope allowed — GREEN/GREEN control",
-     "printf x <>docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+     "printf x <>crates/a.rs", BUILD, "DENY"),
+    ("read-write redirection out of the repo allowed — GREEN/GREEN control",
+     "printf x <>/tmp/notes.txt", BUILD, "ALLOW"),
     ("input redirection is not a write — GREEN/GREEN control",
-     "cat <crates/hylla-model/src/lib.rs", PLAN, "ALLOW"),
+     "cat <crates/hylla-model/src/lib.rs", BUILD, "ALLOW"),
     ("here-string is not a write — GREEN/GREEN control",
-     "cat <<<crates/a.rs", PLAN, "ALLOW"),
+     "cat <<<crates/a.rs", BUILD, "ALLOW"),
     # --- FLAGNESS IS POSITIONAL. In redirection position bash has no flags: the
     # target is always a word, so every dash spelling names a file. Only the
     # ARGUMENT position may drop dash-words, and it must keep doing so or an
     # ordinary `cp -r` becomes undeniable-looking and the gate gets routed
     # around, which is worse than the write it refused.
     ("a bare - target is a repo file — RED-BEFORE/GREEN-AFTER",
-     "printf x > -", PLAN, "DENY"),
+     "printf x > -", BUILD, "DENY"),
     ("single-letter dash target is a file — RED-BEFORE/GREEN-AFTER",
-     "printf x > -x", PLAN, "DENY"),
+     "printf x > -x", BUILD, "DENY"),
     ("dash target shaped like a path — RED-BEFORE/GREEN-AFTER",
-     "printf x > -crates.rs", PLAN, "DENY"),
+     "printf x > -crates.rs", BUILD, "DENY"),
     ("dash target spelled like a long flag — RED-BEFORE/GREEN-AFTER",
-     "printf x > --force", PLAN, "DENY"),
+     "printf x > --force", BUILD, "DENY"),
     ("dash-only word target — RED-BEFORE/GREEN-AFTER",
-     "printf x > --", PLAN, "DENY"),
+     "printf x > --", BUILD, "DENY"),
     ("glued dash target — RED-BEFORE/GREEN-AFTER",
-     "printf x >-x", PLAN, "DENY"),
+     "printf x >-x", BUILD, "DENY"),
     ("append to a dash target — RED-BEFORE/GREEN-AFTER",
-     "printf x >> -x", PLAN, "DENY"),
+     "printf x >> -x", BUILD, "DENY"),
     ("fd-numbered redirect to a dash target — RED-BEFORE/GREEN-AFTER",
-     "printf x 2> -x", PLAN, "DENY"),
+     "printf x 2> -x", BUILD, "DENY"),
     ("quoted dash target — RED-BEFORE/GREEN-AFTER",
-     "printf x > '-x'", PLAN, "DENY"),
+     "printf x > '-x'", BUILD, "DENY"),
     ("read-write redirect to a dash target — RED-BEFORE/GREEN-AFTER",
-     "printf x <> -x", PLAN, "DENY"),
-    ("dash-named file INSIDE the write root is allowed — confinement decides, "
-     "not the dash",
-     "printf x > docs/cascades/00-2026-08-09-pdfcaps/-x", PLAN, "ALLOW"),
+     "printf x <> -x", BUILD, "DENY"),
+    # A dash-word in ARGUMENT position is a flag: read as a target it would be a
+    # relative repo path and refuse every one of these out-of-repo writes.
     ("a real flag is still not a write target — GREEN/GREEN control",
-     "rm -rf docs/cascades/00-2026-08-09-pdfcaps/tmpdir", PLAN, "ALLOW"),
+     "rm -rf /tmp/tmpdir", BUILD, "ALLOW"),
     ("rg flags stay allowed — GREEN/GREEN control",
-     "rg -n pattern crates/", PLAN, "ALLOW"),
+     "rg -n pattern crates/", BUILD, "ALLOW"),
     ("cp flags stay allowed, last arg still judged — GREEN/GREEN control",
-     "cp -r docs/cascades/00-2026-08-09-pdfcaps/a "
-     "docs/cascades/00-2026-08-09-pdfcaps/b", PLAN, "ALLOW"),
-    ("cp with flags to an outside target still denies — GREEN/GREEN control",
-     "cp -r docs/cascades/00-2026-08-09-pdfcaps/a /tmp/evil", PLAN, "DENY"),
+     "cp -r /tmp/a /tmp/b", BUILD, "ALLOW"),
     ("mkdir flags stay allowed — GREEN/GREEN control",
-     "mkdir -p docs/cascades/00-2026-08-09-pdfcaps/sub", PLAN, "ALLOW"),
+     "mkdir -p /tmp/sub", BUILD, "ALLOW"),
     ("tee flags stay allowed — GREEN/GREEN control",
-     "echo x | tee -a docs/cascades/00-2026-08-09-pdfcaps/notes.txt",
-     PLAN, "ALLOW"),
+     "echo x | tee -a /tmp/notes.txt", BUILD, "ALLOW"),
     ("touch flags stay allowed — GREEN/GREEN control",
-     "touch -a docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+     "touch -a /tmp/notes.txt", BUILD, "ALLOW"),
     # fd duplication spaced, and the fd-move form: both valid bash, neither
     # names a path.
     ("spaced fd duplication — RED-BEFORE/GREEN-AFTER",
-     "echo x 2>& 1", PLAN, "ALLOW"),
-    ("fd move — RED-BEFORE/GREEN-AFTER", "echo x 3>&1-", PLAN, "ALLOW"),
-    # --- nested-copy validator widening. The old suffix match let a planner
-    # write its own check_nodes.py under docs/cascades/ (legal!) and then run
-    # python3 on it — arbitrary code. Found by doc-QA, 2026-08-09.
-    ("nested copy of the validator — THE WIDENING",
-     "python3 -B docs/cascades/z/.claude/skills/cascade/check_nodes.py x",
-     PLAN, "DENY"),
-    # `docs/cascades/..` is `docs`, NOT the repo root — a look-alike either way.
-    ("docs/.claude look-alike via ..",
-     "python3 -B docs/cascades/../.claude/skills/cascade/check_nodes.py x",
-     PLAN, "DENY"),
-    # And the spelling that DOES name the validator through `..` is refused with
-    # it: deciding that requires collapsing the operand, and a collapse is what
-    # a directory link or an absent component turns into a different file.
-    ("the validator through a real .. path is not the pinned string",
-     "python3 -B docs/cascades/../../.claude/skills/cascade/check_nodes.py x",
-     PLAN, "DENY"),
-    ("planner runs an interpreter (script bypass)",
-     "python3 -B write_anywhere.py", PLAN, "DENY"),
-    # --- the ONE interpreter exemption, and proof it cannot be widened ---
-    ("QA runs the node validator (its own validation_plan)",
-     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/01-2026-08-09-t0-eviction",
-     QAF, "ALLOW"),
-    ("planner runs the validator",
-     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/00-2026-08-09-pdfcaps",
-     PLAN, "ALLOW"),
-    ("validator by absolute path",
-     f"python3 -B {ROOT}/.claude/skills/cascade/check_nodes.py docs/cascades/00-2026-08-09-pdfcaps",
-     PLAN, "ALLOW"),
-    # The brief renderer. A persona denied this cannot read the dispatch it was sent with, so the
-    # orchestrator's typed prose silently becomes the brief — the ungraded layer the rendered-brief
-    # rule exists to prevent. Read-and-print, same authority class as the validator.
-    ("QA renders its own brief",
-     "python3 -B .claude/skills/cascade/brief.py docs/cascades/00-2026-08-09-pdfcaps --id PC",
-     QAF, "ALLOW"),
-    ("planner renders a brief",
-     "python3 -B .claude/skills/cascade/brief.py docs/cascades/00-2026-08-09-pdfcaps --id PC",
-     PLAN, "ALLOW"),
-    ("a planted brief.py under a writable dir is still denied",
-     "python3 -B docs/cascades/z/.claude/skills/cascade/brief.py x", PLAN, "DENY"),
-    ("python3 -c is STILL denied (code, not a path)",
-     "python3 -c 'open(\"/tmp/x\",\"w\")'", PLAN, "DENY"),
-    ("a DIFFERENT script is still denied",
-     "python3 -B evil.py", PLAN, "DENY"),
-    ("validator plus a second script is denied",
-     "python3 -B .claude/skills/cascade/check_nodes.py evil.py", PLAN, "DENY"),
-    ("a look-alike path is denied",
-     "python3 -B /tmp/check_nodes.py docs/cascades/x", PLAN, "DENY"),
-    ("node is still denied", "node check_nodes.py", PLAN, "DENY"),
-    ("planner sed -i on a source file",
-     "sed -i '' s/a/b/ crates/hylla-model/src/lib.rs", PLAN, "DENY"),
+     "echo x 2>& 1", BUILD, "ALLOW"),
+    ("fd move — RED-BEFORE/GREEN-AFTER", "echo x 3>&1-", BUILD, "ALLOW"),
 
-    # --- writes an OPTION VALUE names. Measured: `sort -o` wrote /tmp while
-    # `tee` to the same path denied, so an allowlisted read-only-looking command
-    # word carried the write past both shapes this gate read.
-    ("sort -o writes wherever its option value points",
-     "sort -o /tmp/gate_probe /dev/null", PLAN, "DENY-CONFINED"),
-    ("sort --output= is the same write in the long spelling",
-     "sort --output=/tmp/gate_probe /dev/null", PLAN, "DENY-CONFINED"),
-    ("sort -o attached to its letter",
-     "sort -o/tmp/gate_probe /dev/null", PLAN, "DENY-CONFINED"),
-    ("sort -o clustered behind a flag",
-     "sort -uo /tmp/gate_probe /dev/null", PLAN, "DENY-CONFINED"),
-    ("sort -o into a node record takes the record path",
-     f"sort -o {RECORD} /dev/null", PLAN, "DENY-RECORD"),
+    # --- writes an OPTION VALUE names: `sort -o` writes wherever its value
+    # points, with no redirection and no mutating verb.
     ("sort -o with no value at all fails closed",
-     "sort -o", PLAN, "DENY"),
+     "sort -o", BUILD, "DENY"),
     # GUARD: the option value is the write, so a read with none must still run.
     ("sort with no -o is a read",
-     "sort docs/cascades/x", PLAN, "ALLOW"),
-    ("sort -o inside the write root is the persona's own work",
-     "sort -o docs/cascades/notes.txt /dev/null", PLAN, "ALLOW"),
+     "sort docs/cascades/x", BUILD, "ALLOW"),
 
-    # --- writes a SCRIPT names. sed is allowlisted and only `-i` was scanned,
-    # so `w` reached the filesystem unread.
-    ("sed w command writes its filename",
-     "sed 'w /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
-    ("sed -n does not make w a read",
-     "sed -n 'w /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
-    ("sed s///w flag writes its filename",
-     "sed 's/a/b/w /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
-    ("sed W writes its filename",
-     "sed 'W /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
-    ("sed -e carries the write as readily as an operand",
-     "sed -e 1d -e 'w /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
+    # --- writes a SCRIPT names: sed's `w` writes a file with no redirection and
+    # no `-i`.
     # A script this gate never sees cannot be shown to write nothing.
     ("sed -f hides the script in a file",
-     "sed -f prog.sed README.md", PLAN, "DENY"),
-    ("sed w into the write root is the persona's own work",
-     "sed 'w docs/cascades/notes.txt' README.md", PLAN, "ALLOW"),
+     "sed -f prog.sed README.md", BUILD, "DENY"),
     # GUARD: `w` as DATA is the common case, and refusing it teaches
     # route-around. These are reads and must stay reads.
     ("w inside a substitution pattern is data",
-     "sed 's/word/x/' README.md", PLAN, "ALLOW"),
+     "sed 's/word/x/' README.md", BUILD, "ALLOW"),
     ("w inside an address regex is data",
-     "sed -n '/write/p' README.md", PLAN, "ALLOW"),
-    ("a plain print script is a read", "sed -n 1p README.md", PLAN, "ALLOW"),
-    ("a range delete script is a read", "sed '1,$d' README.md", PLAN, "ALLOW"),
+     "sed -n '/write/p' README.md", BUILD, "ALLOW"),
+    ("a plain print script is a read", "sed -n 1p README.md", BUILD, "ALLOW"),
+    ("a range delete script is a read", "sed '1,$d' README.md", BUILD, "ALLOW"),
     ("an alternate delimiter is still a read",
-     "sed 's|/a|/b|g' README.md", PLAN, "ALLOW"),
+     "sed 's|/a|/b|g' README.md", BUILD, "ALLOW"),
     ("sed reads a file whose own name holds a w",
-     "sed -n 1p docs/cascades/write.txt", PLAN, "ALLOW"),
+     "sed -n 1p docs/cascades/write.txt", BUILD, "ALLOW"),
 
     # --- writes a trailing OPERAND names, on tools with no mutating verb.
-    ("uniq writes its second operand",
-     "uniq README.md /tmp/gate_probe", PLAN, "DENY-CONFINED"),
-    ("xxd writes its second operand",
-     "xxd README.md /tmp/gate_probe", PLAN, "DENY-CONFINED"),
     # GUARD: an option VALUE is not that operand. Counting it as one would
     # refuse every field-skipping read.
     ("uniq -f value is not an output file",
-     "uniq -f 2 README.md", PLAN, "ALLOW"),
+     "uniq -f 2 README.md", BUILD, "ALLOW"),
     ("xxd -c value is not an output file",
-     "xxd -c 8 README.md", PLAN, "ALLOW"),
-    ("uniq with one operand is a read", "uniq README.md", PLAN, "ALLOW"),
+     "xxd -c 8 README.md", BUILD, "ALLOW"),
+    ("uniq with one operand is a read", "uniq README.md", BUILD, "ALLOW"),
 
-    # The unconfined arm masks all of it: a builder legitimately writes.
+    # Out of the repo, those writes are the agent's own business.
     ("builder keeps sort -o", "sort -o /tmp/gate_probe /dev/null", BUILD,
      "ALLOW"),
     ("builder keeps sed w", "sed 'w /tmp/gate_probe' README.md", BUILD,
      "ALLOW"),
-    ("planner rm outside",
-     "rm -rf crates/hylla-model", PLAN, "DENY"),
-    ("planner mv outside",
-     "mv docs/cascades/x.json crates/x.json", PLAN, "DENY"),
-    ("QA falsification writes outside", "cat > /tmp/notes.md", QAF, "DENY"),
+    ("agent rm into the repo",
+     "rm -rf crates/hylla-model", BUILD, "DENY"),
+    ("agent mv into the repo",
+     "mv docs/cascades/x.json crates/x.json", BUILD, "DENY"),
     # --- reads must keep working, or the gate is unusable ---
-    ("planner greps", "rg -n 'fn apply' crates/", PLAN, "ALLOW"),
-    ("planner reads", "cat crates/hylla-model/src/lib.rs", PLAN, "ALLOW"),
-    ("planner lists", "ls -la docs/cascades", PLAN, "ALLOW"),
-    ("planner reads git log", "git log --oneline -5", PLAN, "ALLOW"),
-    # --- personas NOT write-confined face the MECHANISM question instead ---
-    # They hold Edit/Write, so the shell is not how they reach a repo file. The
-    # region question is not asked of them at all: where the write lands inside
-    # the repo is irrelevant once the mechanism is the boundary.
+    ("agent greps", "rg -n 'fn apply' crates/", BUILD, "ALLOW"),
+    ("agent reads", "cat crates/hylla-model/src/lib.rs", BUILD, "ALLOW"),
+    ("agent lists", "ls -la docs/cascades", BUILD, "ALLOW"),
+    ("agent reads git log", "git log --oneline -5", BUILD, "ALLOW"),
+    # --- a subagent holds Edit/Write, so the shell is not how it reaches a repo
+    # file, wherever in the repo the write lands.
     ("builder writes code through the shell",
      "cat > crates/hylla-model/src/lib.rs", BUILD, "DENY-MECHANISM"),
     ("builder runs python", "python3 -B foo.py", BUILD, "ALLOW"),
@@ -807,9 +577,9 @@ CASES = [
     ("a quoted paren is not a subshell for the write arm",
      "rg -n 'fn foo()' crates/", BUILD, "ALLOW"),
     # --- a relative target is placed against REPO_ROOT, which is the shell's
-    # base only until a `cd`. On the region arm the mismatch over-denies; on the
-    # mechanism arm the polarity inverts and the SAME mismatch let a repo write
-    # through. Measured ALLOWING against the real hook. RED-BEFORE/GREEN-AFTER.
+    # base only until a `cd`. Resolving against REPO_ROOT after one let a repo
+    # write through. Measured ALLOWING against the real hook.
+    # RED-BEFORE/GREEN-AFTER.
     ("relative write after a cd — THE MEASURED BYPASS",
      "cd crates && tee ../HYLLA.md", BUILD, "DENY-MECHANISM"),
     ("relative redirection after a cd",
@@ -1149,14 +919,12 @@ CASES = [
      "case git in x) tee HYLLA.md;; esac", BUILD, "DENY-MECHANISM"),
     ("a write in a then body after a conditional",
      "if [[ git == value ]]; then tee HYLLA.md; fi", BUILD, "DENY-MECHANISM"),
-    # Each non-builder unconfined persona is named LITERALLY: confining one by
-    # omission disables the work it is assigned. cas_probe executes GF-P1.
-    ("cas_probe runs python3", "python3 -B probe.py", "cas_probe", "ALLOW"),
-    ("cas_closeout writes a doc through the shell",
-     "cat > docs/HANDOFF.md", "cas_closeout", "DENY-MECHANISM"),
+    # Any other agent type faces the same questions: the type decides nothing.
+    ("another agent type runs python3", "python3 -B probe.py", EXPLORE, "ALLOW"),
+    ("another agent type writes a doc through the shell",
+     "cat > docs/HANDOFF.md", EXPLORE, "DENY-MECHANISM"),
     ("Explore agent writes tmp", "cat > /tmp/x", EXPLORE, "ALLOW"),
     # --- the pre-existing git rule must survive the change ---
-    ("planner git commit still denied", "git commit -m x", PLAN, "DENY"),
     ("builder git commit still denied", "git commit -m x", BUILD, "DENY"),
     ("builder git push still denied", "git push", BUILD, "DENY"),
     ("orchestrator (no agent_type) unrestricted", "git commit -m x", None, "ALLOW"),
@@ -1185,17 +953,15 @@ CASES = [
      "echo notes list | xargs git", BUILD, "DENY-UNNAMEABLE"),
     ("xargs stdin bypass, refuting observation from the node",
      "echo push | xargs git", BUILD, "DENY-UNNAMEABLE"),
-    ("xargs stdin bypass under a write-confined persona",
-     "echo push | xargs git", PLAN, "DENY-UNNAMEABLE"),
-    ("xargs hides a write target from the confinement arm",
-     "echo /etc/zzz | xargs tee", PLAN, "DENY-UNNAMEABLE"),
+    ("xargs hides a write target",
+     "echo /etc/zzz | xargs tee", BUILD, "DENY-UNNAMEABLE"),
     ("xargs is refused even wrapping a read", "xargs git log", BUILD,
      "DENY-UNNAMEABLE"),
     # A value-taking option's VALUE became the command word, so the real command
     # was never in command position again.
     ("a wrapper flag's value became the command word — THE MEASURED BYPASS",
      "timeout -s cat 5 git notes list", BUILD, "DENY"),
-    ("the same hole under the unconfined persona the write arm never covers",
+    ("the same hole behind env -u",
      "env -u FOO git notes list", BUILD, "DENY"),
     ("long option with a separate value", "env --unset FOO git push", BUILD,
      "DENY"),
@@ -1234,29 +1000,19 @@ CASES = [
     ("nice adjustment on a read", "nice -n 5 git log", BUILD, "ALLOW"),
     ("stdbuf attached value on a read", "stdbuf -oL git log", BUILD, "ALLOW"),
     ("setsid on a read", "setsid git status", BUILD, "ALLOW"),
-    # --- the git arm reached only commands whose RAW TEXT spelled `git` on a
-    # word boundary. Every case below was measured ALLOWING under BUILD and
-    # DENYING under PLAN, suspect-versus-control: the write arm caught the
-    # leftovers for a confined persona, so the hole was invisible there and
-    # total for the personas whose write freedom leaves the git rule alone.
-    # Each spelling is asserted on BOTH arms — a BUILD-only pin would not show
-    # the asymmetry, and a PLAN-only pin was already green.
+    # --- the git arm must judge the word the SHELL runs, not the raw text: a
+    # match keyed on `git` spelled on a word boundary lets every spelling below
+    # reach git unjudged.
     #
     # QUOTING. A quote or an escape is erased before execution, so the word the
     # shell runs is `git` however many of them are threaded through it.
     ("a backslash inside the command word — THE MEASURED BYPASS",
      "g\\it notes list", BUILD, "DENY"),
-    ("the same spelling under a confined persona", "g\\it notes list", PLAN,
-     "DENY"),
     ("an empty double-quote pair inside the command word",
      'gi""t push', BUILD, "DENY"),
-    ("an empty double-quote pair, confined arm", 'gi""t push', PLAN, "DENY"),
     ("a single-quoted first letter", "'g'it push", BUILD, "DENY"),
-    ("a single-quoted first letter, confined arm", "'g'it push", PLAN, "DENY"),
     ("every letter escaped", "\\g\\i\\t push", BUILD, "DENY"),
     ("gh spelled with an escape", "g\\h pr merge 1", BUILD, "DENY"),
-    ("gh spelled with an escape, confined arm", "g\\h pr merge 1", PLAN,
-     "DENY"),
     # INDIRECTION. No quoting trick here at all: the word `git` is absent from
     # the launcher's own position, so a lexical test of the raw string has
     # nothing to match even when the launcher is spelled out in full.
@@ -1278,15 +1034,13 @@ CASES = [
      "if true; then g\\it push; fi", BUILD, "DENY"),
     ("a separator after an allowed command", "cd /tmp && g\\it push", BUILD,
      "DENY"),
-    # GUARD, both arms. The letters `git`/`gh` appear as ordinary data in
-    # arguments, paths and patterns constantly; judging every command must not
-    # start refusing them. One control per accept.
+    # GUARD. The letters `git`/`gh` appear as ordinary data in arguments, paths
+    # and patterns constantly; judging every command must not start refusing
+    # them. One control per accept.
     ("plain text containing the letters", "echo digits", BUILD, "ALLOW"),
     ("a path segment containing the letters", "cat src/legit/x.rs", BUILD,
      "ALLOW"),
     ("a search pattern naming git", "rg 'gitignore'", BUILD, "ALLOW"),
-    ("a search pattern naming git, confined arm", "rg 'gitignore'", PLAN,
-     "ALLOW"),
     ("git as an ARGUMENT is not in command position", "grep -r git .", BUILD,
      "ALLOW"),
     ("an ordinary build command", "cargo build", BUILD, "ALLOW"),
@@ -1299,11 +1053,10 @@ CASES = [
     ("an escaped space makes one word that is not git", "git\\ push", BUILD,
      "ALLOW"),
     # The cost, pinned so it stays visible: a command word that cannot be
-    # NAMED cannot be shown not to be git, so the unconfined arm now refuses
-    # the same unprovable shapes the confined arm always refused. These carry
-    # no git text at all — they are here because the verdict they get is the
-    # only honest one, and because a future fast path would silently restore
-    # the hole by making them allow again.
+    # NAMED cannot be shown not to be git, so it is refused. These carry no git
+    # text at all — they are here because the verdict they get is the only
+    # honest one, and because a future fast path would silently restore the
+    # hole by making them allow again.
     ("stdin-supplied argv is unprovable even with no git text",
      "find . -name '*.tmp' | xargs rm", BUILD, "DENY-UNNAMEABLE"),
     ("another identity is unprovable even with no git text",
@@ -1313,8 +1066,8 @@ CASES = [
     ("an unmodelled launcher option is unprovable",
      "timeout --zzz 5 cargo build", BUILD, "DENY-UNNAMEABLE"),
     # ...and the counterpart: a NAMED command word resolves, so the ordinary
-    # unconfined workload keeps running. A gate that denied these would be
-    # routed around rather than fixed.
+    # workload keeps running. A gate that denied these would be routed around
+    # rather than fixed.
     ("a modelled launcher still resolves to an ordinary command",
      "timeout 30 cargo nextest run -p hylla-model", BUILD, "ALLOW"),
     ("an env assignment before an ordinary command",
@@ -1323,271 +1076,23 @@ CASES = [
     ("a pipe between two named commands", "ls | head -5", BUILD, "ALLOW"),
     ("a loop over named commands", "for f in a b; do echo $f; done", BUILD,
      "ALLOW"),
-    ("timeout on cargo for a write-confined persona",
-     "timeout 30 cargo nextest run", PLAN, "ALLOW"),
-    ("env assignment before cargo for a write-confined persona",
-     "env FOO=1 cargo check", PLAN, "ALLOW"),
-    ("wrapped write inside the cascade root still allowed",
-     "timeout 5 cat > docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN,
-     "ALLOW"),
-    # wrappers must stay transparent for legitimate reads
-    # the node writer is the ONLY write path; a copy of it is not
-    ("node writer allowed",
-     "python3 -B .claude/skills/cascade/node.py set docs/cascades/x --id A "
-     "--field status --value complete", PLAN, "ALLOW"),
-    ("node writer via wrapper still allowed",
-     "command python3 -B .claude/skills/cascade/node.py comment docs/cascades/x "
-     "--id A --author p --body b --ts t", PLAN, "ALLOW"),
-    ("a COPY of the node writer is refused",
-     "python3 docs/cascades/x/node.py set docs/cascades/x --id A", PLAN, "DENY"),
-    ("node writer plus a second script refused",
-     "python3 .claude/skills/cascade/node.py evil.py", PLAN, "DENY"),
-    # --- the three suites. A QA lens whose validation_plan IS a suite cannot
-    # execute its own node without these. RED-BEFORE / GREEN-AFTER.
-    ("QA runs the checker suite (its own validation_plan)",
-     "python3 -B .claude/skills/cascade/check_nodes_test.py", QAF, "ALLOW"),
-    ("QA runs the node-writer suite",
-     "python3 -B .claude/skills/cascade/node_test.py", QAF, "ALLOW"),
-    ("QA runs this gate's suite",
-     "python3 -B .claude/hooks/subagent_gate_test.py", QAF, "ALLOW"),
-    # Planted copies under the write root. GREEN/GREEN controls: one per added
-    # path, each denied before and after.
-    ("planted copy of the checker suite — THE WIDENING",
-     "python3 -B docs/cascades/z/.claude/skills/cascade/check_nodes_test.py", PLAN, "DENY"),
-    ("planted copy of the node-writer suite — THE WIDENING",
-     "python3 -B docs/cascades/z/.claude/skills/cascade/node_test.py", PLAN, "DENY"),
-    ("planted copy of the gate suite — THE WIDENING",
-     "python3 -B docs/cascades/z/.claude/hooks/subagent_gate_test.py", PLAN, "DENY"),
-    # GREEN/GREEN controls on the surviving narrowing rules.
-    ("exempt suite plus a second script refused",
-     "python3 -B .claude/skills/cascade/node_test.py evil.py", PLAN, "DENY"),
-    ("python3 -c stays refused alongside the suite exemptions",
-     "python3 -c 'import os'", QAF, "DENY"),
-    ("redirect into a node file still refused",
-     "cat x > docs/cascades/x/A.json", PLAN, "DENY"),
-    # wrappers must not launder a write past the confinement either
-    ("wrapped interpreter", "command python3 -c 'x'", PLAN, "DENY"),
-    ("wrapped tee outside scope", "command tee crates/x.rs", PLAN, "DENY"),
-    ("wrapped rm outside scope", "env rm crates/x.rs", PLAN, "DENY"),
-    ("wrapped cp outside scope", "nohup cp a crates/x.rs", PLAN, "DENY"),
-    ("wrapped validator still allowed",
-     "command python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/x",
-     PLAN, "ALLOW"),
+    # wrappers must not launder a repo write, and must stay transparent for
+    # legitimate reads
+    ("wrapped tee into the repo", "command tee crates/x.rs", BUILD, "DENY"),
+    ("wrapped rm into the repo", "env rm crates/x.rs", BUILD, "DENY"),
+    ("wrapped cp into the repo", "nohup cp a crates/x.rs", BUILD, "DENY"),
     ("command git status still allowed", "command git status", BUILD, "ALLOW"),
     ("env cargo build still allowed", "env cargo build", BUILD, "ALLOW"),
     ("timeout on a read is allowed", "timeout 5 git log", BUILD, "ALLOW"),
-    # --- the interpreter word itself carrying the exemption. A write-confined
-    # persona may legally write anywhere under docs/cascades/, so a BASENAME
-    # match on the interpreter let it name its own file as python while the
-    # pinned script rode along as an inert operand. Executed bypass, ALLOWED
-    # identically with and without the file on disk. RED-BEFORE / GREEN-AFTER.
-    ("planted interpreter running the validator — THE EXECUTED BYPASS",
-     "docs/cascades/python3 -B .claude/skills/cascade/check_nodes.py "
-     "docs/cascades/x", PLAN, "DENY"),
-    ("planted interpreter spelled with ./",
-     "./docs/cascades/python3 -B .claude/skills/cascade/check_nodes.py "
-     "docs/cascades/x", PLAN, "DENY"),
-    ("planted interpreter claiming the node-writer exemption — WRITE authority",
-     "docs/cascades/python3 -B .claude/skills/cascade/node.py set "
-     "docs/cascades/x --id A --field status --value complete", PLAN, "DENY"),
-    ("planted interpreter claiming a suite exemption",
-     "docs/cascades/python3 -B .claude/hooks/subagent_gate_test.py", QAF,
-     "DENY"),
-    ("planted interpreter behind a wrapper",
-     "command docs/cascades/python3 -B .claude/skills/cascade/check_nodes.py "
-     "docs/cascades/x", PLAN, "DENY"),
-    ("planted interpreter reached through ..",
-     "docs/cascades/../docs/cascades/python3 -B "
-     ".claude/skills/cascade/check_nodes.py docs/cascades/x", PLAN, "DENY"),
-    ("planted interpreter named absolutely inside the writable root",
-     f"{ROOT}/docs/cascades/python3 -B .claude/skills/cascade/check_nodes.py "
-     "docs/cascades/x", PLAN, "DENY"),
-    # An interpreter OUTSIDE the writable root is still undecidable here — the
-    # gate cannot show what a path resolves to at spawn time, and the exemption
-    # shrinks rather than guesses.
-    ("a path-spelled system interpreter is undecidable, so refused",
-     "/usr/bin/python3 -B .claude/skills/cascade/check_nodes.py "
-     "docs/cascades/x", PLAN, "DENY"),
-    # GREEN/GREEN control: the exemption is what grants these, so the same
-    # planted word without a pinned script must stay denied for its own reason.
-    ("planted interpreter with a non-pinned script stays denied",
-     "docs/cascades/python3 -B evil.py", PLAN, "DENY"),
-    # --- versioned and alternative interpreter spellings. A NAME set cannot
-    # hold this line: `python3.13` is not the string `python3`, and this
-    # machine carries python3.{10,11,12,13,14} on PATH. Executed bypass — a
-    # write-confined QA persona ran python3.13 -c with a pathlib write and
-    # wrote a real file. RED-BEFORE / GREEN-AFTER.
-    ("versioned python -c — THE EXECUTED BYPASS",
-     "python3.13 -c pass", PLAN, "DENY"),
-    ("versioned python running a script",
-     "python3.12 -B write_anywhere.py", PLAN, "DENY"),
-    ("versioned python by absolute path",
-     "/opt/homebrew/bin/python3.13 -c 'open(\"/tmp/x\",\"w\")'", PLAN, "DENY"),
-    ("versioned python behind a wrapper",
-     "env python3.13 -c pass", PLAN, "DENY"),
-    ("versioned python cannot claim the node-writer exemption",
-     f"python3.13 -B .claude/skills/cascade/node.py set docs/cascades/x "
-     "--id A --field status --value complete", PLAN, "DENY"),
-    # --- the pin is satisfied by a path python never RUNS. `-c` and `-m`
-    # replace the script with caller-supplied code while the pinned path rides
-    # along as an inert operand, and clustering hides the spelling: `-Bc` is
-    # `-c`, `-mevil` is `-m`. Executed bypass — the gate ALLOWED
-    # `python3 -Bc <pathlib write> .claude/skills/cascade/node.py` for a
-    # write-confined QA persona, and CPython runs the payload.
-    # RED-BEFORE / GREEN-AFTER.
-    ("clustered -Bc with the pinned path trailing — THE EXECUTED BYPASS",
-     "python3 -Bc 'import pathlib;pathlib.Path(\"/tmp/x\").write_text(\"x\")' "
-     ".claude/skills/cascade/node.py", QAF, "DENY"),
-    ("clustered -Bc claiming the validator exemption",
-     "python3 -Bc 'pass' .claude/skills/cascade/check_nodes.py", PLAN, "DENY"),
-    ("clustered -Bc claiming a suite exemption",
-     "python3 -Bc 'pass' .claude/hooks/subagent_gate_test.py", QAF, "DENY"),
-    ("-m runs the module, not the pinned path",
-     "python3 -m evilmod .claude/skills/cascade/node.py", PLAN, "DENY"),
-    ("-m clustered with the pinned path trailing",
-     "python3 -mevilmod .claude/skills/cascade/node.py", PLAN, "DENY"),
-    ("-m after -B with the pinned path trailing",
-     "python3 -B -m evilmod .claude/skills/cascade/node.py", PLAN, "DENY"),
-    ("wrapped clustered -Bc cannot launder the pin either",
-     "command python3 -Bc 'pass' .claude/skills/cascade/node.py",
-     PLAN, "DENY"),
-    ("stdin script with the pinned path trailing",
-     "python3 - .claude/skills/cascade/node.py", PLAN, "DENY"),
-    ("the pinned path as an OPTION VALUE is not the program",
-     "python3 -X .claude/skills/cascade/node.py", PLAN, "DENY"),
-    # --- the same pin defeated by an option the walk had never heard of. `-i`
-    # inspects interactively AFTER the script and forces the prompt even when
-    # stdin is a pipe, so the pinned writer runs to completion and then executes
-    # whatever the pipe supplied; `--help` and `-V` exit before the script runs
-    # at all, leaving the realpath pin proving the identity of something that
-    # never executes. Third bypass of this exemption, which is why the option set
-    # is now an allowlist. RED-BEFORE / GREEN-AFTER.
-    ("-i runs stdin after the pinned writer — THE POST-RUN EXEC",
-     "python3 -i .claude/skills/cascade/node.py --help", PLAN, "DENY"),
-    ("-i clustered after -B",
-     "python3 -Bi .claude/skills/cascade/node.py --help", PLAN, "DENY"),
-    ("-i clustered before -B",
-     "python3 -iB .claude/skills/cascade/node.py --help", PLAN, "DENY"),
-    ("-i on the validator too",
-     "python3 -i .claude/skills/cascade/check_nodes.py docs/cascades/x",
-     PLAN, "DENY"),
-    ("-i on an exempt suite",
-     "python3 -i .claude/hooks/subagent_gate_test.py", QAF, "DENY"),
-    ("--help means the pinned path never runs",
-     "python3 --help .claude/skills/cascade/node.py", PLAN, "DENY"),
-    ("-V means the pinned path never runs",
-     "python3 -V .claude/skills/cascade/check_nodes.py", PLAN, "DENY"),
-    ("--version means the pinned path never runs",
-     "python3 --version .claude/skills/cascade/node.py", PLAN, "DENY"),
-    ("-h means the pinned path never runs",
-     "python3 -h .claude/skills/cascade/node.py", PLAN, "DENY"),
-    # The allowlist's own property: an option nobody has classified costs the
-    # exemption instead of defeating it.
-    ("an option outside the safe set costs the exemption",
-     "python3 -x .claude/skills/cascade/node.py --help", PLAN, "DENY"),
-    ("an invented option costs the exemption",
-     "python3 -Z .claude/skills/cascade/node.py --help", PLAN, "DENY"),
-    ("an invented LONG option costs the exemption",
-     "python3 --not-a-real-option .claude/skills/cascade/node.py", PLAN, "DENY"),
-    # The controls that keep the exempt nodes executable: the inert options a
-    # validation_plan actually spells must still reach the exemption.
-    ("-B node writer beside the -i case — GREEN/GREEN control",
-     "python3 -B .claude/skills/cascade/node.py --help", PLAN, "ALLOW"),
-    ("bare validator beside the -i case — GREEN/GREEN control",
-     "python3 .claude/skills/cascade/check_nodes.py docs/cascades/x",
-     PLAN, "ALLOW"),
-    ("-B gate suite beside the -i case — GREEN/GREEN control",
-     "python3 -B .claude/hooks/subagent_gate_test.py", QAF, "ALLOW"),
-    # The audit hook's suite is exempt on the same terms, and a QA lens whose
-    # validation_plan names it cannot execute its own node without this.
-    ("-B audit suite from a QA persona — GREEN/GREEN control",
-     "python3 -B .claude/hooks/agent_audit_test.py", QAF, "ALLOW"),
-    ("clustered inert options still reach the exemption — GREEN/GREEN control",
-     "python3 -BEsS .claude/skills/cascade/node.py --help", PLAN, "ALLOW"),
-    # --- the pin is satisfied while the IMPORT is redirected. The persona may
-    # legally write a .py under docs/cascades/, and PYTHONPATH puts that dir
-    # ahead of the stdlib the exempt scripts import — measured sys.path[1] vs
-    # stdlib sys.path[3], with argparse/json/pathlib unloaded at startup. So a
-    # planted module runs inside the exempted run without the path ever
-    # changing. RED-BEFORE / GREEN-AFTER.
-    ("PYTHONPATH ahead of the node writer — THE IMPORT HIJACK",
-     "PYTHONPATH=docs/cascades python3 -B .claude/skills/cascade/node.py set "
-     "docs/cascades/x --id A --field status --value complete", QAF, "DENY"),
-    ("PYTHONPATH ahead of the validator",
-     "PYTHONPATH=docs/cascades python3 -B .claude/skills/cascade/check_nodes.py "
-     "docs/cascades/x", PLAN, "DENY"),
-    ("PYTHONPATH ahead of an exempt suite",
-     "PYTHONPATH=docs/cascades python3 -B .claude/hooks/subagent_gate_test.py",
-     QAF, "DENY"),
-    ("the assignment behind a wrapper is the same assignment",
-     "env PYTHONPATH=docs/cascades python3 -B .claude/skills/cascade/node.py "
-     "block docs/cascades/x --id A --on B", PLAN, "DENY"),
-    ("a quoted value is still an assignment",
-     "PYTHONPATH='docs/cascades' python3 -B .claude/skills/cascade/node.py "
-     "--help", PLAN, "DENY"),
-    # Not a variable-NAME set: the refusal is of the assignment, so a variable
-    # nobody enumerated is refused for the same reason as PYTHONPATH.
-    ("PYTHONSTARTUP is refused without being named",
-     "PYTHONSTARTUP=docs/cascades/x.py python3 -B "
-     ".claude/skills/cascade/node.py --help", PLAN, "DENY"),
-    ("an invented variable is refused too",
-     "HYLLA_NOT_A_REAL_VAR=1 python3 -B .claude/skills/cascade/check_nodes.py "
-     "docs/cascades/x", PLAN, "DENY"),
-    # The pin, not the value: a value outside the repo is no safer, because
-    # nothing here can know what the assignment does to the interpreter.
-    ("an out-of-repo value does not rescue the assignment",
-     "PYTHONPATH=/tmp/z python3 -B .claude/skills/cascade/node.py --help",
-     PLAN, "DENY"),
-    # The narrowing reaches the EXEMPTION only. A confined tool carries its
-    # writes in argv, so an assignment changes nothing this gate relies on.
-    ("an assignment before a confined tool is untouched",
-     "PYTHONPATH=docs/cascades cat docs/cascades/x/A.json", PLAN, "ALLOW"),
-    # The exemptions must still EXECUTE: breaking any of these makes the node
-    # unexecutable by the persona it is assigned to.
-    ("node writer, unprefixed — GREEN/GREEN control",
-     "python3 -B .claude/skills/cascade/node.py --help", QAF, "ALLOW"),
-    ("validator, unprefixed — GREEN/GREEN control",
-     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/x",
-     QAF, "ALLOW"),
-    ("checker suite, unprefixed — GREEN/GREEN control",
-     "python3 -B .claude/skills/cascade/check_nodes_test.py", PLAN, "ALLOW"),
-    ("node-writer suite, unprefixed — GREEN/GREEN control",
-     "python3 -B .claude/skills/cascade/node_test.py", PLAN, "ALLOW"),
-    ("gate suite, unprefixed — GREEN/GREEN control",
-     "python3 -B .claude/hooks/subagent_gate_test.py", PLAN, "ALLOW"),
-    ("node writer under a longer option cluster — GREEN/GREEN control",
-     "python3 -BE .claude/skills/cascade/node.py set docs/cascades/x --id A "
-     "--field status --value complete", PLAN, "ALLOW"),
-    ("validator with no options at all — GREEN/GREEN control",
-     "python3 .claude/skills/cascade/check_nodes.py docs/cascades/x",
-     PLAN, "ALLOW"),
-    ("versioned perl", "perl5.34 -e 'open(F,\">\",\"/tmp/x\")'", PLAN, "DENY"),
-    ("versioned ruby", "ruby2.7 -e 'File.write(\"/tmp/x\",1)'", PLAN, "DENY"),
-    ("versioned shell -c", "bash5.2 -c 'cat > /tmp/x'", PLAN, "DENY"),
-    # An allowlist refuses what it has never heard of, which is the property a
-    # name set cannot have.
-    ("an unheard-of binary is refused", "busybox sh -c 'cat > /tmp/x'",
-     PLAN, "DENY"),
-    ("a plain shell is refused", "bash -c 'cat > /tmp/x'", PLAN, "DENY"),
-    ("awk is refused — `print > file` is outside argv",
-     "awk '{print > \"/tmp/x\"}' a.txt", PLAN, "DENY"),
-    ("find is refused — -exec is outside argv",
-     "find . -name x -delete", PLAN, "DENY"),
-    # The confinement is scoped to confined personas: a builder legitimately
-    # runs any interpreter, in any spelling.
+    # A subagent runs any interpreter, in any spelling.
     ("builder runs a versioned python — GREEN/GREEN control",
      "python3.13 -c pass", BUILD, "ALLOW"),
-    # Reads and toolchain runs the confined personas' own nodes name must
-    # survive the inversion, or the fix is an outage.
-    ("planner runs cargo — GREEN/GREEN control",
-     "cargo nextest run -p hylla-model", PLAN, "ALLOW"),
-    ("QA runs pnpm — GREEN/GREEN control", "pnpm test:e2e", QAF, "ALLOW"),
-    ("planner runs sed without -i — GREEN/GREEN control",
-     "sed -n 1,5p crates/hylla-model/src/lib.rs", PLAN, "ALLOW"),
-    ("planner pipes reads — GREEN/GREEN control",
-     "rg -n fn crates/ | head -20 | wc -l", PLAN, "ALLOW"),
-    ("planner queries graphify — GREEN/GREEN control",
-     "graphify query 'where is apply'", PLAN, "ALLOW"),
+    ("agent runs sed without -i — GREEN/GREEN control",
+     "sed -n 1,5p crates/hylla-model/src/lib.rs", BUILD, "ALLOW"),
+    ("agent pipes reads — GREEN/GREEN control",
+     "rg -n fn crates/ | head -20 | wc -l", BUILD, "ALLOW"),
+    ("agent queries graphify — GREEN/GREEN control",
+     "graphify query 'where is apply'", BUILD, "ALLOW"),
     # --- COMMAND SUBSTITUTION. A double quote is a quote region to the segment
     # splitter, which never enters `$( )`, so the command word read as `echo`
     # and a git mutation rode through. RED-BEFORE / GREEN-AFTER.
@@ -1625,15 +1130,13 @@ CASES = [
     # The write half: the raw-redirect scanner skips quoted regions, so the
     # quoted form allowed while the unquoted one denied — the asymmetry.
     ("double-quoted substitution hiding a write into crates/",
-     'echo "$(cat > crates/a.rs)"', PLAN, "DENY-CONFINED"),
+     'echo "$(cat > crates/a.rs)"', BUILD, "DENY-MECHANISM"),
     ("unquoted substitution hiding a write into crates/",
-     "echo $(cat > crates/a.rs)", PLAN, "DENY-CONFINED"),
-    ("substitution hiding a write to a node record",
-     'echo "$(cat > docs/cascades/x/A.json)"', PLAN, "DENY"),
+     "echo $(cat > crates/a.rs)", BUILD, "DENY-MECHANISM"),
     # The substitution is masked out of the outer segment, so a computed
     # redirection target is refused for having no visible target.
-    ("substitution as a redirection target denies as DANGLING",
-     "echo x > $(echo p)", PLAN, "DENY-DANGLING"),
+    ("substitution as a redirection target fails closed",
+     "echo x > $(echo p)", BUILD, "DENY-MECHANISM"),
     # --- A MASKED SUBSTITUTION MUST NOT LEAVE A SHORTER *VALID* COMMAND.
     # Measured: the mask was a single space, so the outer segment degraded to
     # bare `git` — which the git rule calls harmless — and the gate ALLOWED
@@ -1643,8 +1146,6 @@ CASES = [
      "git $(echo notes list)", BUILD, "DENY-SUBST"),
     ("the same bypass in backticks",
      "git `echo notes list`", BUILD, "DENY-SUBST"),
-    ("and under a confined persona, where the write arm masked it",
-     "git $(echo notes list)", PLAN, "DENY-SUBST"),
     ("expanded control — the form the bypass had to match",
      "git notes list", BUILD, "DENY"),
     # A substitution in COMMAND position is the command, so no word names it.
@@ -1665,15 +1166,16 @@ CASES = [
     # The write arm, same root cause: the mask deleted the word, so `tee`
     # reached the target loop with ZERO targets and nothing to refuse.
     ("substitution as a mutating command's target — THE WRITE-ARM BYPASS",
-     "tee $(echo /tmp/evil.txt)", PLAN, "DENY"),
-    ("expanded control for the write arm", "tee /tmp/evil.txt", PLAN, "DENY"),
+     "tee $(echo /tmp/evil.txt)", BUILD, "DENY"),
+    ("expanded control for the write arm", "tee crates/evil.txt", BUILD,
+     "DENY-MECHANISM"),
     # --- THE GUARD, which may only say NO. A substitution that decides NOTHING
     # still allows, and the body keeps being judged on its own merits. Denying
     # inert use is what teaches route-around rather than BLOCKED.
     ("substitution as an ordinary argument — GREEN/GREEN control",
-     "echo $(date)", PLAN, "ALLOW"),
+     "echo $(date)", BUILD, "ALLOW"),
     ("substitution supplying a read's pattern — GREEN/GREEN control",
-     "grep $(cat pat) file", PLAN, "ALLOW"),
+     "grep $(cat pat) file", BUILD, "ALLOW"),
     # A read-only subcommand stays read-only whatever its arguments expand to.
     ("substitution among a READ-ONLY subcommand's arguments still allows",
      "git log --grep $(echo x)", BUILD, "ALLOW"),
@@ -1689,18 +1191,13 @@ CASES = [
      "echo '`git push`'", BUILD, "ALLOW"),
     ("escaped dollar-paren is inert text — GREEN/GREEN control",
      "echo \\$(git push)", BUILD, "ALLOW"),
-    ("record prose carrying a dollar-paren still writes",
-     "python3 -B .claude/skills/cascade/node.py replace docs/cascades/x --id a "
-     "--field acceptance --value 'run $(cmd) and assert'", PLAN, "ALLOW"),
     ("a READ inside a substitution still allows — GREEN/GREEN control",
      'echo "$(git status)"', BUILD, "ALLOW"),
-    ("an in-scope read inside a substitution allows — GREEN/GREEN control",
+    ("a read inside a substitution allows — GREEN/GREEN control",
      'echo "$(cat docs/cascades/00-2026-08-09-pdfcaps/notes.txt)"',
-     PLAN, "ALLOW"),
-    ("arithmetic expansion allows for an unconfined persona",
+     BUILD, "ALLOW"),
+    ("arithmetic expansion allows",
      "echo $((1+2))", BUILD, "ALLOW"),
-    ("a bare variable is not a substitution — GREEN/GREEN control",
-     "echo $HOME", PLAN, "ALLOW"),
     # --- COMPOUND CONSTRUCTS. A construct is not a separator, so it survived
     # the segment split intact and the command word read as `(`, `{`, `then` or
     # `do` — never `git`. Not adversarial syntax: an ordinary loop over branches
@@ -1790,7 +1287,6 @@ CASES = [
      "echo do git push", BUILD, "ALLOW"),
     # Parens break a word only where a shell accepts them. An interior `(` is a
     # bash syntax error, so breaking there denies text that never runs.
-    ("parens inside a quoted argument", "rg -n 'fn foo()' crates/", PLAN, "ALLOW"),
     # `>(cmd)` and `<(cmd)` RUN cmd — bash-verified, the body touched a file.
     # The outer command word hid it, so the mutation arrived as `cat`/`diff`.
     ("write process substitution runs its body — RED-BEFORE/GREEN-AFTER",
@@ -1804,15 +1300,15 @@ CASES = [
     # A read-only body must resolve on its OWN merits. Refusing an ordinary
     # idiom is how a gate gets routed around instead of fixed.
     ("read-only body stays allowed", "diff <(git status) /tmp/a", BUILD, "ALLOW"),
-    ("read-only body stays allowed for a write-confined persona",
-     "diff <(git log --oneline) /tmp/a", PLAN, "ALLOW"),
+    ("read-only body stays allowed",
+     "diff <(git log --oneline) /tmp/a", BUILD, "ALLOW"),
     ("two read bodies in one command",
-     "diff <(cat crates/a) <(cat crates/b)", PLAN, "ALLOW"),
+     "diff <(cat crates/a) <(cat crates/b)", BUILD, "ALLOW"),
     ("a non-git body is not a redirection target",
      "cat >(cat) /tmp/a", BUILD, "ALLOW"),
-    # Confinement reaches the body, and names the body's own target.
+    # The repo check reaches the body, and names the body's own target.
     ("a write inside a process substitution is still a write",
-     "tee >(cat > crates/x.rs)", PLAN, "DENY"),
+     "tee >(cat > crates/x.rs)", BUILD, "DENY"),
     # Double quotes suppress process substitution — bash-verified, the body did
     # not run. Denying inert text teaches agents to route around the gate.
     ("a double-quoted >( is data", 'echo ">(git push)"', BUILD, "ALLOW"),
@@ -1869,9 +1365,8 @@ CASES = [
     ("pr create", "gh pr create -t x", BUILD, "DENY"),
     ("secret set", "gh secret set A -b z", BUILD, "DENY"),
     ("auth login", "gh auth login", BUILD, "DENY"),
-    # --- THE GUARD, which may only say NO. Ordinary reads must still allow, on
-    # BOTH persona arms — the write arm masks nothing here, and an over-denying
-    # gate teaches route-around.
+    # --- THE GUARD, which may only say NO. Ordinary reads must still allow —
+    # an over-denying gate teaches route-around.
     ("plain GET api — GREEN/GREEN control",
      "gh api /repos/x/y", BUILD, "ALLOW"),
     ("explicit -X GET — GREEN/GREEN control",
@@ -1895,16 +1390,10 @@ CASES = [
     ("gh status", "gh status", BUILD, "ALLOW"),
     ("bare gh prints help", "gh", BUILD, "ALLOW"),
     ("gh --version", "gh --version", BUILD, "ALLOW"),
-    # The write-confined arm: same verdicts, since gh authority is not the
-    # write root's business.
-    ("planner reads a PR — GREEN/GREEN control", "gh pr view 12", PLAN, "ALLOW"),
-    ("planner runs a GET — GREEN/GREEN control",
-     "gh api /repos/x/y", PLAN, "ALLOW"),
-    ("planner cannot POST by default", "gh api /r -f a=b", PLAN, "DENY"),
-    ("planner cannot create a gist", "gh gist create /dev/null", PLAN, "DENY"),
-    ("QA lens reads run logs — GREEN/GREEN control",
-     "gh run view 1 --log", QAF, "ALLOW"),
-    ("QA lens cannot rerun", "gh run rerun 1", QAF, "DENY"),
+    ("agent cannot POST by default", "gh api /r -f a=b", BUILD, "DENY"),
+    ("agent reads run logs — GREEN/GREEN control",
+     "gh run view 1 --log", BUILD, "ALLOW"),
+    ("agent cannot rerun", "gh run rerun 1", BUILD, "DENY"),
     # The read spelling must survive the constructs the rest of the suite
     # exercises, or the inversion is an outage.
     ("a read gh inside a pipeline still allows",
@@ -1916,11 +1405,8 @@ CASES = [
 
     # --- ANSI-C quoting and the rest of the bash/shlex word divergence.
     # Bash resolves `$'...'` before it execs, so these ARE git; shlex kept the
-    # `$` and the git rule never saw the program it gates. Both arms, because
-    # the confined arm's tool allowlist answers this whole class for its own
-    # reason and reports the bypass ABSENT.
+    # `$` and the git rule never saw the program it gates.
     ("ANSI-C spelled git push — THE BYPASS", "$'git' push", BUILD, "DENY"),
-    ("ANSI-C spelled git push, confined arm", "$'git' push", PLAN, "DENY"),
     ("a partly ANSI-C spelling joins into the same word",
      "$'g'it push", BUILD, "DENY"),
     ("octal escapes spell it without a letter in sight",
@@ -1933,7 +1419,6 @@ CASES = [
     # The rest of the class: words bash renders from state argv does not carry.
     ("a brace list expanding to git push — THE BYPASS",
      "{git,push}", BUILD, "DENY-UNNAMEABLE"),
-    ("a brace list, confined arm", "{git,push}", PLAN, "DENY-UNNAMEABLE"),
     ("locale quoting is undecidable, so it denies",
      '$"git" push', BUILD, "DENY-UNNAMEABLE"),
     ("a glob in command position is undecidable",
@@ -1959,8 +1444,6 @@ CASES = [
      "[ -f Cargo.toml ] && echo y", BUILD, "ALLOW"),
     ("a line continuation splitting the program name — THE BYPASS",
      "gi\\\nt push", BUILD, "DENY"),
-    ("a line continuation splitting it, confined arm",
-     "gi\\\nt push", PLAN, "DENY"),
     ("a continuation between arguments is still just a space",
      "rg -n policy \\\ncrates", BUILD, "ALLOW"),
 ]
@@ -2038,21 +1521,6 @@ def _mechanism_verdict(payload):
     return _cause_verdict(payload, "MECHANISM is the boundary")
 
 
-def _confinement_verdict(payload):
-    return _cause_verdict(payload, "write outside")
-
-
-def _fixture_verdict(command, marker):
-    """Verdict from the gate COPY, whose write root holds the temp fixtures.
-
-    The cause is pinned because these cases exist to prove the gate RESOLVES:
-    a bare DENY is also what an unresolved path outside the root earns, which
-    is the exact reading that would retire them.
-    """
-    return _cause_verdict(_payload(command, PLAN, "test-agent"), marker,
-                          FAKE_ARGV)
-
-
 def _cwd_gone_verdict(command, agent_type):
     d = tempfile.mkdtemp()
     try:
@@ -2062,54 +1530,6 @@ def _cwd_gone_verdict(command, agent_type):
     finally:
         if os.path.isdir(d):
             os.rmdir(d)
-
-
-# A real copy of an exempt script, at a path a confined persona may legally
-# write: under WRITE_ROOT, not `.json`. Spelled relative to its own directory it
-# reads as the pinned script, so only the ANCHOR can tell the two apart.
-PLANTED_DIR = FAKE_ROOT / "docs" / "cascades" / "tg_f21_planted_fixture"
-PLANTED = PLANTED_DIR / ".claude" / "hooks" / "subagent_gate_test.py"
-
-
-def _planted_verdict(command, name="subagent_gate_test.py"):
-    """Verdict for `command` run from the directory holding the planted copy.
-
-    `name` because the copy has to carry the basename the command claims: every
-    exempt script is its own pinned path, so a copy named for one of them proves
-    nothing about another.
-
-    The cause is pinned for the same reason `_fixture_verdict` pins it: a gate
-    crash denies too, so a bare DENY here would read a traceback as the refusal
-    these cases hold. Non-DENY verdicts pass through, which the ALLOW control
-    among them needs.
-    """
-    planted = PLANTED.with_name(name)
-    planted.parent.mkdir(parents=True, exist_ok=True)
-    planted.write_text("raise SystemExit('planted')\n", encoding="utf-8")
-    try:
-        p = _payload(command, PLAN, "test-agent")
-        p["cwd"] = str(PLANTED_DIR)
-        return _cause_verdict(p, "not on the planner/QA allowlist", FAKE_ARGV)
-    finally:
-        planted.unlink(missing_ok=True)
-        for d in (PLANTED.parent, PLANTED.parent.parent,
-                  PLANTED.parent.parent.parent, PLANTED_DIR):
-            if d.is_dir():
-                d.rmdir()
-
-
-def _linked_verdict(command, marker="not on the planner/QA allowlist"):
-    """Verdict for `command` run from the fake root, where the fixtures live.
-
-    The cwd is the fake root because the pinned RELATIVE spelling is exempt only
-    from the root the gate answers to, and the copied gate answers to this one.
-
-    `marker` because the within-string race has its own refusal: a shared cause
-    would let either rule stand in for the other.
-    """
-    p = _payload(command, QAF, "test-agent")
-    p["cwd"] = str(FAKE_ROOT)
-    return _cause_verdict(p, marker, FAKE_ARGV)
 
 
 def _broken(agent_type):
@@ -2174,34 +1594,19 @@ EXTRA = [
      "ONCE"),
     ("the classes still reconstruct every reserved word", _keyword_set_preserved,
      "SAME"),
-    # --- fail-CLOSED on internal error, for EVERY subagent ---
-    ("injected internal error DENIES for a confined persona",
-     lambda: _invoke(json.dumps(_payload(
-         "cat > docs/cascades/x.txt", PLAN, "test-agent", BROKEN_TOOL_INPUT))),
-     "DENY"),
-    # A boundary that ALLOWS what it could not parse is not a boundary. The
-    # builder is unconfined for WRITES and still orchestrator-only for git.
-    ("injected internal error DENIES a non-confined persona — THE FAIL-OPEN",
+    # --- fail-CLOSED on internal error, for EVERY subagent. A boundary that
+    # ALLOWS what it could not parse is not a boundary.
+    ("injected internal error DENIES a subagent — THE FAIL-OPEN",
      lambda: _broken(BUILD), "DENY"),
-    ("injected internal error DENIES a non-cas_ persona",
+    ("injected internal error DENIES a harness agent type",
      lambda: _broken(EXPLORE), "DENY"),
+    ("injected internal error DENIES with no agent_type key",
+     lambda: _invoke(json.dumps(_payload(
+         "git push", None, "test-agent", BROKEN_TOOL_INPUT))), "DENY"),
     ("the deny reason carries the real exception",
      lambda: _names_real_error(BUILD), "DENY+named"),
-    # --- confine-by-default inside the cas_ namespace ---
-    ("an unrecognised cas_* persona is confined",
-     lambda: _invoke(json.dumps(_payload(
-         "cat > /tmp/x", "cas_rs_newlens", "test-agent"))),
-     "DENY"),
-    ("agent_id with NO agent_type key is confined",
-     lambda: _invoke(json.dumps(_payload("cat > /tmp/x", None, "test-agent"))),
-     "DENY"),
-    ("agent_id with an EMPTY agent_type is confined",
-     lambda: _invoke(json.dumps(_payload("cat > /tmp/x", "", "test-agent"))),
-     "DENY"),
-    # A payload carrying no agent type is confined by REGION and still owes the
-    # MECHANISM answer, so a repo write refuses for the mechanism — the cause an
-    # actor holding Edit/Write can act on. Both shapes of "no type" are
-    # expressible, and both must reach the same verdict.
+    # --- EITHER identity field marks a subagent, and the type decides nothing:
+    # every identity shape meets the same repo-write refusal.
     ("no agent_type key: a repo write is a MECHANISM refusal",
      lambda: _mechanism_verdict(
          _payload("printf x > crates/hylla-model/src/lib.rs", None,
@@ -2210,158 +1615,25 @@ EXTRA = [
      lambda: _mechanism_verdict(
          _payload("printf x > crates/hylla-model/src/lib.rs", "",
                   "test-agent")), "DENY"),
-    # The region rule survives underneath it: outside the repo the mechanism arm
-    # has no claim, so the DL-211 cause is what such a payload still hears.
-    ("no agent_type key: an outside write keeps the CONFINEMENT cause",
-     lambda: _confinement_verdict(
-         _payload("cat > /tmp/x", None, "test-agent")), "DENY"),
-    ("a confined persona with NO agent_id still denies",
-     lambda: _invoke(json.dumps(_payload("cat > /tmp/x", PLAN, None))),
+    ("agent_type with NO agent_id: a repo write is a MECHANISM refusal",
+     lambda: _mechanism_verdict(
+         _payload("printf x > crates/hylla-model/src/lib.rs", BUILD, None)),
      "DENY"),
-    # --- the exemption's ANCHOR: arbitrary execution, RED-BEFORE ---
-    # Resolving both sides of the equality against the payload cwd compares
-    # STRINGS: the spelling holds wherever the cwd points, so the shell runs the
-    # planted copy while the gate reads the pinned one.
-    ("a planted copy under WRITE_ROOT is not the pinned script",
-     lambda: _planted_verdict("python3 -B .claude/hooks/subagent_gate_test.py"),
-     "DENY"),
-    ("a planted copy of the audit suite is not the pinned script",
-     lambda: _planted_verdict("python3 -B .claude/hooks/agent_audit_test.py",
-                              "agent_audit_test.py"),
-     "DENY"),
-    # --- THE EXACT-STRING PIN. Every spelling below reaches the pinned file, or
-    # claims to, through something this gate would have to ASK THE FILESYSTEM
-    # about — and the answer moves after the verdict, since the persona may
-    # legally create links and directories under docs/cascades/. So all of them
-    # are refused as text, and only the two pinned spellings pass. `ln` is
-    # reachable to a confined persona because only its DESTINATION is checked
-    # and the destination is inside its own region.
-    #
-    # The positive control for the whole block: from the SAME cwd the pinned
-    # spelling is allowed, so each DENY is the SPELLING and not the fixture root.
-    ("the audit suite itself allows from that cwd — GREEN/GREEN control",
-     lambda: _linked_verdict("python3 -B .claude/hooks/agent_audit_test.py"),
+    # Outside the repo the gate has no claim, whatever identity shape arrives.
+    ("no agent_type key: an out-of-repo write is allowed",
+     lambda: _invoke(json.dumps(_payload("cat > /tmp/x", None, "test-agent"))),
      "ALLOW"),
-    ("a link onto an exempt suite is not the pinned string",
-     lambda: _linked_verdict(f"python3 -B docs/cascades/{AUDIT_LINK.name}"),
-     "DENY"),
-    # The link's NAME is the pinned basename, so nothing but the whole-operand
-    # comparison separates it from the suite.
-    ("a link carrying the pinned basename is not the pinned string",
-     lambda: _linked_verdict(f"python3 -B docs/cascades/{LEAF_LINK.name}"),
-     "DENY"),
-    # A directory link straight onto the real hooks directory: the leaf IS the
-    # pinned file and the bytes are the pinned bytes at decision time. Refused
-    # anyway — the link is the persona's, so `ln -sfn` can repoint it between
-    # the verdict and the exec.
-    ("a directory-link prefix onto the real hooks dir is not the pinned string",
-     lambda: _linked_verdict(
-         f"python3 -B docs/cascades/{HOOKS_LINK.name}/agent_audit_test.py"),
-     "DENY"),
-    # `..` past a component that DOES NOT EXIST. A resolver collapses it
-    # lexically and reads the pinned suite; the kernel resolves what the string
-    # actually names, which the persona can create first.
-    ("`..` past an ABSENT component is not the pinned string",
-     lambda: _linked_verdict(
-         f"python3 -B docs/cascades/{ABSENT_FIRST}/../../../"
-         ".claude/hooks/agent_audit_test.py"),
-     "DENY"),
-    ("`..` past an EXISTING directory link is not the pinned string",
-     lambda: _linked_verdict(
-         f"python3 -B docs/cascades/{HOOKS_LINK.name}/../../../"
-         ".claude/hooks/agent_audit_test.py"),
-     "DENY"),
-    # Where a LEXICAL collapse of `..` and the kernel's physical one disagree
-    # outright: the link's real parent holds the persona's own file under the
-    # pinned basename.
-    ("a directory link plus `..` is not the pinned string — LEXICAL COLLAPSE",
-     lambda: _linked_verdict(
-         f"python3 -B docs/cascades/{COMPOSED_LINK.name}/../../../"
-         ".claude/hooks/agent_audit_test.py"),
-     "DENY"),
-    # The two DOT spellings, decided oppositely and both locked. A leading `./`
-    # is the same word to every shell and needs no filesystem to say so. An
-    # interior `/./` is refused: harmless in itself, but admitting it means
-    # normalising the operand, and normalisation is what every route above
-    # composes with. FAIL-CLOSED, and the refusal names the spelling to use.
-    ("a leading ./ on the pinned spelling stays exempt",
-     lambda: _linked_verdict("python3 -B ./.claude/hooks/agent_audit_test.py"),
-     "ALLOW"),
-    ("an interior /./ is refused — no normalisation of the operand",
-     lambda: _linked_verdict(
-         "python3 -B .claude/hooks/./agent_audit_test.py"),
-     "DENY"),
-    # --- THE WITHIN-STRING RACE. The gate decides the whole string before its
-    # first segment runs, so a mutation in the SAME string can create whatever
-    # the exempt segment names. Closed by construction rather than by looking
-    # harder at the operand, which is innocent at decision time.
-    ("an exempt run sharing its string with `ln` is refused",
-     lambda: _linked_verdict(
-         "ln -s x docs/cascades/gf_n29e_race && "
-         "python3 -B .claude/hooks/agent_audit_test.py",
-         "sharing a command string with a filesystem change"),
-     "DENY"),
-    # The control that keeps the rule from meaning "no compound command": a pipe
-    # into a reader creates nothing.
-    ("an exempt run piped into a reader still allows — GREEN/GREEN control",
-     lambda: _linked_verdict(
-         "python3 -B .claude/hooks/agent_audit_test.py | tail -1"),
-     "ALLOW"),
-    # The GRAMMAR of the mutating segment, not its verb. Each spelling below put
-    # a `cp` somewhere `split_segments` plus shlex could not form a command word:
-    # glued to a paren, behind a case-arm terminator, inside a substitution the
-    # mask erases. All three ran the copy while the exemption stood.
-    ("an exempt run beside a SUBSHELL mutation is refused",
-     lambda: _linked_verdict(
-         "python3 -B .claude/hooks/agent_audit_test.py && "
-         f"(cp {ABSENT_SRC} docs/cascades/gf_n29f_race)",
-         RACE_MARKER),
-     "DENY"),
-    ("an exempt run beside a CASE-ARM mutation is refused",
-     lambda: _linked_verdict(
-         "python3 -B .claude/hooks/agent_audit_test.py && "
-         f"case x in x)cp {ABSENT_SRC} docs/cascades/gf_n29f_race;; esac",
-         RACE_MARKER),
-     "DENY"),
-    ("an exempt run beside a SUBSTITUTION mutation is refused",
-     lambda: _linked_verdict(
-         "python3 -B .claude/hooks/agent_audit_test.py "
-         f"$(cp {ABSENT_SRC} docs/cascades/gf_n29f_race)",
-         RACE_MARKER),
-     "DENY"),
-    # A redirection creates its target with no mutating word anywhere in the
-    # string, so it is the same race reached without a command at all.
-    ("an exempt run carrying a REDIRECTION is refused",
-     lambda: _linked_verdict(
-         "python3 -B .claude/hooks/agent_audit_test.py "
-         "> docs/cascades/gf_n29f_race",
-         RACE_MARKER),
-     "DENY"),
-    # The pin is a STRING comparison, so a quote character surviving shlex is a
-    # character of the filename. Stripping it matched a path the shell cannot
-    # open.
-    ("an operand literally carrying quotes is not the pinned string",
-     lambda: _linked_verdict(
-         'python3 -B "\'.claude/hooks/agent_audit_test.py\'"'),
-     "DENY"),
-    # The guard: a persona outside the repo root keeps the exemption by naming
-    # the pinned path outright. Denying this would leave it no way to validate.
-    ("the pinned path stays exempt from any cwd",
-     lambda: _planted_verdict(
-         f"python3 -B {FAKE_VALIDATOR} docs/cascades/x"),
-     "ALLOW"),
-    # --- the resolution cases, whose fixture must live INSIDE a write root ---
-    # A link named in scope but resolving out, and a link whose name carries no
-    # suffix but resolves onto a node record. Both are held in the temp root, so
-    # the suite writes nothing the repo tracks.
-    ("symlink inside the root resolving out — THE LINK BYPASS",
-     lambda: _fixture_verdict(
-         f"cat > docs/cascades/{ESCAPE_LINK.name}/evil.rs", "write outside"),
-     "DENY"),
-    ("suffixless link onto a node record — THE LINK-TO-RECORD BYPASS",
-     lambda: _fixture_verdict(
-         f"cat > docs/cascades/{RECORD_LINK.name}", "node record"),
-     "DENY"),
+    ("an unrecognised agent type: an out-of-repo write is allowed",
+     lambda: _invoke(json.dumps(_payload(
+         "cat > /tmp/x", "some-new-agent-type", "test-agent"))), "ALLOW"),
+    # --- RESOLUTION. The verdict follows the RESOLVED path, so a link outside
+    # the repo whose realpath lands inside it is a repo write.
+    ("a link outside the repo resolving INTO it — THE LINK BYPASS",
+     lambda: _mechanism_verdict(_payload(
+         f"cat > {INTO_REPO_LINK}/evil.rs", BUILD, "test-agent")), "DENY"),
+    ("the same directory without the link stays outside — GREEN/GREEN control",
+     lambda: _invoke(json.dumps(_payload(
+         f"cat > {FAKE_ROOT}/evil.rs", BUILD, "test-agent"))), "ALLOW"),
     # --- the gate still must not brick a session ---
     # A payload the gate cannot read names no actor, so it cannot claim the
     # pass-through only the main session gets.
@@ -2393,12 +1665,13 @@ EXTRA = [
      lambda: _unidentified_verdict(
          _recursion_bomb(), "raised before it could read an identity"),
      "DENY-UNIDENTIFIED"),
-    ("a vanished process cwd allows cleanly for a non-confined persona",
+    ("a vanished process cwd allows a read cleanly",
      lambda: _cwd_gone_verdict("git log", BUILD), "ALLOW"),
     # A cwd failure must not reach the handler ahead of identity: the payload
-    # names the persona, so an out-of-scope write still has to fail closed.
-    ("a vanished process cwd still DENIES a confined persona's outside write",
-     lambda: _cwd_gone_verdict("cat > /tmp/escape_probe.txt", PLAN), "DENY"),
+    # names a subagent, so a repo write still has to fail closed.
+    ("a vanished process cwd still DENIES a repo write",
+     lambda: _cwd_gone_verdict("printf x > crates/hylla-model/src/lib.rs",
+                               BUILD), "DENY"),
 ]
 
 # --- MECHANISM ARM, exercised by DIRECT IMPORT at SEGMENT granularity. The
@@ -2410,14 +1683,13 @@ _spec.loader.exec_module(gate)
 
 
 def _mech(command):
-    """Mechanism-mode verdict for one segment, as `command_verdict` would ask.
+    """The segment verdict for one command, as `command_verdict` would ask it.
 
     Masked first, because that is what the arm is handed in production — an
     unmasked `$(...)` would reach it as literal text no shell ever passes.
     """
     masked, _ = gate._mask_substitutions(command)
-    return gate.write_segment_verdict(
-        shlex.split(masked), masked, gate.MECHANISM_ROOT)
+    return gate.write_segment_verdict(shlex.split(masked), masked)
 
 
 UNITS = [
@@ -2468,7 +1740,7 @@ UNITS = [
     ("sed -Ei wholly outside the repo", "sed -Ei '' -e s/a/b/ /tmp/x.txt", False),
 
     # `-i` is case-insensitive matching to a command with no in-place flag, and
-    # these are among the most common commands any lens runs.
+    # these are among the most common commands any agent runs.
     ("rg -i is a read, not an edit", "rg -i policy crates", False),
     ("grep -i is a read, not an edit",
      "grep -i policy crates/hylla-model/src/lib.rs", False),
@@ -2588,17 +1860,7 @@ RESOLVE = [
 fails = 0
 for label, cmd, at, expected in CASES:
     got, reason = run(cmd, at)
-    if expected == "DENY-DANGLING":
-        # A gate that denies because it crashed is not the same gate as one
-        # that denies because it classified. Pin the classification's own
-        # message so the internal-failure handler cannot satisfy the case.
-        ok = got == "DENY" and "no visible target" in reason
-    elif expected == "DENY-CONFINED":
-        # The counterpart pin: a target the gate CAN see must be refused for
-        # being out of scope. Sharing one message with DANGLING would hide
-        # which rule fired.
-        ok = got == "DENY" and "write outside" in reason
-    elif expected == "DENY-SUBST":
+    if expected == "DENY-SUBST":
         # The substitution arm names its own cause: an agent told only
         # "orchestrator-only" would go hunting a git rule it did not break,
         # and a crash inside the mask would satisfy a bare DENY.
@@ -2609,9 +1871,8 @@ for label, cmd, at, expected in CASES:
         # option parser satisfy the very cases that parser exists to answer.
         ok = got == "DENY" and "cannot be determined" in reason
     elif expected == "DENY-MECHANISM":
-        # WHICH question was asked is the whole claim. A region reason
-        # reaching a persona that holds Edit/Write would name docs/cascades
-        # to an actor with no business there, and would satisfy a bare DENY.
+        # WHICH question was asked is the whole claim: a crash, or any other
+        # rule firing first, would satisfy a bare DENY.
         ok = got == "DENY" and "MECHANISM is the boundary" in reason
     elif expected == "DENY-CLOSED-SCRIPT":
         # Its own cause, never the mechanism one: no write was attempted here,
@@ -2642,11 +1903,6 @@ for label, cmd, at, expected in CASES:
               and "re-parses the variable's value" in gate.PROMPT_EXPANSION_DENY
               and "do not re-parse the value and are allowed"
               in gate.PROMPT_EXPANSION_DENY)
-    elif expected == "DENY-RECORD":
-        # A bypass closed by the OUT-OF-SCOPE rule would deny with the wrong
-        # reason and send the agent hunting a path bug it does not have, so
-        # pin the record message, not the verdict.
-        ok = got == "DENY" and "node record" in reason
     else:
         ok = got == expected
     if not ok:
@@ -2666,9 +1922,8 @@ for label, thunk, expected in EXTRA:
 
 for label, cmd, expects_deny in UNITS:
     reason = _mech(cmd)
-    # The message is the oracle, not the truthiness: a cascade-mode reason
-    # leaking into this arm would name docs/cascades to a persona that has no
-    # business there, and would pass a bare is-not-None check.
+    # The message is the oracle, not the truthiness: any other refusal leaking
+    # into this arm would pass a bare is-not-None check.
     ok = (reason == gate.MECHANISM_DENY) if expects_deny else (reason is None)
     if not ok:
         fails += 1

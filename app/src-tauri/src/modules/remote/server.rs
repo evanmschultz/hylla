@@ -18,19 +18,19 @@ use axum::Router;
 use hylla_config::{Cascade, ConfigError};
 use hylla_remote_link::gate::{HandshakeGate, HandshakeLimits, HandshakePermit};
 use hylla_remote_link::handshake::{
-    fingerprint, Mode, Responder, Session, KEY_LEN, MAX_NOISE_MESSAGE, PSK_LEN,
+    fingerprint, match_code, Mode, Responder, Session, KEY_LEN, MAX_NOISE_MESSAGE, PSK_LEN,
 };
 use hylla_remote_link::link::{
     is_unspecified_host as unspecified, LinkFormatError, PairingLink, PairingSecret,
 };
 use hylla_remote_link::pacing::{KeystrokePolicy, PolicyError};
-use hylla_remote_link::record::{BucketError, RecordBuckets};
+use hylla_remote_link::record::{BucketError, RecordBuckets, PAIRING_APPROVED, PAIRING_DECLINED};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::auth::{OriginAllowList, AUTH_TIMEOUT, CLOSE_REJECTED, REJECTED_REASON};
-use super::link::{self, SealedSocket};
+use super::link::{self, Incoming, SealedSocket};
 use super::link_store::{LinkStore, LinkStoreError, Offer};
 use super::pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
 use super::share::{positive, SessionLimits};
@@ -39,6 +39,11 @@ use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
 
 /// Absent = the server is OFF and no socket is bound.
 pub const BIND_KEY: &str = "remote_terminal.bind";
+/// Comma-separated further `ip:port` addresses served beside the bind and listed in the
+/// pairing link after it, so one phone reaches this desktop on the LAN or over a tailnet. One
+/// this machine cannot bind right now is left out of the link and logged, never fatal: the
+/// network it names may simply be down.
+pub const ALSO_BIND_KEY: &str = "remote_terminal.also_bind";
 /// Comma-separated exact origins admitted beside the bound address itself,
 /// e.g. `tauri://localhost` for the phone app's webview.
 pub const ORIGINS_KEY: &str = "remote_terminal.origins";
@@ -82,6 +87,7 @@ pub(super) const MAX_WRITE_BUFFER: usize = 4 * 1024 * 1024;
 pub enum RemoteError {
     Config(ConfigError),
     InvalidBind {
+        key: &'static str,
         value: String,
         reason: String,
     },
@@ -131,12 +137,9 @@ impl RemoteError {
 impl fmt::Display for RemoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Config(e) => write!(f, "remote terminal declaration unreadable: {e}"),
-            Self::InvalidBind { value, reason } => {
-                write!(
-                    f,
-                    "{BIND_KEY} = {value:?} is not a socket address: {reason}"
-                )
+            Self::Config(e) => write!(f, "Pairing settings unreadable: {e}"),
+            Self::InvalidBind { key, value, reason } => {
+                write!(f, "{key} = {value:?} is not a socket address: {reason}")
             }
             Self::InvalidOrigin { value, reason } => {
                 write!(
@@ -144,12 +147,22 @@ impl fmt::Display for RemoteError {
                     "{ORIGINS_KEY} entry {value:?} is not an origin: {reason}"
                 )
             }
-            Self::Bind { addr, source } => {
-                write!(
+            // Read under the Pairing switch: the cause in words, then the fix.
+            Self::Bind { addr, source } => match source.kind() {
+                std::io::ErrorKind::AddrNotAvailable => write!(
                     f,
-                    "remote terminal could not bind {addr} ({BIND_KEY}): {source}"
-                )
-            }
+                    "Can't listen on {addr}. This computer doesn't have that address. Choose Change address."
+                ),
+                std::io::ErrorKind::AddrInUse => write!(
+                    f,
+                    "Can't listen on {addr}. Another app is using that port. Try another port."
+                ),
+                std::io::ErrorKind::PermissionDenied => write!(
+                    f,
+                    "Can't listen on {addr}. This computer won't allow that port. Try a port above 1024."
+                ),
+                _ => write!(f, "Can't listen on {addr}. {source}"),
+            },
             Self::Undeclared { key } => {
                 write!(
                     f,
@@ -194,6 +207,8 @@ impl std::error::Error for RemoteError {
 pub struct RemoteServer {
     addr: SocketAddr,
     task: JoinHandle<()>,
+    /// Further listeners, as bound; each serves the same router.
+    also: Vec<(SocketAddr, JoinHandle<()>)>,
     shared: Arc<Shared>,
 }
 
@@ -202,10 +217,27 @@ impl RemoteServer {
         self.addr
     }
 
+    /// The further addresses actually bound, in declared order.
+    pub fn also(&self) -> Vec<SocketAddr> {
+        self.also.iter().map(|(addr, _)| *addr).collect()
+    }
+
+    /// The serve task is still running. One that ended — its accept loop
+    /// failed, or it panicked — leaves this value alive but nothing answering.
+    pub fn is_listening(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    /// Ends the serve task as a fault would, leaving this value in place.
+    #[cfg(test)]
+    pub(crate) fn kill_listener(&self) {
+        self.task.abort();
+    }
+
     /// The open offer's v2 link, minting a fresh offer when none is open or
     /// the open one has expired.
     pub fn pairing(&self, now: SystemTime) -> Result<Pairing, PairingError> {
-        self.shared.pairing(self.addr, now)
+        self.shared.pairing(self.addr, &self.also(), now)
     }
 
     /// A new desktop identity: every enrolled phone, the open offer and every
@@ -265,6 +297,9 @@ impl RemoteServer {
 impl Drop for RemoteServer {
     fn drop(&mut self) {
         self.task.abort();
+        for (_, task) in &self.also {
+            task.abort();
+        }
         // Under the store lock for the same reason as a pause.
         let _store = self.shared.store();
         self.shared.stopped.store(true, Ordering::SeqCst);
@@ -482,6 +517,7 @@ impl Shared {
     pub(super) fn pairing(
         &self,
         addr: SocketAddr,
+        also: &[SocketAddr],
         now: SystemTime,
     ) -> Result<Pairing, PairingError> {
         if unspecified(addr) {
@@ -492,12 +528,16 @@ impl Shared {
             Some(offer) if now < offer.expires_at() => (offer.secret().clone(), offer.expires_at()),
             _ => {
                 let offer = store.mint_offer(now).map_err(PairingError::Store)?;
-                (offer.secret().clone(), offer.expires_at())
+                let minted = (offer.secret().clone(), offer.expires_at());
+                // A phone still waiting on the old code has nothing left to be allowed on.
+                self.epoch.send_modify(|n| *n += 1);
+                minted
             }
         };
         // The link carries the admission bound: it is the only one a phone has before its
         // first ADMIT.
         let link = PairingLink::new(addr, *store.keypair().public(), secret, AUTH_TIMEOUT)
+            .and_then(|link| link.with_also(also.to_vec()))
             .map_err(|e| match e {
                 LinkFormatError::UnspecifiedHost => PairingError::UnspecifiedHost(addr),
                 other => PairingError::Link(other),
@@ -551,29 +591,118 @@ impl Shared {
         epoch
     }
 
+    /// The offer the hello was keyed with is still the open, unexpired one, so
+    /// Allow could still enroll the phone holding it.
+    fn offer_open(&self, psk: &[u8; PSK_LEN], now: SystemTime) -> bool {
+        self.store()
+            .offer()
+            .is_some_and(|o| now < o.expires_at() && o.secret().as_bytes() == psk)
+    }
+
     /// Consumes the offer the hello was keyed with and enrolls the phone in one
     /// write; a replaced or expired offer refuses.
     fn enroll(
         &self,
         psk: &[u8; PSK_LEN],
-        session: &Session,
+        public: &[u8; KEY_LEN],
+        label: &str,
         now: SystemTime,
     ) -> Option<watch::Receiver<u64>> {
         let mut store = self.store();
         // Before the write, so a closed server never spends the offer.
         let epoch = self.admit_epoch(&store)?;
-        let label = session.device_label().unwrap_or_default();
-        match store.consume_offer_and_enroll(
-            &PairingSecret::from_bytes(*psk),
-            session.remote_static(),
-            label,
-            now,
-        ) {
-            Ok(_) => Some(epoch),
+        match store.consume_offer_and_enroll(&PairingSecret::from_bytes(*psk), public, label, now) {
+            Ok(_) => {
+                // The code is spent: every other phone waiting on it is ended.
+                self.epoch.send_modify(|n| *n += 1);
+                Some(epoch)
+            }
             Err(e) => {
                 log::debug!("remote terminal: a pairing did not enroll: {e}");
                 None
             }
+        }
+    }
+
+    /// A Deny retires the code it answered: a new offer replaces it, so a
+    /// photographed code dies with the Deny. `false` only when the new offer
+    /// could not be written and the old one still pairs.
+    fn retire_offer(&self, psk: &[u8; PSK_LEN], now: SystemTime) -> bool {
+        let mut store = self.store();
+        if !store.offer().is_some_and(|o| o.secret().as_bytes() == psk) {
+            return true;
+        }
+        if let Err(e) = store.mint_offer(now) {
+            log::error!("remote: a denied code could not be replaced and still pairs: {e}");
+            return false;
+        }
+        self.epoch.send_modify(|n| *n += 1);
+        true
+    }
+}
+
+/// Sealed, so only the phone that asked can read the owner's answer.
+pub(super) const CLOSE_APPROVED: (u16, &str) = PAIRING_APPROVED;
+pub(super) const CLOSE_DECLINED: (u16, &str) = PAIRING_DECLINED;
+
+/// How a waiting phone's connection ends.
+enum Waited {
+    Answered((u16, &'static str)),
+    /// The phone closed, sealed or bare.
+    PhoneClosed,
+    Gone,
+}
+
+/// Holds a phone that proved the offer until the owner answers on this
+/// desktop. It is sealed in but served nothing: no terminal, no call. No
+/// timer: the request lasts while the phone waits, and a hang-up, a stop, a
+/// pause, a new offer or an answer to any other request ends it.
+async fn await_owner(
+    shared: &Shared,
+    link: &mut SealedSocket,
+    mut epoch: watch::Receiver<u64>,
+    psk: [u8; PSK_LEN],
+    public: [u8; KEY_LEN],
+    label: String,
+    mut asked: super::requests::Asked,
+) -> Waited {
+    use super::requests::Answer;
+    loop {
+        tokio::select! {
+            answer = asked.answer() => match answer {
+                Answer::Deny(retired) => {
+                    log::info!("remote: the owner declined {label}");
+                    // The panel is waiting on this, and a panel that left has nothing to show.
+                    let _ = retired.send(shared.retire_offer(&psk, SystemTime::now()));
+                    return Waited::Answered(CLOSE_DECLINED);
+                }
+                Answer::Ended => return Waited::Answered(CLOSE_REVOKED),
+                Answer::Allow(landed) => {
+                    let enrolled = shared.enroll(&psk, &public, &label, SystemTime::now()).is_some();
+                    // As for a Deny: nobody left to tell is not a fault here.
+                    let _ = landed.send(enrolled);
+                    if !enrolled {
+                        return Waited::Answered(CLOSE_REVOKED);
+                    }
+                    shared.authenticated(&public);
+                    log::info!("remote: the owner allowed {label}");
+                    return Waited::Answered(CLOSE_APPROVED);
+                }
+            },
+            changed = epoch.changed() => {
+                let closed = changed.is_err()
+                    || shared.stopped.load(Ordering::SeqCst)
+                    || shared.paused.load(Ordering::SeqCst);
+                if closed || !shared.offer_open(&psk, SystemTime::now()) {
+                    return Waited::Answered(CLOSE_REVOKED);
+                }
+            }
+            incoming = link.recv() => match incoming {
+                // A waiting phone has nothing to ask; what it sends is dropped.
+                Incoming::Frame(_) | Incoming::Unsupported => {}
+                Incoming::Closed => return Waited::PhoneClosed,
+                Incoming::Gone => return Waited::Gone,
+            },
         }
     }
 }
@@ -663,9 +792,11 @@ pub async fn start_if_declared<R: Runtime>(
         bind.value
             .parse()
             .map_err(|e: std::net::AddrParseError| RemoteError::InvalidBind {
+                key: BIND_KEY,
                 value: bind.value.clone(),
                 reason: e.to_string(),
             })?;
+    let also_requested = declared_also_bind(cascade)?;
     let mut origins = declared_origins(cascade)?;
     // A session opened without a fanout has nothing a viewer can attach to.
     FanoutLimits::declared(cascade)
@@ -697,6 +828,21 @@ pub async fn start_if_declared<R: Runtime>(
     } else {
         origins.push(format!("http://{addr}"));
     }
+    let mut also_listeners = Vec::new();
+    for requested in also_requested {
+        let bound = match tokio::net::TcpListener::bind(requested).await {
+            Ok(listener) => listener.local_addr().map(|at| (at, listener)),
+            Err(e) => Err(e),
+        };
+        match bound {
+            Ok((at, listener)) if !unspecified(at) => {
+                origins.push(format!("http://{at}"));
+                also_listeners.push((at, listener));
+            }
+            Ok((at, _)) => log::warn!("{ALSO_BIND_KEY}: {at} is unspecified; left out"),
+            Err(e) => log::warn!("{ALSO_BIND_KEY}: can't listen on {requested}; left out: {e}"),
+        }
+    }
 
     let shared = Shared::new(
         link,
@@ -708,13 +854,57 @@ pub async fn start_if_declared<R: Runtime>(
         rpc,
     );
     let router = router(shared.clone());
+    let also = also_listeners
+        .into_iter()
+        .map(|(at, listener)| {
+            let router = router.clone();
+            let task = tokio::spawn(async move {
+                if let Err(e) = serve(listener, router).await {
+                    log::error!("remote terminal server on {at} stopped: {e}");
+                }
+            });
+            log::info!("remote terminal also listening on http://{at}/ (Noise-sealed ws)");
+            (at, task)
+        })
+        .collect();
     let task = tokio::spawn(async move {
         if let Err(e) = serve(listener, router).await {
             log::error!("remote terminal server stopped: {e}");
         }
     });
     log::info!("remote terminal listening on http://{addr}/ (Noise-sealed ws)");
-    Ok(Some(RemoteServer { addr, task, shared }))
+    Ok(Some(RemoteServer {
+        addr,
+        task,
+        also,
+        shared,
+    }))
+}
+
+/// Blank or absent is none. An entry that is not a socket address is a wrong declaration and
+/// refuses the start, unlike one that is merely not bindable right now.
+fn declared_also_bind(cascade: &Cascade) -> Result<Vec<SocketAddr>, RemoteError> {
+    let Some(listed) = cascade
+        .resolve_optional::<String>(ALSO_BIND_KEY)
+        .map_err(RemoteError::Config)?
+    else {
+        return Ok(Vec::new());
+    };
+    listed
+        .value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            entry
+                .parse()
+                .map_err(|e: std::net::AddrParseError| RemoteError::InvalidBind {
+                    key: ALSO_BIND_KEY,
+                    value: entry.to_owned(),
+                    reason: e.to_string(),
+                })
+        })
+        .collect()
 }
 
 /// Serves with each connection's peer address, which the handshake gate
@@ -955,7 +1145,12 @@ async fn admission<S, F>(
     // The slot bounds unadmitted handshakes only: an admitted link, or one
     // about to be told it was refused, no longer holds it.
     drop(permit);
-    let Some((session, epoch)) = admitted else {
+    let Some(Handshaken {
+        session,
+        epoch,
+        pair,
+    }) = admitted
+    else {
         // The wire refusal is uniform by design; only this desktop-local line
         // may say which check refused.
         let why = if gated {
@@ -978,6 +1173,28 @@ async fn admission<S, F>(
         link::settle(&mut socket).await;
         return;
     };
+    if let Some(psk) = pair {
+        let public = *session.remote_static();
+        let label = session.device_label().unwrap_or_default().to_owned();
+        let (Ok(print), Ok(code)) = (fingerprint(&public), match_code(session.handshake_hash()))
+        else {
+            return;
+        };
+        // Listed before ADMIT, so the panel can ask the moment the phone waits.
+        let asked = super::requests::ask(label.clone(), print, code);
+        log::info!("remote: {label} scanned the code and waits for the owner");
+        let mut link =
+            SealedSocket::new(socket, session, shared.buckets.clone(), shared.keystrokes);
+        if link.admit().await.is_err() {
+            return;
+        }
+        match await_owner(&shared, &mut link, epoch, psk, public, label, asked).await {
+            Waited::Answered(close) => link.close(close).await,
+            Waited::PhoneClosed => link.finish().await,
+            Waited::Gone => {}
+        }
+        return;
+    }
     let revocation = Revocation {
         shared: shared.clone(),
         device: *session.remote_static(),
@@ -997,13 +1214,17 @@ async fn admission<S, F>(
     serve(link, shared, revocation).await;
 }
 
+/// A handshake that opened. `pair` holds the offer a PAIR proved: that phone is
+/// enrolled only once the owner allows it.
+struct Handshaken {
+    session: Session,
+    epoch: watch::Receiver<u64>,
+    pair: Option<[u8; PSK_LEN]>,
+}
+
 /// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
 /// is admitted, and no offer consumed, until CONFIRM opens.
-async fn handshake(
-    socket: &mut WebSocket,
-    shared: &Shared,
-    path: &str,
-) -> Option<(Session, watch::Receiver<u64>)> {
+async fn handshake(socket: &mut WebSocket, shared: &Shared, path: &str) -> Option<Handshaken> {
     let hello = next_binary(socket).await?;
     let now = SystemTime::now();
     let (keys, offer) = {
@@ -1036,12 +1257,25 @@ async fn handshake(
             return None;
         }
     };
-    let epoch = match resumed {
-        Some(epoch) => epoch,
-        None => shared.enroll(offer.as_ref()?, &session, SystemTime::now())?,
+    if let Some(epoch) = resumed {
+        shared.authenticated(&claimed);
+        return Some(Handshaken {
+            session,
+            epoch,
+            pair: None,
+        });
+    }
+    let psk = offer?;
+    // A stopped or paused server lists no request the owner could not grant.
+    let epoch = {
+        let store = shared.store();
+        shared.admit_epoch(&store)?
     };
-    shared.authenticated(&claimed);
-    Some((session, epoch))
+    Some(Handshaken {
+        session,
+        epoch,
+        pair: Some(psk),
+    })
 }
 
 /// Pre-admission, only a binary message carries a handshake; anything else
@@ -1115,6 +1349,73 @@ mod tests {
             Ok(server) => format!("started: {server:?}"),
             Err(e) => e.to_string(),
         }
+    }
+
+    /// A further address serves the same desktop and rides in the link after the bind; one
+    /// this machine does not hold is left out and logged, and the link still starts.
+    #[tokio::test]
+    async fn a_further_address_is_served_and_listed_and_one_that_cannot_bind_is_left_out() {
+        super::super::log_capture::install();
+        let whole = [
+            &FANOUT[..],
+            &FILTERS[..],
+            &GATE[..],
+            &[BUCKETS],
+            &PACING[..],
+        ]
+        .concat();
+        let also = (
+            "HYLLA_REMOTE_TERMINAL__ALSO_BIND",
+            "[::1]:0, 192.0.2.1:4960",
+        );
+        let server = testing::serve(
+            &declared(&[&whole[..], &[also]].concat()),
+            &super::super::mock_app_handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let shown = testing::pairing_link(&server);
+        let listed: Vec<SocketAddr> = shown.addrs().collect();
+        let further = listed.get(1).copied().expect("a further address");
+        let via_further = PairingLink::new(
+            further,
+            *shown.desktop_key(),
+            shown.secret().clone(),
+            shown.handshake_timeout(),
+        )
+        .expect("a link naming the further address");
+        let paired = testing::Phone::try_pair(
+            &via_further,
+            StaticKeypair::generate().expect("a phone key"),
+            WS_PATH,
+        )
+        .await
+        .is_ok();
+        let logged = super::super::log_capture::take()
+            .iter()
+            .any(|l| l.starts_with("WARN") && l.contains("192.0.2.1:4960"));
+        let unparsable = refusal(&declared(
+            &[
+                &whole[..],
+                &[("HYLLA_REMOTE_TERMINAL__ALSO_BIND", "tailnet")],
+            ]
+            .concat(),
+        ))
+        .await;
+
+        assert_eq!(
+            (
+                listed.len(),
+                listed[0] == server.addr(),
+                further.ip() == std::net::Ipv6Addr::LOCALHOST,
+                paired,
+                logged,
+                unparsable.starts_with(ALSO_BIND_KEY),
+            ),
+            (2, true, true, true, true, true),
+            "{listed:?} {unparsable}"
+        );
     }
 
     #[tokio::test]
@@ -1836,6 +2137,214 @@ mod tests {
         assert_eq!((answer, enrolled), (rejected(), 0));
     }
 
+    fn enrolled(server: &RemoteServer) -> Vec<String> {
+        server
+            .pairing(SystemTime::now())
+            .expect("a pairing")
+            .devices()
+            .iter()
+            .map(|d| d.label.clone())
+            .collect()
+    }
+
+    /// How a waiting phone's connection ended, bounded so a guard that never
+    /// fires fails rather than hangs.
+    async fn ended_in_time(phone: &mut testing::Phone) -> Result<(), testing::Ended> {
+        tokio::time::timeout(Duration::from_secs(10), phone.ended())
+            .await
+            .unwrap_or_else(|_| Err((0, "still waiting".to_owned())))
+    }
+
+    fn declined() -> Result<(), testing::Ended> {
+        Err((CLOSE_DECLINED.0, CLOSE_DECLINED.1.to_owned()))
+    }
+
+    /// The code alone pairs nothing: a phone holding it waits, is served
+    /// nothing and is not enrolled until the owner allows it. Each waiting
+    /// phone is listed under the match code its own screen shows. A Deny
+    /// retires the code, so a photographed code dies with it, and ends the
+    /// other phone waiting on it; the owner's phone pairs from the new code.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_scanned_code_enrolls_only_on_the_owners_allow_and_a_deny_retires_the_code() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let key = || StaticKeypair::generate().expect("a phone key");
+
+        let mut stranger = testing::Phone::try_ask(&link, key(), WS_PATH)
+            .await
+            .expect("the code opens the handshake");
+        let mut owner = testing::Phone::try_ask(&link, key(), WS_PATH)
+            .await
+            .expect("a second phone on the same code also waits");
+        let listed = super::super::requests::waiting().len();
+        let own_codes = (
+            stranger.request().map(|r| r.code) == Some(stranger.code()),
+            owner.request().map(|r| r.code) == Some(owner.code()),
+            stranger.code() != owner.code(),
+        );
+        let served = tokio::time::timeout(Duration::from_millis(300), stranger.recv()).await;
+        let while_waiting = enrolled(&server);
+        let denied = stranger.answer(false).await;
+        let owner_ended = ended_in_time(&mut owner).await;
+        let after_deny = (enrolled(&server), super::super::requests::waiting().len());
+        let photographed = testing::Phone::try_ask(&link, key(), WS_PATH)
+            .await
+            .map(drop);
+
+        let fresh = testing::pairing_link(&server);
+        let owner_key = key();
+        let allowed = testing::Phone::try_ask(&fresh, owner_key.clone(), WS_PATH)
+            .await
+            .expect("the new code opens")
+            .answer(true)
+            .await;
+        let after_allow = enrolled(&server);
+        let resumed =
+            testing::Phone::try_resume(server.addr(), fresh.desktop_key(), owner_key, WS_PATH)
+                .await;
+        let spent = testing::Phone::try_ask(&fresh, key(), WS_PATH)
+            .await
+            .map(drop);
+
+        assert_eq!(
+            (
+                (listed, own_codes, served.is_err(), while_waiting),
+                (denied, owner_ended, after_deny, photographed),
+                fresh.to_link_string() != link.to_link_string(),
+                (allowed, after_allow, resumed.is_ok(), spent),
+            ),
+            (
+                (2, (true, true, true), true, Vec::<String>::new()),
+                (declined(), rejected(), (Vec::new(), 0), rejected()),
+                true,
+                (Ok(()), vec!["test phone".to_owned()], true, rejected()),
+            ),
+        );
+    }
+
+    /// Allowing one phone ends every other request at once: the racer's
+    /// phone is told its code no longer works and its card leaves the panel.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn allowing_one_phone_ends_every_other_request() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let key = || StaticKeypair::generate().expect("a phone key");
+        let mut racer = testing::Phone::try_ask(&link, key(), WS_PATH)
+            .await
+            .expect("the racer waits");
+        let owner = testing::Phone::try_ask(&link, key(), WS_PATH)
+            .await
+            .expect("the owner waits");
+
+        let allowed = owner.answer(true).await;
+        let racer_ended = ended_in_time(&mut racer).await;
+
+        assert_eq!(
+            (
+                allowed,
+                racer_ended,
+                super::super::requests::waiting(),
+                enrolled(&server)
+            ),
+            (
+                Ok(()),
+                rejected(),
+                Vec::new(),
+                vec!["test phone".to_owned()]
+            ),
+        );
+    }
+
+    /// A phone enrolled on the code by any route spends it, so a phone still
+    /// waiting on that code is ended rather than left asking for a code that
+    /// can no longer pair.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_enrollment_ends_every_phone_waiting_on_the_spent_code() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let key = || StaticKeypair::generate().expect("a phone key");
+        let mut waiting = testing::Phone::try_ask(&link, key(), WS_PATH)
+            .await
+            .expect("the phone waits");
+
+        let other = key();
+        let enrolled_other = server
+            .shared
+            .enroll(
+                link.secret().as_bytes(),
+                other.public(),
+                "other",
+                SystemTime::now(),
+            )
+            .is_some();
+        let waiting_ended = ended_in_time(&mut waiting).await;
+
+        assert_eq!((enrolled_other, waiting_ended), (true, rejected()));
+    }
+
+    /// A new code, minted when the shown one expired, ends every phone waiting
+    /// on the old one: Allow could no longer enroll it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_code_ends_every_phone_waiting_on_the_old_one() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let mut waiting = testing::Phone::try_ask(
+            &link,
+            StaticKeypair::generate().expect("a phone key"),
+            WS_PATH,
+        )
+        .await
+        .expect("the phone waits");
+
+        let later = SystemTime::now() + Duration::from_secs(10 * 365 * 24 * 3600);
+        let minted = server.pairing(later).expect("a new code").link();
+        let waiting_ended = ended_in_time(&mut waiting).await;
+
+        assert_eq!(
+            (minted != link.to_link_string(), waiting_ended),
+            (true, rejected())
+        );
+    }
+
+    /// A phone that stops waiting takes its request with it, so the owner is
+    /// never asked about a phone that has gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_that_stops_waiting_leaves_no_request() {
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let phone = testing::Phone::try_ask(
+            &link,
+            StaticKeypair::generate().expect("a phone key"),
+            WS_PATH,
+        )
+        .await
+        .expect("the code opens the handshake");
+        let before = super::super::requests::waiting().len();
+        phone.close().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !super::super::requests::waiting().is_empty() {
+            assert!(Instant::now() < deadline, "the request outlived its phone");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!((before, enrolled(&server)), (1, Vec::<String>::new()));
+    }
+
     /// Whether `flip` landed while an admission held the store lock, and
     /// whether it landed once the admission let go.
     fn flip_during_admission(shared: &Shared, flip: impl FnOnce() + Send) -> (bool, bool) {
@@ -1880,7 +2389,7 @@ mod tests {
             matches!(
                 server
                     .shared
-                    .pairing(a.parse().expect("an address"), SystemTime::now()),
+                    .pairing(a.parse().expect("an address"), &[], SystemTime::now()),
                 Err(PairingError::UnspecifiedHost(_))
             )
         });

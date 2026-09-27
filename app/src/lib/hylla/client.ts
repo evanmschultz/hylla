@@ -35,8 +35,10 @@ import type {
   HarnessAuthMode,
   HarnessOutputMode,
   HarnessProfile,
+  IngestChoices,
   IngestRequest,
   IngestSummary,
+  IngestTypeDefaultRequest,
   KanbanBoard,
   ModelSettingWire,
   Node as HyllaNode,
@@ -56,6 +58,7 @@ import type {
   TrustListing,
   TrustListWire,
   TrustRowWire,
+  WorkbenchLayout,
   WorkflowEventName,
   WorkflowEventPage,
   WorkflowStartOutcome,
@@ -247,6 +250,14 @@ function parseAuthMode(raw: unknown): HarnessAuthMode {
  * profile form — an unexpected token is a typed `decode` error, never coerced.
  */
 function parseHarnessProfile(raw: HarnessProfile): HarnessProfile {
+  // A row missing its names would be re-saved without them, and the write
+  // refuses that; catching it here names the read that caused it.
+  const names: unknown = raw.env_names;
+  if (!Array.isArray(names) || names.some((n) => typeof n !== "string"))
+    throw new HyllaClientError(
+      "decode",
+      `harness ${JSON.stringify(raw.name)} carries no env_names string list`,
+    );
   return {
     ...raw,
     output_mode: parseOutputMode(raw.output_mode),
@@ -302,6 +313,10 @@ export interface HyllaClient {
   graphHead(scope: Scope | null): Promise<GraphHead>;
   /** Runs a code-only ingest SYNCHRONOUSLY; resolves only once the batch has landed. */
   ingestStart(request: IngestRequest): Promise<IngestSummary>;
+  /** Every artifact type and prompt set an ingest may declare. */
+  ingestChoices(): Promise<IngestChoices>;
+  /** Saves (or clears) the user's prompt set for one type. */
+  ingestTypeDefaultSet(request: IngestTypeDefaultRequest): Promise<void>;
   /** Bottom-up summary coverage for one artifact's scope. */
   enrichmentCoverage(artifact: ArtifactRef): Promise<EnrichmentCoverage>;
   /**
@@ -399,6 +414,12 @@ export interface HyllaClient {
   providerSettingsUpsert(setting: ProviderSettingWire): Promise<void>;
   /** Deletes the endpoint for `providerId` (idempotent from the FE's view). */
   providerSettingsDelete(providerId: string): Promise<void>;
+  /** The saved desktop layout; `null` when none is saved. A corrupt row rejects. */
+  uiLayoutGet(): Promise<WorkbenchLayout | null>;
+  /** Saves the layout whole; an invalid one rejects with nothing written. */
+  uiLayoutSet(layout: WorkbenchLayout): Promise<void>;
+  /** Forgets the saved layout; `true` when there was one. */
+  uiLayoutReset(): Promise<boolean>;
   /**
    * Replays durable workflow events with `id > after` (or from the start when
    * `after` is omitted / `"0"`), optionally scoped to one `runId`, `id`-ordered
@@ -506,6 +527,22 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_ingest_start", { request })
       : httpRequest(t.baseUrl, "/ingest", { body: request });
+  }
+
+  async ingestChoices(): Promise<IngestChoices> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_ingest_choices", {})
+      : httpRequest(t.baseUrl, "/ingest_choices");
+  }
+
+  async ingestTypeDefaultSet(request: IngestTypeDefaultRequest): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      await tauriInvoke("hylla_ingest_type_default_set", { request });
+      return;
+    }
+    await httpRequest(t.baseUrl, "/ingest_type_default", { body: request });
   }
 
   async enrichmentCoverage(artifact: ArtifactRef): Promise<EnrichmentCoverage> {
@@ -763,6 +800,29 @@ class HyllaTransportClient implements HyllaClient {
       method: "DELETE",
       query: { provider_id: providerId },
     });
+  }
+
+  async uiLayoutGet(): Promise<WorkbenchLayout | null> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<WorkbenchLayout | null>("hylla_ui_layout_get")
+      : httpRequest<WorkbenchLayout | null>(t.baseUrl, "/ui_layout");
+  }
+
+  async uiLayoutSet(layout: WorkbenchLayout): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      await tauriInvoke("hylla_ui_layout_set", { layout });
+      return;
+    }
+    await httpRequest<null>(t.baseUrl, "/ui_layout", { body: layout });
+  }
+
+  async uiLayoutReset(): Promise<boolean> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<boolean>("hylla_ui_layout_reset")
+      : httpRequest<boolean>(t.baseUrl, "/ui_layout", { method: "DELETE" });
   }
 
   async workflowEvents(opts?: {

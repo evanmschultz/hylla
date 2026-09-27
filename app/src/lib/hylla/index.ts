@@ -12,5 +12,6 @@ export {
   isTauriRuntime,
   resolveFeApiUrl,
   type Transport,
+  type WireErrorBody,
 } from "./transport";
 export type * from "./types";
