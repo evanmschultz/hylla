@@ -81,6 +81,9 @@ Decided, load-bearing every wave:
 
 - **HYLLA HARDCODES NOTHING — IT ENFORCES DECLARATIONS AND FAILS LOUD. This is the first rule;
   everything below is subordinate to it.**
+  **SCOPE (DL-402): users declare prompts, workflows, harness/agent definitions and their
+  taxonomies. Graph construction, the APIs and how declarations are ENFORCED are Hylla's own and
+  fixed — where a choice decides graph quality we pick the best answer, never a user setting.**
   No workflow, no fusion, no review process, no hook, no isolation policy, no taxonomy MAY be
   compiled in. **Users DECLARE; Hylla type-checks the declaration, runs it, ENFORCES that what was
   declared actually happened — and HARD-FAILS passing the real error UP, never hiding or papering
@@ -88,10 +91,9 @@ Decided, load-bearing every wave:
   compiled-in behaviour. The analogy is a type-safe language: do nearly anything, but be told when
   you broke your OWN stated intention, or when something silent happened. This is SPEC §1.1.4
   *primitives-not-policy* generalized from agent kinds to workflow/fusion/hook/isolation/taxonomy
-  kinds. A compiled constant that a user cannot override by declaration is a violation of this
-  rule even when its VALUE is the one we want (DL-196, DL-197). **The only exceptions are ones the
-  developer has ruled fixed, each named where it lives** — today: a summary is ALWAYS embedded
-  (DL-320 item 3, below).
+  kinds. Within that scope, a compiled constant a user cannot override by declaration is a
+  violation even when its VALUE is the one we want (DL-196, DL-197); inside it, the only exceptions
+  are ones the developer has ruled fixed — today: a summary is ALWAYS embedded (DL-320 item 3, below).
   **Calling an agent is JUST running a CLI command.** ONE `argv` list the user declares, with
   user-written placeholders Hylla substitutes (run dir, settings path, MCP config). Harnesses change
   fast, so nothing about them is compiled in — a new harness needs a definition, never a recompile.
