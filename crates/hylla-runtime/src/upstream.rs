@@ -477,8 +477,20 @@ impl Drop for UpstreamSession {
 
 /// Write one newline-delimited JSON-RPC message.
 fn send(stdin: &mut ChildStdin, message: &Value) -> Result<(), UpstreamProbeFault> {
-    writeln!(stdin, "{message}").map_err(UpstreamProbeFault::Write)?;
-    stdin.flush().map_err(UpstreamProbeFault::Write)
+    writeln!(stdin, "{message}").map_err(write_fault)?;
+    stdin.flush().map_err(write_fault)
+}
+
+/// A broken pipe means the child closed its end, which is the same event as a closed stdout: it
+/// is reported as an exit so the child's status and stderr say why, whichever end closed first.
+fn write_fault(err: std::io::Error) -> UpstreamProbeFault {
+    if err.kind() == std::io::ErrorKind::BrokenPipe {
+        return UpstreamProbeFault::Exited {
+            status: String::new(),
+            stderr: String::new(),
+        };
+    }
+    UpstreamProbeFault::Write(err)
 }
 
 /// Await the next id-bearing response, bounded by the caller's ceiling.
@@ -614,6 +626,50 @@ mod tests {
         };
         assert!(stderr.contains("the reason"), "{stderr}");
         assert!(stderr.contains("still held open"), "{stderr}");
+    }
+
+    /// Answers `initialize` only after closing stdin, so the next write always meets a closed
+    /// pipe: the broken-pipe ordering, made deterministic.
+    fn closes_stdin_then_answers() -> String {
+        format!(
+            "read line; exec 0<&-; echo 'the reason' >&2; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             sleep 0.3; exit 3"
+        )
+    }
+
+    /// An upstream that closed stdin is reported as having ended, with its stderr, not as a
+    /// broken pipe that hides its reason.
+    #[test]
+    fn a_write_to_a_closed_stdin_reports_the_exit_and_its_stderr() {
+        let err = probe_upstream_tools(
+            &declared("/bin/sh", &["-c", &closes_stdin_then_answers()]),
+            Duration::from_secs(5),
+        )
+        .expect_err("an upstream that closed stdin cannot be probed");
+        let RuntimeError::UpstreamProbe {
+            fault: UpstreamProbeFault::Exited { stderr, .. },
+            ..
+        } = &err
+        else {
+            panic!("expected an Exited fault, got {err:?}");
+        };
+        assert!(stderr.contains("the reason"), "{stderr}");
+    }
+
+    /// The session path reports the same closed stdin the same way.
+    #[test]
+    fn a_session_whose_upstream_closed_stdin_reports_the_exit_and_its_stderr() {
+        let err = UpstreamSession::open(
+            &declared("/bin/sh", &["-c", &closes_stdin_then_answers()]),
+            Duration::from_secs(5),
+        )
+        .err()
+        .expect("an upstream that closed stdin cannot hold a session");
+        let UpstreamProbeFault::Exited { stderr, .. } = &err else {
+            panic!("expected an Exited fault, got {err:?}");
+        };
+        assert!(stderr.contains("the reason"), "{stderr}");
     }
 
     /// Dropping a session whose server left a grandchild holding stderr returns within the
