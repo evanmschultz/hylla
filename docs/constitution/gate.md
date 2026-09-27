@@ -214,11 +214,7 @@ only), `lint`, `test`, `frontend-static` and `frontend-unit` (Linux) and `tauri-
 host is a NAMED SKIP. The tracked `.githooks/pre-push` runs `ci-job pre-push` — the selected jobs on a
 clean checkout of the pushed commit, plus the Linux jobs in `act` for Linux-only changes — once
 `cargo xtask install-hooks` enables it per clone; `git push --no-verify` skips it, hosted CI does not.
-The former `cascade-records` tier is GONE: `docs/cascades/` is no longer version controlled, so a
-checkout has zero record directories and the job failed on its own zero-directories guard — a tier
-that could only prove nothing. Record checking runs LOCALLY, where the records live, via
-`check_nodes.py` and the commit-time hook. That tooling is TEMPORARY BY INTENT and goes away when
-Hylla's own workflows and kanban carry the work; do not reinstate a CI tier for it.
+Process records live on the board, not in the tree, so CI has no records tier; do not add one.
 **IT STILL DOES NOT RUN doctests, `doc-counts`, `doc-foundation`, `owned-pins`, `xtask size`, or
 `pnpm test:e2e`, and coverage runs only nightly.** A `compile_fail` seam lock, a size regression and
 every RUNTIME FE contract remain invisible to it. **Never treat a green CI as evidence for anything

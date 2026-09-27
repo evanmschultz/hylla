@@ -18,15 +18,15 @@ SHA and watched. Every other outward or destructive action still asks.
 Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
 
-**A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED. CLEAN IT UP (dev-ruled 2026-09-10).** Each cascade
-gets its OWN branch; when the cascade is done the branch is MERGED and then DELETED, along with its
+**A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED. CLEAN IT UP (dev-ruled 2026-09-10).** Each unit of work
+gets its OWN branch; when the work is done the branch is MERGED and then DELETED, along with its
 worktree. **You create one when you need it and you delete it when the work is merged** — there is no
 third state, and "keep it, we might want a branch later" is not a reason. **WHY, and this is the whole
-argument:** someone starting a new cascade CANNOT KNOW what other open branches exist or what they
+argument:** someone starting new work CANNOT KNOW what other open branches exist or what they
 were for, so kept-around branches accumulate into a mess that silently misleads the next person. A
 stale branch is not a resource, it is a question nobody can answer. Minting a fresh branch and
 worktree costs two commands; leaving trash costs every future reader. *Broken if: a branch surviving
-its cascade's completion; a `git branch` listing an entry no live cascade claims.*
+its work's completion; a `git branch` listing an entry no live lane claims.*
 
 **`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree, or when a changed
 file under a directory declaring a biome config is biome-format-dirty** (the same check
@@ -79,18 +79,18 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 > coexistence.
 > **THE EXIT CONDITION IS TWO THINGS, BOTH PROVEN, NEITHER ASSUMED:** Hylla dogfoods itself, AND
 > Hylla is at PARITY OR BETTER. **Parity's named gate is genuine TOPOLOGICAL community detection**
-> (`docs/cascades/16-…-community-detection`, DL-173 R2 Unit B) — graphify has communities and Hylla
+> (DL-173 R2 Unit B) — graphify has communities and Hylla
 > does not, so until that ships the comparison cannot honestly be made. Vector search is the axis
 > where Hylla is already ahead: graphify cannot do it at all.
-> **CASCADE RECORDS ARE DELIBERATELY OUTSIDE THE CORPUS GRAPH AND OUTSIDE GRAPHIFY, AND THAT IS NOT
+> **PROCESS RECORDS ARE DELIBERATELY OUTSIDE THE CORPUS GRAPH AND OUTSIDE GRAPHIFY, AND THAT IS NOT
 > A GAP.** Graphify indexes code, and the corpus graph holds code and content (SPEC INV-213). Records
-> are transient process state and become Hylla's own WORK GRAPH once it dogfoods — a graph of its
+> are process state and live in Hylla's own WORK GRAPH (the board) — a graph of its
 > own, same storage, same traversal, same viewer as the corpus graph, never merged into a corpus
 > query (DL-336) — queryable, with real deprecation, so an agent searching sees CURRENT state and
 > history stays reachable without polluting the answer. **Never read "graphify is fresh" as saying
 > anything about record accuracy; it indexes zero records.** Do not add records to graphify's graph
 > or to the corpus graph, and do not mint a parallel prose index of them.
-> *Broken if: cascade records appearing in `graphify-out/graph.json`; a work-graph node returned
+> *Broken if: process records appearing in `graphify-out/graph.json`; a work-graph node returned
 > by a corpus query; a claim that Hylla reaches graphify parity while no topological community
 > detection ships; graphify retained after both exit conditions are proven.*
 
@@ -156,8 +156,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   heredoc — succeeds while silently matching nothing. `Edit` fails LOUDLY on an absent target;
   that is the whole reason to prefer it. Reads have their own failure mode: shell output is
   filtered and truncated above a threshold, so a verbatim span copied out of it can be silently
-  short. Cascade records are additionally writable ONLY through `node.py`, which is field-level
-  authority rather than a style rule.
+  short.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").
 - **The dogfood DB delete is PRE-AUTHORIZED** (dev, 2026-07-14) — do not re-ask. **This does NOT
   waive §3's G12 deletion preflight** (exact canonical/`lstat` identity, device/inode, link count,
