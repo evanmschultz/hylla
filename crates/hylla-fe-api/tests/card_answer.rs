@@ -5,13 +5,10 @@
 mod card_run;
 
 use card_run::{
-    AFTER, AGENT, ANSWER, DEVELOPER, Fixture, GATED, HOUR_MS, RUN_ID, data_dir,
+    AFTER, AGENT, ANSWER, DEVELOPER, Fixture, GATED, HOUR_MS, RUN_ID, data_dir, gate,
     racing_answer_landed, suspended_with_question,
 };
-use hylla_config::{
-    Cascade, ConfigError, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML,
-    resolve_data_dirs,
-};
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
 use hylla_fe_api::card_answer::{CardAnswerError, CardAnswerRunner};
 use hylla_fe_api::parse_node_id;
 use hylla_runtime::work_projection::card_key;
@@ -126,58 +123,6 @@ async fn card_answer_that_loses_the_race_for_a_gate_is_refused_as_answered() {
                 if run_id == RUN_ID && step_key == GATED
         ),
         "{err:?}"
-    );
-}
-
-/// A host whose cascade declares no policy root refuses the answer naming the key, and writes no
-/// answer: the resume would fail on it after the answer had landed.
-#[tokio::test(flavor = "multi_thread")]
-async fn card_answer_without_a_declared_policy_root_is_refused_before_anything_is_written() {
-    let fixture = Fixture::declare(HOUR_MS).await;
-    let (card, question) = suspended_with_question(&fixture, RUN_ID).await;
-
-    let mut undeclared = Cascade::new();
-    undeclared.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
-    undeclared.push(Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML).expect("shipped definition"));
-    undeclared.push(Layer::from_pairs(std::iter::once((
-        "HYLLA_DATA_DIR".to_owned(),
-        data_dir(fixture.tmp.path())
-            .to_str()
-            .expect("utf8 tempdir")
-            .to_owned(),
-    ))));
-    let runner = CardAnswerRunner::open(
-        fixture.settings().await,
-        fixture.audit().await,
-        resolve_data_dirs(&undeclared, None).expect("data dirs resolve"),
-        undeclared,
-        Author::new(DEVELOPER).expect("author"),
-    )
-    .await
-    .expect("opening needs no policy root");
-
-    let err = runner
-        .answer(&card, &question, ANSWER)
-        .await
-        .expect_err("no policy root is declared");
-    assert!(
-        matches!(&err, CardAnswerError::Config(e)
-            if matches!(e.as_ref(), ConfigError::MissingPolicyRoot { key } if key == "lagom.policy_root")),
-        "{err:?}"
-    );
-    assert!(
-        err.to_string().contains("lagom.policy_root"),
-        "the refusal names the key: {err}"
-    );
-    assert!(
-        fixture
-            .work()
-            .await
-            .nodes_of(WorkNodeKind::Answer)
-            .await
-            .expect("answers")
-            .is_empty(),
-        "a refused answer wrote an answer node"
     );
 }
 
@@ -351,9 +296,9 @@ async fn card_answer_on_a_board_card_records_the_developers_answer() {
     );
 }
 
-/// A board answer resumes nothing, so a host with no policy root declared still takes it.
+/// A board answer resumes nothing, so a host declaring no run bounds still takes it.
 #[tokio::test(flavor = "multi_thread")]
-async fn card_answer_on_a_board_card_needs_no_policy_root() {
+async fn card_answer_on_a_board_card_needs_no_run_declaration() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let (card, question) = board_card_with_question(&fixture.work().await, "free").await;
     let mut undeclared = Cascade::new();
@@ -371,9 +316,10 @@ async fn card_answer_on_a_board_card_needs_no_policy_root() {
         resolve_data_dirs(&undeclared, None).expect("data dirs resolve"),
         undeclared,
         Author::new(DEVELOPER).expect("author"),
+        gate(),
     )
     .await
-    .expect("opening needs no policy root");
+    .expect("opening needs no run declaration");
 
     let outcome = runner
         .answer(&card, &question, ANSWER)

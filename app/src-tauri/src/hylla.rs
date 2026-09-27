@@ -15,11 +15,8 @@
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_config::{
-    models, resolve_data_dirs, resolve_declared_policy_root, Cascade, Layer, LAGOM_ROW,
-    POLICY_ROOT_KEY,
-};
-use hylla_fe_api::card_answer::{CardAnswerError, CardAnswerRunner};
+use hylla_config::{models, resolve_data_dirs, Cascade, Layer};
+use hylla_fe_api::card_answer::CardAnswerRunner;
 use hylla_fe_api::workflow_start::WorkflowStarter;
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
@@ -92,33 +89,6 @@ impl std::error::Error for StartupError {
     }
 }
 
-/// Whether a card answer can resume its run, decided once at launch so the
-/// refusal precedes the answer rather than following a written one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AnswerReadiness {
-    Configured,
-    /// The rendered refusal, naming the key to declare.
-    NotConfigured(String),
-}
-
-/// A resumed run spawns under the declared policy root; Hylla picks no default.
-async fn answer_readiness(cascade: &Cascade, settings: &SettingsDb) -> AnswerReadiness {
-    let row = match settings.setting_get(LAGOM_ROW).await {
-        Ok(entry) => entry.map(|e| e.value),
-        Err(e) => {
-            return AnswerReadiness::NotConfigured(format!(
-                "card answers are not configured: the {LAGOM_ROW} settings row did not read ({e})"
-            ))
-        }
-    };
-    match resolve_declared_policy_root(cascade, row.as_ref()) {
-        Ok(_) => AnswerReadiness::Configured,
-        Err(e) => AnswerReadiness::NotConfigured(format!(
-            "card answers are not configured: {POLICY_ROOT_KEY} did not resolve ({e}); relaunch once it is declared"
-        )),
-    }
-}
-
 /// Tauri-managed Hylla state: one shared `Arc<dyn FeApi>` plus the open
 /// `settings.db` handle, `manage()`d once at startup and injected into every
 /// Hylla command via `tauri::State`.
@@ -145,15 +115,9 @@ pub struct HyllaState {
     /// The desktop hosts the starter too: the developer begins a declared run here, presenting a
     /// capability minted on the CLI.
     workflow_start: WorkflowStarter,
-    answers: AnswerReadiness,
 }
 
 impl HyllaState {
-    /// Whether the desktop answer path is configured, as resolved at launch.
-    pub fn answer_readiness(&self) -> &AnswerReadiness {
-        &self.answers
-    }
-
     /// Borrows the runner a card answer resumes through.
     pub(crate) fn card_answer(&self) -> &CardAnswerRunner {
         &self.card_answer
@@ -352,24 +316,13 @@ pub async fn hylla_enrichment_coverage(
 }
 
 async fn card_answer_impl(
-    readiness: &AnswerReadiness,
     runner: &CardAnswerRunner,
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
-    // Not refused up front: a board answer resumes nothing, so it needs no
-    // policy root. The runner refuses a run answer on the missing declaration
-    // before writing it; the launch-time text says how to fix it.
     runner
         .answer(&request.card_id, &request.question_id, &request.text)
         .await
-        .map_err(|e| card_answer_refusal(readiness, e))
-}
-
-fn card_answer_refusal(readiness: &AnswerReadiness, e: CardAnswerError) -> String {
-    match (e, readiness) {
-        (CardAnswerError::Config(_), AnswerReadiness::NotConfigured(refusal)) => refusal.clone(),
-        (e, _) => e.to_string(),
-    }
+        .map_err(|e| e.to_string())
 }
 
 /// The IPC leg of the devserver's `POST /card_answer`: the developer's answer to a card's
@@ -379,7 +332,7 @@ pub async fn hylla_card_answer(
     state: State<'_, HyllaState>,
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
-    card_answer_impl(state.answer_readiness(), state.card_answer(), request).await
+    card_answer_impl(state.card_answer(), request).await
 }
 
 /// The IPC leg of the devserver's `POST /workflow_run`: the developer starts the declared workflow
@@ -392,11 +345,6 @@ pub async fn hylla_workflow_run(
     state: State<'_, HyllaState>,
     request: WorkflowStartRequest,
 ) -> Result<WorkflowStartOutcome, String> {
-    // The same readiness the answer path checks: both drive a run, and both need the policy root
-    // and run bounds the launch resolved.
-    if let AnswerReadiness::NotConfigured(refusal) = state.answer_readiness() {
-        return Err(refusal.clone());
-    }
     state
         .workflow_start()
         .start(request)
@@ -649,6 +597,15 @@ fn desktop_api(
     })
 }
 
+/// This app binary, as the gate every agent it spawns launches: `main` answers the gate argv
+/// before the window starts.
+fn own_gate() -> Result<hylla_fe_api::GateProgram, Box<dyn std::error::Error>> {
+    let exe = std::env::current_exe()?;
+    let exe = Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| format!("app binary path is not UTF-8: {}", p.display()))?;
+    Ok(hylla_fe_api::GateProgram::new(exe)?)
+}
+
 /// [`build_state_with`] with the governing [`Cascade`] INJECTED — the seam that
 /// makes path + width resolution testable against an explicit layer stack
 /// without ever mutating the process environment.
@@ -661,8 +618,8 @@ fn desktop_api(
 /// index is built at the operator's width rather than a hardcoded constant.
 /// `None` = honestly vector-less (a legitimate state, REPORTED not silent).
 ///
-/// Takes the cascade by value because the runner it hosts resolves run bounds and the policy root
-/// from it at each answer.
+/// Takes the cascade by value because the runner it hosts resolves run bounds from it at each
+/// answer.
 async fn build_state_from(
     owned: Cascade,
     app_data_dir: Option<Utf8PathBuf>,
@@ -701,10 +658,6 @@ async fn build_state_from(
     let work = WorkGraph::open(&dirs, cascade)
         .await
         .map_err(|e| StoreOpenError::at(&work_path, e))?;
-    let answers = answer_readiness(cascade, &settings).await;
-    if let AnswerReadiness::NotConfigured(refusal) = &answers {
-        log::warn!("hylla: {refusal}");
-    }
 
     // Same cascade, same width the index was rendered at, and the SHARED
     // resolver reached through the fe-api seam — this shell never gains a
@@ -720,12 +673,14 @@ async fn build_state_from(
     let audit = AuditDb::open(&audit_path)
         .await
         .map_err(|e| StoreOpenError::at(&audit_path, e))?;
+    let gate = own_gate()?;
     let workflow_start = WorkflowStarter::new(
         settings.clone(),
         audit.clone(),
         dirs.clone(),
         owned.clone(),
         Author::new(DEVELOPER)?,
+        gate.clone(),
     );
     let card_answer = CardAnswerRunner::open(
         settings.clone(),
@@ -733,6 +688,7 @@ async fn build_state_from(
         dirs,
         owned,
         Author::new(DEVELOPER)?,
+        gate,
     )
     .await
     .map_err(|e| StoreOpenError::at(&work_path, e))?;
@@ -743,7 +699,6 @@ async fn build_state_from(
         work,
         card_answer,
         workflow_start,
-        answers,
     })
 }
 
@@ -877,12 +832,7 @@ pub(crate) fn test_cascade(root: &std::path::Path) -> Cascade {
     let root_text = root.to_str().expect("utf-8 root");
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade);
-    cascade.push(
-        Layer::defaults(&format!(
-            "data_dir = {root_text:?}\n[lagom]\npolicy_root = {root_text:?}\n"
-        ))
-        .expect("valid toml"),
-    );
+    cascade.push(Layer::defaults(&format!("data_dir = {root_text:?}\n")).expect("valid toml"));
     cascade
 }
 
@@ -959,18 +909,18 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
             ))),
     );
     let cascade = test_cascade(root);
-    let answers = answer_readiness(&cascade, &settings).await;
-    assert_eq!(answers, AnswerReadiness::Configured);
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
     assert!(dirs.root.path.as_std_path().starts_with(root));
     std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
     let audit = AuditDb::open_in_memory().await.expect("audit");
+    let gate = own_gate().expect("the test binary is the gate");
     let workflow_start = WorkflowStarter::new(
         settings.clone(),
         audit.clone(),
         dirs.clone(),
         cascade.clone(),
         Author::new(DEVELOPER).expect("author"),
+        gate.clone(),
     );
     let card_answer = CardAnswerRunner::open(
         settings.clone(),
@@ -978,6 +928,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
         dirs,
         cascade,
         Author::new(DEVELOPER).expect("author"),
+        gate,
     )
     .await
     .expect("runner");
@@ -993,7 +944,6 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
             .expect("work schema"),
             card_answer,
             workflow_start,
-            answers,
         },
         storage,
     )
@@ -1928,7 +1878,6 @@ mod tests {
         let (state, _storage, _dir) = state().await;
         let card_id = "hylla.work@main/card/no-such-card";
         let err = card_answer_impl(
-            state.answer_readiness(),
             state.card_answer(),
             CardAnswerRequest {
                 card_id: card_id.to_owned(),
@@ -1941,26 +1890,27 @@ mod tests {
         assert!(err.contains("no card") && err.contains(card_id), "{err}");
     }
 
-    /// An undeclared policy root is resolved at launch into a visible
-    /// not-configured state naming the key. It gates only answers that resume a
-    /// run: a board card's question is still answered.
+    /// A launch with no lagom declaration anywhere — no row, no file — answers a board card's
+    /// question: the ceilings a run spawns under resolve from settings.db, the shipped
+    /// definitions answering for an unchanged install.
     #[tokio::test]
-    async fn an_undeclared_policy_root_is_a_launch_time_not_configured_state() {
+    async fn a_launch_with_no_lagom_declaration_answers_a_board_question() {
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
         let state = build_state_from(explicit_cascade(""), Some(base))
             .await
-            .expect("an undeclared policy root does not stop the launch");
-        let AnswerReadiness::NotConfigured(refusal) = state.answer_readiness().clone() else {
-            panic!("an undeclared policy root read as configured");
-        };
+            .expect("the launch needs no lagom declaration");
         assert!(
-            refusal.contains(POLICY_ROOT_KEY) && refusal.contains("hylla settings set lagom"),
-            "{refusal}"
+            state
+                .settings()
+                .lagom_policy("summary")
+                .await
+                .expect("read")
+                .is_some(),
+            "the shipped ceiling resolves with no row"
         );
         let (card_id, question_id) = seed_board_question(state.work(), "unconfigured").await;
         let outcome = card_answer_impl(
-            state.answer_readiness(),
             state.card_answer(),
             CardAnswerRequest {
                 card_id,
@@ -1969,30 +1919,8 @@ mod tests {
             },
         )
         .await
-        .expect("a board answer resumes no run, so it needs no policy root");
+        .expect("a board answer is taken");
         assert_eq!(outcome.run_id, None);
-    }
-
-    /// The runner's refusal on the missing declaration reaches the desktop as
-    /// the launch-time text, which says where to declare it; any other refusal
-    /// is the runner's own.
-    #[test]
-    fn a_run_answer_refused_on_the_policy_root_carries_the_launch_time_text() {
-        let refusal = "card answers are not configured: declare it".to_owned();
-        let readiness = AnswerReadiness::NotConfigured(refusal.clone());
-        let config = || {
-            CardAnswerError::Config(Arc::new(hylla_config::ConfigError::MissingPolicyRoot {
-                key: POLICY_ROOT_KEY.to_owned(),
-            }))
-        };
-        assert_eq!(card_answer_refusal(&readiness, config()), refusal);
-        assert!(
-            card_answer_refusal(&AnswerReadiness::Configured, config()).contains(POLICY_ROOT_KEY)
-        );
-        assert_eq!(
-            card_answer_refusal(&readiness, CardAnswerError::EmptyAnswer),
-            "an answer must not be blank"
-        );
     }
 
     /// The IPC leg answers a board card's question as the developer, names no
@@ -2008,13 +1936,9 @@ mod tests {
             text: text.to_owned(),
         };
 
-        let outcome = card_answer_impl(
-            state.answer_readiness(),
-            state.card_answer(),
-            request(&question_id, "call it hylla"),
-        )
-        .await
-        .expect("the board answer is accepted");
+        let outcome = card_answer_impl(state.card_answer(), request(&question_id, "call it hylla"))
+            .await
+            .expect("the board answer is accepted");
         assert_eq!(
             (&outcome.run_id, &outcome.step_key, &outcome.run_status),
             (&None, &None, &None)
@@ -2028,64 +1952,17 @@ mod tests {
             (DEVELOPER, "call it hylla")
         );
 
-        let err = card_answer_impl(
-            state.answer_readiness(),
-            state.card_answer(),
-            request(&question_id, "again"),
-        )
-        .await
-        .expect_err("answered");
+        let err = card_answer_impl(state.card_answer(), request(&question_id, "again"))
+            .await
+            .expect_err("answered");
         assert!(err.contains("already answered"), "{err}");
         let err = card_answer_impl(
-            state.answer_readiness(),
             state.card_answer(),
             request("hylla.work@main/question/nope", "x"),
         )
         .await
         .expect_err("unknown question");
         assert!(err.contains("no question"), "{err}");
-    }
-
-    /// A declared policy root reads as configured at launch.
-    #[tokio::test]
-    async fn a_declared_policy_root_is_configured_at_launch() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let cascade = explicit_cascade(&format!(
-            "[lagom]\npolicy_root = {:?}\n",
-            dir.path().to_str().expect("utf-8 tempdir")
-        ));
-        let state = build_state_from(cascade, Some(base)).await.expect("open");
-        assert_eq!(state.answer_readiness(), &AnswerReadiness::Configured);
-    }
-
-    /// DL-390: the `lagom` settings.db row alone configures answers, with no
-    /// file and no environment. The control is the same root before the row
-    /// is written.
-    #[tokio::test]
-    async fn a_stored_lagom_row_is_configured_at_launch() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let before = build_state_from(explicit_cascade(""), Some(base.clone()))
-            .await
-            .expect("open");
-        assert!(matches!(
-            before.answer_readiness(),
-            AnswerReadiness::NotConfigured(_)
-        ));
-        before
-            .settings()
-            .setting_set(
-                LAGOM_ROW,
-                &serde_json::json!({"policy_root": dir.path().to_str().expect("utf-8 tempdir")}),
-            )
-            .await
-            .expect("store the row");
-        drop(before);
-        let after = build_state_from(explicit_cascade(""), Some(base))
-            .await
-            .expect("reopen");
-        assert_eq!(after.answer_readiness(), &AnswerReadiness::Configured);
     }
 
     /// A settings.db from a newer build is refused naming the file and both

@@ -9,7 +9,7 @@
 //! before the run tree is collected.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -41,14 +41,12 @@ const RUN_ID: &str = "spawn-serve-binding-run";
 const ARTIFACT: &str = "github.com/hylla/spawn-serve-binding";
 const BRANCH: &str = "main";
 const SNAPSHOT: i64 = 3;
+/// The gate the host hands the run. The capturing agent never launches it.
+const GATE: &str = "/opt/hylla/bin/hylla";
 const PROMPT_GROUP: &str = "spawn-serve-binding-prompts";
 /// The profile the artifact was ingested under — what every server of the run must be bound to.
 const INGESTED_UNDER: &str = "ingested-under-this";
 const EFFORT: &str = "low";
-
-fn policy_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn pin_tools() -> Vec<ToolDef> {
     [
@@ -120,14 +118,16 @@ fn declared_profile(base: &str, argv0: &str) -> DeclaredProfile {
     }
 }
 
-fn stub_floor(dir: &str, argv0: &str) -> String {
-    let path = format!("{dir}/claude-stub-floor.toml");
-    std::fs::write(
-        &path,
-        format!("deny = [\"Bash\"]\nargv_allow = [\"{argv0}\", \"--model\"]\n"),
-    )
-    .expect("write the stub floor");
-    path
+/// Declares a floor vouching the capture script and returns its name.
+async fn stub_floor(settings: &SettingsDb, argv0: &str) -> String {
+    settings
+        .deny_set_set(
+            "claude-stub-floor",
+            &json!({ "deny": ["Bash"], "argv_allow": [argv0, "--model"] }).to_string(),
+        )
+        .await
+        .expect("declare the stub floor");
+    "claude-stub-floor".to_string()
 }
 
 fn declared_route(deny_set_ref: String) -> AgentRouteRow {
@@ -136,7 +136,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         kind: "claude".to_string(),
         profile_name: PROFILE.to_string(),
         model: "seed-model".to_string(),
-        base_policy_ref: "packaging/lagom/enrichment.toml".to_string(),
+        base_policy_ref: "enrichment".to_string(),
         upstream_command: "hylla".to_string(),
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
@@ -191,7 +191,7 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
         .await
         .expect("persist the harness row");
     settings
-        .routes_set(&declared_route(stub_floor(&base, &argv0)))
+        .routes_set(&declared_route(stub_floor(&settings, &argv0).await))
         .await
         .expect("persist the route row");
     settings
@@ -248,11 +248,11 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
             settings: settings.clone(),
             prompts,
             audit,
-            policy_root: policy_root(),
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
             serve,
+            gate: hylla_runtime::GateProgram::new(GATE).expect("absolute"),
         },
     )
     .await
@@ -279,6 +279,9 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
     };
     let mcp: Value = serde_json::from_str(&read("cap-mcp.json")).expect("mcp config json");
     let server = &mcp["mcpServers"]["hylla"];
+    // The host's gate, by the absolute path it handed the run: nothing is looked up on PATH.
+    assert_eq!(server["command"], GATE, "{mcp}");
+    assert_eq!(server["args"][0], "lagom-gate", "{mcp}");
 
     // THE ROOT: on the server entry, exactly, as the variable the server's cascade reads.
     let expected_env: serde_json::Map<String, Value> =
@@ -339,7 +342,7 @@ async fn a_route_naming_the_data_dir_variable_is_refused() {
         .seed_default_harness_profiles()
         .await
         .expect("seed referents");
-    let mut route = declared_route("deny/claude-default.toml".to_string());
+    let mut route = declared_route("claude-default".to_string());
     route.profile_name = "claude".to_string();
     route.upstream_env_names = vec![DATA_DIR_VAR.to_string()];
     let err = settings

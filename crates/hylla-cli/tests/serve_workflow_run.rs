@@ -160,13 +160,6 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
         .await
         .expect("prompt body");
 
-    let policies = dir.join("policies");
-    std::fs::create_dir_all(&policies).expect("policy root");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/enrichment.toml"),
-        policies.join("enrichment.toml"),
-    )
-    .expect("copy the sealed ceiling");
     let spawns = dir.join("spawns.log");
     let harness = dir.join("harness.sh");
     write_script(
@@ -176,15 +169,26 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
             spawns.to_str().expect("utf8")
         ),
     );
-    // The route's deny-set asset resolves under the same root. The SHIPPED default is taken so
-    // this fixture cannot drift from the policy the product actually stamps, with `argv_allow`
-    // pointed at the stub this probe runs instead of a real `claude`.
-    hylla_test_support::vouching_the_stub(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packaging/lagom/deny/claude-default.toml"),
-        &policies.join("claude-default.toml"),
-        harness.to_str().expect("utf8"),
-    );
+    // The route's deny set is the SHIPPED default so this fixture cannot drift from the policy
+    // the product actually stamps, with `argv_allow` pointed at the stub this probe runs instead
+    // of a real `claude`.
+    let shipped = settings
+        .deny_set("claude-default")
+        .await
+        .expect("read the shipped floor")
+        .expect("the claude floor ships")
+        .deny_set;
+    settings
+        .deny_set_set(
+            "claude-default-stub",
+            &hylla_test_support::vouching_the_stub(
+                &serde_json::to_value(&shipped).expect("floor serializes"),
+                harness.to_str().expect("utf8"),
+            )
+            .to_string(),
+        )
+        .await
+        .expect("declare the stub floor");
     let upstream = stub_upstream(dir);
     settings
         .seed_default_harness_profiles()
@@ -216,12 +220,12 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
             kind: "claude".to_owned(),
             profile_name: profile.name.clone(),
             model: "declared-serve-run-model".to_owned(),
-            base_policy_ref: "enrichment.toml".to_owned(),
+            base_policy_ref: "enrichment".to_owned(),
             upstream_command: upstream.to_str().expect("utf8").to_owned(),
             upstream_args: Vec::new(),
             upstream_env_names: Vec::new(),
             updated_at: profile.updated_at,
-            deny_set_ref: Some("claude-default.toml".to_owned()),
+            deny_set_ref: Some("claude-default-stub".to_owned()),
             effort: None,
         })
         .await
@@ -314,13 +318,9 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
     let config = tmp.path().join("hylla.toml");
     std::fs::write(
         &config,
-        format!(
-            // The corpus stays under the root: a workflow run refuses an overridden one.
-            "[lagom]\npolicy_root = {:?}\n\n{}",
-            tmp.path().join("policies").to_str().expect("utf8"),
-            // No call here embeds; the declaration only lets serve start.
-            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
-        ),
+        // The corpus stays under the root: a workflow run refuses an overridden one. No call
+        // here embeds; the declaration only lets serve start.
+        hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
     )
     .expect("write config");
 

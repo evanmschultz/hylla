@@ -229,12 +229,20 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
 
     let mut routes = HashMap::new();
     routes.insert(AGENT_TYPE.to_string(), claude_route(&home, api_key));
+    // The gate runs in a real `hylla` binary; this crate builds none, so the operator names one.
+    let gate = std::env::var("HYLLA_TEST_HYLLA_BIN").unwrap_or_else(|_| {
+        panic!(
+            "HYLLA_TEST_HYLLA_BIN unset — name an absolute `hylla` binary to serve the gate; \
+             record UNKNOWN (do NOT treat as pass/fail)"
+        )
+    });
     let spawner = WorkflowAgentSpawner::new(
         routes,
         SpawnEngine::new(1),
         audit.clone(),
         base.clone(),
         BTreeMap::new(),
+        hylla_harness::GateProgram::new(gate).expect("an absolute hylla binary"),
     );
 
     let req = AgentSpawnRequest {

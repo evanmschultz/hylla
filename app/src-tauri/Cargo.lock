@@ -3940,8 +3940,10 @@ dependencies = [
  "hylla-agent-skill",
  "hylla-audit",
  "hylla-llm",
+ "hylla-model",
  "hylla-workflow",
  "lagom-core",
+ "lagom-proxy",
  "libc",
  "serde",
  "serde_json",
@@ -4062,12 +4064,10 @@ dependencies = [
  "hylla-storage",
  "hylla-work",
  "hylla-workflow",
- "lagom-config",
  "serde_json",
  "sha2 0.11.0",
  "thiserror 2.0.20",
  "tokio",
- "toml 1.1.2+spec-1.1.0",
  "url",
  "uuid",
 ]
@@ -4095,6 +4095,7 @@ dependencies = [
  "hylla-config",
  "hylla-llm",
  "hylla-model",
+ "lagom-core",
  "libsql",
  "serde",
  "serde_json",
@@ -4814,9 +4815,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lagom-audit"
+version = "0.2.0"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.2.0#970b59e2fba10633cdeee66f40b41aef868f2d68"
+dependencies = [
+ "lagom-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "lagom-config"
-version = "0.1.2"
-source = "git+https://github.com/hylla-io/lagom?tag=v0.1.2#113b4119cd7f15484ae0caa8e51c17467dde709b"
+version = "0.2.0"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.2.0#970b59e2fba10633cdeee66f40b41aef868f2d68"
 dependencies = [
  "lagom-core",
  "serde",
@@ -4827,12 +4839,26 @@ dependencies = [
 
 [[package]]
 name = "lagom-core"
-version = "0.1.2"
-source = "git+https://github.com/hylla-io/lagom?tag=v0.1.2#113b4119cd7f15484ae0caa8e51c17467dde709b"
+version = "0.2.0"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.2.0#970b59e2fba10633cdeee66f40b41aef868f2d68"
 dependencies = [
  "regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "lagom-proxy"
+version = "0.2.0"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.2.0#970b59e2fba10633cdeee66f40b41aef868f2d68"
+dependencies = [
+ "lagom-audit",
+ "lagom-config",
+ "lagom-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]
@@ -8644,6 +8670,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
+ "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

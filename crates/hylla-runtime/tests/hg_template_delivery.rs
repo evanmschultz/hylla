@@ -13,7 +13,6 @@
 //! expression with the body that is persisted.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use time::OffsetDateTime;
@@ -84,12 +83,6 @@ fn selected_key() -> GenerationPromptKey {
     }
 }
 
-/// Repo root: the directory the persisted `base_policy_ref` is relative to. Resolved from the
-/// manifest because nextest gives a test no meaningful cwd.
-fn policy_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// The persisted harness declaration. `omp` because its adapter places the prompt as the FINAL
 /// POSITIONAL ARGUMENT, which makes the delivered text directly observable on the spawn request.
 fn declared_profile(base: &str) -> DeclaredProfile {
@@ -113,31 +106,31 @@ fn declared_profile(base: &str) -> DeclaredProfile {
     }
 }
 
-/// A floor vouching the stub program this probe runs instead of a real `omp`, named by absolute
-/// path (an absolute `deny_set_ref` replaces the policy root it is joined onto). The SHIPPED asset
-/// vouches `omp` and nothing else, so a probe running its own binary declares its own floor.
-fn stub_floor(base: &str) -> String {
-    let path = format!("{base}/omp-stub-floor.toml");
-    std::fs::write(
-        &path,
-        "deny = [\"bash\"]\nargv_allow = [\"/bin/echo\", \"--model\"]\n",
+/// Declares a floor vouching the stub program this probe runs instead of a real `omp`, and
+/// returns its name. The SHIPPED floor vouches `omp` and nothing else, so a probe running its own
+/// binary declares its own floor.
+async fn stub_floor(db: &SettingsDb) -> String {
+    db.deny_set_set(
+        "omp-stub-floor",
+        r#"{"deny":["bash"],"argv_allow":["/bin/echo","--model"]}"#,
     )
-    .expect("write the stub floor");
-    path
+    .await
+    .expect("declare the stub floor");
+    "omp-stub-floor".to_string()
 }
 
-fn declared_route(base: &str) -> AgentRouteRow {
+fn declared_route(deny_set_ref: String) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: "omp".to_string(),
         profile_name: PROFILE.to_string(),
         model: "hg-p2-model".to_string(),
-        base_policy_ref: "packaging/lagom/enrichment.toml".to_string(),
+        base_policy_ref: "enrichment".to_string(),
         upstream_command: "hylla".to_string(),
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
-        deny_set_ref: Some(stub_floor(base)),
+        deny_set_ref: Some(deny_set_ref),
         effort: None,
     }
 }
@@ -178,7 +171,7 @@ async fn declared_database(base: &str, settings_path: &str) -> SettingsDb {
     db.harness_upsert(&declared_profile(base))
         .await
         .expect("persist the declared harness row");
-    db.routes_set(&declared_route(base))
+    db.routes_set(&declared_route(stub_floor(&db).await))
         .await
         .expect("persist the declared route row");
     db
@@ -193,7 +186,7 @@ async fn delivered_task_text(db: &SettingsDb, base: &str, slot: &str) -> String 
 
     let mut inputs = HashMap::new();
     inputs.insert(AGENT_TYPE.to_string(), filled);
-    let table = resolve_route_table(db, &policy_root(), &inputs)
+    let table = resolve_route_table(db, &inputs)
         .await
         .expect("the persisted route resolves");
     let route = table

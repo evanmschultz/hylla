@@ -37,7 +37,7 @@
 //! `claude --help` (2.1.282), no flag this adapter generates and none the
 //! shipped floor declares has one, so no repeat can hide behind that gap here.
 //!
-//! WHAT THE SHIPPED FLOOR BUYS (`packaging/lagom/deny/claude-default.toml`,
+//! WHAT THE SHIPPED FLOOR BUYS (the `claude-default` deny set,
 //! measured against a real `claude 2.1.282` spawn on subscription auth, with a
 //! fake `$HOME` and cwd planting a hook, a skill and `CLAUDE.md` at user AND
 //! project scope, plus an auto-memory file — the live tier
@@ -331,13 +331,10 @@ mod tests {
 
     const SECRET: &str = "sk-ant-super-secret-value";
 
-    /// The shipped floor, read rather than restated: a hand copy stays green when the asset
-    /// widens, and the asset's vouch list is the whole gate (DL-375).
-    const SHIPPED_ASSET: &str =
-        include_str!("../../../../packaging/lagom/deny/claude-default.toml");
-
+    /// The shipped `claude-default` floor, read rather than restated: a hand copy stays green
+    /// when the shipped set widens, and its vouch list is the whole gate (DL-375).
     fn shipped() -> BuiltinDenySet {
-        crate::deny::shipped_floor(SHIPPED_ASSET)
+        crate::deny::shipped_floor("claude-default")
     }
 
     /// What the shipped asset vouches, plus the `--bare` these tests' profile declares. Every
@@ -1412,10 +1409,10 @@ mod tests {
         p
     }
 
-    /// Exactly what `packaging/lagom/deny/claude-default.toml` vouches — no `--bare`.
+    /// Exactly what the shipped `claude-default` deny set vouches — no `--bare`.
     ///
-    /// READ OFF THE ASSET. As a hand copy it made the enumeration below unfalsifiable from the
-    /// one direction that matters: `enumeration ∪ vouch` did not move when the asset moved, so
+    /// READ OFF THE SHIPPED SET. As a hand copy it made the enumeration below unfalsifiable from
+    /// the one direction that matters: `enumeration ∪ vouch` did not move when the set moved, so
     /// `--dangerously-skip-permissions` could be added to the shipped list with every test green.
     fn shipped_vouch() -> BuiltinDenySet {
         crate::deny::DenySetDocument {
@@ -1430,7 +1427,7 @@ mod tests {
     }
 
     /// Every long option, short alias and subcommand `claude --help` documents, less what
-    /// `packaging/lagom/deny/claude-default.toml` vouches.
+    /// the shipped `claude-default` deny set vouches.
     ///
     /// HAND-WRITTEN, MACHINE-CHECKED: the list is only as current as the binary it was read from,
     /// so [`the_enumerated_surface_is_what_the_installed_claude_documents`] reads that binary and
@@ -1663,7 +1660,7 @@ mod tests {
     /// ```
     ///
     /// Two claims, one `--help`: the enumeration plus the shipped vouch list IS the documented
-    /// surface, and both prose sites state that surface's size at the version measured.
+    /// surface, and this module's prose states that surface's size at the version measured.
     #[test]
     #[ignore = "reads the installed `claude --help`; set HYLLA_TEST_HARNESS=1 to run"]
     fn the_enumerated_surface_is_what_the_installed_claude_documents() {
@@ -1709,15 +1706,11 @@ mod tests {
             h.commands,
             h.command_tokens.len(),
         );
-        for (site, body) in [
-            ("adapters/claude.rs", include_str!("claude.rs")),
-            ("packaging/lagom/deny/claude-default.toml", SHIPPED_ASSET),
-        ] {
-            assert!(
-                flatten_prose(body).contains(&stated),
-                "{site} states a surface size the binary does not have; it must read: {stated}"
-            );
-        }
+        assert!(
+            flatten_prose(include_str!("claude.rs")).contains(&stated),
+            "adapters/claude.rs states a surface size the binary does not have; it must read: \
+             {stated}"
+        );
     }
 
     /// An EMPTY vouch set refuses even the program, so an asset that never reached the field fails

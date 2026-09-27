@@ -24,6 +24,12 @@
 
 pub mod admission;
 
+/// The gate every spawned agent's MCP entry launches runs inside the host's own Hylla binary.
+/// Re-exported so a host names its program and answers the gate argv without a harness edge.
+pub use hylla_harness::{
+    GATE_SUBCOMMAND, GateInvocation, GateProgram, LagomGateError, gate_invocation, serve_gate,
+};
+
 /// Generation prompt: the declared `(group, node_type, action)` key → a spawn's task text.
 ///
 /// Owns the only route from a persisted `prompt_templates` body to `SpawnInputs.task_text`.
@@ -78,7 +84,7 @@ pub mod run {
     use hylla_audit::{AdmissionLineage, AdmissionRecord, AuditDb};
     use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
     use hylla_config::{Cascade, DataDirs};
-    use hylla_harness::{AuthMode, HarnessProfile, SpawnEngine, WorkflowAgentSpawner};
+    use hylla_harness::{AuthMode, GateProgram, HarnessProfile, SpawnEngine, WorkflowAgentSpawner};
     use hylla_settings::{GateStatus, ReplayBinding, SettingsDb};
     use hylla_work::Author;
     use hylla_workflow::engine::RunAdmission;
@@ -323,9 +329,6 @@ pub mod run {
         pub prompts: RenderedPrompts,
         /// Open `audit.db` — the spawner promotes each finished agent transcript into it.
         pub audit: AuditDb,
-        /// Directory the persisted `base_policy_ref` values are relative to. Caller-supplied: a
-        /// compiled-in asset root is exactly the policy §1 forbids.
-        pub policy_root: PathBuf,
         /// Run-tree base every isolated agent RunDir is minted under.
         pub run_root: String,
         /// Per-`agent_type` half of each route that is the same for every step instance (live
@@ -340,6 +343,9 @@ pub mod run {
         /// What every agent's server is bound to: this run's own state root and its artifact's
         /// recorded prompt profile. The SAME binding [`crate::step::probe_route_inputs`] took.
         pub serve: crate::serve_binding::RunServe,
+        /// The host's own Hylla binary, which every agent's MCP entry launches to serve its
+        /// minted gate. Resolved by the host; this crate reads no environment.
+        pub gate: GateProgram,
     }
 
     /// Resolve every route the admitted definition's steps name, check every declared credential
@@ -373,8 +379,7 @@ pub mod run {
                 .ok_or_else(|| RuntimeError::MissingSpawnInputs {
                     agent_type: kind.clone(),
                 })?;
-            let declared =
-                lower_route(&composition.settings, &row, &composition.policy_root).await?;
+            let declared = lower_route(&composition.settings, &row).await?;
             resolve_step_credentials(&declared)?;
             routes.insert(kind, (declared, inputs));
         }
@@ -387,6 +392,7 @@ pub mod run {
             composition.audit,
             composition.run_root,
             composition.serve.server_env(),
+            composition.gate,
         );
         let claim_units = u32::try_from(composition.spawn_concurrency).map_err(|_| {
             RuntimeError::SpawnBoundTooLarge {
@@ -714,11 +720,11 @@ pub mod run {
     }
 
     /// A serving process's standing handles for driving DECLARED workflows: the stores, the one
-    /// event emitter the settings database gets, and the cascade every run's bounds and policy
-    /// root resolve from at call time.
+    /// event emitter the settings database gets, and the cascade every run's bounds resolve from
+    /// at call time.
     ///
-    /// Bounds and the policy root resolve per run rather than at construction, so a process that
-    /// never drives a workflow is not refused for a declaration only a run needs.
+    /// Bounds resolve per run rather than at construction, so a process that never drives a
+    /// workflow is not refused for a declaration only a run needs.
     ///
     /// The audit handle is private with no accessor: it reaches a run only through
     /// [`SpawnerComposition`].
@@ -728,18 +734,21 @@ pub mod run {
         dirs: DataDirs,
         cascade: Cascade,
         author: Author,
+        gate: GateProgram,
         emitter: tokio::sync::OnceCell<Arc<EventEmitter>>,
     }
 
     impl DeclaredRunHost {
         /// A host over the process's open stores. `author` is who the board records as writing
-        /// each projected row.
+        /// each projected row; `gate` is this process's own Hylla binary, which every spawned
+        /// agent's MCP entry launches.
         pub fn new(
             settings: SettingsDb,
             audit: AuditDb,
             dirs: DataDirs,
             cascade: Cascade,
             author: Author,
+            gate: GateProgram,
         ) -> Self {
             Self {
                 settings,
@@ -747,30 +756,9 @@ pub mod run {
                 dirs,
                 cascade,
                 author,
+                gate,
                 emitter: tokio::sync::OnceCell::new(),
             }
-        }
-
-        /// The lagom policy root this host's runs spawn under, read NOW: the `lagom` row can
-        /// change while the host lives, and a cascade cannot.
-        ///
-        /// # Errors
-        /// Outer: the row did not read. Inner: the declaration is absent or refused.
-        pub async fn policy_root(
-            &self,
-        ) -> Result<
-            Result<hylla_config::ResolvedPath, hylla_config::ConfigError>,
-            hylla_settings::SettingsError,
-        > {
-            let row = self
-                .settings
-                .setting_get(hylla_config::LAGOM_ROW)
-                .await?
-                .map(|entry| entry.value);
-            Ok(hylla_config::resolve_declared_policy_root(
-                &self.cascade,
-                row.as_ref(),
-            ))
         }
 
         /// The ONE emitter this process gives `settings.db`, minted at the declared capacity on
@@ -808,7 +796,7 @@ pub mod run {
         /// unresolvable composite reference. Boxed so this variant does not size every `Result`.
         #[error(transparent)]
         Definition(Box<hylla_workflow::WorkflowPersistError>),
-        /// A run bound or the policy root is undeclared or invalid.
+        /// A run bound is undeclared or invalid.
         #[error(transparent)]
         Config(#[from] hylla_config::ConfigError),
         /// A declared bound does not fit this host's `usize`; narrowing would schedule less work
@@ -869,7 +857,6 @@ pub mod run {
         hook_seed: u64,
     ) -> Result<(RunComposition, WorkProjection), DeclaredRunError> {
         let bounds = hylla_config::resolve_workflow_run_bounds(&host.cascade)?;
-        let policy_root = host.policy_root().await??;
         // Prompts first: a registry read refuses a bad key before the probe starts a process per
         // route.
         let prompts =
@@ -894,11 +881,11 @@ pub mod run {
                 settings: host.settings.clone(),
                 prompts,
                 audit: host.audit.clone(),
-                policy_root: policy_root.path.into_std_path_buf(),
                 run_root: host.dirs.agent_runs().path.into_string(),
                 route_inputs,
                 spawn_concurrency: bound(bounds.spawn_concurrency.value, "spawn_concurrency")?,
                 serve,
+                gate: host.gate.clone(),
             },
         )
         .await?;
@@ -1194,12 +1181,11 @@ pub mod run {
         /// The SHIPPED omp floor. An empty `BuiltinDenySet` vouches no argv at all, so the
         /// vouch gate refuses a spawn at its own program name — which is the gate working, and
         /// not what this oracle is about.
-        fn shipped_omp_floor() -> hylla_harness::BuiltinDenySet {
-            crate::routes::load_deny_set(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../packaging/lagom/deny/omp-default.toml"),
-            )
-            .expect("the shipped omp floor loads")
+        async fn shipped_omp_floor() -> hylla_harness::BuiltinDenySet {
+            let db = SettingsDb::open_in_memory().await.expect("open settings");
+            crate::routes::resolve_deny_set(&db, "test", "omp-default")
+                .await
+                .expect("the shipped omp floor resolves")
         }
 
         async fn seeded_run() -> hylla_harness::SeededRunDir {
@@ -1258,7 +1244,7 @@ pub mod run {
             let resolved =
                 super::with_resolved_api_key(&profile).expect("declared variable resolves");
             let prepared = adapter_for(HarnessKind::Omp)
-                .prepare(&resolved, &run, "task", &shipped_omp_floor())
+                .prepare(&resolved, &run, "task", &shipped_omp_floor().await)
                 .expect("resolved profile spawns");
 
             assert_eq!(resolved.env.get(VAR).map(String::as_str), Some(VALUE));
@@ -1325,7 +1311,7 @@ pub mod run {
             assert!(resolved.env.is_empty(), "no env synthesized: {resolved:?}");
         }
 
-        /// The seeded enrichment route, lowered against the shipped policy assets.
+        /// The seeded enrichment route, lowered against the shipped definitions.
         async fn seeded_enrichment_route(db: &SettingsDb) -> crate::routes::DeclaredRoute {
             db.seed_default_agent_routes().await.expect("seed routes");
             let row = db
@@ -1333,9 +1319,7 @@ pub mod run {
                 .await
                 .expect("read route")
                 .expect("the enrichment route ships");
-            let root =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom");
-            crate::routes::lower_route(db, &row, &root)
+            crate::routes::lower_route(db, &row)
                 .await
                 .expect("the seeded route lowers")
         }
@@ -1523,11 +1507,6 @@ pub enum RuntimeError {
     /// Recording the run's tool-call lifecycle to `audit.db` failed (§14.5).
     #[error(transparent)]
     Audit(#[from] hylla_audit::AuditError),
-    /// Loading the declared lagom MCP policy failed. `lagom_config` is the only reader: a
-    /// hand-rolled `toml` parse rebuilds the policy under permissive defaults, so a tool the
-    /// document does not name stays PRESENT and a sealed allowlist lowers to passthrough.
-    #[error(transparent)]
-    Policy(#[from] lagom_config::ConfigError),
     /// A declared harness tuple failed the harness's own structural `validate()`.
     #[error(transparent)]
     Profile(#[from] hylla_harness::HarnessProfileError),
@@ -1535,39 +1514,49 @@ pub enum RuntimeError {
     /// was refused, or the environment holds nothing usable under it. Carries the NAME only.
     #[error(transparent)]
     Config(#[from] hylla_config::ConfigError),
-    /// The loaded lagom base projection is an OPEN ceiling: its default presence keeps every tool
-    /// it does not name. A zero-byte, comment-only, or default-presence-less document is VALID
-    /// TOML that lowers to exactly that, so a truncated or half-written projection would otherwise
-    /// install passthrough as the authority boundary an overlay may only narrow — and there is
-    /// nothing to narrow. Carries the PATH only; a projection body may pin secrets.
+    /// A route names a lagom ceiling that neither a `settings.db` row nor a shipped definition
+    /// declares. Refused, never substituted: an open or borrowed ceiling would spawn the agent
+    /// under authority its declaration never granted.
     #[error(
-        "lagom base projection {path:?} is unsealed: its default presence leaves the ceiling open"
+        "route {agent_type:?}: lagom policy {name:?} is not declared; \
+         `hylla settings list` shows the declared names. Policy files are not read: \
+         store one with `hylla settings set lagom.policy.<name>` and name it in the route"
     )]
-    UnsealedBasePolicy {
-        /// Projection that was loaded — a path, never its content.
-        path: std::path::PathBuf,
+    UnknownLagomPolicy {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The `base_policy_ref` that resolved to nothing.
+        name: String,
     },
     /// A route persists no `deny_set_ref`, so which builtin tools its agent loses was never
     /// declared. Refused, never defaulted: substituting a compiled list is the HYLLA.md §1
     /// violation DL-304 item 1 removed, and substituting an EMPTY one hands the agent a full
-    /// shell. `Some("")` is a route declaring the empty-NAMED asset and reaches the loader, which
-    /// refuses it by path — only ABSENCE lands here.
-    #[error(
-        "route {agent_type:?}: no deny_set_ref declared; name an asset under packaging/lagom/deny"
-    )]
+    /// shell.
+    #[error("route {agent_type:?}: no deny_set_ref declared; name a deny set")]
     MissingDenySetRef {
         /// `agent_routes` primary key of the offending declaration.
         agent_type: String,
     },
-    /// A declared deny-set asset could not be read or parsed. Carries the PATH only — the same
-    /// posture as [`Self::UnsealedBasePolicy`].
-    #[error("deny-set asset {path:?} is unreadable or malformed")]
-    DenySetAsset {
-        /// Asset that was named — a path, never its content.
-        path: std::path::PathBuf,
-        /// What the read or parse failed on.
+    /// A route names a deny set that neither a row nor a shipped definition declares.
+    #[error(
+        "route {agent_type:?}: deny set {name:?} is not declared; \
+         `hylla settings list` shows the declared names. Deny-set files are not read: \
+         store one with `hylla settings set deny_set.<name>` and name it in the route"
+    )]
+    UnknownDenySet {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The `deny_set_ref` that resolved to nothing.
+        name: String,
+    },
+    /// The harness's own env rule refused a resolved deny set. Names the VARIABLE, never a value.
+    #[error("deny set {name:?}: {source}")]
+    DenySetFloor {
+        /// The deny set's name.
+        name: String,
+        /// The harness's refusal.
         #[source]
-        source: crate::routes::DenySetLoadError,
+        source: hylla_harness::FloorEnvError,
     },
     /// A route's declared `kind` names no harness adapter this build ships. Never substituted: an
     /// agent spawned through the wrong harness runs its declaration under a contract it was not

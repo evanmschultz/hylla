@@ -1123,7 +1123,7 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: profile.to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
@@ -1151,12 +1151,7 @@ mod tests {
             &vec!["auditor".to_string(), "enricher".to_string()]
         );
         let rendered = format!("{err}|{err:?}");
-        for leaked in [
-            "--ARGV-SENTINEL",
-            "ENV_NAME_SENTINEL",
-            "packaging/lagom",
-            "opus",
-        ] {
+        for leaked in ["--ARGV-SENTINEL", "ENV_NAME_SENTINEL", "researcher", "opus"] {
             assert!(
                 !rendered.contains(leaked),
                 "refusal leaked a non-key column {leaked:?}: {rendered}"

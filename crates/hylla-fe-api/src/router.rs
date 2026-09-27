@@ -640,7 +640,13 @@ impl IntoResponse for SettingsHttpError {
                     // caller's to correct. Each variant carries the key the
                     // caller itself sent and never the rejected body.
                     | SettingsError::BlankPromptTemplate { .. }
-                    | SettingsError::UnservablePromptTemplate { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::UnservablePromptTemplate { .. }
+                    // A lagom ceiling or deny set the caller declared breaks the
+                    // write rule, or a route the caller declared names one that
+                    // does not exist: both the caller's to fix. The variants
+                    // name the variable of a refused env entry, never its value.
+                    | SettingsError::InvalidLagomAsset { .. }
+                    | SettingsError::UnknownLagomAsset { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
@@ -668,7 +674,10 @@ impl IntoResponse for SettingsHttpError {
                     // resubmits the same request.
                     // The variant carries the referencing keys only, so
                     // `e.to_string()` echoes no other declared column.
-                    | SettingsError::ProfileInUse { .. } => StatusCode::CONFLICT,
+                    | SettingsError::ProfileInUse { .. }
+                    // The same shape for a custom lagom ceiling or deny set a
+                    // route still names.
+                    | SettingsError::LagomAssetInUse { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     | SettingsError::Backend(_)
@@ -2037,8 +2046,8 @@ mod tests {
             ),
             (
                 "config",
-                CardAnswerError::Config(Arc::new(hylla_config::ConfigError::MissingPolicyRoot {
-                    key: "lagom.policy_root".into(),
+                CardAnswerError::Config(Arc::new(hylla_config::ConfigError::EmptyPathValue {
+                    key: "data_dir".into(),
                 })),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
@@ -2339,7 +2348,7 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: profile.to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
@@ -2376,12 +2385,7 @@ mod tests {
             .expect("body");
         let text = String::from_utf8(body.to_vec()).expect("utf8 body");
         assert!(text.contains("enricher"), "no referencing key: {text}");
-        for leaked in [
-            "--ARGV-SENTINEL",
-            "ENV_NAME_SENTINEL",
-            "packaging/lagom",
-            "opus",
-        ] {
+        for leaked in ["--ARGV-SENTINEL", "ENV_NAME_SENTINEL", "researcher", "opus"] {
             assert!(
                 !text.contains(leaked),
                 "409 body leaked a non-key column {leaked:?}: {text}"
@@ -2427,7 +2431,7 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: "claude".to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
@@ -2530,7 +2534,7 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: donor.name.clone(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned(), placeholder.to_owned()],
@@ -2692,12 +2696,12 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: donor.name.clone(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: donor.updated_at,
-            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+            deny_set_ref: Some("claude-default".to_owned()),
             effort: Some("low".to_owned()),
         };
         db.routes_set(&stored).await.expect("seed route");
@@ -3359,12 +3363,12 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: profile_name.to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             // "b c" holds an embedded space: a join/split round trip would tear it.
             upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
-            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
+            deny_set_ref: Some("claude-default".to_owned()),
             effort: None,
             updated_at: 0,
         }

@@ -145,13 +145,35 @@ embedder once, at startup; saving a setting does not change a running server.
 | `agent-runs/`, `step-cache/` | In the data directory | Follow `data_dir`. |
 | MCP ingest `blob_root` | `.hylla/blobs`, relative to the server's working directory | Pass `blob_root` on each `hylla_ingest` call. Set it to the CLI's blob directory to keep one store. |
 | `gdd.wal_dir` | `.hylla/gdd-wal`, relative to the working directory | Config or env. Use an absolute path for a predictable crash-recovery location. |
-| `lagom.policy_root` | none — required for workflow runs | Config or env. |
 | `RUST_LOG` | `info` | Environment. A blank value warns and uses `info`; an invalid value is an error. |
 
 `hylla data migrate` copies a legacy `.hylla/db.sqlite3` and its blobs into the resolved data
 directory and leaves the source in place. It refuses when the source is missing or the destination
 already exists. A `settings.db` from an older version upgrades automatically; a newer schema, or an
 ambiguous legacy harness command, is refused rather than dropping your data.
+
+### Agent tool limits
+
+Each agent route names two limits, both kept in `settings.db`:
+
+- a **lagom policy** (`lagom.policy.<name>`): which Hylla tools the agent sees, and how;
+- a **deny set** (`deny_set.<name>`): which of the harness's own tools it loses.
+
+Hylla ships defaults (`summary`, `concept`, `orchestrator`, `claude-summary`, …). A name with no
+saved row uses the shipped default. No file is read.
+
+```sh
+hylla settings list                            # every name, default or changed
+hylla settings get lagom.policy.summary        # the whole document
+hylla settings set lagom.policy.summary '<JSON document>'
+hylla settings reset lagom.policy.summary      # back to the shipped default
+```
+
+A policy is a lagom policy document: `{"lagom_policy": 1, "default_presence": "drop", "tools":
+{…}}`. It must drop every tool it does not name. A spawn only ever narrows it.
+
+lagom is built into `hylla`. There is nothing else to install: each agent's MCP entry runs
+`hylla lagom-gate`, by absolute path.
 
 ### Embedding provider and model
 

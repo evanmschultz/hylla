@@ -4,9 +4,9 @@
 //! carries the tool's `input_schema` — an argument pin is a transform ON that schema. Projecting
 //! the in-process `hylla-mcp` registry cannot supply one (`ToolSpec` holds no schema), and
 //! [`ToolDef`]'s serde default silently substitutes `{}` for a missing schema, which
-//! `compile_authority_overlay` downgrades to a `CapabilityGap` that is merely printed. A dropped
-//! schema is therefore a dropped argument pin reported only to stderr, so the definitions must
-//! come from the server that actually advertises them.
+//! `compile_authority_overlay` reads as a tool with no authority argument, so it pins nothing. A
+//! dropped schema is therefore a dropped argument pin with no refusal anywhere, so the
+//! definitions must come from the server that actually advertises them.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
@@ -167,7 +167,7 @@ fn exchange(
 
     // Decoded WHOLE, never field-by-field: `input_schema` is what a pin transforms, and
     // reconstructing a definition from name and description hands serde's `{}` default a
-    // schema-less tool that reads as a merely-printed capability gap downstream.
+    // schema-less tool the authority compiler then pins nothing on.
     serde_json::from_value(advertised).map_err(UpstreamProbeFault::Decode)
 }
 

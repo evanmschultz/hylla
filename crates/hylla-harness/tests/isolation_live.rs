@@ -1,8 +1,8 @@
 //! Live isolation acceptance (INV-200) — env-gated REAL
 //! external-harness spawns proving zero parent-config inheritance.
 //!
-//! These tests spawn the ACTUAL installed `claude` / `codex` / `omp` / `lagom`
-//! binaries against per-run isolated dirs, deliberately POLLUTING a controlled
+//! These tests spawn the ACTUAL installed `claude` / `codex` / `omp` binaries, and
+//! the gate inside a real `hylla` binary (`HYLLA_TEST_HYLLA_BIN`), against per-run isolated dirs, deliberately POLLUTING a controlled
 //! parent config surface (a fake `$HOME` seeded with a distinctive sentinel MCP
 //! server) and asserting the sentinel never reaches the spawned harness. This is
 //! the end-to-end counterpart to the pure-unit isolation checks in the adapters:
@@ -64,8 +64,8 @@ fn codex_model() -> String {
 /// refuses a non-empty set outright: it has no per-tool deny surface.)
 ///
 /// The VOUCH SET is not optional, though — an empty one refuses the program itself. Each mirrors
-/// `packaging/lagom/deny/<harness>-default.toml`, which is what a real route loads; this crate
-/// cannot reach the runtime's asset loader.
+/// the shipped `<harness>-default` deny set, which is what a real route resolves; this crate
+/// reads no settings.
 fn vouching(argv: &[&str]) -> BuiltinDenySet {
     hylla_harness::DenySetDocument {
         deny: Vec::new(),
@@ -126,8 +126,15 @@ fn require_harness_opt_in() {
         std::env::var("HYLLA_TEST_HARNESS").as_deref(),
         Ok("1"),
         "HYLLA_TEST_HARNESS=1 must be set to run the live external-harness isolation tier \
-         (spawns the real claude/codex/omp/lagom binaries)"
+         (spawns the real claude/codex/omp binaries and the hylla gate)"
     );
+}
+
+/// The `hylla` binary whose built-in gate a gated case launches. This crate builds none, so the
+/// operator names one.
+fn gate_program() -> hylla_harness::GateProgram {
+    hylla_harness::GateProgram::new(require_env("HYLLA_TEST_HYLLA_BIN"))
+        .expect("HYLLA_TEST_HYLLA_BIN must be an absolute path")
 }
 
 /// Resolve a required env var (auth key / PATH) from the operator's ambient env —
@@ -497,7 +504,7 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "spawns real `codex`+`lagom`; set HYLLA_TEST_HARNESS=1, HYLLA_TEST_CODEX_MODEL (+ ~/.codex/auth.json) to run"]
+#[ignore = "spawns real `codex` + the hylla gate; set HYLLA_TEST_HARNESS=1, HYLLA_TEST_CODEX_MODEL, HYLLA_TEST_HYLLA_BIN (+ ~/.codex/auth.json) to run"]
 async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
     require_harness_opt_in();
 
@@ -530,9 +537,17 @@ async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
         args: vec!["-c".into(), "exit 0".into()],
         env: vec![],
     };
-    let gate = mint_and_seed(&run, "h9-codex-mcp", &base, None, upstream, "hylla")
-        .await
-        .expect("mint + seed gate");
+    let gate = mint_and_seed(
+        &run,
+        "h9-codex-mcp",
+        &base,
+        None,
+        upstream,
+        "hylla",
+        &gate_program(),
+    )
+    .await
+    .expect("mint + seed gate");
 
     let env = base_env(&home);
     let profile = HarnessProfile {
@@ -720,7 +735,7 @@ async fn omp_first_run_inherits_zero_parent_mcp_and_smoke_runs() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "spawns real `claude`+`lagom`; set HYLLA_TEST_HARNESS=1 (+ ANTHROPIC_API_KEY) to run"]
+#[ignore = "spawns real `claude` + the hylla gate; set HYLLA_TEST_HARNESS=1, HYLLA_TEST_HYLLA_BIN (+ ANTHROPIC_API_KEY) to run"]
 async fn lagom_gated_spawn_loads_only_the_minted_server() {
     require_harness_opt_in();
     let key = require_env("ANTHROPIC_API_KEY");
@@ -748,9 +763,17 @@ async fn lagom_gated_spawn_loads_only_the_minted_server() {
         env: vec![],
     };
 
-    let gate = mint_and_seed(&run, "h9-lagom", &base, Some(&overlay), upstream, "hylla")
-        .await
-        .expect("mint + seed gate");
+    let gate = mint_and_seed(
+        &run,
+        "h9-lagom",
+        &base,
+        Some(&overlay),
+        upstream,
+        "hylla",
+        &gate_program(),
+    )
+    .await
+    .expect("mint + seed gate");
 
     // The seed references ONLY the per-run minted record (never a shared base).
     let seed_str = serde_json::to_string(&gate.mcp_seed).unwrap();
@@ -759,8 +782,8 @@ async fn lagom_gated_spawn_loads_only_the_minted_server() {
         "seed must reference the minted record"
     );
     assert!(
-        !seed_str.contains("packaging/lagom"),
-        "seed must not reference a shared packaging base"
+        !seed_str.contains("--config"),
+        "seed must not reference a shared lagom config file"
     );
 
     let mut env = base_env(&home);

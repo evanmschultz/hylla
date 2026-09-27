@@ -65,7 +65,7 @@ fn capture_and_emit_script(capture: &Utf8Path, lines: &[&str]) -> String {
 }
 
 /// Like [`emit_script`] but FIRST copies the run's GENERATED claude MCP config to
-/// `capture` so a test can assert the exact `lagom refire -- <upstream>` argv the
+/// `capture` so a test can assert the exact `lagom-gate refire -- <upstream>` argv the
 /// child was actually handed. The script's cwd is the seeded `workspace/`, so the
 /// adapter's generated config is the sibling `../claude/mcp.json`
 /// (`adapters/claude.rs` writes `<run>/claude/mcp.json`) — copied BEFORE the run
@@ -302,10 +302,20 @@ async fn harness(
         .await
         .expect("open audit.db");
     let engine = SpawnEngine::new(max_concurrency);
-    let spawner =
-        WorkflowAgentSpawner::new(routes, engine, audit.clone(), base.clone(), BTreeMap::new());
+    let spawner = WorkflowAgentSpawner::new(
+        routes,
+        engine,
+        audit.clone(),
+        base.clone(),
+        BTreeMap::new(),
+        hylla_harness::GateProgram::new(GATE_PROGRAM).expect("absolute"),
+    );
     (tmp, base, audit, spawner)
 }
+
+/// The gate program every seeded entry names. The scripted child only reads its config, so no
+/// binary need exist here.
+const GATE_PROGRAM: &str = "/opt/hylla/bin/hylla";
 
 /// Live count of processes whose full command line matches `marker` (exact-pid
 /// discipline: never `pkill -f`).
@@ -810,7 +820,7 @@ async fn empty_inputs_deliver_task_text_with_no_fence() {
 
 /// WFAUTH-2 ACCEPTANCE: the REQUEST's authority reaches the upstream's own argv.
 /// The seeded `.mcp.json` the child is handed launches
-/// `lagom refire --record <mint.json> -- hylla serve --artifact-id <req> --branch
+/// `<hylla> lagom-gate refire --record <mint.json> -- hylla serve --artifact-id <req> --branch
 /// <req> --version-pin snapshot:<req>`, so the wrapped `hylla serve` binds its own
 /// server-side [`AuthorityBinding`] instead of serving the UNRESTRICTED surface
 /// (`hylla-cli/src/cmd/serve.rs` binds unrestricted with no tuple). Proven from the
@@ -844,11 +854,11 @@ async fn seeded_mcp_config_carries_the_request_authority_argv() {
         .collect();
 
     // The record path is run-scoped; everything else is exact.
-    assert_eq!(args[0], "refire", "{args:?}");
-    assert_eq!(args[1], "--record", "{args:?}");
-    assert!(args[2].ends_with("/lagom/mint.json"), "{args:?}");
+    assert_eq!(cfg["mcpServers"]["hylla"]["command"], GATE_PROGRAM, "{cfg}");
+    assert_eq!(args[..3], ["lagom-gate", "refire", "--record"], "{args:?}");
+    assert!(args[3].ends_with("/lagom/mint.json"), "{args:?}");
     assert_eq!(
-        &args[3..],
+        &args[4..],
         [
             "--",
             "hylla",
@@ -898,7 +908,7 @@ async fn gdd_route_binds_pair_pins_and_a_fixed_session_identity() {
         .map(|v| v.as_str().expect("argv string").to_string())
         .collect();
     assert_eq!(
-        &args[3..],
+        &args[4..],
         [
             "--",
             "hylla",

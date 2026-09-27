@@ -870,7 +870,7 @@ pub struct AgentRouteWire {
     pub profile_name: String,
     /// Model id handed to the harness.
     pub model: String,
-    /// Reference to the lagom policy asset sealed at spawn.
+    /// Name of the lagom ceiling sealed at spawn.
     pub base_policy_ref: String,
     /// `argv[0]` of the upstream command.
     pub upstream_command: String,
@@ -881,9 +881,8 @@ pub struct AgentRouteWire {
     pub upstream_args: Vec<String>,
     /// NAMES of the environment variables the upstream command needs.
     pub upstream_env_names: Vec<String>,
-    /// Reference to the builtin-tool deny-set asset. Required key, nullable
-    /// value: `null` is no declaration, `""` names the empty-named asset, and
-    /// an omitted key is refused rather than read as either.
+    /// Name of the builtin-tool deny set. Required key, nullable value: `null`
+    /// is no declaration, and an omitted key is refused rather than read as one.
     #[serde(deserialize_with = "Option::deserialize")]
     pub deny_set_ref: Option<String>,
     /// Reasoning effort the harness is launched at. Required key, nullable value: `null`
@@ -1982,14 +1981,14 @@ mod tests {
             kind: "claude-code".into(),
             profile_name: "claude".into(),
             model: "opus".into(),
-            base_policy_ref: "packaging/lagom/researcher.toml".into(),
+            base_policy_ref: "researcher".into(),
             upstream_command: "claude".into(),
             // "b c" holds an embedded space: a join/split round trip would tear it.
             upstream_args: vec!["-p".into(), "b c".into()],
             // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
             // credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".into()],
-            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".into()),
+            deny_set_ref: Some("claude-default".into()),
             effort: Some("low".into()),
             updated_at: 0,
         }
@@ -2013,17 +2012,14 @@ mod tests {
         assert_eq!(got.kind, "claude-code");
         assert_eq!(got.profile_name, "claude");
         assert_eq!(got.model, "opus");
-        assert_eq!(got.base_policy_ref, "packaging/lagom/researcher.toml");
+        assert_eq!(got.base_policy_ref, "researcher");
         assert_eq!(got.upstream_command, "claude");
         assert_eq!(got.upstream_args, vec!["-p".to_owned(), "b c".to_owned()]);
         assert_eq!(
             got.upstream_env_names,
             vec!["SYNTHETIC_TOKEN_NAME".to_owned()]
         );
-        assert_eq!(
-            got.deny_set_ref.as_deref(),
-            Some("packaging/lagom/deny/researcher.toml")
-        );
+        assert_eq!(got.deny_set_ref.as_deref(), Some("claude-default"));
         assert_eq!(got.effort.as_deref(), Some("low"));
         assert!(
             got.updated_at > 0,

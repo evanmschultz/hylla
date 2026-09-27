@@ -86,6 +86,7 @@ impl Fixture {
             dirs,
             cascade,
             Author::new(DEVELOPER).expect("author"),
+            hylla_fe_api::GateProgram::new(env!("CARGO_BIN_EXE_hylla")).expect("absolute"),
         )
         .await
         .expect("open the desktop's answer runner")

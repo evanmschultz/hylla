@@ -183,7 +183,7 @@ pending) · human-in-the-loop curation surface.
 ```toon
 w9g14_residuals[10]{id,what,why_deferred,unblocked_by}:
   WG1,"CLOSED: eviction closes incident edge windows (apply.rs close_incident_edges on the evict path). Re-open only for an independently demonstrated residual case","read-side endpoint-existence defenses (read_node_at/node_exists_at) remain in place","a demonstrated residual"
-  WG2,"lagom cannot pin-to-absent an optional arg (ArgPolicy::Pin injects values) — version_range not structurally pinnable","we OWN lagom: needs ArgPolicy::Forbid/OmitOptional upstream, never a hylla-side wrapper (typed CapabilityGap surfaced at mint)","lagom-side unit; runtime authority_gate upper<=pin enforces meanwhile"
+  WG2,"CLOSED: lagom's ArgPolicy::Forbid refuses a call carrying an argument by name; the authority compiler forbids version_pin and version_range on every pair-shaped tool, and verify_authority_pins checks the forbids. A full-triple tool's version_range stays the ceiling's to declare, bounded server-side by authority_gate (upper <= pin)","—","re-open only for a demonstrated residual"
   WG3,"codex mcp_tool_call parses to Raw; omp text mode emits no tool events — audit tool-call counts undercount for those harnesses","H5 parser-normalization unit, out of W9 scope; claude stream-json path is complete","parser unit any wave; audit agent reads full stream regardless"
   WG4,"fusion spawn_agent transports authority but discards returned audit_run_id (no AgentPromotedToAudit for fusion sub-agents)","emission needs EventEmitter threading through naive.rs/bage.rs callers (out of W9-C allowlist)","small workflow unit"
   WG5,"resume-cache key (run_id,step_key,input_hash) omits authority — same run_id reused across artifacts would replay stale steps","pre-existing; run_id documented as unique-run namespace so contract holds","fold into workflow_defs/W1b persistence review"
@@ -907,11 +907,10 @@ unconditionally and says nothing about the failure mode. The agent has no way to
 that APPENDS rather than replaces, or one that preserves `restrictions` independently of the summary.
 That is a lagom contract change, and lagom is a sibling repo with its own cascade.
 
-**Also relevant, and why this is not urgent:** `packaging/lagom/*.toml` has **zero production loader
-today**. `crates/hylla-harness/src/gate.rs` explicitly disclaims loading them, and
-`crates/hylla-runtime/src/lib.rs` `pub mod admission {}` is empty braces. No agent reads these
-descriptions yet. The defect is latent, and it becomes live the moment the runtime admission leg
-lands — which makes recording it now the point.
+**Status:** the shipped ceilings live in `settings.db` (`lagom.policy.<name>`, shipped definitions
+in `crates/hylla-settings/seed/lagom_policies.json`) and every route's spawn resolves one, so these
+descriptions DO reach agents. The defect is live wherever a kept tool's override omits a refusal
+condition.
 
 **Falsifiable:** a spawned agent under an overriding profile receiving a tool description that omits a
 refusal condition the tool actually enforces.

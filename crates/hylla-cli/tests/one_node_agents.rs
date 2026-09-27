@@ -1,6 +1,7 @@
 //! A summary agent sees only its prompt and writes only its node (DL-387 item 1), proved against
-//! the REAL stack: a real ingest, the real `hylla workflow run`, the real lagom mint and refire, the
-//! real `hylla serve` behind it, and the SHIPPED ceilings and floors.
+//! the REAL stack: a real ingest, the real `hylla workflow run`, the real lagom mint and the refire
+//! built into `hylla` (no `lagom` on PATH), the real `hylla serve` behind it, and the SHIPPED
+//! ceilings and floors.
 //!
 //! The only stand-in is the agent: `scripted_node_agent` is launched exactly as `claude` would be
 //! and records what it was given — argv, environment, settings file, the MCP tools it is offered —
@@ -79,9 +80,8 @@ impl Sandbox {
         std::fs::write(
             &config,
             format!(
-                "data_dir = {:?}\n\n[lagom]\npolicy_root = {:?}\n{}",
+                "data_dir = {:?}\n{}",
                 state.to_str().expect("utf8"),
-                dir.path().join("policies").to_str().expect("utf8"),
                 hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1")),
             ),
         )
@@ -107,24 +107,27 @@ impl Sandbox {
         command
     }
 
-    /// The shipped ceilings and floors, each floor also vouching the agent in place of `claude`.
-    fn policies(&self) {
-        let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom");
-        let policies = self.dir.path().join("policies");
-        std::fs::create_dir_all(policies.join("deny")).expect("create the policy root");
-        for ceiling in ["summary.toml", "concept.toml", "gdd-editor.toml"] {
-            std::fs::copy(packaging.join(ceiling), policies.join(ceiling)).expect("copy ceiling");
-        }
-        for floor in [
-            "deny/claude-summary.toml",
-            "deny/claude-concept.toml",
-            "deny/claude-gdd.toml",
-        ] {
-            hylla_test_support::vouching_the_stub(
-                &packaging.join(floor),
-                &policies.join(floor),
-                self.agent.to_str().expect("utf8"),
-            );
+    /// The shipped ceilings stay as shipped; each shipped floor is overridden by a row that also
+    /// vouches the agent in place of `claude`.
+    async fn policies(&self) {
+        let db = self.settings().await;
+        for floor in ["claude-summary", "claude-concept", "claude-gdd"] {
+            let shipped = db
+                .deny_set(floor)
+                .await
+                .expect("read a shipped floor")
+                .expect("the floor ships")
+                .deny_set;
+            db.deny_set_set(
+                floor,
+                &hylla_test_support::vouching_the_stub(
+                    &serde_json::to_value(&shipped).expect("floor serializes"),
+                    self.agent.to_str().expect("utf8"),
+                )
+                .to_string(),
+            )
+            .await
+            .expect("declare the vouched floor");
         }
     }
 
@@ -207,14 +210,42 @@ impl Sandbox {
             .token
     }
 
+    /// Runs under a `PATH` holding no `lagom`: every agent is gated by this `hylla` binary or
+    /// not at all.
     fn run(&self, workflow_id: &str, capability: &str) -> Output {
         self.hylla()
+            .env("PATH", path_without_lagom())
             .args(["--json", "workflow", "run", workflow_id])
             .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
             .args(["--snapshot", &SNAPSHOT.to_string()])
             .args(["--capability", capability, "--hook-seed", "7"])
             .output()
             .expect("run hylla workflow run")
+    }
+
+    /// The arguments of every `tool` call an agent's server recorded in `audit.db`, as the
+    /// server received them.
+    async fn server_calls(&self, tool: &str) -> Vec<Value> {
+        let audit = AuditDb::open(self.state().join("audit.db").to_str().expect("utf8"))
+            .await
+            .expect("open audit.db");
+        let mut calls = Vec::new();
+        // The gate's own drift probe introduces itself as `lagom`; the agent's calls follow it.
+        for agent in ["scripted-node-agent", "lagom"] {
+            for run in audit.runs_by_agent(agent, None).await.expect("runs").items {
+                for call in audit
+                    .tool_call_lifecycles(&run.run_id, None)
+                    .await
+                    .expect("calls")
+                    .items
+                {
+                    if call.record.tool_name == tool {
+                        calls.push(serde_json::from_str(&call.record.args_json).expect("args"));
+                    }
+                }
+            }
+        }
+        calls
     }
 
     fn records(&self) -> Vec<Value> {
@@ -230,6 +261,16 @@ impl Sandbox {
         records.sort_by_key(|r| r["node_id"].to_string());
         records
     }
+}
+
+/// This process's `PATH` minus every directory holding a `lagom`, so a separately installed one
+/// cannot be what gates an agent.
+fn path_without_lagom() -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let kept: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|dir| !dir.join("lagom").exists())
+        .collect();
+    std::env::join_paths(kept).expect("PATH entries rejoin")
 }
 
 fn rendered(out: &Output) -> String {
@@ -353,7 +394,7 @@ fn assert_floor_reached(record: &Value, flags: &[&str]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
     let s = Sandbox::new();
-    s.policies();
+    s.policies().await;
     s.ingest().await;
     s.assert_snapshot().await;
     declare_shipped_enrich(&s, NOT_A_NODE).await;
@@ -417,7 +458,7 @@ async fn each_summary_agent_is_handed_one_node_and_can_write_only_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_overridden_corpus_db_refuses_the_run_before_any_agent_starts() {
     let s = Sandbox::new();
-    s.policies();
+    s.policies().await;
     s.ingest().await;
     s.assert_snapshot().await;
     declare_shipped_enrich(&s, NOT_A_NODE).await;
@@ -479,7 +520,7 @@ async fn an_overridden_corpus_db_refuses_the_run_before_any_agent_starts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_member_of_a_cycle_group_gets_its_own_one_node_agent() {
     let s = Sandbox::new();
-    s.policies();
+    s.policies().await;
     s.ingest_source(
         "pub fn cyclea(n: u32) -> u32 {\n    if n == 0 { 0 } else { cycleb(n - 1) }\n}\n\n\
          pub fn cycleb(n: u32) -> u32 {\n    if n == 0 { 1 } else { cyclea(n - 1) }\n}\n",
@@ -671,11 +712,8 @@ async fn declare_shipped_enrich(s: &Sandbox, others: &str) {
         .await
         .expect("read")
         .expect("the enrichment route ships");
-    assert_eq!(shipped.base_policy_ref, "summary.toml");
-    assert_eq!(
-        shipped.deny_set_ref.as_deref(),
-        Some("deny/claude-summary.toml")
-    );
+    assert_eq!(shipped.base_policy_ref, "summary");
+    assert_eq!(shipped.deny_set_ref.as_deref(), Some("claude-summary"));
     declare_route(s, &db, shipped).await;
     // The shipped instructions, with the test's header in front.
     let group = ProfileName::parse("workflow").expect("group");
@@ -700,7 +738,7 @@ async fn declare_shipped_enrich(s: &Sandbox, others: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
     let s = Sandbox::new();
-    s.policies();
+    s.policies().await;
     s.ingest().await;
     s.assert_snapshot().await;
 
@@ -710,8 +748,8 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
     db.group_create(&group).await.expect("group");
     let mut nodes = Vec::new();
     for (role, ceiling, floor) in [
-        ("concept", "concept.toml", "deny/claude-concept.toml"),
-        ("gdd", "gdd-editor.toml", "deny/claude-gdd.toml"),
+        ("concept", "concept", "claude-concept"),
+        ("gdd", "gdd-editor", "claude-gdd"),
     ] {
         db.prompt_upsert(&group, role, "probe", &header(role, &s.records, NOT_A_NODE))
             .await
@@ -779,9 +817,55 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
     let names: Vec<String> = offered(concept).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["hylla_submit_concepts"]);
     let (_, props) = &offered(concept)[0];
+    for hidden in [
+        "artifact_id",
+        "branch",
+        "version_pin",
+        "version_range",
+        "edge_version",
+    ] {
+        assert!(
+            !props.iter().any(|p| p == hidden),
+            "the concept write must not offer `{hidden}`: {props:?}"
+        );
+    }
+    // The agent named band 999999; the gate pins the spawn's own band in its place.
     assert!(
-        !props.iter().any(|p| p == "artifact_id" || p == "branch"),
-        "the concept write's scope must be pinned out of sight: {props:?}"
+        !refused(&concept["concept_band"]),
+        "the concept write did not land at the spawn's band: {}",
+        concept["concept_band"]
+    );
+    // The arguments the server itself recorded: the one concept write that got through carries
+    // the pinned band, not the agent's, and no snapshot.
+    let pinned_band = hylla_model::Snapshot::new(SNAPSHOT).band();
+    let reached = s.server_calls("hylla_submit_concepts").await;
+    assert_eq!(
+        reached.len(),
+        1,
+        "exactly one concept write reached the server: {reached:?}"
+    );
+    assert_eq!(
+        reached[0]["edge_version"],
+        json!(pinned_band),
+        "the server saw a band other than the pinned one: {}",
+        reached[0]
+    );
+    assert!(
+        reached[0].get("version_pin").is_none(),
+        "a snapshot reached the server: {}",
+        reached[0]
+    );
+    assert!(
+        refused(&concept["concept_snapshot"]),
+        "a concept write naming a snapshot was forwarded: {}",
+        concept["concept_snapshot"]
+    );
+    assert!(
+        concept["concept_snapshot"]
+            .to_string()
+            .contains("version_pin"),
+        "{}",
+        concept["concept_snapshot"]
     );
     for reach in ["ready", "context"] {
         assert!(

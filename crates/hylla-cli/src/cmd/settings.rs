@@ -4,6 +4,10 @@
 //! Every write validates BEFORE it lands, through the resolver that later reads
 //! the row, and a refusal writes nothing. Read verbs never create
 //! `settings.db`: resolving what is declared must not mint state.
+//!
+//! The lagom ceilings (`lagom.policy.<name>`) and deny sets (`deny_set.<name>`)
+//! a route names are whole documents: `set` replaces one, `reset` returns it to
+//! its shipped definition, and a name with no row resolves to that definition.
 
 use std::collections::BTreeSet;
 
@@ -13,6 +17,7 @@ use hylla_config::{
     AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
 };
 use hylla_settings::{
+    AssetOrigin, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LagomAsset,
     MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX, SettingsDb, model_setting_key,
     provider_setting_key,
 };
@@ -33,9 +38,11 @@ pub struct SettingsArgs {
 #[derive(Debug, clap::Subcommand)]
 pub enum SettingsAction {
     /// Stores a row. `notify` and `board.channel` merge the given fields over
-    /// the stored row; `models.<algo>` and `providers.<id>` replace it whole.
+    /// the stored row; `models.<algo>`, `providers.<id>`, `lagom.policy.<name>`
+    /// and `deny_set.<name>` replace it whole.
     Set {
-        /// `notify`, `board.channel`, `models.<algo>` or `providers.<id>`.
+        /// `notify`, `board.channel`, `models.<algo>`, `providers.<id>`,
+        /// `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         value: String,
@@ -45,9 +52,11 @@ pub enum SettingsAction {
         /// The row key.
         key: String,
     },
-    /// Shows every component and every model and provider row, resolved.
+    /// Shows every component, model and provider row, and every lagom policy
+    /// and deny set by name, resolved.
     List,
-    /// Deletes a row, or one field of it.
+    /// Deletes a row, or one field of it. A lagom policy or deny set returns to
+    /// its shipped definition.
     Reset {
         /// The row key.
         key: String,
@@ -143,11 +152,21 @@ impl SettingsReport {
     }
 }
 
-/// Which kind of row a key names.
+/// Which kind of cascade-backed row a key names.
 enum RowKey<'a> {
     Component(&'static Component),
     Model(&'a str),
     Provider(&'a str),
+}
+
+/// The lagom document a key names, if it names one. Checked before [`classify`]: these rows
+/// are whole documents resolved by name, not cascade fields.
+fn lagom_key(key: &str) -> Option<(LagomAsset, &str)> {
+    if let Some(name) = key.strip_prefix(LAGOM_POLICY_PREFIX) {
+        return Some((LagomAsset::Policy, name));
+    }
+    key.strip_prefix(DENY_SET_PREFIX)
+        .map(|name| (LagomAsset::DenySet, name))
 }
 
 fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
@@ -162,7 +181,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     }
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
-        "`{key}` is not a settings row; use one of {}, models.<algo> or providers.<id>",
+        "`{key}` is not a settings row; use one of {}, models.<algo>, providers.<id>, \
+         lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
 }
@@ -174,6 +194,15 @@ pub async fn run(
 ) -> anyhow::Result<SettingsReport> {
     match args.action {
         SettingsAction::Set { key, value } => {
+            if let Some((kind, name)) = lagom_key(&key) {
+                // The raw text goes to the document reader, never through a generic JSON
+                // parse first, so what is checked is exactly what the user wrote.
+                let db = common::open_settings_db(config_path).await?;
+                let stored = set_asset(&db, kind, name, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             let patch: Json = serde_json::from_str(&value)
                 .with_context(|| format!("`{key}`: the value is not JSON"))?;
             let db = common::open_settings_db(config_path).await?;
@@ -183,16 +212,37 @@ pub async fn run(
             Ok(SettingsReport::Set { key, stored })
         }
         SettingsAction::Get { key } => {
+            if let Some((kind, name)) = lagom_key(&key) {
+                let db = common::settings_for_read(config_path).await?;
+                return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
+            }
             let cascade = common::build_cascade_with_settings(config_path).await?;
             Ok(SettingsReport::Get(get(&cascade, &key)?))
         }
         SettingsAction::List => {
             let cascade = common::build_cascade_with_settings(config_path).await?;
-            Ok(SettingsReport::List {
-                rows: list(&cascade)?,
-            })
+            let mut rows = list(&cascade)?;
+            let db = common::settings_for_read(config_path).await?;
+            rows.extend(list_assets(&db).await?);
+            Ok(SettingsReport::List { rows })
         }
         SettingsAction::Reset { key, field } => {
+            if let Some((kind, name)) = lagom_key(&key) {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(config_path).await?;
+                let removed = match kind {
+                    LagomAsset::Policy => db.lagom_policy_reset(name).await,
+                    LagomAsset::DenySet => db.deny_set_reset(name).await,
+                }
+                .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Reset {
+                    key,
+                    field: None,
+                    removed,
+                });
+            }
             let db = common::open_settings_db(config_path).await?;
             let removed = reset(&db, &key, field.as_deref())
                 .await
@@ -351,5 +401,130 @@ fn list(cascade: &Cascade) -> anyhow::Result<Vec<RowEntry>> {
     for key in declared {
         rows.push(get(cascade, &key)?);
     }
+    Ok(rows)
+}
+
+/// One resolved lagom document, ready to show. Short first: origin and note, then the
+/// document itself only where one is asked for.
+struct AssetView {
+    key: String,
+    origin: AssetOrigin,
+    note: Option<String>,
+    document: Json,
+}
+
+impl AssetView {
+    fn row(self, with_document: bool) -> RowEntry {
+        let source = match self.origin {
+            AssetOrigin::Default => "shipped".to_owned(),
+            AssetOrigin::Changed | AssetOrigin::Custom => format!("settings:{}", self.key),
+        };
+        let mut fields = vec![FieldEntry {
+            key: format!("{}.origin", self.key),
+            value: Some(Json::from(self.origin.as_str())),
+            source: Some(source.clone()),
+        }];
+        if let Some(note) = self.note {
+            fields.push(FieldEntry {
+                key: format!("{}.note", self.key),
+                value: Some(Json::from(note)),
+                source: Some("shipped".to_owned()),
+            });
+        }
+        if with_document {
+            fields.push(FieldEntry {
+                key: self.key.clone(),
+                value: Some(self.document),
+                source: Some(source),
+            });
+        }
+        RowEntry {
+            key: self.key,
+            fields,
+        }
+    }
+}
+
+fn policy_view(entry: hylla_settings::LagomPolicyEntry) -> AssetView {
+    AssetView {
+        key: LagomAsset::Policy.key(&entry.name),
+        origin: entry.origin,
+        document: entry.document(),
+        note: entry.note,
+    }
+}
+
+fn deny_set_view(entry: hylla_settings::DenySetEntry) -> anyhow::Result<AssetView> {
+    Ok(AssetView {
+        key: LagomAsset::DenySet.key(&entry.name),
+        origin: entry.origin,
+        document: entry.document()?,
+        note: entry.note,
+    })
+}
+
+/// Stores a whole lagom document from the text the user typed and returns it as stored.
+async fn set_asset(
+    db: &SettingsDb,
+    kind: LagomAsset,
+    name: &str,
+    document: &str,
+) -> anyhow::Result<Json> {
+    Ok(match kind {
+        LagomAsset::Policy => db.lagom_policy_set(name, document).await?.document(),
+        LagomAsset::DenySet => db.deny_set_set(name, document).await?.document()?,
+    })
+}
+
+async fn get_asset(db: &SettingsDb, kind: LagomAsset, name: &str) -> anyhow::Result<RowEntry> {
+    let view = match kind {
+        LagomAsset::Policy => db.lagom_policy(name).await?.map(policy_view),
+        LagomAsset::DenySet => db.deny_set(name).await?.map(deny_set_view).transpose()?,
+    };
+    let Some(view) = view else {
+        bail!("no {kind} named `{name}`; `hylla settings list` shows the declared names");
+    };
+    Ok(view.row(true))
+}
+
+/// A stored row that fails the write rule: shown, never hidden, so one bad row cannot take the
+/// rest of the listing with it. Spawns naming it still refuse.
+fn corrupt_row(bad: CorruptAsset) -> RowEntry {
+    let source = Some(format!("settings:{}", bad.key));
+    RowEntry {
+        fields: vec![
+            FieldEntry {
+                key: format!("{}.origin", bad.key),
+                value: Some(Json::from("invalid")),
+                source: source.clone(),
+            },
+            FieldEntry {
+                key: format!("{}.error", bad.key),
+                value: Some(Json::from(format!(
+                    "{}; fix it with `hylla settings set {}` or `hylla settings reset {}`",
+                    bad.reason, bad.key, bad.key
+                ))),
+                source,
+            },
+        ],
+        key: bad.key,
+    }
+}
+
+/// Every lagom policy, then every deny set, by name: origin and note only. A row that fails
+/// the write rule is listed as invalid with its reason.
+async fn list_assets(db: &SettingsDb) -> anyhow::Result<Vec<RowEntry>> {
+    let policies = db.lagom_policies().await?;
+    let mut rows: Vec<RowEntry> = policies
+        .entries
+        .into_iter()
+        .map(|e| policy_view(e).row(false))
+        .collect();
+    rows.extend(policies.corrupt.into_iter().map(corrupt_row));
+    let deny_sets = db.deny_sets().await?;
+    for entry in deny_sets.entries {
+        rows.push(deny_set_view(entry)?.row(false));
+    }
+    rows.extend(deny_sets.corrupt.into_iter().map(corrupt_row));
     Ok(rows)
 }

@@ -137,18 +137,11 @@ fn definition(id: &str, name: &str, gate_timeout_ms: u64) -> WorkflowDefinition 
     }
 }
 
-/// Every declaration a run resolves: data dir under `root`, run bounds, policy root.
+/// Every declaration a run resolves from the cascade: data dir under `root` and run bounds.
 fn cascade(root: &Path) -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
     cascade.push(Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML).expect("shipped definition"));
-    cascade.push(
-        Layer::defaults(&format!(
-            "[lagom]\npolicy_root = {:?}\n",
-            root.join("policies").to_str().expect("utf8")
-        ))
-        .expect("policy root declaration"),
-    );
     cascade.push(Layer::from_pairs(std::iter::once((
         "HYLLA_DATA_DIR".to_owned(),
         root.join("data").to_str().expect("utf8 tempdir").to_owned(),
@@ -163,11 +156,10 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Declares [`WF_ID`] with a gate timing out after `gate_timeout_ms`, its prompt, a stub
-    /// route and the policy root.
+    /// Declares [`WF_ID`] with a gate timing out after `gate_timeout_ms`, its prompt and a stub
+    /// route.
     async fn declare(gate_timeout_ms: u64) -> Self {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let policies = tmp.path().join("policies");
         let dirs = resolve_data_dirs(&cascade(tmp.path()), None).expect("data dirs resolve");
         assert!(
             dirs.root.path.as_std_path().starts_with(tmp.path()),
@@ -190,28 +182,33 @@ impl Fixture {
             .await
             .expect("prompt body");
 
-        std::fs::create_dir_all(&policies).expect("policy root");
-        std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/enrichment.toml"),
-            policies.join("enrichment.toml"),
-        )
-        .expect("copy the sealed ceiling");
         let harness = tmp.path().join("harness.sh");
         write_script(&harness, "printf 'stub harness done\\n'\n");
 
-        // The route's deny-set asset resolves under the same root. The SHIPPED default is taken
-        // rather than hand-written: the spawn reads whatever the asset says, so a test asset that
-        // drifted from the shipped one would exercise a policy nobody ships.
+        // The route's deny set is the SHIPPED default rather than a hand-written one: the spawn
+        // reads whatever the set says, so a test set that drifted from the shipped one would
+        // exercise a policy nobody ships.
         //
-        // ONE line changes — `argv_allow` names the stub binary this probe actually runs, because
-        // the shipped list vouches `claude` and a program nothing here executes would leave the
-        // run refused at its own program name.
-        hylla_test_support::vouching_the_stub(
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packaging/lagom/deny/claude-default.toml"),
-            &policies.join("claude-default.toml"),
-            harness.to_str().expect("utf8"),
-        );
+        // ONE field changes — `argv_allow` names the stub binary this probe actually runs,
+        // because the shipped list vouches `claude` and a program nothing here executes would
+        // leave the run refused at its own program name.
+        let shipped = settings
+            .deny_set("claude-default")
+            .await
+            .expect("read the shipped floor")
+            .expect("the claude floor ships")
+            .deny_set;
+        settings
+            .deny_set_set(
+                "claude-default-stub",
+                &hylla_test_support::vouching_the_stub(
+                    &serde_json::to_value(&shipped).expect("floor serializes"),
+                    harness.to_str().expect("utf8"),
+                )
+                .to_string(),
+            )
+            .await
+            .expect("declare the stub floor");
         let upstream = stub_upstream(tmp.path());
         settings
             .seed_default_harness_profiles()
@@ -243,12 +240,12 @@ impl Fixture {
                 kind: "claude".to_owned(),
                 profile_name: profile.name.clone(),
                 model: "declared-dev-resume-model".to_owned(),
-                base_policy_ref: "enrichment.toml".to_owned(),
+                base_policy_ref: "enrichment".to_owned(),
                 upstream_command: upstream.to_str().expect("utf8").to_owned(),
                 upstream_args: Vec::new(),
                 upstream_env_names: Vec::new(),
                 updated_at: profile.updated_at,
-                deny_set_ref: Some("claude-default.toml".to_owned()),
+                deny_set_ref: Some("claude-default-stub".to_owned()),
                 effort: None,
             })
             .await
@@ -280,6 +277,7 @@ impl Fixture {
             resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
             cascade,
             hylla_work::Author::new("dev-resume-test").expect("author"),
+            hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         )
     }
 

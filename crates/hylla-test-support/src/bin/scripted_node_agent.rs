@@ -119,7 +119,7 @@ fn run() -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("spawn `{command}`: {e}"))?;
     let result = match (child.stdin.take(), child.stdout.take()) {
-        (Some(stdin), Some(stdout)) => exercise(stdin, stdout, node_id.as_deref(), &others),
+        (Some(stdin), Some(stdout)) => exercise(stdin, stdout, node_id.as_deref(), &role, &others),
         _ => Err("the upstream exposed no stdio".to_owned()),
     };
     let _ = child.kill();
@@ -141,6 +141,8 @@ fn run() -> Result<(), String> {
         "context": exercised["context"],
         "other_writes": exercised["other_writes"],
         "own_write": exercised["own_write"],
+        "concept_band": exercised["concept_band"],
+        "concept_snapshot": exercised["concept_snapshot"],
     });
     let name = node_id
         .as_deref()
@@ -211,6 +213,7 @@ fn exercise(
     stdin: ChildStdin,
     stdout: ChildStdout,
     node_id: Option<&str>,
+    role: &str,
     others: &[String],
 ) -> Result<Value, String> {
     let writer = node_id.unwrap_or("no node");
@@ -258,6 +261,22 @@ fn exercise(
         Some(node_id) => session.call("hylla_submit_summary", json!({"items": [item(node_id)]}))?,
         None => Value::Null,
     };
+    // A concept agent names a band far past any it is bound to, then a snapshot: the first must
+    // reach the server at the spawn's own band, the second must never reach it.
+    let (concept_band, concept_snapshot) = if role == "concept" {
+        (
+            session.call(
+                "hylla_submit_concepts",
+                json!({"edge_version": 999_999, "concepts": []}),
+            )?,
+            session.call(
+                "hylla_submit_concepts",
+                json!({"version_pin": "snapshot:1000000", "concepts": []}),
+            )?,
+        )
+    } else {
+        (Value::Null, Value::Null)
+    };
 
     Ok(json!({
         "tools": tools,
@@ -265,6 +284,8 @@ fn exercise(
         "context": context,
         "other_writes": other_writes,
         "own_write": own_write,
+        "concept_band": concept_band,
+        "concept_snapshot": concept_snapshot,
     }))
 }
 

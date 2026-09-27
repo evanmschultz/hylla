@@ -16,7 +16,7 @@
 //! real settings, audit or run state.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -71,12 +71,6 @@ fn audit_path(base: &str) -> String {
     format!("{base}/audit.db")
 }
 
-/// Repo root: the directory the persisted `base_policy_ref` is relative to. Resolved from the
-/// manifest because nextest gives a test no meaningful cwd.
-fn policy_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// A live `tools/list` covering the sealed ceiling, each entry carrying the full authority triple
 /// so the overlay compiler can pin every argument.
 fn pin_tools() -> Vec<ToolDef> {
@@ -129,35 +123,37 @@ fn declared_profile(base: &str) -> DeclaredProfile {
     }
 }
 
-/// A floor vouching the stub program above, written beside the run state and named by absolute
-/// path (an absolute `deny_set_ref` replaces the policy root it is joined onto).
+/// The deny set vouching the stub program above.
+const STUB_FLOOR: &str = "claude-stub-floor";
+
+/// Declares [`STUB_FLOOR`] in `settings.db`.
 ///
-/// The SHIPPED asset vouches `claude` and nothing else, which is the vouch gate working: a probe
+/// The SHIPPED floor vouches `claude` and nothing else, which is the vouch gate working: a probe
 /// substituting its own binary declares its own floor rather than widening the shipped one.
-fn stub_floor(base: &str) -> String {
-    let path = format!("{base}/claude-stub-floor.toml");
-    std::fs::write(
-        &path,
-        "deny = [\"Bash\"]\nargv_allow = [\"/bin/echo\", \"--model\"]\n",
-    )
-    .expect("write the stub floor");
-    path
+async fn declare_stub_floor(settings: &SettingsDb) {
+    settings
+        .deny_set_set(
+            STUB_FLOOR,
+            r#"{"deny":["Bash"],"argv_allow":["/bin/echo","--model"]}"#,
+        )
+        .await
+        .expect("declare the stub floor");
 }
 
 /// The persisted route declaration the entry point resolves — nothing about it is hand-passed to
 /// assembly, which is what makes this a production route resolution rather than a fixture.
-fn declared_route(base: &str) -> AgentRouteRow {
+fn declared_route() -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: HARNESS.to_string(),
         profile_name: PROFILE.to_string(),
         model: MODEL.to_string(),
-        base_policy_ref: "packaging/lagom/enrichment.toml".to_string(),
+        base_policy_ref: "enrichment".to_string(),
         upstream_command: "hylla".to_string(),
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
-        deny_set_ref: Some(stub_floor(base)),
+        deny_set_ref: Some(STUB_FLOOR.to_string()),
         effort: None,
     }
 }
@@ -217,11 +213,11 @@ async fn composition(
             settings,
             prompts,
             audit,
-            policy_root: policy_root(),
             run_root: format!("{base}/runs-{slot}"),
             route_inputs: inputs,
             spawn_concurrency: 1,
             serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
     .await
@@ -270,8 +266,9 @@ async fn declared_databases(base: &str, settings_path: &str) -> (SettingsDb, Aud
         .harness_upsert(&declared_profile(base))
         .await
         .expect("persist the declared harness row");
+    declare_stub_floor(&settings).await;
     settings
-        .routes_set(&declared_route(base))
+        .routes_set(&declared_route())
         .await
         .expect("persist the declared route row");
     let audit = AuditDb::open(audit_path(base).as_str())
@@ -741,11 +738,11 @@ async fn an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run() {
             settings: settings.clone(),
             prompts,
             audit,
-            policy_root: policy_root(),
             run_root: format!("{base}/runs-unroutable"),
             route_inputs: spawn_inputs(),
             spawn_concurrency: 1,
             serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
     .await

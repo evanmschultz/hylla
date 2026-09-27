@@ -9,7 +9,7 @@ mod card_run;
 
 use card_run::{
     AFTER, ARTIFACT, BRANCH, DEVELOPER, Fixture, GATED, HOOK_SEED, HOUR_MS, SNAPSHOT, WF_ID,
-    cascade,
+    cascade, gate,
 };
 use hylla_config::resolve_data_dirs;
 use hylla_fe_api::WorkflowStartRequest;
@@ -36,6 +36,7 @@ async fn starter(fixture: &Fixture) -> WorkflowStarter {
         resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
         cascade,
         Author::new(DEVELOPER).expect("author"),
+        gate(),
     )
 }
 

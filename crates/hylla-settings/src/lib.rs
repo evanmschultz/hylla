@@ -37,6 +37,7 @@ mod event_log;
 mod gate;
 mod granularity;
 mod harness;
+mod lagom_assets;
 mod lsp;
 mod lsp_session;
 mod migrate;
@@ -78,6 +79,12 @@ pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{
     ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, SEED_HARNESS_PROFILES,
     shipped_harness_profiles,
+};
+pub use lagom_assets::{
+    AssetListing, AssetOrigin, CorruptAsset, DENY_SET_PREFIX, DenySetDocument, DenySetEntry,
+    FLOOR_ENV_SWITCH_ON, FLOOR_ENV_SWITCHES, LAGOM_POLICY_PREFIX, LagomAsset, LagomPolicyEntry,
+    ShippedDenySet, ShippedLagomPolicy, parse_deny_set, parse_lagom_policy, shipped_deny_sets,
+    shipped_lagom_policies, shipped_names,
 };
 pub use lsp::{InvalidLspDeclaration, LspCandidate, LspDeclaration, LspServer};
 pub use lsp_session::{
@@ -292,7 +299,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 38);
+        assert_eq!(v, 39);
 
         for table in [
             "settings",

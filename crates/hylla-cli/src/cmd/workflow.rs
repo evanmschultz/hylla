@@ -28,7 +28,7 @@ use camino::Utf8Path;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use hylla_audit::AuditDb;
-use hylla_config::{resolve_declared_policy_root, resolve_workflow_run_bounds};
+use hylla_config::resolve_workflow_run_bounds;
 use hylla_model::ArtifactRef;
 use hylla_runtime::admission::admit;
 use hylla_runtime::run::{
@@ -135,9 +135,9 @@ pub struct WorkflowRunReport {
 /// different one. Neither call mutates, so the repetition costs a lookup and buys
 /// both properties.
 ///
-/// EVERY resource bound — the upstream probe ceiling included — the policy-asset
-/// root, the run tree and the step-cache root are RESOLVED from the cascade; this
-/// module picks none of them.
+/// EVERY resource bound — the upstream probe ceiling included — the run tree and
+/// the step-cache root are RESOLVED from the cascade, and each route's lagom
+/// ceiling and deny set from `settings.db`; this module picks none of them.
 ///
 /// Resolution goes through [`WorkflowDefinition::load_stored`], never the raw
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
@@ -166,7 +166,7 @@ pub struct WorkflowRunReport {
 /// Empty/invalid `--artifact-id`/`--branch`, audit-db resolution/open failure,
 /// a refused capability, settings-db open failure, a stored declaration that
 /// fails the envelope/schema-version/validation gates, no definition declared
-/// under `workflow_id`, an undeclared or invalid run bound / policy root, a
+/// under `workflow_id`, an undeclared or invalid run bound, a
 /// step whose prompt key renders nothing, a step whose kind no route declares,
 /// an upstream that cannot be probed, an unset declared credential or upstream
 /// variable, a `work.db` that cannot be opened under the declared write
@@ -249,14 +249,6 @@ pub async fn run(
     let cascade = common::build_cascade(config_path)?;
     let bounds = resolve_workflow_run_bounds(&cascade)
         .context("resolve the declared workflow-run bounds")?;
-    let lagom = db
-        .setting_get(hylla_config::LAGOM_ROW)
-        .await
-        .context("read the lagom settings row")?
-        .map(|entry| entry.value);
-    let policy_root = resolve_declared_policy_root(&cascade, lagom.as_ref())
-        .context("resolve the declared lagom policy-asset root")?;
-
     // Prompts first: a registry read refuses a bad key before the probe starts a process per
     // route.
     let prompts = render_step_prompts(&db, admitted.definition())
@@ -281,11 +273,11 @@ pub async fn run(
             settings: db.clone(),
             prompts,
             audit,
-            policy_root: policy_root.path.into_std_path_buf(),
             run_root: dirs.agent_runs().path.into_string(),
             route_inputs,
             spawn_concurrency: bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
             serve,
+            gate: common::own_gate()?,
         },
     )
     .await
@@ -401,7 +393,8 @@ mod tests {
             )
         });
         let harness = stub_script(dir, "harness.sh", format!("{record}printf 'done\\n'\n"));
-        let upstream = stub_upstream_and_policies(dir, &harness);
+        let upstream = stub_upstream(dir);
+        vouch_the_stub_in_the_shipped_floors(settings, &harness).await;
 
         settings
             .seed_default_harness_profiles()
@@ -432,12 +425,12 @@ mod tests {
                 kind: "claude".to_owned(),
                 profile_name: profile.name.clone(),
                 model: "declared-model".to_owned(),
-                base_policy_ref: "enrichment.toml".to_owned(),
+                base_policy_ref: "enrichment".to_owned(),
                 upstream_command: upstream,
                 upstream_args: Vec::new(),
                 upstream_env_names: Vec::new(),
                 updated_at: profile.updated_at,
-                deny_set_ref: Some("deny/claude-default.toml".to_owned()),
+                deny_set_ref: Some("claude-default".to_owned()),
                 effort: None,
             })
             .await
@@ -454,15 +447,37 @@ mod tests {
         path.to_str().expect("utf8 tempdir").to_owned()
     }
 
-    /// An upstream stub answering the probe with the enrichment tools, plus the shipped
-    /// `packaging/lagom` assets copied under `dir/policies` in their shipped layout, so a route's
-    /// refs resolve against the declared policy root, each deny floor also vouching the harness
-    /// stub `program`. Returns the upstream's path.
+    /// Overrides the shipped claude floors with rows that also vouch the harness stub
+    /// `program` this probe runs instead of a real `claude` — everything else stays the policy
+    /// the product stamps.
+    async fn vouch_the_stub_in_the_shipped_floors(settings: &SettingsDb, program: &str) {
+        for floor in ["claude-default", "claude-summary"] {
+            let shipped = settings
+                .deny_set(floor)
+                .await
+                .expect("read a shipped floor")
+                .expect("the floor ships")
+                .deny_set;
+            settings
+                .deny_set_set(
+                    floor,
+                    &hylla_test_support::vouching_the_stub(
+                        &serde_json::to_value(&shipped).expect("floor serializes"),
+                        program,
+                    )
+                    .to_string(),
+                )
+                .await
+                .expect("declare the vouched floor");
+        }
+    }
+
+    /// An upstream stub answering the probe with the enrichment tools. Returns its path.
     ///
     /// The stub also answers the one-node drive Hylla runs itself: the FIRST claim on the ready
     /// feed offers one node, every later read offers none, and that node's context carries a
     /// prompt — so a run spawns exactly one agent and then finds the frontier empty.
-    fn stub_upstream_and_policies(dir: &std::path::Path, program: &str) -> String {
+    fn stub_upstream(dir: &std::path::Path) -> String {
         let triple = serde_json::json!({
             "type": "object",
             "properties": {
@@ -510,7 +525,7 @@ mod tests {
             answer(serde_json::json!({"node_id": "stub::node", "prompt": "summarise it"}));
         let offered = dir.join("stub-offered");
         let offered = offered.to_str().expect("utf8 tempdir");
-        let upstream = stub_script(
+        stub_script(
             dir,
             "upstream.sh",
             format!(
@@ -525,26 +540,7 @@ mod tests {
                  esac\n\
                  done\n"
             ),
-        );
-        let packaging =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom");
-        let policies = dir.join("policies");
-        std::fs::create_dir_all(policies.join("deny")).expect("create the policy root");
-        for ceiling in ["enrichment.toml", "summary.toml"] {
-            std::fs::copy(packaging.join(ceiling), policies.join(ceiling))
-                .expect("copy the sealed ceiling");
-        }
-        // The SHIPPED deny sets in their shipped layout, with `argv_allow` also vouching the stub
-        // this probe runs instead of a real `claude` — everything else stays the policy the
-        // product stamps.
-        for floor in ["deny/claude-default.toml", "deny/claude-summary.toml"] {
-            hylla_test_support::vouching_the_stub(
-                &packaging.join(floor),
-                &policies.join(floor),
-                program,
-            );
-        }
-        upstream
+        )
     }
 
     use super::*;
@@ -691,11 +687,7 @@ mod tests {
     const SNAPSHOT: i64 = 271_828_182;
 
     /// Pins `data_dir` into the sandbox so neither db lands in the platform
-    /// app_data_dir, and declares the lagom policy root the run leg resolves.
-    ///
-    /// The policy root is a REQUIRED declaration (`resolve_policy_root` refuses an
-    /// absent one rather than guessing), so it is pinned into the sandbox too — a
-    /// value outside it would reach assets this test does not own.
+    /// app_data_dir.
     fn pinned_config(dir: &std::path::Path) -> camino::Utf8PathBuf {
         assert!(
             std::env::var_os("HYLLA_DATA_DIR").is_none(),
@@ -704,11 +696,7 @@ mod tests {
         let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
         std::fs::write(
             &path,
-            format!(
-                "data_dir = {:?}\n[lagom]\npolicy_root = {:?}\n",
-                dir.join("state").to_str().unwrap(),
-                dir.join("policies").to_str().unwrap(),
-            ),
+            format!("data_dir = {:?}\n", dir.join("state").to_str().unwrap()),
         )
         .unwrap();
         path
@@ -943,13 +931,14 @@ mod tests {
                 argv_log.to_str().expect("utf8 log path")
             ),
         );
-        let upstream = stub_upstream_and_policies(dir.path(), &recorder);
+        let upstream = stub_upstream(dir.path());
 
         let settings_path =
             camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
         let settings = SettingsDb::open(&settings_path)
             .await
             .expect("open the real settings.db");
+        vouch_the_stub_in_the_shipped_floors(&settings, &recorder).await;
         assert!(
             settings
                 .routes_get("enrichment")
@@ -1080,7 +1069,7 @@ mod tests {
                 env_log.to_str().expect("utf8 log path")
             ),
         );
-        let upstream = stub_upstream_and_policies(dir.path(), "claude");
+        let upstream = stub_upstream(dir.path());
         std::fs::rename(&upstream, bin.join("hylla")).expect("put the upstream stub on PATH");
 
         let path = format!(
@@ -1177,7 +1166,7 @@ mod tests {
         let config = pinned_config(dir.path());
         let state = dir.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
-        let upstream = stub_upstream_and_policies(dir.path(), "claude");
+        let upstream = stub_upstream(dir.path());
 
         let settings_path =
             camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");

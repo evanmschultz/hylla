@@ -519,15 +519,11 @@ mod tests {
 
     use super::*;
 
-    /// The shipped floor, read rather than restated: a hand copy stays green when the asset
-    /// widens, and the asset's vouch list is the whole gate (DL-375).
-    const SHIPPED_ASSET: &str = include_str!("../../../../packaging/lagom/deny/codex-default.toml");
-
-    /// The SHIPPED floor: no per-tool deny (codex has no surface for one), and the vouch set the
-    /// asset declares. The non-empty-deny refusal is locked in
-    /// `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
+    /// The SHIPPED `codex-default` floor, read rather than restated (DL-375): no per-tool deny
+    /// (codex has no surface for one), and the vouch set it declares. The non-empty-deny refusal
+    /// is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
     fn deny_set() -> BuiltinDenySet {
-        crate::deny::shipped_floor(SHIPPED_ASSET)
+        crate::deny::shipped_floor("codex-default")
     }
 
     /// The shipped vouch set plus `extra` — what a route adds when it needs one more flag.
