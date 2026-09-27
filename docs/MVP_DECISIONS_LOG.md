@@ -15155,3 +15155,14 @@ this written justification.
 - **Footprint:** pure Rust; zero runtime dependencies (criterion, proptest, quickcheck are dev-only).
 
 Broken if: the pin moves off an exact `=` version, or a second segmentation crate enters the tree.
+
+## DL-405 · GDD REFUSES `.env` (dev-ruled 2026-09-27, board question aa480e3e)
+
+**Widens DL-386 item 4** ("`.env` is never ingested") from ingest to editing. Asked because an agent
+could create a `.env` through GDD, and the file and its secrets would then enter the graph.
+
+1. Every GDD write path (create, edit, commit) refuses a `.env` path before any write, with a typed
+   error naming the path. Zero mutation.
+2. `.env.example` is unaffected and stays ingestible (DL-386 item 4).
+
+Broken if: any GDD route writes a `.env` file or node; `.env.example` refused.
