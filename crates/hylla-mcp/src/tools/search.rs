@@ -82,6 +82,17 @@ pub(crate) enum ToolError {
         /// Which param was zero.
         field: &'static str,
     },
+    /// A query setting — a stored row or this call's override — is outside its
+    /// declared domain, or names no known key.
+    #[error(transparent)]
+    QuerySetting(#[from] crate::query_settings::QuerySettingError),
+    /// A `hylla_query` request whose parts do not form a query, named so the
+    /// caller can fix it.
+    #[error("hylla_query refused: {reason}")]
+    QueryInvalid {
+        /// What to change.
+        reason: &'static str,
+    },
 }
 
 impl From<ToolError> for rmcp::ErrorData {
@@ -109,6 +120,26 @@ impl From<ToolError> for rmcp::ErrorData {
                 ToolError::EmptyQueryEmbedding.to_string(),
                 Some(serde_json::json!({ "hylla_error": "empty-query-embedding" })),
             ),
+            ToolError::QuerySetting(
+                inner @ (crate::query_settings::QuerySettingError::UnknownKey { .. }
+                | crate::query_settings::QuerySettingError::OutOfDomain { .. }),
+            ) => rmcp::ErrorData::invalid_params(
+                inner.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-query-setting" })),
+            ),
+            err @ ToolError::QueryInvalid { .. } => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-query" })),
+            ),
+            ToolError::Search(
+                inner @ (hylla_search::SearchError::EmptyQuery
+                | hylla_search::SearchError::NoWeightedLeg
+                | hylla_search::SearchError::GraphSeedsNeedTextLeg
+                | hylla_search::SearchError::UnsupportedKeywordInput { .. }),
+            ) => rmcp::ErrorData::invalid_params(
+                inner.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-query" })),
+            ),
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
@@ -131,10 +162,12 @@ impl From<ToolError> for rmcp::ErrorData {
 /// on every request struct; `resolve_bounded_read` then enforces empty-id /
 /// unresolvable-pin / range-over-pin / binding-mismatch (AC1–AC5).
 ///
-/// An ABSENT pin is `@LATEST` (DL-257): a query carrying no temporal
-/// information asks for the open windows, and needs no field to say so. It is
-/// resolved exactly like an explicit `@LATEST`, so a bound spawn whose ceiling
-/// sits behind HEAD still refuses it by name rather than answering from HEAD.
+/// An ABSENT pin is the latest snapshot this caller may read (DL-257): a query
+/// carrying no temporal information asks for the open windows, and needs no
+/// field to say so. Unbound, that is `@LATEST`. A bound spawn gets its
+/// binding's own pin — the ceiling it could never read past anyway — so an
+/// absent pin never widens a spawn's read and never refuses naming a snapshot
+/// the caller did not ask for.
 impl HyllaServer {
     pub(crate) async fn resolve_authority(
         &self,
@@ -143,9 +176,10 @@ impl HyllaServer {
         version_pin: Option<&str>,
         version_range: Option<&str>,
     ) -> Result<crate::BoundedRead, ToolError> {
+        let binding = self.scope().authority.as_ref();
         let pin =
             match version_pin {
-                None => VersionPin::Latest,
+                None => binding.map_or(VersionPin::Latest, |b| b.version_pin.clone()),
                 Some(spelled) => spelled.parse::<VersionPin>().map_err(|e| {
                     crate::McpError::AuthorityMissing {
                         detail: e.to_string(),
@@ -163,11 +197,31 @@ impl HyllaServer {
             Some(branch),
             Some(pin),
             range,
-            self.scope().authority.as_ref(),
+            binding,
             self.storage(),
         )
         .await?;
         Ok(bounded)
+    }
+
+    /// True when `bounded` reads the artifact's HEAD — the only pin the vector
+    /// index can answer. Re-resolves `@LATEST` through the one authority path, so a
+    /// pin that already names HEAD passes. A bound spawn whose ceiling sits below
+    /// HEAD is refused HEAD by that path, which answers this question: not HEAD.
+    pub(crate) async fn reads_head(
+        &self,
+        artifact_id: String,
+        branch: String,
+        bounded: &crate::BoundedRead,
+    ) -> Result<bool, ToolError> {
+        match self
+            .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
+            .await
+        {
+            Ok(head) => Ok(head.at == bounded.at),
+            Err(ToolError::Scope(crate::McpError::SnapshotBoundExceeded { .. })) => Ok(false),
+            Err(other) => Err(other),
+        }
     }
 }
 
@@ -510,27 +564,14 @@ impl HyllaServer {
         // Weighted rank (INV-117): both legs fold the durable veracity and the
         // non-versioned activation axes into the ranking with the server's
         // resolved weights.
-        let weights = {
-            let w = self.weights();
-            hylla_search::BlendWeights {
-                veracity_weight: w.veracity_weight.value,
-                activation_weight: w.activation_weight.value,
-                ucb_c: w.ucb_c.value,
-                decay_half_life_snapshots: w.decay_half_life_snapshots.value,
-                decay_floor: w.decay_floor.value,
-                base_scale: w.base_scale.value,
-                relevance_half_saturation: w.relevance_half_saturation.value,
-                explore_tail_fraction: w.explore_tail_fraction.value,
-                retrieve_depth: w.retrieve_depth.value,
-            }
-        };
+        let weights = self.blend_weights();
         let (hits, truncated, next_cursor, approximate) = match params.mode {
             Some(mode) => {
                 // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
                 // `@LATEST` through the one authority path, so a pin that already
                 // names HEAD (every lagom-pinned spawn) still succeeds.
                 let head = self
-                    .resolve_authority(artifact_id, branch, None, None)
+                    .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
                     .await?;
                 if head.at != bounded.at {
                     return Err(ToolError::VectorModeUnsupported {

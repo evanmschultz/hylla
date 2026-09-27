@@ -405,10 +405,11 @@ mod tests {
         assert_eq!(pinned.name, "Old");
     }
 
-    /// A bound spawn whose ceiling sits behind HEAD cannot answer "latest"; an
-    /// absent pin refuses by name instead of reading past the ceiling.
+    /// A bound spawn whose ceiling sits behind HEAD reads its ceiling when no
+    /// pin is given: the band-1 node answers, the band-2 node does not exist
+    /// there, and an explicit `@LATEST` past the ceiling still refuses by name.
     #[tokio::test]
-    async fn hylla_node_full_without_a_pin_refuses_past_a_bound_ceiling() {
+    async fn hylla_node_full_without_a_pin_reads_a_bound_ceiling_never_past_it() {
         let artifact = artifact();
         let n1 = node_at(
             &artifact,
@@ -425,6 +426,7 @@ mod tests {
             Snapshot::committed(2).unwrap(),
         );
         let id = n1.core.id.clone();
+        let late = n2.core.id.clone();
         let binding = AuthorityBinding {
             artifact: artifact.clone(),
             version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
@@ -433,14 +435,28 @@ mod tests {
         };
         let scope = ScopeBinding::unrestricted().with_authority(Some(binding));
         let server = server_with_bands(vec![n1, n2], scope).await;
+        let unpinned = |node: &str| NodeFullParams {
+            version_pin: None,
+            ..params_at(node, &artifact, "@LATEST")
+        };
+
+        server
+            .run_node_full(unpinned(id.as_str()))
+            .await
+            .expect("no pin reads the bound ceiling");
+        let err = server
+            .run_node_full(unpinned(late.as_str()))
+            .await
+            .expect_err("the band-2 node is past the ceiling");
+        assert!(matches!(
+            err,
+            ToolError::Storage(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
 
         let err = server
-            .run_node_full(NodeFullParams {
-                version_pin: None,
-                ..params_at(&id.to_string(), &artifact, "@LATEST")
-            })
+            .run_node_full(params_at(id.as_str(), &artifact, "@LATEST"))
             .await
-            .expect_err("latest is past the bound ceiling");
+            .expect_err("an explicit @LATEST is past the bound ceiling");
         assert!(matches!(
             err,
             ToolError::Scope(crate::McpError::SnapshotBoundExceeded { .. })

@@ -20,6 +20,7 @@ pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
 pub use hylla_prompt as prompt_profile;
+pub mod query_settings;
 pub mod registry;
 pub mod scope;
 pub mod skills_content;
@@ -81,8 +82,12 @@ pub mod tools {
     /// `hylla_ingest` — the privileged, `full`-tier-only ingest tool.
     pub mod ingest;
     /// Cross-node traversal/reverse-lookup tools: `hylla_graph_nav`
-    /// (bounded, scope-tunneling multi-hop nav) and `hylla_imports_find`.
+    /// (one-call multi-hop subgraph, scope-tunneling) and `hylla_imports_find`.
     pub mod link;
+    /// `hylla_query` — one query mixing keyword, vector and graph parts under
+    /// declared weights — plus the orch-only `hylla_settings_query_get` /
+    /// `hylla_settings_query_set` that declare its defaults.
+    pub mod query;
     /// `hylla_node_full` — full detail for a single node.
     pub mod read;
     /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
@@ -985,6 +990,7 @@ impl HyllaServer {
             + Self::read_tool_router()
             + Self::analytics_tool_router()
             + Self::link_tool_router()
+            + Self::query_tool_router()
             + Self::enrich_tool_router()
             + Self::concepts_tool_router()
             + Self::skill_tool_router()
@@ -3812,6 +3818,7 @@ mod tests {
             ("tools/gdd.rs", include_str!("tools/gdd.rs")),
             ("tools/ingest.rs", include_str!("tools/ingest.rs")),
             ("tools/link.rs", include_str!("tools/link.rs")),
+            ("tools/query.rs", include_str!("tools/query.rs")),
             ("tools/read.rs", include_str!("tools/read.rs")),
             ("tools/resolve.rs", include_str!("tools/resolve.rs")),
             ("tools/search.rs", include_str!("tools/search.rs")),
@@ -4089,7 +4096,7 @@ mod tests_conformance {
                  extra wire field is rejected, not silently ignored"
             );
 
-            // AC1a: artifact + branch are schema-mandatory, so a request that
+            // AC1a: the artifact and branch are schema-mandatory, so a request that
             // omits either fails deserialization before any handler/storage.
             let required = schema
                 .get("required")
@@ -4097,9 +4104,10 @@ mod tests_conformance {
                 .unwrap_or_else(|| {
                     panic!("{name} schema has no `required` array — authority is not mandatory")
                 });
+            let requires = |field: &str| required.iter().any(|v| v.as_str() == Some(field));
             for field in ["artifact_id", "branch"] {
                 assert!(
-                    required.iter().any(|v| v.as_str() == Some(field)),
+                    requires(field),
                     "{name} must make `{field}` mandatory (schema `required`) so a \
                      missing-authority call is rejected at deserialization"
                 );
@@ -4113,7 +4121,7 @@ mod tests_conformance {
                 "{name} must offer `version_pin`"
             );
             assert!(
-                !required.iter().any(|v| v.as_str() == Some("version_pin")),
+                !requires("version_pin"),
                 "{name} must not require `version_pin`: a query with no pin asks for the latest"
             );
         }
@@ -4257,11 +4265,11 @@ mod tests_conformance {
         }
     }
 
-    /// DL-257 at the shared funnel: an absent pin resolves to HEAD exactly as
-    /// an explicit `@LATEST` does, and a bound spawn whose ceiling sits behind
-    /// HEAD refuses it with the stable tag rather than answering from HEAD.
+    /// DL-257 at the shared funnel: unbound, an absent pin resolves to HEAD
+    /// exactly as `@LATEST` does. A bound spawn whose ceiling sits behind HEAD
+    /// reads its ceiling, and an explicit `@LATEST` past it still refuses.
     #[tokio::test]
-    async fn an_absent_pin_is_latest_and_a_bound_ceiling_still_refuses_it() {
+    async fn an_absent_pin_is_the_latest_the_caller_may_read() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let main = main_ref();
@@ -4305,12 +4313,23 @@ mod tests_conformance {
             ScopeBinding::unrestricted().with_authority(Some(binding)),
             storage,
         );
-        let err = match bound
+        let at_ceiling = bound
             .resolve_authority(main.artifact_id.to_string(), "main".into(), None, None)
+            .await
+            .expect("an absent pin on a bound spawn reads its ceiling");
+        assert_eq!(at_ceiling.at, SnapshotPredicate::At(one));
+
+        let err = match bound
+            .resolve_authority(
+                main.artifact_id.to_string(),
+                "main".into(),
+                Some("@LATEST"),
+                None,
+            )
             .await
         {
             Err(ToolError::Scope(err)) => err,
-            other => panic!("an absent pin past the ceiling must refuse, got {other:?}"),
+            other => panic!("an explicit @LATEST past the ceiling must refuse, got {other:?}"),
         };
         assert_eq!(
             err,
@@ -4319,6 +4338,6 @@ mod tests_conformance {
                 ceiling: one.value(),
             }
         );
-        assert_tagged_and_leak_free("absent pin", err, "snapshot-bound-exceeded", &[]);
+        assert_tagged_and_leak_free("explicit @LATEST", err, "snapshot-bound-exceeded", &[]);
     }
 }

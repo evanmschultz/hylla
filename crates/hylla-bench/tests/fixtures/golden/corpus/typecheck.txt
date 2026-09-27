@@ -1,0 +1,1 @@
+Type checking walks the syntax tree and assigns a type to every expression.

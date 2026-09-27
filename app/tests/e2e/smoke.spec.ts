@@ -58,22 +58,12 @@ test.describe("app shell", () => {
         currentWebview: { windowLabel: "main", label: "main" },
       };
       const callbacks = new Map<number, (data: unknown) => unknown>();
-      // Store plugin (@tauri-apps/plugin-store) shapes its replies per-command
-      // (entries/keys/values are always arrays, get is a [value, exists]
-      // tuple) — a flat `null` stub breaks destructuring/iteration in
-      // src/modules/spaces/lib/store.ts + settings/store.ts on mount.
+      // An app store's entries are always an array; a flat `null` breaks the
+      // iteration in the spaces and settings stores on mount.
       w.__TAURI_INTERNALS__.invoke = async (cmd: string) => {
         switch (cmd) {
-          case "plugin:store|entries":
-          case "plugin:store|keys":
-          case "plugin:store|values":
+          case "hylla_app_store_entries":
             return [];
-          case "plugin:store|get":
-            return [null, false];
-          case "plugin:store|length":
-            return 0;
-          case "plugin:store|has":
-            return false;
           default:
             return null;
         }
