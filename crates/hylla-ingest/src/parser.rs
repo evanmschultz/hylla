@@ -20,10 +20,10 @@ use bage::hashing::{XxHasher, norm_hash, raw_hash};
 use bage::inspect::{
     self, ExportFact, Facts, ImportFact, OpenedFile, ScopeTree, Scopes, Tier2Family,
 };
-use bage::parser::{Adapter, Lang, ParseError, ParserPort as BageParserPort};
+use bage::parser::{Adapter, Lang, Node as SyntaxNode, ParseError, ParserPort as BageParserPort};
 use bage::region::hash_region;
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_model::{HashHex, Locator, LocatorError};
+use hylla_model::{HashHex, Locator, LocatorError, ReExportRule};
 use thiserror::Error;
 
 /// Errors parsing a single file into a [`ParsedFile`].
@@ -257,6 +257,92 @@ pub struct FileFacts {
     /// Lexical scope tree: per-scope bindings + resolved value-identifier
     /// occurrences (bage `extract_scopes`, §8d). `None` = unsupported language.
     pub scopes: Option<ScopeTree>,
+    /// Every statement the language's declared rule reads as a re-export, in
+    /// source order; empty when no rule is declared for the language.
+    pub re_exports: Vec<ReExportSite>,
+}
+
+/// One re-exporting statement: where it sits, and each name inside it a
+/// language server is asked to place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReExportSite {
+    /// The statement's first byte: what decides which declaration re-exports.
+    pub start_byte: usize,
+    /// One past the statement's last byte: an answer inside the statement
+    /// places the name nowhere.
+    pub end_byte: usize,
+    /// Byte span of each node of a declared name kind inside the statement.
+    pub names: Vec<std::ops::Range<usize>>,
+}
+
+/// Every statement `rule` reads as a re-export in `path`, in source order.
+/// A statement is not searched for nested statements: none of the declared
+/// grammars nests one re-export inside another.
+fn re_export_sites(path: &Utf8Path, root: &SyntaxNode, rule: &ReExportRule) -> Vec<ReExportSite> {
+    fn visit(node: &SyntaxNode, rule: &ReExportRule, out: &mut Vec<ReExportSite>) {
+        if rule.skip.contains(&node.kind) {
+            return;
+        }
+        let marked = || {
+            rule.requires_child
+                .as_deref()
+                .is_none_or(|kind| node.children.iter().any(|child| child.kind == kind))
+        };
+        if node.named && rule.statements.contains(&node.kind) && marked() {
+            out.push(ReExportSite {
+                start_byte: node.start_byte,
+                end_byte: node.end_byte,
+                names: exposed(node, rule),
+            });
+            return;
+        }
+        for child in &node.children {
+            visit(child, rule, out);
+        }
+    }
+    let declared_file = rule.files.is_empty()
+        || path
+            .file_name()
+            .is_some_and(|name| rule.files.contains(name));
+    let mut out = Vec::new();
+    if declared_file {
+        visit(root, rule, &mut out);
+    }
+    out
+}
+
+/// Span of each name `node` exposes under `rule`: a qualifier's names only
+/// when nothing beside it exposes one.
+fn exposed(node: &SyntaxNode, rule: &ReExportRule) -> Vec<std::ops::Range<usize>> {
+    if node.named && rule.names.contains(&node.kind) {
+        return std::iter::once(node.start_byte..node.end_byte).collect();
+    }
+    if rule.skip.contains(&node.kind) {
+        return Vec::new();
+    }
+    let token = |at: Option<&SyntaxNode>, kinds: &std::collections::BTreeSet<String>| {
+        at.is_some_and(|t| !t.named && kinds.contains(&t.kind))
+    };
+    let (mut placed, mut qualifiers) = (Vec::new(), Vec::new());
+    for (i, child) in node.children.iter().enumerate() {
+        if !child.named {
+            continue;
+        }
+        let before = i.checked_sub(1).and_then(|j| node.children.get(j));
+        let qualifier =
+            token(node.children.get(i + 1), &rule.separators) || token(before, &rule.sources);
+        let names = exposed(child, rule);
+        if qualifier {
+            qualifiers.extend(names);
+        } else {
+            placed.extend(names);
+        }
+    }
+    if placed.is_empty() {
+        qualifiers
+    } else {
+        placed
+    }
 }
 
 /// Wraps a `bage::parser::Adapter` behind the one call `hylla-ingest` needs:
@@ -665,6 +751,22 @@ impl FileParser {
         src: &[u8],
         expected_raw_hash: Option<&HashHex>,
     ) -> Result<Option<FileFacts>, ParseFileError> {
+        self.extract_linkage_declared(file_path, src, expected_raw_hash, |_| None)
+    }
+
+    /// [`Self::extract_linkage_bytes`], also reading the re-exports `re_exports`
+    /// declares for the file's language — the rule is looked up by the
+    /// language's name, so which statements re-export is never decided here.
+    ///
+    /// # Errors
+    /// As [`Self::extract_linkage_bytes`].
+    pub fn extract_linkage_declared<'r>(
+        &self,
+        file_path: &Utf8Path,
+        src: &[u8],
+        expected_raw_hash: Option<&HashHex>,
+        re_exports: impl FnOnce(&str) -> Option<&'r ReExportRule>,
+    ) -> Result<Option<FileFacts>, ParseFileError> {
         if let Some(expected) = expected_raw_hash {
             let digest = raw_hash(&self.hasher, src);
             // bage's raw_hash is a fixed 16-hex-char digest, so parse cannot fail
@@ -698,6 +800,9 @@ impl FileParser {
             lang,
             tree,
         };
+        let re_exports = re_exports(lang.name())
+            .map(|rule| re_export_sites(file_path, &opened.tree.root, rule))
+            .unwrap_or_default();
         match inspect::extract_facts(&opened) {
             Facts::Supported { imports, exports } => {
                 // Scopes come off the SAME `opened` tree (§8d occurrence
@@ -716,8 +821,22 @@ impl FileParser {
                         exports,
                     },
                     scopes,
+                    re_exports,
                 }))
             }
+            // A declared rule is honoured whether or not bage models the
+            // language's imports: dropping its sites would read as "nothing
+            // re-exported".
+            Facts::Unsupported { .. } if !re_exports.is_empty() => Ok(Some(FileFacts {
+                linkage: FileLinkage {
+                    file_path: file_path.to_owned(),
+                    lang,
+                    imports: Vec::new(),
+                    exports: Vec::new(),
+                },
+                scopes: None,
+                re_exports,
+            })),
             Facts::Unsupported { .. } => Ok(None),
         }
     }
@@ -1028,6 +1147,119 @@ mod tests {
         assert_eq!(parsed.lang, Lang::Text);
         assert_eq!(parsed.blocks.len(), 2);
         assert!(parsed.blocks.iter().all(|b| b.kind == "line"));
+    }
+
+    /// The re-export sites of `src` under the SHIPPED rule for `path`'s
+    /// language, each as (statement text, name texts).
+    fn shipped_sites(path: &str, src: &str) -> Vec<(String, Vec<String>)> {
+        let rules = hylla_settings::shipped_unit_rules().expect("shipped seed parses");
+        let facts = FileParser::new()
+            .extract_linkage_declared(Utf8Path::new(path), src.as_bytes(), None, |language| {
+                rules
+                    .iter()
+                    .find(|r| r.language() == language)
+                    .and_then(hylla_model::UnitRules::re_exports)
+            })
+            .expect("parse")
+            .expect("a declared language has facts");
+        let word = |at: &std::ops::Range<usize>| src[at.clone()].to_owned();
+        facts
+            .re_exports
+            .iter()
+            .map(|site| {
+                let line = src[site.start_byte..].lines().next().unwrap_or_default();
+                (line.to_owned(), site.names.iter().map(word).collect())
+            })
+            .collect()
+    }
+
+    fn owned(sites: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+        sites
+            .iter()
+            .map(|(line, names)| {
+                (
+                    (*line).to_owned(),
+                    names.iter().map(|n| (*n).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// Only a `use` carrying a visibility re-exports, and only what it
+    /// exposes is placed: a path's last segment, each list item, an alias.
+    /// A module the path passes through is never placed — `a` in
+    /// `crate::a::Shown` is where `Shown` lives — except under a glob, where
+    /// the last module IS what is exposed.
+    #[test]
+    fn rust_re_exports_place_only_the_exposed_names() {
+        let src = "use crate::a::Hidden;\npub use crate::a::Shown;\npub(crate) use b::{C, D as E};\npub use f::*;\npub use a::b::*;\npub(in crate::x) use crate::lsp::symbols::first_import_uses;\npub use foo;\nmod inner {\n    pub use super::g::H;\n}\n";
+        assert_eq!(
+            shipped_sites("lib.rs", src),
+            owned(&[
+                ("pub use crate::a::Shown;", &["Shown"]),
+                ("pub(crate) use b::{C, D as E};", &["C", "D", "E"]),
+                ("pub use f::*;", &["f"]),
+                ("pub use a::b::*;", &["b"]),
+                (
+                    "pub(in crate::x) use crate::lsp::symbols::first_import_uses;",
+                    &["first_import_uses"]
+                ),
+                ("pub use foo;", &["foo"]),
+                ("pub use super::g::H;", &["H"]),
+            ])
+        );
+    }
+
+    /// Only an `export` naming a source module forwards anything, and the
+    /// source is placed only for `export *`, which names nothing else.
+    /// `export default "hello"` holds a string and forwards nothing.
+    #[test]
+    fn typescript_re_exports_are_the_exports_from_a_source() {
+        let src = "export { a, b as c } from \"./m\";\nexport * from \"./n\";\nexport { local };\nexport function own() {}\nimport { x } from \"./x\";\nconst local = 1;\nexport default \"hello\";\n";
+        for path in ["index.ts", "index.tsx", "index.js"] {
+            assert_eq!(
+                shipped_sites(path, src),
+                owned(&[
+                    ("export { a, b as c } from \"./m\";", &["a", "b", "c"]),
+                    ("export * from \"./n\";", &["./n"]),
+                ]),
+                "{path}"
+            );
+        }
+    }
+
+    /// A package's `__init__.py` re-exports through its module-scope
+    /// from-imports, placing the imported names; the module after `from` is
+    /// placed only for `import *`, and then as its last segment. An import in a
+    /// function binds a local, and a plain module's from-import is left to the
+    /// `imports` pass.
+    #[test]
+    fn python_re_exports_are_a_package_facades_from_imports() {
+        let src = "import os\nfrom .shapes import Square, area as a\nfrom . import helpers\nfrom pkg.deep import *\nfrom pkg.other import helper\ntry:\n    from .fast import speedy\nexcept ImportError:\n    pass\ndef f():\n    from pkg import X\nclass K:\n    from pkg import Y\n";
+        assert_eq!(
+            shipped_sites("pkg/__init__.py", src),
+            owned(&[
+                (
+                    "from .shapes import Square, area as a",
+                    &["Square", "area", "a"]
+                ),
+                ("from . import helpers", &["helpers"]),
+                ("from pkg.deep import *", &["deep"]),
+                ("from pkg.other import helper", &["helper"]),
+                ("from .fast import speedy", &["speedy"]),
+            ])
+        );
+        assert_eq!(shipped_sites("pkg/deep.py", src), owned(&[]));
+    }
+
+    /// No declared rule reads no re-export, whatever the file holds.
+    #[test]
+    fn an_undeclared_language_reads_no_re_export() {
+        let facts = FileParser::new()
+            .extract_linkage_bytes(Utf8Path::new("lib.rs"), b"pub use a::B;\n", None)
+            .expect("parse")
+            .expect("rust facts");
+        assert!(facts.re_exports.is_empty(), "{:?}", facts.re_exports);
     }
 
     /// Q5 TOCTOU: the matching first-parse hash lets the linkage re-read through;

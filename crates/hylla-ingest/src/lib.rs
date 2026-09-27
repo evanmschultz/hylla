@@ -21,6 +21,7 @@ pub mod lsp {
     pub mod implements;
     pub mod imports;
     pub mod pool;
+    pub mod re_exports;
     pub mod session;
     pub mod symbols;
     pub mod workspace;
@@ -80,7 +81,7 @@ pub use lsp::session::{
 };
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
 pub use not_read::{NotRead, NotReadGroup, NotReadReason};
-pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
+pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile, ReExportSite};
 pub use pipeline::{IngestError, IngestPipeline};
 pub use plan::{IngestPlan, KindSource, PlanGate, PlanRefusal, plan_kinds};
 pub use refutation::{
@@ -89,7 +90,7 @@ pub use refutation::{
 };
 pub use report::{
     ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
-    IngestReport, SkipReason, SkippedFile, UnservedLanguage,
+    IngestReport, ReExportGap, ReExportGapReason, SkipReason, SkippedFile, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

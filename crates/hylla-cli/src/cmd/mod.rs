@@ -160,9 +160,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             Ok(None)
         }
         Commands::Ingest { action } => match action {
-            ingest::IngestAction::Repo(args) => {
-                Ok(Some(Report::Ingest(ingest::run(config_path, args).await?)))
-            }
+            ingest::IngestAction::Repo(args) => Ok(Some(Report::Ingest(Box::new(
+                ingest::run(config_path, args).await?,
+            )))),
             ingest::IngestAction::Retractions(args) => Ok(Some(Report::Retraction(
                 retraction::run(config_path, args).await?,
             ))),

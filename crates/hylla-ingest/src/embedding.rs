@@ -1107,6 +1107,11 @@ impl EmbeddingUnits {
         self.rules.get(language)
     }
 
+    /// Where `language` re-exports, as declared; `None` asks nothing.
+    pub fn re_export_rule(&self, language: &str) -> Option<&hylla_model::ReExportRule> {
+        self.rules.get(language).and_then(UnitRules::re_exports)
+    }
+
     /// The declared rule for every language in `languages`, for the report.
     ///
     /// # Errors

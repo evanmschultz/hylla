@@ -11,7 +11,8 @@ use thiserror::Error;
 
 use crate::report::{
     ContentSplitReport, DeclaredBodyGap, EmbeddingReceiptSeed, EmbeddingRuleProvenance,
-    EmbeddingRunReportError, ImplementsGap, IngestReport, SkippedFile, UnservedLanguage,
+    EmbeddingRunReportError, ImplementsGap, IngestReport, ReExportGap, SkippedFile,
+    UnservedLanguage,
 };
 use crate::skiplist::SkipListReport;
 use crate::surfaces::lockfile::LockfileDependencyReport;
@@ -39,6 +40,9 @@ pub(crate) struct ReceiptSeed {
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
     pub(crate) declared_body_gaps: Vec<DeclaredBodyGap>,
+    /// Defaulted for the same reason as `unserved_languages`.
+    #[serde(default)]
+    pub(crate) re_export_gaps: Vec<ReExportGap>,
     pub(crate) lockfile_dependencies: Vec<LockfileDependencyReport>,
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
@@ -129,6 +133,7 @@ pub(crate) fn assemble_report(
         unserved_languages: seed.unserved_languages,
         implements_gaps: seed.implements_gaps,
         declared_body_gaps: seed.declared_body_gaps,
+        re_export_gaps: seed.re_export_gaps,
         lockfile_dependencies: seed.lockfile_dependencies,
         skip_list: seed.skip_list,
         embedding: seed.embedding.finish(content_applied)?,
@@ -220,6 +225,7 @@ mod tests {
         );
         assert!(seed.implements_gaps.is_empty(), "{seed:?}");
         assert!(seed.declared_body_gaps.is_empty(), "{seed:?}");
+        assert!(seed.re_export_gaps.is_empty(), "{seed:?}");
         assert_eq!(seed.carried_summary_vectors, 0);
     }
 
@@ -259,6 +265,27 @@ mod tests {
         assert_eq!(report.declared_body_gaps, [gap]);
     }
 
+    /// A resumed ingest names the same re-export the interrupted one could
+    /// not link to what it exposes.
+    #[test]
+    fn a_re_export_gap_survives_the_checkpoint_into_the_report() {
+        let gap = ReExportGap {
+            node_id: "example/foo@main::src/lib.rs".into(),
+            path: "src/lib.rs".into(),
+            line: 2,
+            name: Some("Thing".into()),
+            reason: crate::report::ReExportGapReason::ServerPlacedNowhere,
+        };
+        let seed = ReceiptSeed {
+            re_export_gaps: vec![gap.clone()],
+            ..seed_carrying(0)
+        };
+        let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
+        let report =
+            assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
+        assert_eq!(report.re_export_gaps, [gap]);
+    }
+
     fn seed_carrying(carried_summary_vectors: u64) -> ReceiptSeed {
         ReceiptSeed {
             files_walked: 0,
@@ -270,6 +297,7 @@ mod tests {
             unserved_languages: Vec::new(),
             implements_gaps: Vec::new(),
             declared_body_gaps: Vec::new(),
+            re_export_gaps: Vec::new(),
             lockfile_dependencies: Vec::new(),
             skip_list: SkipListReport::default(),
             embedding: EmbeddingReceiptSeed::vectorless(0),

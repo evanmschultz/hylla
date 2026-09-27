@@ -1182,6 +1182,43 @@ impl From<hylla_ingest::DeclaredBodyGap> for DeclaredBodyGapDto {
     }
 }
 
+/// One exposed name, or a statement with none, left with no edge to what it
+/// exposes: the node holding it is summarised without what it forwards.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReExportGapDto {
+    /// The re-exporting node's id.
+    pub node_id: String,
+    /// Root-relative path of the file holding the statement.
+    pub path: String,
+    /// One-based line of the name, or of the statement when it has none.
+    pub line: u32,
+    /// The name's source text; absent when the statement has no name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `server_placed_nowhere`: the server defined this name nowhere.
+    /// `no_name_to_place`: the statement names only keywords.
+    /// `re_exports_itself`: the server placed the name only at the
+    /// re-exporting node.
+    pub reason: String,
+}
+
+impl From<hylla_ingest::ReExportGap> for ReExportGapDto {
+    fn from(g: hylla_ingest::ReExportGap) -> Self {
+        let reason = match g.reason {
+            hylla_ingest::ReExportGapReason::ServerPlacedNowhere => "server_placed_nowhere",
+            hylla_ingest::ReExportGapReason::NoNameToPlace => "no_name_to_place",
+            hylla_ingest::ReExportGapReason::ReExportsItself => "re_exports_itself",
+        };
+        Self {
+            node_id: g.node_id,
+            path: g.path,
+            line: g.line,
+            name: g.name,
+            reason: reason.into(),
+        }
+    }
+}
+
 /// One declared skip-list list, wire-shaped.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DeclaredSkipListDto {
@@ -1329,6 +1366,9 @@ pub struct IngestOutput {
     /// their body. Each is summarised from nothing, and so is every container
     /// above it. Empty means every such declaration was linked.
     pub declared_body_gaps: Vec<DeclaredBodyGapDto>,
+    /// Re-exporting statements (`pub use`, `export … from`, `from m import`)
+    /// left with no edge to what they expose. Empty means every one was linked.
+    pub re_export_gaps: Vec<ReExportGapDto>,
     /// The skip list applied and every file it kept out of the walk.
     pub skip_list: SkipListDto,
     /// The declared character size units were split at, and every unit that
@@ -1402,6 +1442,11 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .declared_body_gaps
                 .into_iter()
                 .map(DeclaredBodyGapDto::from)
+                .collect(),
+            re_export_gaps: r
+                .re_export_gaps
+                .into_iter()
+                .map(ReExportGapDto::from)
                 .collect(),
             skip_list: r.skip_list.into(),
             split_max_chars: r.content_splits.limit_chars,
@@ -2339,6 +2384,47 @@ mod tests {
             json["declared_body_gaps"][1]["reason"],
             "server_placed_nowhere"
         );
+    }
+
+    /// A re-export left with no edge to what it exposes is named on the wire
+    /// with where it is and why.
+    #[test]
+    fn ingest_output_names_every_re_export_gap_on_the_wire() {
+        let gap = |line, name: Option<&str>, reason| hylla_ingest::ReExportGap {
+            node_id: "a".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            line,
+            name: name.map(str::to_owned),
+            reason,
+        };
+        let report = hylla_ingest::IngestReport {
+            re_export_gaps: vec![
+                gap(1, None, hylla_ingest::ReExportGapReason::NoNameToPlace),
+                gap(
+                    2,
+                    Some("nothere"),
+                    hylla_ingest::ReExportGapReason::ServerPlacedNowhere,
+                ),
+                gap(
+                    3,
+                    Some("./index"),
+                    hylla_ingest::ReExportGapReason::ReExportsItself,
+                ),
+            ],
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        let json = serde_json::to_value(&out).expect("serialize");
+        let gaps = &json["re_export_gaps"];
+        assert_eq!(gaps[0]["path"], "src/lib.rs");
+        assert_eq!(gaps[0]["line"], 1);
+        assert_eq!(gaps[0]["node_id"], "a");
+        assert_eq!(gaps[0]["reason"], "no_name_to_place");
+        assert!(gaps[0].get("name").is_none(), "{gaps}");
+        assert_eq!(gaps[1]["reason"], "server_placed_nowhere");
+        assert_eq!(gaps[1]["name"], "nothere");
+        assert_eq!(gaps[2]["reason"], "re_exports_itself");
+        assert_eq!(gaps[2]["name"], "./index");
     }
 
     /// The load-bearing acceptance behavior: ingesting a real fixture
