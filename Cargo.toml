@@ -7,7 +7,8 @@ exclude = ["app/src-tauri", "mobile/src-tauri"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.96"
+# WHY equal to rust-toolchain.toml: the only compiler we build and test with is the declared floor.
+rust-version = "1.98.1"
 license = "Apache-2.0"
 repository = "https://github.com/evanmschultz/hylla"
 authors = ["Evan Schultz <evan@hylla.io>"]

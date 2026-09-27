@@ -15047,3 +15047,18 @@ Considered and rejected: removing the CLI so the app is the only binary.
 
 Broken if: a desktop-only install that fails for want of a `hylla` or `lagom` on PATH; a
 headless deployment that needs a display.
+
+## DL-400 · CLI SIZE GOAL REBASELINED TO 46 MiB; rust-version TRACKS THE TOOLCHAIN (dev-ruled 2026-09-26)
+
+1. **The full-CLI size tripwire moves from 45 to 46 MiB** (rebaselining DL-314 under DL-111). Measured
+   at `f07af6235`: 47,736,672 bytes = 45.53 MiB. History: 42.99 (09-23/09-25) → 44.93 (09-26 midday)
+   → 45.53. lagom's four crates add ~79 KiB `.text`; a build with the gate stubbed out is 45.43 MiB.
+   The growth is the day's new Hylla functionality, not removable bloat. The HTTP/2 feature of
+   `reqwest` (h2 ≈ 204 KiB `.text`) was considered and kept pending measurement.
+2. **The workspace `rust-version` equals the pinned toolchain** (`rust-toolchain.toml`, 1.98.1): the
+   declared floor is the only compiler we build and test with.
+3. **Owed to lagom (DL-307):** lagom-proxy inherits `tokio = { features = ["full"] }`; it declares only
+   the tokio features it uses.
+
+Broken if: a size goal raised without the measured numbers; a `rust-version` older than the
+toolchain.

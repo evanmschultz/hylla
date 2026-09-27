@@ -189,6 +189,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "ingest-refuse.spec.ts": "not-readiness",
   // A manual look script, not a tier spec; its wait still reads readiness.
   "hud-look.mjs": claimant(1),
+  "hylla-views.spec.ts": "not-readiness",
   "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",

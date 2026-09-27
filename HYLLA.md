@@ -906,8 +906,8 @@ paragraph.
 - **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate blocking
   needed capability (dev-ruled 2026-07-13, clarified by DL-110/DL-111). Q3 + client checks =
   measurement tripwires that may hold a checkpoint red pending explicit review/rebaseline, not
-  immutable MVP or fixed-value merge vetoes. Current measured goals: full CLI ≤45 MiB (dev-ruled
-  2026-09-09, DL-314), slim sidecar ≤22 MiB (re-baseline at Q4); JS bundle keeps
+  immutable MVP or fixed-value merge vetoes. Current measured goals: full CLI ≤46 MiB (DL-400,
+  rebaselining DL-314), slim sidecar ≤22 MiB (re-baseline at Q4); JS bundle keeps
   measured size-limit goals — bumping/rebaselining them for justified graph capability is
   AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls + tree-sitter — deliberate); no vanity
   chasing.
