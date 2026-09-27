@@ -7,8 +7,8 @@
 **THIS TABLE CARRIES NORMATIVE BOUNDARIES ONLY — WHAT EACH CRATE IS FOR, AND THE RULES THAT BIND IT.
 IT HOLDS NO STATE.** No line numbers, no caller counts, no `SHIPS`/`LANDED`/`ZERO`/`is fixed`, no test
 names, no correction narrative. Those rot the moment they are written, and every one of them has at
-some point told an agent that finished work was unbuilt. **State lives in the cascade records,
-graphify, and git — never here.** To learn what exists, query graphify and read the bytes (§7).
+some point told an agent that finished work was unbuilt. **State lives in graphify, git and the
+board — never here.** To learn what exists, query graphify and read the bytes (§7).
 A cell that states a fact about the current tree is a DEFECT in this file, not information.
 §1/§3/§8 rules are not restated here.
 

@@ -2,9 +2,7 @@
 # files stay tracked. Scoping ingest per project belongs in settings.db
 # (docs/DEFERRED.md RM35) — this file is the interim lever.
 
-# Cascade node records and evidence captures are process transcripts, not
-# product source. Ingesting them costs LSP analysis and embedding tokens on
-# ~5,100 files and puts our own planning history into the graph a reader
-# searches for how Hylla works.
-docs/cascades/
+# Evidence captures are process transcripts, not product source. Ingesting
+# them costs LSP analysis and embedding tokens and puts our own working
+# history into the graph a reader searches for how Hylla works.
 docs/evidence/
