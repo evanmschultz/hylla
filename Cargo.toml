@@ -29,7 +29,7 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 # schemars 1.x is the line rmcp 2.x derives tool schemas with (bumped from 0.8 at wave-4 pre-step)
 schemars = "=1.2.1"
-toml = "=1.1.2"
+toml = "=1.1.6"
 # errors / logging
 thiserror = "=2.0.20"
 anyhow = "=1.0.103"
@@ -86,9 +86,9 @@ url = { version = "=2.5.8", features = ["serde"] }
 # MCP gatekeeper (own org; git-pin = allowed class, not on crates.io)
 # ONE tag for both: lagom-proxy reaches lagom-core through lagom's own workspace, so two tags
 # would build two `lagom_core` crates whose `Policy` types do not unify.
-lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.0" }
+lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.1" }
 # The gate: Hylla runs lagom's stdio proxy inside its own binary, so lagom is never a separate install.
-lagom-proxy = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.0" }
+lagom-proxy = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.1" }
 # sandboxed workflow-hook JS runtime (vendors quickjs-ng; QJS1 must fail-loud reject the proven
 # memory_bytes host-crash band until an audited upstream fix removes it)
 # NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. app/src-tauri's lock resolves 0.12.2.
