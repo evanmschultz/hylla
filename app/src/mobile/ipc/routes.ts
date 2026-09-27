@@ -98,7 +98,6 @@ export class PhoneRefused extends Error {
 // The desktop page's own reload lifecycle: from the phone each would cut or end
 // the desktop's terminals.
 const NEVER_SENT = new Map([
-  ["pty_close_all", "it closes every terminal on the desktop"],
   ["pty_detach_all", "it cuts every desktop terminal off its window"],
   ["pty_reap_unclaimed", "it closes desktop terminals"],
   ["pty_reattach", "it takes a desktop terminal from its window"],

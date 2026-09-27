@@ -57,6 +57,26 @@ export function claimLiveShells(
   return { tabs: out, claims };
 }
 
+/**
+ * Leaf id to its declared launch command, for every restored desktop leaf that
+ * has one. A leaf that takes its live shell back never runs it: the command
+ * already ran in that shell.
+ */
+export function restoredLaunches(tabs: Tab[]): Map<number, string> {
+  const out = new Map<number, string>();
+  const walk = (node: PaneNode) => {
+    if (isLeaf(node)) {
+      if (node.launch !== undefined) out.set(node.id, node.launch);
+      return;
+    }
+    for (const c of node.children) walk(c);
+  };
+  for (const t of tabs) {
+    if (t.kind === "terminal" && !t.remote) walk(t.paneTree);
+  }
+  return out;
+}
+
 /** Ends every desktop shell no restored leaf took, so none runs unseen. */
 export async function reapUnclaimed(keep: Iterable<number>): Promise<void> {
   const closed = await invoke<number>("pty_reap_unclaimed", {

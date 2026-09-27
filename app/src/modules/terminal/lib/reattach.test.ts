@@ -1,8 +1,8 @@
 import { hydrateTabs, serializeTabs } from "@/modules/spaces/lib/serialize";
 import type { TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { describe, expect, it, vi } from "vitest";
-import { isLeaf, type PaneNode } from "./panes";
-import { claimLiveShells } from "./reattach";
+import { findLeafLaunch, isLeaf, type PaneNode, setLeafLaunch } from "./panes";
+import { claimLiveShells, restoredLaunches } from "./reattach";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -86,5 +86,51 @@ describe("a reload's shells", () => {
     expect(leaves((tabs[0] as TerminalTab).paneTree)).toEqual([
       { id: 3, pty: undefined },
     ]);
+  });
+});
+
+describe("a declared launch command", () => {
+  const split = (): PaneNode => ({
+    kind: "split",
+    id: 2,
+    dir: "row",
+    children: [
+      { kind: "leaf", id: 3 },
+      { kind: "leaf", id: 4 },
+    ],
+  });
+
+  it("is set on one terminal, cleared, and left alone elsewhere", () => {
+    const set = setLeafLaunch(split(), 4, "tmux new -A -s orch");
+    expect(findLeafLaunch(set, 4)).toBe("tmux new -A -s orch");
+    expect(findLeafLaunch(set, 3)).toBeUndefined();
+    const cleared = setLeafLaunch(set, 4, undefined);
+    expect(findLeafLaunch(cleared, 4)).toBeUndefined();
+    expect(cleared).toEqual(split());
+    // Same value: the tree is returned as is, so nothing re-saves.
+    expect(setLeafLaunch(set, 4, "tmux new -A -s orch")).toBe(set);
+  });
+
+  it("survives a save and a relaunch on the leaf it was set on", () => {
+    const tree = setLeafLaunch(split(), 4, "tmux new -A -s orch");
+    const saved = serializeTabs([tab(1, tree)], () => null);
+    // What reaches the store is plain JSON.
+    const stored = JSON.parse(JSON.stringify(saved));
+    let next = 100;
+    const [restored] = hydrateTabs(stored, "default", () => next++);
+    const out = (restored as TerminalTab).paneTree;
+    const ids = out.kind === "split" ? out.children.map((c) => c.id) : [];
+
+    expect([...restoredLaunches([restored])]).toEqual([
+      [ids[1], "tmux new -A -s orch"],
+    ]);
+  });
+
+  it("is never read from a tab mirroring a desktop session", () => {
+    const mirrored: TerminalTab = {
+      ...tab(1, { kind: "leaf", id: 3, launch: "tmux attach" }),
+      remote: { sessionId: 1 } as unknown as TerminalTab["remote"],
+    };
+    expect(restoredLaunches([mirrored]).size).toBe(0);
   });
 });

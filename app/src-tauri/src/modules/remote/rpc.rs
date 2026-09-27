@@ -754,7 +754,7 @@ mod tests {
                     admitted("remote_pty_take_over"),
                     admitted("secrets_get"),
                     admitted("secrets_get_all"),
-                    admitted("pty_close_all"),
+                    admitted("pty_reap_unclaimed"),
                     admitted("open_settings_window"),
                     admitted("remote_pairing_show"),
                     admitted("remote_device_revoke"),

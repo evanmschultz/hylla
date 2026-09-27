@@ -924,4 +924,86 @@ describe("useTerminalSession desktop leaf", () => {
       spawnError.mockRestore();
     }
   });
+
+  describe("a declared launch command", () => {
+    const CMD = "tmux new -A -s orch";
+
+    it("is typed into the new shell a relaunch gives the leaf, once", async () => {
+      const leafId = nextLeaf;
+      session.claimRestoreLaunch(leafId, CMD);
+      const { mod } = await mount();
+      await waitFor(() => expect(typed()).toEqual([`${CMD}\r`]));
+
+      // The shell exiting and a new one starting is not a restart.
+      await mod.respawnSession(leafId);
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      await microtasks();
+      expect(typed()).toEqual([`${CMD}\r`]);
+    });
+
+    it("is never typed into a live shell a reload takes back", async () => {
+      const { mod, leafId } = await reattachWith(
+        { cols: 80, rows: 24, replayed: "full", replayBytes: 0 },
+        (_onData, leaf) => session.claimRestoreLaunch(leaf, CMD),
+      );
+      await microtasks();
+      expect(typed()).toEqual([]);
+
+      // Nor held for the next shell: it already ran in this one.
+      mockIPC((cmd, args) => {
+        if (cmd.startsWith("plugin:event|")) return null;
+        calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+        return cmd === "pty_open" ? 41 : null;
+      });
+      await mod.respawnSession(leafId);
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      await microtasks();
+      expect(typed()).toEqual([]);
+    });
+
+    it("runs in the new shell when the reloaded one is gone", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      mockIPC((cmd, args) => {
+        if (cmd.startsWith("plugin:event|")) return null;
+        calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+        if (cmd === "pty_reattach")
+          throw new Error("pty_reattach: no session 57");
+        if (cmd === "pty_open") return 41;
+        return null;
+      });
+      try {
+        const leafId = nextLeaf;
+        session.claimRestoredPty(leafId, 57);
+        session.claimRestoreLaunch(leafId, CMD);
+        await mount();
+        await waitFor(() => expect(typed()).toEqual([`${CMD}\r`]));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("holding a control byte is refused in the terminal and never typed", async () => {
+      const leafId = nextLeaf;
+      session.claimRestoreLaunch(leafId, "tmux\rrm -rf ~");
+      await mount();
+      const term = termOf(leafId);
+      await waitFor(() => {
+        term.flush();
+        expect(term.events.join("")).toContain(
+          "restart command was not run: it holds a control character",
+        );
+      });
+      expect(typed()).toEqual([]);
+    });
+
+    it("is dropped with a leaf closed before it was shown", async () => {
+      const leafId = nextLeaf;
+      session.claimRestoreLaunch(leafId, CMD);
+      session.disposeSession(leafId);
+      const { mod } = await mount();
+      await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+      await microtasks();
+      expect(typed()).toEqual([]);
+    });
+  });
 });

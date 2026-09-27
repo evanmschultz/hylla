@@ -417,7 +417,6 @@ mod tests {
         let kept_out = [
             "secrets_get",
             "secrets_get_all",
-            "pty_close_all",
             "pty_detach_all",
             "pty_reap_unclaimed",
             "pty_reattach",

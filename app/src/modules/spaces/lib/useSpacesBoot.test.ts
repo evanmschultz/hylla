@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   calls: [] as { cmd: string; args?: unknown }[],
   claimed: [] as [number, number][],
+  launches: [] as [number, string][],
   phone: false,
   saved: [] as unknown[],
 }));
@@ -48,6 +49,8 @@ vi.mock("@/modules/settings/settingsSheet", () => ({
 }));
 vi.mock("@/modules/terminal/lib/useTerminalSession", () => ({
   claimRestoredPty: (leaf: number, pty: number) => h.claimed.push([leaf, pty]),
+  claimRestoreLaunch: (leaf: number, cmd: string) =>
+    h.launches.push([leaf, cmd]),
   disposeSession: () => {},
 }));
 
@@ -80,6 +83,7 @@ async function boot(): Promise<Tab[]> {
 beforeEach(() => {
   h.calls = [];
   h.claimed = [];
+  h.launches = [];
   h.phone = false;
   h.saved = [
     {
@@ -109,6 +113,33 @@ describe("booting after a reload", () => {
       "pty_reap_unclaimed",
     ]);
     expect(h.calls[1].args).toEqual({ keep: [5] });
+  });
+
+  it("hands each leaf its saved launch command, whether or not its shell lived", async () => {
+    h.saved = [
+      {
+        kind: "terminal",
+        tree: {
+          kind: "split",
+          dir: "row",
+          children: [
+            { kind: "leaf", pty: 5, launch: "tmux new -A -s orch" },
+            { kind: "leaf", pty: 3, launch: "zellij attach -c work" },
+            { kind: "leaf" },
+          ],
+        },
+      },
+    ];
+    const tabs = await boot();
+    const tree = (tabs[0] as TerminalTab).paneTree;
+    const ids = tree.kind === "split" ? tree.children.map((c) => c.id) : [];
+
+    // The session layer drops the first unrun: its shell (5) came back live.
+    expect(h.claimed).toEqual([[ids[0], 5]]);
+    expect(h.launches).toEqual([
+      [ids[0], "tmux new -A -s orch"],
+      [ids[1], "zellij attach -c work"],
+    ]);
   });
 
   it("the phone ends no desktop shell", async () => {

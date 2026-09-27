@@ -44,7 +44,8 @@ it("a load detaches live shells for reattach and never kills them", async () => 
   const { liveAtBoot } = await import("@/modules/terminal/lib/reattach");
 
   expect(seen.calls).toContain("pty_detach_all");
-  expect(seen.calls).not.toContain("pty_close_all");
+  expect(seen.calls).not.toContain("pty_reap_unclaimed");
+  expect(seen.calls).not.toContain("pty_close");
   expect([...liveAtBoot()]).toEqual([4, 7]);
   expect(seen.menuBlockedAtDetach).toBe(true);
   const deep = document.createElement("span");

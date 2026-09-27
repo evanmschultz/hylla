@@ -15,6 +15,7 @@ import {
 import type { BlockMode } from "../block/lib/modeMachine";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
+import { launchCommandFault } from "./launchCommand";
 import {
   createShellIntegrationState,
   registerCwdHandler,
@@ -797,6 +798,38 @@ export function claimRestoredPty(leafId: number, ptyId: number): void {
   restoredPty.set(leafId, ptyId);
 }
 
+/** Restored leaves' declared launch commands, not yet run. */
+const restoreLaunch = new Map<number, string>();
+
+/**
+ * The leaf's first NEW shell gets `cmd` typed into it. A leaf that takes its
+ * live shell back drops it unrun, or a reload would type it into whatever that
+ * shell is running.
+ */
+export function claimRestoreLaunch(leafId: number, cmd: string): void {
+  restoreLaunch.set(leafId, cmd);
+}
+
+function runRestoreLaunch(leafId: number, pty: PtySession): void {
+  const cmd = restoreLaunch.get(leafId);
+  if (cmd === undefined) return;
+  // Once: a respawn after the shell exits is a plain shell.
+  restoreLaunch.delete(leafId);
+  const fault = launchCommandFault(cmd);
+  if (fault) {
+    deliverPtyBytes(
+      leafId,
+      textEncoder.encode(
+        `\r\n\x1b[31m[hylla] this terminal's restart command was not run: ${fault}. Set it again from the tab's menu.\x1b[0m\r\n`,
+      ),
+    );
+    return;
+  }
+  // Typed, not passed to the shell's argv: the tty holds it until the prompt
+  // reads it, whatever shell the user runs.
+  void pty.write(`${cmd}\r`);
+}
+
 async function openPtyForSession(
   leafId: number,
   s: Session,
@@ -837,6 +870,7 @@ async function openPtyForSession(
     try {
       const got = await reattachPty(live, { ...handlers, onData: gate.onData });
       gate.open(got);
+      restoreLaunch.delete(leafId);
       return got.session;
     } catch (e) {
       console.warn("[hylla] reattach failed, starting a new shell:", e);
@@ -863,6 +897,7 @@ async function openPtyForSession(
   ) {
     void pty.resize(s.cols, s.rows);
   }
+  runRestoreLaunch(leafId, pty);
   return pty;
 }
 
@@ -1200,6 +1235,7 @@ export function disposeSession(leafId: number): void {
       console.error("[hylla] pty_close failed for restored shell", e),
     );
   }
+  restoreLaunch.delete(leafId);
   const s = sessions.get(leafId);
   if (!s) return;
   s.disposed = true;

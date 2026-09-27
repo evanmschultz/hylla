@@ -24,8 +24,17 @@ const FEATURE_TITLE: Record<FeatureKind, string> = VIEW_NAME;
 export type PtyOf = (leafId: number) => number | null;
 
 export type SerializedNode =
-  /** `pty` lets a reload find the leaf's running shell; a relaunch finds none. */
-  | { kind: "leaf"; cwd?: string; active?: boolean; pty?: number }
+  /**
+   * `pty` lets a reload find the leaf's running shell; a relaunch finds none.
+   * `launch` is the user's command for the new shell a relaunch gives it.
+   */
+  | {
+      kind: "leaf";
+      cwd?: string;
+      active?: boolean;
+      pty?: number;
+      launch?: string;
+    }
   | { kind: "split"; dir: SplitDir; children: SerializedNode[] };
 
 export type SerializedTab =
@@ -68,6 +77,7 @@ function serializeNode(
       ...(node.cwd !== undefined && { cwd: node.cwd }),
       ...(node.id === activeLeafId && { active: true }),
       ...(pty !== undefined && { pty }),
+      ...(node.launch !== undefined && { launch: node.launch }),
     };
   }
   return {
@@ -157,6 +167,9 @@ function hydrateNode(
       id,
       ...(node.cwd !== undefined && { cwd: node.cwd }),
       ...(typeof node.pty === "number" && { pty: node.pty }),
+      // Kept as stored, whatever it holds: the shell refuses a bad one out loud
+      // (useTerminalSession), where dropping it here would lose it silently.
+      ...(node.launch !== undefined && { launch: node.launch }),
     };
   }
   const children = node.children.map((c) => hydrateNode(c, allocId, acc));

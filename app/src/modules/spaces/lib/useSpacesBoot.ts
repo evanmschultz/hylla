@@ -8,8 +8,12 @@ import {
   claimLiveShells,
   liveAtBoot,
   reapUnclaimed,
+  restoredLaunches,
 } from "@/modules/terminal/lib/reattach";
-import { claimRestoredPty } from "@/modules/terminal/lib/useTerminalSession";
+import {
+  claimRestoredPty,
+  claimRestoreLaunch,
+} from "@/modules/terminal/lib/useTerminalSession";
 import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import { useEffect, useRef } from "react";
 import { activeSpaceEnv, freshTabCwd } from "./activeSpace";
@@ -107,6 +111,9 @@ export function useSpacesBoot({
           liveAtBoot(),
         );
         for (const [leafId, ptyId] of claims) claimRestoredPty(leafId, ptyId);
+        for (const [leafId, cmd] of restoredLaunches(restored)) {
+          claimRestoreLaunch(leafId, cmd);
+        }
         keep = claims.values();
 
         const active =
