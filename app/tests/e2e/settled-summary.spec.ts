@@ -187,6 +187,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "graph.spec.ts": claimant(1),
   "hover-sweep.ts": "not-readiness",
   "ingest-refuse.spec.ts": "not-readiness",
+  "ingest-wait.spec.ts": "not-readiness",
   // A manual look script, not a tier spec; its wait still reads readiness.
   "hud-look.mjs": claimant(1),
   "hylla-views.spec.ts": "not-readiness",
@@ -204,6 +205,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",
   "settings-prompts.spec.ts": "not-readiness",
+  "settings-shipped-defaults.spec.ts": "not-readiness",
+  "settings-trust.spec.ts": "not-readiness",
   "settled-summary.spec.ts": "fixture",
   "sidebars.spec.ts": "not-readiness",
   "smoke.spec.ts": "not-readiness",
