@@ -22,9 +22,11 @@
 //! This spine is the multimodal/lossless layer only. The bottom-up
 //! ENRICHMENT hierarchy papers are summarized/mapped over (SPEC §6.6.7) is
 //! the `doc.Chunk` tree [`crate::builder::chunk`] hangs UNDER each
-//! `doc.Page`: [`DocLoadBuilder::build_file`] runs the deterministic chunker
-//! on every page's extracted text and appends those `doc.Chunk` nodes +
-//! `page contains chunk` edges to the same [`DocLoadOutput`].
+//! `doc.Page`: [`DocLoadBuilder::build_file`] splits every page's extracted
+//! text at the declared size and appends those `doc.Chunk` nodes +
+//! `page contains chunk` edges to the same [`DocLoadOutput`]. The chunks hold
+//! the page's text and the page holds none, so it is stored once (DL-348
+//! item 7) and the page reads back as its chunks in `chunk-n` order.
 
 use camino::Utf8Path;
 use hylla_doc::DocLoader;
@@ -35,8 +37,9 @@ use hylla_model::{
 use hylla_storage::BlobStore;
 use thiserror::Error;
 
-use crate::builder::chunk::{self, ChunkParams};
+use crate::builder::chunk;
 use crate::plan::MintedKinds;
+use crate::split::SplitSize;
 
 /// The paged spine's two kinds, named because the prompt taxonomy keys on them
 /// and a guard that re-spells them cannot notice a rename here.
@@ -108,28 +111,25 @@ pub struct DocLoadOutput {
 /// non-byte-addressable document.
 pub struct DocLoadBuilder<'l, L: DocLoader> {
     loader: &'l L,
-    /// Paragraph-alignment/sizing knobs for the per-page §6.6.7 chunker.
-    /// Defaults to [`ChunkParams::default`] (the spec 500–1000/overlap
-    /// values); a caller holding a `hylla-config` `Cascade` resolves
-    /// `doc.chunk.*` and injects overrides via [`DocLoadBuilder::with_params`]
-    /// — `hylla-ingest` itself never reads config/env (it has no such dep).
-    params: ChunkParams,
+    /// The declared split size pages are chunked at; `None` keeps each page
+    /// one chunk. Taken from the content-embedding runtime, the one
+    /// constructor that checks a size against the model's cap.
+    split: Option<SplitSize>,
 }
 
 impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
-    /// Builds a `DocLoadBuilder` over `loader` with default chunk params.
+    /// Builds a `DocLoadBuilder` over `loader` that keeps each page one chunk.
     pub fn new(loader: &'l L) -> Self {
         Self {
             loader,
-            params: ChunkParams::default(),
+            split: None,
         }
     }
 
-    /// Overrides the per-page chunker's [`ChunkParams`] (the binary-edge
-    /// injection point for config-resolved `doc.chunk.*` values, §6.6.7/R4).
+    /// Chunks every page at the declared `size` (DL-319, DL-320).
     #[must_use]
-    pub fn with_params(mut self, params: ChunkParams) -> Self {
-        self.params = params;
+    pub fn with_split_size(mut self, size: Option<SplitSize>) -> Self {
+        self.split = size;
         self
     }
 
@@ -213,18 +213,11 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
                 .segment(file_segment.clone())
                 .segment(page.index.to_string())
                 .build();
-            out.nodes.push(page_node(
-                &page_id,
-                &scope,
-                page.index,
-                version,
-                page.text.clone(),
-            ));
+            out.nodes
+                .push(page_node(&page_id, &scope, page.index, version));
             out.edges
                 .push(contains_edge(&doc_id, &page_id, &scope, version));
 
-            // §6.6.7 enrichment tree: deterministic paragraph-aligned
-            // chunks hung under THIS page as its `doc.Chunk` leaves.
             let chunks = chunk::build_page_chunks(
                 artifact,
                 &scope,
@@ -232,7 +225,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
                 &page_segments,
                 version,
                 &page.text,
-                &self.params,
+                self.split,
             );
             out.nodes.extend(chunks.nodes);
             out.edges.extend(chunks.edges);
@@ -266,15 +259,10 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
     }
 }
 
-/// Builds one `doc.Page` node, persisting Layer2's extracted page text
-/// (SPEC §6.6.6) into `NodeCore.content` — page text has no byte-addressable
-/// locator to fall back on for later recall (`locator: None`, unlike
-/// code/markdown nodes, whose text is always reconstructible from the source
-/// file at their locator's range), so it must land in `content` directly or
-/// be lost after ingest. `content: None` (rather than `Some(String::new())`)
-/// for a page whose extraction yielded no text, so downstream readers/search
-/// see an honest "no text" rather than an indexable-but-empty string.
-fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot, text: String) -> Node {
+/// Builds one `doc.Page` node. It holds no text: its `doc.Chunk` children do,
+/// so the page's content is stored once and a page is summarised from its
+/// chunks like any container.
+fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -282,7 +270,7 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot, text: 
             kind: PAGED_PAGE_KIND.into(),
             name: format!("page-{index}").into(),
             locator: None,
-            content: (!text.is_empty()).then_some(text),
+            content: None,
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
@@ -424,6 +412,7 @@ mod file_root_kind_lockstep_tests {
                 version,
                 &crate::source::SourceTree::dir(root),
                 file,
+                None,
             )
             .await
             .expect("every fixture route builds");

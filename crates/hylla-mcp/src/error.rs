@@ -24,7 +24,7 @@ pub enum McpError {
     /// human `Trusted` fails LOUD here. `path` is the CANONICALIZED
     /// (symlink-resolved) real path checked — never the raw lexical input — so
     /// the message names exactly what was denied.
-    #[error("trust-required: repo path `{path}` is not trusted (decision: {decision:?})")]
+    #[error("trust-required: `{path}` {}", untrusted_next_step(*.decision))]
     UntrustedRepo {
         /// The canonicalized real path that failed the trust gate.
         path: String,
@@ -180,6 +180,20 @@ pub enum McpError {
         /// The bage-resolved code language name the L1 registry is missing.
         language: String,
     },
+}
+
+/// What is true for the refused path, and the one step that changes it. A
+/// denial never raises a new request, so telling the agent the owner "will be
+/// asked" would be false there; a denial is changed in the app's settings.
+fn untrusted_next_step(decision: TrustDecision) -> &'static str {
+    match decision {
+        TrustDecision::Denied => {
+            "is marked not trusted. Change it in Hylla Settings > Trusted folders."
+        }
+        TrustDecision::Unknown | TrustDecision::Trusted => {
+            "has no trust decision yet. The owner decides in the Hylla app; retry once it is trusted."
+        }
+    }
 }
 
 impl From<McpError> for rmcp::ErrorData {
@@ -374,6 +388,28 @@ mod tests {
         let data: rmcp::ErrorData = err.into();
         let payload = data.data.expect("error data must carry the variant tag");
         assert_eq!(payload["hylla_error"], "trust_required");
+    }
+
+    /// A refusal says what is true for its state: a denied path points at the
+    /// settings view that undoes the denial, an undecided one at the popup.
+    #[test]
+    fn untrusted_repo_wording_follows_the_decision() {
+        let denied = McpError::UntrustedRepo {
+            path: "/w/proj".into(),
+            decision: TrustDecision::Denied,
+        };
+        assert_eq!(
+            denied.to_string(),
+            "trust-required: `/w/proj` is marked not trusted. Change it in Hylla Settings > Trusted folders."
+        );
+        let unknown = McpError::UntrustedRepo {
+            path: "/w/proj".into(),
+            decision: TrustDecision::Unknown,
+        };
+        assert_eq!(
+            unknown.to_string(),
+            "trust-required: `/w/proj` has no trust decision yet. The owner decides in the Hylla app; retry once it is trusted."
+        );
     }
 
     /// L2: an `LspUnavailable` refusal converts to rmcp `invalid_params` carrying

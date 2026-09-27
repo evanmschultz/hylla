@@ -86,6 +86,12 @@ pub(crate) enum IngestToolError {
     /// via `Cascade::resolve_optional` and is not an error at all).
     #[error(transparent)]
     Config(#[from] hylla_config::ConfigError),
+    /// A declared `doc.pdf_gate` cap does not fit this platform's widths.
+    #[error(transparent)]
+    PdfGateCaps(#[from] hylla_doc::PdfGateCapsError),
+    /// The settings.db rows declaring the `doc.pdf_gate` caps could not be read.
+    #[error("read the declared doc.pdf_gate caps from settings.db: {0}")]
+    PdfGateDeclaration(#[source] hylla_settings::SettingsError),
     /// A storage read (`get_artifact`, for the auto ingest-count snapshot) or
     /// the write-once snapshot↔version mapping record failed.
     #[error(transparent)]
@@ -1587,7 +1593,7 @@ impl HyllaServer {
         let blobs = FsBlobStore::new(Utf8PathBuf::from(blob_root));
 
         let adapter = StorageAdapter(storage.clone());
-        let doc_loader = resolve_doc_loader()?;
+        let doc_loader = resolve_doc_loader(self.settings.as_ref()).await?;
         // Read per call, so a server declared after `serve` started is honoured.
         // A server built without settings.db holds no declarations to enforce.
         let language_servers = match &self.settings {
@@ -1730,21 +1736,64 @@ async fn next_committed_snapshot(
     Snapshot::committed(next_band).map_err(IngestToolError::SnapshotDerive)
 }
 
+/// The cascade the PDF loader is built from: shipped definition < the
+/// `doc.pdf_gate` settings.db row < `env`, the order every host composes, so
+/// the row reaches the gate here exactly as it does on the CLI. Only that row
+/// is read: an unrelated malformed row must not refuse a PDF ingest.
+async fn doc_loader_cascade(
+    settings: Option<&hylla_settings::SettingsDb>,
+    env: hylla_config::Layer,
+) -> Result<hylla_config::Cascade, IngestToolError> {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::defaults(
+        hylla_config::PDF_GATE_DEFAULTS_TOML,
+    )?);
+    if let Some(settings) = settings {
+        let row = settings
+            .setting_get(hylla_config::PDF_GATE_ROW)
+            .await
+            .map_err(IngestToolError::PdfGateDeclaration)?;
+        cascade.push(hylla_config::component_layer(
+            row.into_iter().map(|e| (e.key, e.value)),
+        )?);
+    }
+    cascade.push(env);
+    Ok(cascade)
+}
+
 /// Resolves `doc.pdfium_lib_path` from an env-only cascade (see module doc
 /// for why this tool has no config-file layer of its own) and, when set,
-/// binds [`PdfiumDocLoader`] at that path.
+/// binds [`PdfiumDocLoader`] at that path under the declared gate caps.
 ///
 /// A binding failure surfaces as [`IngestToolError::DocLoaderBind`] — never
 /// a silent fall-back to "no doc loader" — because the caller explicitly
 /// asked for PDF support via the env var and got a broken path instead.
-fn resolve_doc_loader() -> Result<Option<PdfiumDocLoader>, IngestToolError> {
-    let cascade = hylla_config::Cascade::standard("", None)?;
+async fn resolve_doc_loader(
+    settings: Option<&hylla_settings::SettingsDb>,
+) -> Result<Option<PdfiumDocLoader>, IngestToolError> {
+    resolve_doc_loader_in(settings, hylla_config::Layer::from_env()).await
+}
+
+/// [`resolve_doc_loader`] over a given `env` layer, so a test declares the
+/// library path without mutating the process environment.
+///
+/// The library path is env-only, so it is resolved before settings.db is
+/// read: an ingest with no PDF support reads no row it would not use.
+async fn resolve_doc_loader_in(
+    settings: Option<&hylla_settings::SettingsDb>,
+    env: hylla_config::Layer,
+) -> Result<Option<PdfiumDocLoader>, IngestToolError> {
+    let mut env_only = hylla_config::Cascade::new();
+    env_only.push(env.clone());
     let lib_path: Option<hylla_config::Resolved<String>> =
-        cascade.resolve_optional("doc.pdfium_lib_path")?;
+        env_only.resolve_optional("doc.pdfium_lib_path")?;
     let Some(lib_path) = lib_path else {
         return Ok(None);
     };
-    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value))?;
+    let cascade = doc_loader_cascade(settings, env).await?;
+    let caps =
+        hylla_doc::PdfGateCaps::from_declared(&hylla_config::resolve_pdf_gate_caps(&cascade)?)?;
+    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value), caps)?;
     Ok(Some(loader))
 }
 
@@ -1778,6 +1827,134 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// A `doc.pdf_gate` settings.db row reaches the caps the MCP ingest binds
+    /// its loader under; with no row, the shipped definition answers.
+    #[tokio::test]
+    async fn a_pdf_gate_settings_row_reaches_the_mcp_loader_caps() {
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        let caps = |cascade: &hylla_config::Cascade| {
+            hylla_config::resolve_pdf_gate_caps(cascade).expect("caps resolve")
+        };
+        let empty = || hylla_config::Layer::from_pairs(std::iter::empty());
+
+        let shipped = doc_loader_cascade(Some(&db), empty()).await.unwrap();
+        assert_eq!(caps(&shipped).max_pages.value, 10_000);
+
+        db.setting_set(
+            hylla_config::PDF_GATE_ROW,
+            &serde_json::json!({"max_pages": 2}),
+        )
+        .await
+        .expect("store the row");
+        let declared = doc_loader_cascade(Some(&db), empty()).await.unwrap();
+        let declared = caps(&declared);
+        assert_eq!(declared.max_pages.value, 2);
+        assert_eq!(
+            declared.max_pages.provenance,
+            hylla_config::Provenance::Settings(hylla_config::PDF_GATE_ROW.into())
+        );
+        let gate = hylla_doc::PdfGateCaps::from_declared(&declared).expect("fits usize");
+        assert_eq!(gate.max_pages, 2);
+
+        // An unrelated malformed row is not this cascade's to read.
+        db.setting_set(
+            hylla_config::NOTIFY_ROW,
+            &serde_json::json!({"no_such_field": 1}),
+        )
+        .await
+        .expect("store the row");
+        let still = doc_loader_cascade(Some(&db), empty()).await.unwrap();
+        assert_eq!(caps(&still).max_pages.value, 2);
+    }
+
+    /// The pdfium library directory for a test that binds the real loader:
+    /// `HYLLA_PDFIUM_LIB_DIR`, else the vendored copy. `None` means skip,
+    /// unless `HYLLA_REQUIRE_PDFIUM` says this tier provisions pdfium.
+    fn pdfium_lib_dir_for_test() -> Option<Utf8PathBuf> {
+        let holds = |dir: &camino::Utf8Path| {
+            ["libpdfium.dylib", "libpdfium.so", "pdfium.dll"]
+                .iter()
+                .any(|name| dir.join(name).is_file())
+        };
+        if let Ok(declared) = std::env::var("HYLLA_PDFIUM_LIB_DIR") {
+            let dir = Utf8PathBuf::from(declared);
+            assert!(
+                holds(&dir),
+                "HYLLA_PDFIUM_LIB_DIR={dir} holds no pdfium library"
+            );
+            return Some(dir);
+        }
+        let vendored =
+            Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib");
+        if holds(&vendored) {
+            return Some(vendored);
+        }
+        assert!(
+            std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
+            "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
+        );
+        None
+    }
+
+    /// The loader the MCP ingest binds carries the caps the settings.db row
+    /// declares — the real resolve path, not just the cascade under it.
+    #[tokio::test]
+    async fn the_mcp_loader_binds_under_the_declared_pdf_gate_row() {
+        let Some(dir) = pdfium_lib_dir_for_test() else {
+            eprintln!(
+                "SKIP the_mcp_loader_binds_under_the_declared_pdf_gate_row: no pdfium library"
+            );
+            return;
+        };
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        db.setting_set(
+            hylla_config::PDF_GATE_ROW,
+            &serde_json::json!({"max_pages": 2, "max_file_bytes": 4096}),
+        )
+        .await
+        .expect("store the row");
+        let env = hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_DOC__PDFIUM_LIB_PATH".to_owned(),
+            dir.to_string(),
+        )));
+        let loader = resolve_doc_loader_in(Some(&db), env)
+            .await
+            .expect("resolve")
+            .expect("a declared library path binds a loader");
+        assert_eq!(loader.caps().max_pages, 2);
+        assert_eq!(loader.caps().max_file_bytes, 4096);
+    }
+
+    /// With no library path the ingest has no PDF support, so it reads no
+    /// settings row: a malformed `doc.pdf_gate` row cannot refuse it.
+    #[tokio::test]
+    async fn no_pdfium_path_reads_no_settings_row() {
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        db.setting_set(
+            hylla_config::PDF_GATE_ROW,
+            &serde_json::json!({"max_page": 3}),
+        )
+        .await
+        .expect("store the row");
+        let empty = || hylla_config::Layer::from_pairs(std::iter::empty());
+        assert!(
+            doc_loader_cascade(Some(&db), empty()).await.is_err(),
+            "control: the row is malformed and refuses when read"
+        );
+        assert!(
+            resolve_doc_loader_in(Some(&db), empty())
+                .await
+                .expect("no path, no read")
+                .is_none()
+        );
+    }
 
     /// A large left-out group names its first files and counts the rest, so
     /// the tool result stays small and still says how many were left out.

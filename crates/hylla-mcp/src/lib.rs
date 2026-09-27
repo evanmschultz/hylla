@@ -150,6 +150,17 @@ impl TrustGate {
         self.db.trust_binding(canonical).await
     }
 
+    /// Leaves `path` for the owner to decide in the app. A headless agent
+    /// cannot grant itself trust; without this its refusal reaches no human.
+    pub(crate) async fn request(
+        &self,
+        path: &camino::Utf8Path,
+    ) -> Result<(), hylla_settings::SettingsError> {
+        self.db
+            .trust_request_record(path, hylla_settings::TrustKind::Repo)
+            .await
+    }
+
     /// The checkout `(artifact_id, branch)` was ingested from, or `None` when
     /// this machine has no record of it. Reaches the same one settings handle
     /// the trust binding rides, so the GDD server still holds exactly ONE.

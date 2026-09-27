@@ -22,6 +22,7 @@ import {
   useSelectionAskAi,
 } from "@/modules/ai";
 import { PairApproval } from "@/features/pairing/PairApproval";
+import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
 import { native } from "@/modules/ai/lib/native";
@@ -1737,6 +1738,8 @@ export default function App() {
           <SettingsSheet />
           {/* The desktop answers phones; the phone build runs this App too. */}
           {isPhoneBuild() ? null : <PairApproval />}
+          {/* Agents edit through the desktop's settings.db; the desktop asks. */}
+          {isPhoneBuild() ? null : <GddTrustPrompt />}
 
           {hasComposer ? (
             <>

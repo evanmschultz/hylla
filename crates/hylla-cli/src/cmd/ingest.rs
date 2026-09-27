@@ -34,7 +34,7 @@ use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Subcommand, ValueEnum};
 use hylla_blob_fs::FsBlobStore;
-use hylla_config::Resolved;
+use hylla_config::{Cascade, Resolved};
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::{
     CommitProvenance, GitError, IngestError, IngestPipeline, IngestReport, head_provenance,
@@ -463,7 +463,7 @@ pub async fn run(
     // the platform default owns it, so ingest never writes under `pwd`.
     let blobs = FsBlobStore::new(dirs.blobs.path.clone());
 
-    let doc_loader = resolve_doc_loader(config_path)?;
+    let doc_loader = resolve_doc_loader(&cascade)?;
     let pipeline = declaration.install(
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
             .with_language_servers(language_servers)
@@ -874,27 +874,32 @@ fn build_release_mapping(
     })
 }
 
-/// Resolves `doc.pdfium_lib_path` from `config_path`'s cascade and, when
-/// set, binds [`PdfiumDocLoader`] at that path.
+/// Resolves `doc.pdfium_lib_path` from `cascade` and, when set, binds
+/// [`PdfiumDocLoader`] at that path under the declared `doc.pdf_gate` caps.
 ///
-/// A binding failure (e.g. the configured path has no native pdfium
-/// library) is a loud, typed error via `anyhow::Context` — never silently
+/// `cascade` is the settings-aware one, so a `doc.pdf_gate` settings.db row
+/// reaches the gate. A binding failure (e.g. the configured path has no native
+/// pdfium library) is a loud, typed error via `anyhow::Context` — never silently
 /// falling back to "no doc loader" the way an unset key does, because the
 /// operator explicitly asked for PDF support and got a broken path instead.
-fn resolve_doc_loader(config_path: Option<&Utf8Path>) -> anyhow::Result<Option<PdfiumDocLoader>> {
-    let cascade = common::build_cascade(config_path)?;
+fn resolve_doc_loader(cascade: &Cascade) -> anyhow::Result<Option<PdfiumDocLoader>> {
     let lib_path: Option<Resolved<String>> = cascade
         .resolve_optional("doc.pdfium_lib_path")
         .context("resolve doc.pdfium_lib_path")?;
     let Some(lib_path) = lib_path else {
         return Ok(None);
     };
-    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value)).with_context(|| {
-        format!(
-            "bind native pdfium library at doc.pdfium_lib_path={}",
-            lib_path.value
-        )
-    })?;
+    let declared = hylla_config::resolve_pdf_gate_caps(cascade)
+        .context("resolve the doc.pdf_gate caps every PDF is screened under")?;
+    let caps = hylla_doc::PdfGateCaps::from_declared(&declared)
+        .context("read the declared doc.pdf_gate caps")?;
+    let loader =
+        PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value), caps).with_context(|| {
+            format!(
+                "bind native pdfium library at doc.pdfium_lib_path={}",
+                lib_path.value
+            )
+        })?;
     Ok(Some(loader))
 }
 
@@ -1246,6 +1251,99 @@ mod tests {
         assert!(
             report.ingest.nodes_written > 100,
             "expected real non-trivial node count from two real papers, got: {report:?}"
+        );
+    }
+
+    /// A `doc.pdf_gate` row stored through `hylla settings set` reaches the
+    /// loader an ingest binds: a PDF over the row's cap is refused by the gate,
+    /// naming that cap. The shipped cap is 256 MiB, so `cap of 64` can only
+    /// come from the row.
+    ///
+    /// pdfium comes from `HYLLA_DOC__PDFIUM_LIB_PATH` when set, else the
+    /// vendored library; with neither it SKIPS loudly, and FAILS when
+    /// `HYLLA_REQUIRE_PDFIUM` is set.
+    #[tokio::test]
+    async fn a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf() {
+        const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
+        let vendored = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/pdfium/lib/libpdfium.dylib");
+        let declared = std::env::var(LIB_KEY).ok();
+        if declared.is_none() && !vendored.exists() {
+            assert!(
+                std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
+                "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
+            );
+            eprintln!("SKIP: no pdfium library ({LIB_KEY} unset, none at {vendored})");
+            return;
+        }
+
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path =
+            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{}",
+                config_dir.path().to_str().unwrap(),
+                embed_declaration()
+            ),
+        )
+        .unwrap();
+        crate::cmd::settings::run(
+            Some(&config_path),
+            crate::cmd::settings::SettingsArgs {
+                action: crate::cmd::settings::SettingsAction::Set {
+                    key: "doc.pdf_gate".into(),
+                    value: r#"{"max_file_bytes": 64}"#.into(),
+                },
+            },
+        )
+        .await
+        .expect("store the doc.pdf_gate row");
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            repo_dir.path().join("paper.pdf"),
+            format!("%PDF-1.4\n{}", "%".repeat(200)),
+        )
+        .unwrap();
+        let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
+
+        if declared.is_none() {
+            // SAFETY: nextest runs this test alone in its own process, so no
+            // sibling reads the environment while it is set.
+            unsafe {
+                std::env::set_var(LIB_KEY, vendored.as_str());
+            }
+        }
+        let result = run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                mode: IngestMode::Embeddings,
+                artifact_id: "github.com/hylla-io/pdf-gate-row".to_string(),
+                branch: "main".to_string(),
+                release_version: None,
+                release_label: None,
+                allow_dirty: false,
+                doi: None,
+                split_max_chars: None,
+                artifact_type: "paper".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+            },
+        )
+        .await;
+        if declared.is_none() {
+            // SAFETY: see above.
+            unsafe {
+                std::env::remove_var(LIB_KEY);
+            }
+        }
+        let chain = format!("{:#}", result.expect_err("the row's cap refuses the pdf"));
+        assert!(
+            chain.contains("pdf too large") && chain.contains("cap of 64"),
+            "expected the declared cap to refuse: {chain}"
         );
     }
 

@@ -121,8 +121,10 @@ function GraphBody(): React.ReactElement {
     // already has data is actively misleading, so the corpus case gets its
     // own honest copy instead of reusing the "nothing ingested" message.
     const isCorpusScope = scope === "Corpus";
+    // Bottom padding lifts the message clear of the ingest form, which floats
+    // over the bottom of the pane and covered it in a docked pane.
     return (
-      <div className="flex min-h-dvh items-center justify-center p-6">
+      <div className="flex min-h-dvh items-center justify-center p-6 pb-24">
         <div
           className="text-center text-sm text-muted-foreground"
           role="status"
@@ -143,7 +145,7 @@ function GraphBody(): React.ReactElement {
               <p className="font-medium text-foreground">
                 Nothing ingested yet
               </p>
-              <p>Ingest a repository to populate the graph.</p>
+              <p>Ingest a repository below.</p>
             </>
           )}
         </div>
@@ -223,7 +225,7 @@ function GraphBody(): React.ReactElement {
 
 /**
  * Graph window root: the lifecycle body ({@link GraphBody}) plus the always-mounted
- * trust-gated {@link IngestLauncher} and the {@link ArtifactPane} scope picker (FE3).
+ * {@link IngestLauncher} and the {@link ArtifactPane} scope picker (FE3).
  * Both sit OUTSIDE the status branches so they surface over any state (empty /
  * loading / ready) — a picker is useful even before the default scope resolves,
  * and the ingest dialog must reach every lifecycle phase.

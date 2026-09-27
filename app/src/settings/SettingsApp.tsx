@@ -11,6 +11,7 @@ import {
   KeyboardIcon,
   MessageProgrammingIcon,
   PaintBoardIcon,
+  SecurityCheckIcon,
   Settings01Icon,
   SmartPhone01Icon,
   SourceCodeIcon,
@@ -28,6 +29,7 @@ import { HarnessSection } from "./sections/HarnessSection";
 import { ModelsSection } from "./sections/ModelsSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { ThemesSection } from "./sections/ThemesSection";
+import { TrustedFoldersSection } from "./sections/TrustedFoldersSection";
 
 const LazyPromptTemplatesSection = lazy(() =>
   import("./sections/PromptTemplatesSection").then(
@@ -107,6 +109,12 @@ const TABS: {
     component: () => <PairingPanel />,
   },
   {
+    id: "trust",
+    label: "Trusted folders",
+    icon: SecurityCheckIcon,
+    component: () => <TrustedFoldersSection />,
+  },
+  {
     id: "about",
     label: "About",
     icon: InformationCircleIcon,
@@ -147,6 +155,14 @@ export function SettingsApp({
     void init();
   }, [init]);
 
+  // The tab strip scrolls when the window is narrower than it, so a tab opened
+  // by name (a refusal pointing at "Trusted folders") must be brought into view.
+  useEffect(() => {
+    document
+      .querySelector(`[data-settings-tab="${active}"]`)
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active]);
+
   useEffect(() => {
     // The tab event targets the settings WINDOW; an embedded host has none.
     if (embedded) return;
@@ -183,6 +199,7 @@ export function SettingsApp({
                 <TabsTrigger
                   key={t.id}
                   value={t.id}
+                  data-settings-tab={t.id}
                   className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[12px]"
                 >
                   <HugeiconsIcon icon={t.icon} size={13} strokeWidth={1.75} />
@@ -211,15 +228,16 @@ export function SettingsApp({
           value={active}
           onValueChange={(v) => setActive(v as SettingsTab)}
           orientation="horizontal"
-          className="flex-1 items-center"
+          className="min-w-0 flex-1 items-center"
           data-tauri-drag-region
         >
-          <TabsList className="mx-auto h-7 bg-muted/40 px-2">
+          <TabsList className="mx-auto h-7 max-w-full justify-start overflow-x-auto bg-muted/40 px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {VISIBLE_TABS.map((t) => (
               <TabsTrigger
                 key={t.id}
                 value={t.id}
-                className="h-6 gap-1.5 px-2.5 text-[11.5px]"
+                data-settings-tab={t.id}
+                className="h-6 shrink-0 grow-0 gap-1.5 px-2.5 text-[11.5px]"
               >
                 <HugeiconsIcon icon={t.icon} size={12} strokeWidth={1.75} />
                 <span>{t.label}</span>

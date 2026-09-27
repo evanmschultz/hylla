@@ -3920,10 +3920,20 @@ impl HyllaServer {
                 path: canonical.into_string(),
                 decision: TrustDecision::Denied,
             })),
-            TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
-                path: canonical.into_string(),
-                decision: TrustDecision::Unknown,
-            })),
+            // No decision yet: ask the owner. The artifact's checkout is what
+            // gets asked about when the target lies in it, so one answer covers
+            // every file an agent edits there.
+            TrustBinding::Unknown => {
+                let root = gate
+                    .artifact_root(artifact.artifact_id.as_str(), artifact.branch.as_str())
+                    .await?
+                    .filter(|root| canonical.starts_with(root));
+                gate.request(root.as_deref().unwrap_or(&canonical)).await?;
+                Err(GddToolError::Scope(McpError::UntrustedRepo {
+                    path: canonical.into_string(),
+                    decision: TrustDecision::Unknown,
+                }))
+            }
         }
     }
 
@@ -6957,6 +6967,88 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    /// An untrusted leg leaves the owner a request for the artifact's
+    /// checkout — the whole tree, not the one file — and a decision made
+    /// anywhere takes it off the pending list.
+    #[tokio::test]
+    async fn an_untrusted_leg_asks_the_owner_about_the_artifact_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let path = root.join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), path.as_str(), "code.Function");
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        db.artifact_root_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            &root,
+        )
+        .await
+        .expect("record the checkout");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(TrustGate::new(db.clone()));
+
+        assert!(db.trust_requests_pending().await.unwrap().is_empty());
+        server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("untrusted read must refuse");
+        let pending: Vec<_> = db
+            .trust_requests_pending()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(pending, vec![root.clone()]);
+
+        db.trust_set(&root, TrustKind::Repo, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        assert!(db.trust_requests_pending().await.unwrap().is_empty());
+    }
+
+    /// With no recorded checkout the request names the refused path itself.
+    #[tokio::test]
+    async fn an_untrusted_leg_outside_any_checkout_asks_about_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let canonical = Utf8PathBuf::from_path_buf(std::fs::canonicalize(&path).unwrap()).unwrap();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(
+            id.clone(),
+            scope.clone(),
+            path.to_str().unwrap(),
+            "code.Function",
+        );
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(TrustGate::new(db.clone()));
+
+        server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("untrusted read must refuse");
+        let pending: Vec<_> = db
+            .trust_requests_pending()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(pending, vec![canonical]);
     }
 
     /// DL-79 head-band unify (fork A) at the MCP LAYER: after `promote_working`

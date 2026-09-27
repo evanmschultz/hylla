@@ -1428,6 +1428,12 @@ where
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
         let phase = PhaseClock::start(&artifact, "parse");
+        // Pages chunk at the same declared size, from the same cap-checked
+        // source, as the content split below.
+        let page_split = self
+            .content_embedding
+            .as_ref()
+            .and_then(ContentEmbeddingRuntime::split_size);
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
         // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway.
@@ -1448,6 +1454,7 @@ where
                 version,
                 &source,
                 file,
+                page_split,
             )
             .await?;
             per_file[idx] = Some(FileWork::from_outcome(&file.path, outcome));
@@ -5448,5 +5455,128 @@ mod tests {
         assert_eq!(kinds, [SURFACE_DOCKERFILE, "markdown"]);
         assert_eq!(refusal.uncovered[1].files, [Utf8PathBuf::from("README.md")]);
         assert_untouched(&observer, &artifact).await;
+    }
+
+    /// Supplies page PAYLOAD only; pdfium is not what is under test. The ids,
+    /// kinds and chunking come from the builders the pipeline runs.
+    struct TextPagesLoader(Vec<String>);
+
+    impl hylla_doc::DocLoader for TextPagesLoader {
+        type Error = std::convert::Infallible;
+
+        async fn load<B: BlobStore>(
+            &self,
+            bytes: Vec<u8>,
+            blobs: &B,
+        ) -> Result<hylla_doc::LoadedDoc, Self::Error> {
+            let raw = blobs
+                .put(&bytes, "application/pdf")
+                .await
+                .expect("blob store accepts document bytes");
+            let mut pages = Vec::new();
+            for (index, text) in self.0.iter().enumerate() {
+                let image = blobs
+                    .put(format!("page {index}").as_bytes(), "image/png")
+                    .await
+                    .expect("blob store accepts page image bytes");
+                pages.push(hylla_doc::LoadedPage {
+                    index,
+                    image,
+                    text: text.clone(),
+                });
+            }
+            Ok(hylla_doc::LoadedDoc {
+                raw,
+                pages,
+                gate_warnings: Vec::new(),
+            })
+        }
+    }
+
+    /// A paper ingested with a declared split size: every page's text lands in
+    /// `doc.Chunk` leaves no larger than the size, the leaves read back in
+    /// order as the page byte for byte, and no byte is stored twice — neither
+    /// between neighbouring chunks nor on the page itself (DL-319, DL-386
+    /// item 3, DL-348 item 7).
+    #[tokio::test]
+    async fn a_paper_chunks_at_the_declared_size_with_every_byte_stored_once() {
+        const SIZE: usize = 120;
+        let sentence = "Every eligible byte lands in exactly one chunk of the page. ";
+        let page_texts = vec![
+            format!("{}\n\n{}\n", sentence.repeat(9), sentence.repeat(4)),
+            "A short second page.\n".to_owned(),
+            "   \n".to_owned(),
+        ];
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        let artifact = ArtifactRef::new("github.com/me/declared-chunks", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        IngestPipeline::<_, TextPagesLoader, _>::new(
+            storage.clone(),
+            Some(TextPagesLoader(page_texts.clone())),
+            blobs,
+        )
+        .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+        .with_embedding_units(crate::testing::shipped_embedding_units())
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("ingest the paper");
+
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        for (index, text) in page_texts.iter().enumerate() {
+            let page = nodes
+                .iter()
+                .find(|n| {
+                    n.core.kind.as_str() == "doc.Page" && n.core.name == format!("page-{index}")
+                })
+                .unwrap_or_else(|| panic!("page {index} was minted"));
+            assert_eq!(page.core.content, None, "page {index} holds no second copy");
+            let prefix = format!("{}/chunk-", page.core.id.as_str());
+            let mut chunks: Vec<(usize, &str)> = nodes
+                .iter()
+                .filter(|n| n.core.kind.as_str() == "doc.Chunk")
+                .filter_map(|n| {
+                    let ordinal = n.core.id.as_str().strip_prefix(&prefix)?.parse().ok()?;
+                    Some((
+                        ordinal,
+                        n.core.content.as_deref().expect("chunk holds text"),
+                    ))
+                })
+                .collect();
+            chunks.sort_by_key(|(ordinal, _)| *ordinal);
+            let joined: String = chunks.iter().map(|(_, c)| *c).collect();
+            if text.trim().is_empty() {
+                assert!(chunks.is_empty(), "a blank page mints no chunk");
+                continue;
+            }
+            assert_eq!(joined, *text, "page {index} reads back as its chunks");
+            for (ordinal, chunk) in &chunks {
+                assert!(
+                    chunk.chars().count() <= SIZE,
+                    "page {index} chunk {ordinal}: {} chars over the declared {SIZE}",
+                    chunk.chars().count()
+                );
+            }
+        }
+        let first_page_chunks = nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() == "doc.Chunk" && n.core.id.as_str().contains("/0/"))
+            .count();
+        assert!(
+            first_page_chunks > 3,
+            "the first page must split at the declared size, got {first_page_chunks}"
+        );
     }
 }

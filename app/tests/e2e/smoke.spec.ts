@@ -74,6 +74,9 @@ test.describe("app shell", () => {
             return 0;
           case "plugin:store|has":
             return false;
+          // The main window's trust prompt polls this; none pending here.
+          case "hylla_trust_requests":
+            return [];
           default:
             return null;
         }

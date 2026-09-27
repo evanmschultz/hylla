@@ -121,6 +121,10 @@ pub(crate) fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()>
             .context("build the work-limits defaults layer")?,
     );
     cascade.push(
+        Layer::defaults(hylla_config::PDF_GATE_DEFAULTS_TOML)
+            .context("build the pdf-gate defaults layer")?,
+    );
+    cascade.push(
         Layer::defaults(hylla_config::NOTIFY_DEFAULTS_TOML)
             .context("build the question-notify defaults layer")?,
     );

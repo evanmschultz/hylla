@@ -11,17 +11,20 @@ export const ALL_SETTINGS_TABS: readonly SettingsTab[] = [
   "harness",
   "prompts",
   "pairing",
+  "trust",
   "about",
 ];
 
 /**
- * Desktop-only on the phone: pairing pairs a phone to THIS machine, and the
- * AI tabs manage keys the link refuses to carry (`secrets_*` is not allowlisted).
+ * Desktop-only on the phone: pairing pairs a phone to THIS machine, the AI
+ * tabs manage keys the link refuses to carry (`secrets_*` is not allowlisted),
+ * and trust revoke is not on the link's allowlist.
  */
 const PHONE_HIDDEN_TABS: ReadonlySet<SettingsTab> = new Set([
   "pairing",
   "models",
   "agents",
+  "trust",
 ]);
 
 /**

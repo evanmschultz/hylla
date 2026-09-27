@@ -20,6 +20,7 @@ use crate::parser::{FileParser, ParseFileError};
 use crate::plan::MintedKinds;
 use crate::router::Route;
 use crate::source::SourceTree;
+use crate::split::SplitSize;
 use crate::walker::WalkedFile;
 
 /// Errors running one walked file through its route's builder. Generic over
@@ -140,7 +141,8 @@ pub enum FileOutcome {
 ///
 /// The file's bytes come from `source` (the declared branch's blob, or the
 /// disk file for a non-git root) and are keyed on root-relative
-/// `walked.path`.
+/// `walked.path`. `split` is the declared size a paged document's text is
+/// chunked at; `None` keeps each page one chunk.
 ///
 /// # Errors
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
@@ -155,6 +157,7 @@ pub async fn run_file<R, L, B>(
     version: Snapshot,
     source: &SourceTree,
     walked: &WalkedFile,
+    split: Option<SplitSize>,
 ) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
 where
     R: NodeLookup,
@@ -175,6 +178,7 @@ where
                     source,
                 })?;
             let out = DocLoadBuilder::new(loader)
+                .with_split_size(split)
                 .build_bytes(artifact, version, &walked.path, bytes, blobs)
                 .await?;
             let blobs_stored = u64::from(out.raw.is_some()) + out.pages.len() as u64;
@@ -422,6 +426,7 @@ mod tests {
             Snapshot::new(1),
             &SourceTree::dir(root.clone()),
             &walked,
+            None,
         )
         .await
         .expect("run_file succeeds for a bage code route");
@@ -460,6 +465,7 @@ mod tests {
             Snapshot::new(1),
             &SourceTree::dir(root.clone()),
             &walked,
+            None,
         )
         .await
         .expect("run_file succeeds for a markdown route");
@@ -499,6 +505,7 @@ mod tests {
             Snapshot::new(1),
             &SourceTree::dir(root.clone()),
             &walked,
+            None,
         )
         .await
         .expect_err("a document with no reader cannot be built");

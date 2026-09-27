@@ -14,8 +14,6 @@ import {
   type WireErrorBody,
 } from "@/lib/hylla";
 import * as React from "react";
-import { guardTrust } from "../trust/gate";
-import { TrustDialog } from "../trust/TrustDialog";
 
 /** Trailing path segment → artifact id (basename); trailing slashes stripped. */
 function basename(p: string): string {
@@ -202,12 +200,15 @@ function ignoreFixes(body: WireErrorBody | undefined): boolean {
 }
 
 /**
- * Trust-gated ingest affordance (DL-26 R3; DL-383 item 3). A path, the
- * artifact TYPE and the PROMPT SET — both required, both start empty, the set
- * filled only from the user's saved choice for the chosen type — and an
- * optional ignore list for this call. The trust check runs BEFORE any ingest
- * call. A refusal renders as a short alert: its first line, then the detail
- * lines, folded when long.
+ * The ingest form (DL-383 item 3). A path, the artifact TYPE and the PROMPT
+ * SET — both required, both start empty, the set filled only from the user's
+ * saved choice for the chosen type — and an optional ignore list for this
+ * call.
+ *
+ * No trust gate: ingest assumes its input is trusted, and the form SAYS so,
+ * because the warning is the only control at the point of use (DL-250). A
+ * refusal renders as a short alert: its first line, then the detail lines,
+ * folded when long.
  */
 export function IngestLauncher({
   client: injected,
@@ -284,45 +285,34 @@ export function IngestLauncher({
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean);
-      await guardTrust({
-        client,
-        path,
-        kind: "repo",
-        warnings: [],
-        run: async () => {
-          setBusy(true);
-          try {
-            const summary = await client.ingestStart({
-              repo: path,
-              artifact: { artifact_id: basename(path), branch: "main" },
-              version: "0.0.0",
-              artifact_type: type,
-              prompt_profile: promptSet,
-              ignore: patterns,
-            });
-            setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
-            setNotRead(summary.not_read);
-          } catch (err) {
-            const body = err instanceof HyllaClientError ? err.body : undefined;
-            if (ignoreFixes(body)) setIgnoreOpen(true);
-            setError(
-              body?.error ?? (err instanceof Error ? err.message : String(err)),
-            );
-          } finally {
-            setBusy(false);
-          }
-        },
-        onDeny: () =>
-          setError(`Ingest denied — ${path} is not a trusted location.`),
-        onError: (message) => setError(message),
-      });
+      setBusy(true);
+      try {
+        const summary = await client.ingestStart({
+          repo: path,
+          artifact: { artifact_id: basename(path), branch: "main" },
+          version: "0.0.0",
+          artifact_type: type,
+          prompt_profile: promptSet,
+          ignore: patterns,
+        });
+        setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
+        setNotRead(summary.not_read);
+      } catch (err) {
+        const body = err instanceof HyllaClientError ? err.body : undefined;
+        if (ignoreFixes(body)) setIgnoreOpen(true);
+        setError(
+          body?.error ?? (err instanceof Error ? err.message : String(err)),
+        );
+      } finally {
+        setBusy(false);
+      }
     },
     [client, repo, type, promptSet, ignore],
   );
 
   const refusal = error ? splitRefusal(error) : null;
   const selectClass =
-    "h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <div className="fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 rounded-lg border bg-card p-2 shadow-sm">
@@ -348,9 +338,22 @@ export function IngestLauncher({
             Ingest
           </Button>
         </div>
-        <div className="flex gap-2">
-          <label className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium">
-            Type
+        <details
+          className="text-xs text-amber-700 dark:text-amber-400"
+          data-testid="ingest-untrusted-warning"
+        >
+          <summary className="cursor-pointer select-none font-medium">
+            Do not ingest untrusted code.
+          </summary>
+          <p className="mt-1">
+            Ingest starts language servers, and they run code from the repo.
+          </p>
+        </details>
+        {/* Name above select, and the pair wraps: in a docked pane a name
+            beside its select left the select too narrow to show its value. */}
+        <div className="flex flex-wrap gap-2">
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium">
+            <span>Type</span>
             <select
               value={type}
               onChange={(e) => {
@@ -373,8 +376,8 @@ export function IngestLauncher({
               ))}
             </select>
           </label>
-          <label className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium">
-            <span className="shrink-0">Prompt set</span>
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium">
+            <span>Prompt set</span>
             <select
               value={promptSet}
               onChange={(e) => {
@@ -492,7 +495,6 @@ export function IngestLauncher({
           </AlertDescription>
         </Alert>
       )}
-      <TrustDialog client={client} onError={setError} />
     </div>
   );
 }
