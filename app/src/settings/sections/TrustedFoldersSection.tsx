@@ -120,7 +120,10 @@ export function TrustedFoldersSection({ client: injected }: Props = {}) {
 
       {rows && rows.length > 0 ? (
         <>
-          <ul className="flex flex-col gap-2" data-testid="trusted-folders-list">
+          <ul
+            className="flex flex-col gap-2"
+            data-testid="trusted-folders-list"
+          >
             {rows.map((row) => (
               <li
                 key={row.path}
