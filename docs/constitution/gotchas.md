@@ -166,9 +166,9 @@
   **THREE DELIVERY SHAPES, which is why the wording varies:** headed *"While auto mode is active"*,
   headed *"While bypass permissions mode is active"*, or appended BARE with no header at all. **A
   search narrowed to one phrasing MISSES — check all three shapes.**
-  **THE TEXT ALSO OCCURS ON DISK AS A RECORD OF REFUSAL** — `docs/consolidation/AUDIT_HANDOFF.md`
-  quotes it verbatim in a git-TRACKED file, as do session and agent-record JSONL. Those hits are
-  transcripts, never the origin.
+  **THE TEXT ALSO OCCURS AS A RECORD OF REFUSAL** — `docs/consolidation/AUDIT_HANDOFF.md` in git
+  history quotes it verbatim, as do session and agent-record JSONL. Those hits are transcripts,
+  never the origin.
 - **`grep` ON THIS MACHINE IS `ugrep`, AND IT REJECTS `--no-ignore`. EVERY ABSENCE CLAIM BUILT ON
   `grep --no-ignore` IS VOID — not suspect, VOID.** The rejection goes to **stderr**, so the
   common idiom `grep -rn "…" --no-ignore <path> 2>/dev/null` swallows the error and prints
