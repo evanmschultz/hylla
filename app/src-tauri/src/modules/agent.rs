@@ -73,6 +73,9 @@ pub(crate) const NOTIFY_ARG: &str = "__hylla_notify";
 pub(crate) const LEGACY_MARKERS: [&str; 3] = ["notify;Terax;", "terax;notify", "__terax_notify"];
 #[cfg(windows)]
 pub(crate) const LEGACY_NOTIFY_ARG: &str = "__terax_notify";
+/// The env var those legacy hooks test; no shell this app spawns sets it.
+#[cfg(test)]
+pub(crate) const LEGACY_TERMINAL_ENV: &str = "TERAX_TERMINAL";
 
 fn owns(command: &str) -> bool {
     [MARKER, NOTIFY_ARG]
@@ -414,8 +417,8 @@ mod tests {
     fn no_installed_hook_names_the_fork() {
         for s in AGENTS {
             let out = merge_hooks(json!({}), s).unwrap();
-            let text = out.to_string().to_lowercase();
-            assert!(!text.contains("terax"), "{}: {text}", s.agent);
+            let text = out.to_string();
+            assert!(!carries_legacy(&text), "{}: {text}", s.agent);
             assert!(hooks_current(s, &out.to_string()), "{}", s.agent);
         }
     }
@@ -452,7 +455,10 @@ mod tests {
                 "Notification": [
                     { "hooks": [ {
                         "type": "command",
-                        "command": "[ -n \"$TERAX_TERMINAL\" ] && printf '\\033]777;terax;notify\\033\\\\' > /dev/tty || true"
+                        "command": format!(
+                            "[ -n \"${LEGACY_TERMINAL_ENV}\" ] && printf '\\033]777;{}\\033\\\\' > /dev/tty || true",
+                            LEGACY_MARKERS[1]
+                        )
                     } ] }
                 ]
             }
@@ -463,15 +469,21 @@ mod tests {
         assert!(!command(&out, "Notification", 0).contains("/dev/tty"));
     }
 
-    /// Exactly what the forked build wrote for Claude and Codex.
+    /// Whether `text` still holds any spelling an older build installed.
+    fn carries_legacy(text: &str) -> bool {
+        LEGACY_MARKERS.iter().any(|m| text.contains(m)) || text.contains(LEGACY_TERMINAL_ENV)
+    }
+
+    /// Exactly what an older build wrote for Claude and Codex.
     fn forked_install(agent: &str) -> Value {
+        let (env, marker) = (LEGACY_TERMINAL_ENV, LEGACY_MARKERS[0]);
         let cmd = match agent {
-            "claude" => {
-                r#"[ -n "$TERAX_TERMINAL" ] && printf '{"terminalSequence":"\\u001b]777;notify;Terax;finished\\u0007"}' || true"#
-            }
-            _ => {
-                r#"[ -n "$TERAX_TERMINAL" ] && printf '\033]777;notify;Terax;codex;finished\007' > /dev/tty; printf '{}'"#
-            }
+            "claude" => format!(
+                r#"[ -n "${env}" ] && printf '{{"terminalSequence":"\\u001b]777;{marker}finished\\u0007"}}' || true"#
+            ),
+            _ => format!(
+                r#"[ -n "${env}" ] && printf '\033]777;{marker}codex;finished\007' > /dev/tty; printf '{{}}'"#
+            ),
         };
         json!({
             "permissions": { "allow": ["Bash"] },
@@ -492,7 +504,7 @@ mod tests {
                 .unwrap()
                 .unwrap_or_else(|| panic!("{agent}: a forked install must be carried forward"));
             let text = out.to_string();
-            assert!(!text.to_lowercase().contains("terax"), "{agent}: {text}");
+            assert!(!carries_legacy(&text), "{agent}: {text}");
             assert_eq!(
                 command(&out, "Stop", 1),
                 hook_command(s, "finished").unwrap(),
@@ -521,7 +533,10 @@ mod tests {
     #[test]
     fn a_legacy_hook_under_an_event_we_do_not_install_is_left_and_not_rewritten() {
         let config = json!({ "hooks": { "SessionStart": [ { "hooks": [ {
-            "command": "[ -n \"$TERAX_TERMINAL\" ] && printf 'notify;Terax;x'"
+            "command": format!(
+                "[ -n \"${LEGACY_TERMINAL_ENV}\" ] && printf '{}x'",
+                LEGACY_MARKERS[0]
+            )
         } ] } ] } });
         assert_eq!(migrate_config(config, spec("claude")).unwrap(), None);
     }
@@ -551,7 +566,7 @@ mod tests {
         std::fs::write(&path, forked_install("claude").to_string()).unwrap();
         assert!(migrate_hooks_at(&path, s).unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.to_lowercase().contains("terax"), "{text}");
+        assert!(!carries_legacy(&text), "{text}");
         assert!(text.contains("say done"));
         let written: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
@@ -571,12 +586,10 @@ mod tests {
     fn migration_refuses_to_clobber_an_unreadable_config() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("settings.json");
-        std::fs::write(&path, "{ not json, notify;Terax;").unwrap();
+        let unreadable = format!("{{ not json, {}", LEGACY_MARKERS[0]);
+        std::fs::write(&path, &unreadable).unwrap();
         assert!(migrate_hooks_at(&path, spec("claude")).is_err());
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "{ not json, notify;Terax;"
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
     }
 
     #[test]

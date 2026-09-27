@@ -1840,7 +1840,7 @@ describe("theme authority custom-theme client", () => {
       .mockImplementation(() => undefined);
     const unlisten = await client.onCustomThemesChange(callback);
     expect(nativeHarness.listen).toHaveBeenCalledWith(
-      "terax://theme-authority-changed",
+      "hylla://theme-authority-changed",
       expect.any(Function),
     );
 

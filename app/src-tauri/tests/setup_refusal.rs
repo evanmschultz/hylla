@@ -40,7 +40,7 @@ fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
     let app_data = app_data_under(home.path());
     if let Some(dir) = &app_data {
         std::fs::create_dir_all(dir).expect("a temp app data dir");
-        std::fs::write(dir.join("terax-settings.json"), SAVED).expect("a forked store");
+        std::fs::write(dir.join(LEGACY_SETTINGS_FILE), SAVED).expect("a forked store");
     }
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla-app"))
@@ -133,6 +133,8 @@ fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
 }
 
 const SAVED: &str = r#"{"themeId":"saved-before-the-rename"}"#;
+/// Legacy: the settings file an older build kept, which startup carries forward.
+const LEGACY_SETTINGS_FILE: &str = "terax-settings.json";
 
 /// Where Tauri resolves `app.hylla`'s data dir for a given HOME. Windows ignores
 /// HOME, so there is nothing to redirect or check.

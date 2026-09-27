@@ -17,9 +17,8 @@ import ReactDOM from "react-dom/client";
  * throws in a plain browser. `paintStoredTheme` reads the mirrored mode and
  * theme id from `localStorage`, so the page wears the user's theme.
  *
- * StrictMode ON: the K8 board UI must survive React 19 strict double-invoke
- * (terax-inherited), so the shell locks a strict-clean Suspense/error-boundary
- * scaffold now rather than retrofitting it later.
+ * StrictMode ON: the K8 board UI must survive React 19 strict double-invoke,
+ * so the shell locks a strict-clean Suspense/error-boundary scaffold.
  *
  * WHY lazy import: keeps the board + its poll stack out of this window's eager
  * modulepreload — it loads on demand once KanbanBoard mounts, proving the eager

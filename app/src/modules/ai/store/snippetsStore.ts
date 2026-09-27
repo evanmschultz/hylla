@@ -7,7 +7,7 @@ import {
   saveSnippets,
 } from "../lib/snippets";
 
-const CHANGED_EVENT = "terax://ai-snippets-changed";
+const CHANGED_EVENT = "hylla://ai-snippets-changed";
 
 type State = {
   hydrated: boolean;

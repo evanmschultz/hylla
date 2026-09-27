@@ -152,6 +152,67 @@ function present(v: string | null | undefined): string | null {
   return v && v.length > 0 ? v : null;
 }
 
+async function readService(
+  service: string,
+  accounts: string[],
+): Promise<(string | null)[]> {
+  // The `try` wraps the CALL alone. Wrapping the unpacking below turned a
+  // TypeError of ours into "your keychain could not be read".
+  let answer: (string | null)[];
+  try {
+    answer = await invoke<(string | null)[]>("secrets_get_all", {
+      service,
+      accounts,
+    });
+  } catch (cause) {
+    throw new KeyringReadError(accounts.length, cause);
+  }
+  if (!Array.isArray(answer) || answer.length !== accounts.length) {
+    throw new KeyringContractError(accounts.length, answer);
+  }
+  return accounts.map((_, i) => present(answer[i]));
+}
+
+/** The forked app's keychain service. Read only to move keys off it. */
+export const LEGACY_KEYRING_SERVICE = "terax-ai";
+
+/**
+ * Moves every key the forked app saved for `accounts` onto the current
+ * service: written there, then deleted from the old one, so a key is never in
+ * neither. A key already on the current service wins and its old copy is
+ * deleted. Idempotent: once the old service is empty this only reads it.
+ */
+async function carryLegacyKeys(
+  accounts: string[],
+  current: (string | null)[],
+): Promise<(string | null)[]> {
+  const legacy = await readService(LEGACY_KEYRING_SERVICE, accounts);
+  const out = [...current];
+  for (const [i, account] of accounts.entries()) {
+    const old = legacy[i];
+    if (old == null) continue;
+    if (out[i] == null) {
+      await invoke("secrets_set", {
+        service: KEYRING_SERVICE,
+        account,
+        password: old,
+      });
+      out[i] = old;
+    }
+    await invoke("secrets_delete", {
+      service: LEGACY_KEYRING_SERVICE,
+      account,
+    });
+  }
+  return out;
+}
+
+async function readKeys(accounts: string[]): Promise<(string | null)[]> {
+  if (!keychainHost()) return accounts.map(() => null);
+  const current = await readService(KEYRING_SERVICE, accounts);
+  return carryLegacyKeys(accounts, current);
+}
+
 async function readKey(account: string): Promise<string | null> {
   if (!keychainHost()) return null;
   let answer: string | null;
@@ -163,26 +224,8 @@ async function readKey(account: string): Promise<string | null> {
   } catch (cause) {
     throw new KeyringReadError(1, cause);
   }
-  return present(answer);
-}
-
-async function readKeys(accounts: string[]): Promise<(string | null)[]> {
-  if (!keychainHost()) return accounts.map(() => null);
-  // The `try` wraps the CALL alone. Wrapping the unpacking below turned a
-  // TypeError of ours into "your keychain could not be read".
-  let answer: (string | null)[];
-  try {
-    answer = await invoke<(string | null)[]>("secrets_get_all", {
-      service: KEYRING_SERVICE,
-      accounts,
-    });
-  } catch (cause) {
-    throw new KeyringReadError(accounts.length, cause);
-  }
-  if (!Array.isArray(answer) || answer.length !== accounts.length) {
-    throw new KeyringContractError(accounts.length, answer);
-  }
-  return accounts.map((_, i) => present(answer[i]));
+  const [value] = await carryLegacyKeys([account], [present(answer)]);
+  return value ?? null;
 }
 
 export async function getKey(provider: ProviderId): Promise<string | null> {

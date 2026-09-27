@@ -70,11 +70,20 @@ export const SLASH_COMMANDS: Record<string, SlashCommandMeta> = {
   },
 };
 
-export const TERAX_CMD_RE =
-  /^<terax-command\s+name="([a-z0-9-]+)"(?:\s+state="([a-z]+)")?\s*\/>(?:\n+|$)/;
+const COMMAND_TAG = "hylla-command";
+/** Saved chat sessions carry the forked app's tag; they still render. */
+const LEGACY_COMMAND_TAG = "terax-command";
+
+export const COMMAND_MARKER_RE = new RegExp(
+  `^<(?:${COMMAND_TAG}|${LEGACY_COMMAND_TAG})\\s+name="([a-z0-9-]+)"(?:\\s+state="([a-z]+)")?\\s*\\/>(?:\\n+|$)`,
+);
+
+export function commandMarkerFor(name: string): string {
+  return `<${COMMAND_TAG} name="${name}" />`;
+}
 
 export function wrapWithCommandMarker(prompt: string, name: string): string {
-  return `<terax-command name="${name}" />\n\n${prompt}`;
+  return `${commandMarkerFor(name)}\n\n${prompt}`;
 }
 
 export function tryRunSlashCommand(input: string): SlashOutcome {

@@ -77,7 +77,7 @@ describe("Tailwind class strings", () => {
     expect(resolves("has-[>[data-slot=button-group]]:gap-2")).toBe(true);
     expect(resolves("text-muted-foreground!")).toBe(true);
     expect(resolves("group/button-group")).toBe(true);
-    expect(resolves("terax-shimmer")).toBe(true);
+    expect(resolves("hylla-shimmer")).toBe(true);
   });
 
   // The positive control. A missing space glues two valid utilities into one

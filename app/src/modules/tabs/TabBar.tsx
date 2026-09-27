@@ -94,7 +94,7 @@ export function TabBar({
   onOverrideLanguage,
   compact,
 }: Props) {
-  // `compact` is terax's narrow-header sizing; the pinned button and leading
+  // `compact` is the narrow-header sizing; the pinned button and leading
   // marker are phone chrome and never reach a narrow desktop window.
   const phoneStrip = Boolean(compact) && isPhoneBuild();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -538,7 +538,7 @@ export function TabBar({
                 }}
                 className={cn(
                   "group relative z-[1] flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-transparent text-xs transition-colors",
-                  isNew && "terax-tab-in",
+                  isNew && "hylla-tab-in",
                   isActive
                     ? "text-foreground dark:text-foreground"
                     : "text-muted-foreground hover:text-foreground/80 dark:text-muted-foreground",

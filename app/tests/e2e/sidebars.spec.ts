@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 
+import { LEGACY_SIDEBAR_LAYOUT_KEY } from "../../src/modules/sidebar/layout";
 import { collectConsoleWarnings } from "./console-collectors";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
@@ -14,7 +15,7 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  */
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
-const LAYOUT_KEY = "terax.sidebar.layout";
+const LAYOUT_KEY = LEGACY_SIDEBAR_LAYOUT_KEY;
 
 async function openShell(page: Page): Promise<void> {
   await installTauriShellBridge(page, BACKEND, {});

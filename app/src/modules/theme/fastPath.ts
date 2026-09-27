@@ -19,14 +19,16 @@
  * `ThemeProvider` mounts, and windows without one keep the default.
  */
 
+import { LOCAL_KEYS, readLocal } from "@/lib/storageNames";
 import { applyTheme } from "./applyTheme";
 import { getBuiltinTheme, getDefaultTheme } from "./themes";
 import type { ThemeMode } from "./types";
 
 export type FastThemeMode = "system" | "light" | "dark";
 
-const FAST_PATH_MODE_KEY = "terax-ui-theme-shadow";
-const FAST_PATH_THEME_ID_KEY = "terax-ui-theme-id-shadow";
+/** The HTML entry points read this key inline, before any module loads. */
+const FAST_PATH_MODE_KEY = LOCAL_KEYS.themeMode;
+const FAST_PATH_THEME_ID_KEY = LOCAL_KEYS.themeId;
 
 /**
  * The one answer for a webview that has stored no mode yet. The pre-React
@@ -66,7 +68,7 @@ export function readFastMode(fallback: FastThemeMode): FastThemeMode {
   if (typeof window === "undefined") return fallback;
   let v: string | null = null;
   try {
-    v = window.localStorage.getItem(FAST_PATH_MODE_KEY);
+    v = readLocal(FAST_PATH_MODE_KEY);
   } catch {
     /* see writeFastMode: a denied store forgets, it does not take the app down */
   }
@@ -85,7 +87,7 @@ export function writeFastMode(mode: FastThemeMode): void {
 export function readFastThemeId(fallback: string): string {
   if (typeof window === "undefined") return fallback;
   try {
-    return window.localStorage.getItem(FAST_PATH_THEME_ID_KEY) ?? fallback;
+    return readLocal(FAST_PATH_THEME_ID_KEY) ?? fallback;
   } catch {
     /* see writeFastMode */
     return fallback;

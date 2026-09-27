@@ -130,7 +130,7 @@ jobs:
                   files: dist/**
 
     # ---------------------------------------------------------------- Tauri ---
-    # Desktop bundles for the React 19 + Tauri v2 app (terax fork). tauri-action
+    # Desktop bundles for the React 19 + Tauri v2 app. tauri-action
     # builds the frontend + Rust shell and creates/updates a DRAFT GitHub release
     # with the bundles attached (human reviews, then publishes).
     #

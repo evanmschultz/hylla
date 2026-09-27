@@ -9,7 +9,7 @@ import {
   saveCustomAgents,
 } from "../lib/agents";
 
-const CHANGED_EVENT = "terax://ai-agents-changed";
+const CHANGED_EVENT = "hylla://ai-agents-changed";
 
 type AgentsState = {
   hydrated: boolean;

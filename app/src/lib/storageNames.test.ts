@@ -5,9 +5,12 @@ import { KEYRING_SERVICE } from "@/modules/ai/config";
 import { mruSnapshot } from "@/modules/command-palette/lib/mru";
 import { beforeEach, describe, expect, it } from "vitest";
 import { APP_STORES } from "./appStore";
-import { LEGACY_LOCAL_KEYS, LOCAL_KEYS, readLocal } from "./storageNames";
-
-const FORK = /terax/i;
+import {
+  FORKED_APP_NAME as FORK,
+  LEGACY_LOCAL_KEYS,
+  LOCAL_KEYS,
+  readLocal,
+} from "./storageNames";
 
 // Node's flag-gated `localStorage` shadows jsdom's with undefined here.
 function memoryStorage(): Storage {
@@ -35,18 +38,44 @@ describe("carrying a value forward", () => {
   const key = LOCAL_KEYS.miniWindowGeometry;
   const old = LEGACY_LOCAL_KEYS[key];
 
-  it("reads the older name once and writes it under the current one", () => {
+  it("moves the older name's value under the current one", () => {
     window.localStorage.setItem(old, "saved");
     expect(readLocal(key)).toBe("saved");
     expect(window.localStorage.getItem(key)).toBe("saved");
-    // Copied, not moved.
-    expect(window.localStorage.getItem(old)).toBe("saved");
+    expect(window.localStorage.getItem(old)).toBeNull();
   });
 
-  it("lets the current value win", () => {
+  it("lets the current value win and drops the older one", () => {
     window.localStorage.setItem(old, "stale");
     window.localStorage.setItem(key, "current");
     expect(readLocal(key)).toBe("current");
+    expect(window.localStorage.getItem(old)).toBeNull();
+  });
+
+  it("never brings back a value the app removed", () => {
+    window.localStorage.setItem(old, "saved");
+    readLocal(key);
+    window.localStorage.removeItem(key);
+    expect(readLocal(key)).toBeNull();
+  });
+
+  it("keeps the older value when the write under the current name fails", () => {
+    window.localStorage.setItem(old, "saved");
+    const storage = window.localStorage;
+    const failing: Storage = {
+      ...storage,
+      getItem: (k) => storage.getItem(k),
+      removeItem: (k) => storage.removeItem(k),
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    };
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: failing,
+    });
+    expect(() => readLocal(key)).toThrow("full");
+    expect(storage.getItem(old)).toBe("saved");
   });
 
   it("reads nothing when neither exists", () => {

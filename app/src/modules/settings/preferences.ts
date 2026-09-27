@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { LOCAL_KEYS, readLocal, removeLocal } from "@/lib/storageNames";
 import {
   DEFAULT_PREFERENCES,
   loadPreferences,
@@ -15,8 +16,8 @@ type State = Preferences & {
 
 let initPromise: Promise<void> | null = null;
 
-const FAST_BG_KIND_KEY = "terax-ui-bg-kind-shadow";
-const FAST_BG_IMAGE_ID_KEY = "terax-ui-bg-image-shadow";
+const FAST_BG_KIND_KEY = LOCAL_KEYS.backgroundKind;
+const FAST_BG_IMAGE_ID_KEY = LOCAL_KEYS.backgroundImage;
 
 function mirrorBgFastPath(
   kind: Preferences["backgroundKind"],
@@ -26,7 +27,7 @@ function mirrorBgFastPath(
   try {
     window.localStorage.setItem(FAST_BG_KIND_KEY, kind);
     if (imageId) window.localStorage.setItem(FAST_BG_IMAGE_ID_KEY, imageId);
-    else window.localStorage.removeItem(FAST_BG_IMAGE_ID_KEY);
+    else removeLocal(FAST_BG_IMAGE_ID_KEY);
   } catch {
     /* ignore */
   }
@@ -38,8 +39,8 @@ export function readBgFastPath(): {
 } {
   if (typeof window === "undefined") return { active: false, imageId: null };
   try {
-    const kind = window.localStorage.getItem(FAST_BG_KIND_KEY);
-    const imageId = window.localStorage.getItem(FAST_BG_IMAGE_ID_KEY);
+    const kind = readLocal(FAST_BG_KIND_KEY);
+    const imageId = readLocal(FAST_BG_IMAGE_ID_KEY);
     return { active: kind === "image" && !!imageId, imageId };
   } catch {
     return { active: false, imageId: null };

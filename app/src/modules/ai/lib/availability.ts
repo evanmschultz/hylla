@@ -1,6 +1,6 @@
 /**
  * False in the phone build (`vite build --mode mobile`). Hylla's AI runs as
- * harness agents; the terax API chat needs provider keys from the desktop
+ * harness agents; the in-app API chat needs provider keys from the desktop
  * keyring and streams through `ai_http_*`, and neither may cross the phone
  * link. A build-time constant, so the phone bundle drops the chat paths
  * rather than carrying them switched off.

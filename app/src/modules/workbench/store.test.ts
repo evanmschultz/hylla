@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
 import type { HyllaClient, WorkbenchLayout } from "@/lib/hylla";
+import {
+  LEGACY_SIDEBAR_LAYOUT_KEY,
+  LEGACY_SIDEBAR_WIDTH_KEY,
+} from "@/modules/sidebar/layout";
 import type { SidebarLayout } from "@/modules/sidebar/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TABS_VIEW } from "./mainViews";
@@ -148,8 +152,8 @@ describe("workbench store", () => {
   });
 
   it("imports the old localStorage layout once, removing it only after the row is saved", async () => {
-    window.localStorage.setItem("terax.sidebar.width", "300");
-    window.localStorage.setItem("terax.sidebar.layout", "{}");
+    window.localStorage.setItem(LEGACY_SIDEBAR_WIDTH_KEY.primary, "300");
+    window.localStorage.setItem(LEGACY_SIDEBAR_LAYOUT_KEY, "{}");
     const s = await load();
     const { client, set } = fakeClient();
     await s.initWorkbench({ persist: true, client });
@@ -158,15 +162,17 @@ describe("workbench store", () => {
 
     await s.importLegacyLayout();
     expect(set).toHaveBeenCalledTimes(1);
-    expect(window.localStorage.getItem("terax.sidebar.width")).toBeNull();
-    expect(window.localStorage.getItem("terax.sidebar.layout")).toBeNull();
+    expect(
+      window.localStorage.getItem(LEGACY_SIDEBAR_WIDTH_KEY.primary),
+    ).toBeNull();
+    expect(window.localStorage.getItem(LEGACY_SIDEBAR_LAYOUT_KEY)).toBeNull();
 
     await s.importLegacyLayout();
     expect(set).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the old keys when the import cannot be saved", async () => {
-    window.localStorage.setItem("terax.sidebar.width", "300");
+    window.localStorage.setItem(LEGACY_SIDEBAR_WIDTH_KEY.primary, "300");
     const s = await load();
     const { client } = fakeClient({
       uiLayoutSet: vi.fn(async () => {
@@ -176,14 +182,16 @@ describe("workbench store", () => {
     await s.initWorkbench({ persist: true, client });
     s.seedSidebar(SIDEBAR);
     await s.importLegacyLayout();
-    expect(window.localStorage.getItem("terax.sidebar.width")).toBe("300");
+    expect(window.localStorage.getItem(LEGACY_SIDEBAR_WIDTH_KEY.primary)).toBe(
+      "300",
+    );
     expect(toastError).toHaveBeenCalledWith("Layout not saved", {
       description: "locked",
     });
   });
 
   it("a saved row wins: nothing is imported over it", async () => {
-    window.localStorage.setItem("terax.sidebar.width", "300");
+    window.localStorage.setItem(LEGACY_SIDEBAR_WIDTH_KEY.primary, "300");
     const s = await load();
     const { client } = fakeClient({ uiLayoutGet: vi.fn(async () => ROW) });
     await s.initWorkbench({ persist: true, client });

@@ -32,8 +32,8 @@ describe("readProjectMemory", () => {
     expect(reads).toEqual(["/w1/HYLLA.md"]);
   });
 
-  it("ignores TERAX.md: present TERAX.md with no HYLLA.md is null", async () => {
-    files.set("/w2/TERAX.md", "old memory");
+  it("reads no other memory file: AGENTS.md with no HYLLA.md is null", async () => {
+    files.set("/w2/AGENTS.md", "other memory");
     expect(await readProjectMemory("/w2")).toBeNull();
     expect(reads).toEqual(["/w2/HYLLA.md"]);
   });

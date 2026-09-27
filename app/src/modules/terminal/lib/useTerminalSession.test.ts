@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { ConnectionError } from "@/lib/remote/connection";
+import { FORKED_APP_NAME } from "@/lib/storageNames";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -901,7 +902,7 @@ describe("useTerminalSession desktop leaf", () => {
     );
   });
 
-  it("a shell that cannot start is reported as Hylla, never terax", async () => {
+  it("a shell that cannot start is reported as Hylla", async () => {
     const spawnError = vi.spyOn(console, "error").mockImplementation(() => {});
     mockIPC((cmd) => {
       if (cmd.startsWith("plugin:event|")) return null;
@@ -918,8 +919,10 @@ describe("useTerminalSession desktop leaf", () => {
       const shown = term.events.join("");
       expect(shown).toContain("[hylla] failed to start shell:");
       expect(shown).toContain("no such shell");
-      expect(shown).not.toMatch(/terax/i);
-      expect(spawnError.mock.calls.flat().join(" ")).not.toMatch(/terax/i);
+      expect(shown).not.toMatch(FORKED_APP_NAME);
+      expect(spawnError.mock.calls.flat().join(" ")).not.toMatch(
+        FORKED_APP_NAME,
+      );
     } finally {
       spawnError.mockRestore();
     }

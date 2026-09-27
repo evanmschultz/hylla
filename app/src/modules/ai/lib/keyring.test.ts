@@ -61,6 +61,7 @@ import {
   KeychainUnavailable,
   KeyringContractError,
   KeyringReadError,
+  LEGACY_KEYRING_SERVICE,
   reportKeyringError,
   reportKeyringWriteError,
   setCustomEndpointKey,
@@ -97,7 +98,7 @@ describe("keyring service", () => {
     });
   });
 
-  it("names only the hylla service on every keychain call", async () => {
+  it("writes only under the hylla service, and only reads the old one", async () => {
     await setKey("openai", "sk-a");
     await getKey("openai");
     await getAllKeys();
@@ -115,8 +116,62 @@ describe("keyring service", () => {
         "secrets_delete",
       ]),
     );
-    expect(vault.calls.filter((c) => c.service !== SERVICE)).toEqual([]);
-    expect(vault.calls.some((c) => c.service === "terax-ai")).toBe(false);
+    const elsewhere = vault.calls.filter((c) => c.service !== SERVICE);
+    expect(new Set(elsewhere.map((c) => c.service))).toEqual(
+      new Set([LEGACY_KEYRING_SERVICE]),
+    );
+    // Nothing is found there, so nothing is written or deleted there.
+    expect(new Set(elsewhere.map((c) => c.cmd))).toEqual(
+      new Set(["secrets_get_all"]),
+    );
+  });
+
+  const OLD = LEGACY_KEYRING_SERVICE;
+  const compat = "compat-e1-api-key";
+
+  it("moves a key the forked app saved to hylla on first read, once", async () => {
+    vault.entries.set(vault.slot(OLD, openai), "sk-old");
+    vault.entries.set(vault.slot(OLD, compat), "sk-compat");
+
+    expect((await getAllKeys()).openai).toBe("sk-old");
+    expect(await getAllCustomEndpointKeys([endpoint("e1")])).toEqual({
+      e1: "sk-compat",
+    });
+    expect(vault.entries.get(vault.slot(SERVICE, openai))).toBe("sk-old");
+    expect(vault.entries.get(vault.slot(SERVICE, compat))).toBe("sk-compat");
+    expect(vault.entries.has(vault.slot(OLD, openai))).toBe(false);
+    expect(vault.entries.has(vault.slot(OLD, compat))).toBe(false);
+
+    vault.calls.length = 0;
+    expect((await getAllKeys()).openai).toBe("sk-old");
+    expect(vault.calls.filter((c) => c.cmd !== "secrets_get_all")).toEqual([]);
+  });
+
+  it("moves an old key on a single-key read too", async () => {
+    vault.entries.set(vault.slot(OLD, openai), "sk-old");
+    expect(await getKey("openai")).toBe("sk-old");
+    expect(vault.entries.get(vault.slot(SERVICE, openai))).toBe("sk-old");
+    expect(vault.entries.has(vault.slot(OLD, openai))).toBe(false);
+  });
+
+  it("lets a key already on hylla win over an old one, and drops the old", async () => {
+    vault.entries.set(vault.slot(OLD, openai), "sk-old");
+    vault.entries.set(vault.slot(SERVICE, openai), "sk-new");
+    expect((await getAllKeys()).openai).toBe("sk-new");
+    expect(vault.entries.get(vault.slot(SERVICE, openai))).toBe("sk-new");
+    expect(vault.entries.has(vault.slot(OLD, openai))).toBe(false);
+  });
+
+  it("keeps an old key where it is when the write under hylla fails", async () => {
+    vault.entries.set(vault.slot(OLD, openai), "sk-old");
+    vault.failures.set(`secrets_set:${SERVICE}`, new Error("locked"));
+    await expect(getAllKeys()).rejects.toThrow("locked");
+    expect(vault.entries.get(vault.slot(OLD, openai))).toBe("sk-old");
+  });
+
+  it("fails loud, never reads absent, when the old service cannot be read", async () => {
+    vault.failures.set(`secrets_get_all:${OLD}`, new Error("denied"));
+    await expect(getAllKeys()).rejects.toBeInstanceOf(KeyringReadError);
   });
 
   it("surfaces a failed read of hylla as an error, never as no key", async () => {

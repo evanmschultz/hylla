@@ -57,7 +57,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
-            let _ = window.emit("terax:settings-tab", t);
+            let _ = window.emit("hylla:settings-tab", t);
         }
         return Ok(());
     }
@@ -1516,7 +1516,7 @@ pub fn run() {
         })
         .manage(LaunchDir(Mutex::new(cli_dir)))
         // Hylla graph backend: one real libsql-backed `FeApi`, built once,
-        // alongside terax's own managed states. Additive — terax untouched.
+        // alongside the shell's own managed states, which it leaves alone.
         .manage(hylla_state)
         .manage(desktop)
         .invoke_handler(hylla_invoke_handler())
@@ -1582,7 +1582,7 @@ fn announce_terminal_owner<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
 
 /// The command surface the shipped app registers, in one named place rather
 /// than inline in the builder. `Wry` and not a runtime parameter: commands
-/// inherited from terax take a concrete `AppHandle`, which pins the whole list
+/// of the vendored shell take a concrete `AppHandle`, which pins the whole list
 /// to the real runtime and is why no mock-runtime test can drive it.
 fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
 {

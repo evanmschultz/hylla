@@ -56,7 +56,7 @@ const LOCAL_PREFIXES = [
 // listener never hears them, and the desktop's same-named events are not the phone's state.
 const PHONE_EMITTED_EVENTS: ReadonlySet<string> = new Set([
   "store://change",
-  "terax://prefs-changed",
+  "hylla://prefs-changed",
   "hylla://question-link",
 ]);
 const LISTEN_COMMANDS = new Set([

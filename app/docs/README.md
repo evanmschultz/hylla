@@ -1,4 +1,4 @@
-# Terax contributor documentation
+# App contributor documentation
 
 This directory holds long-form contributor and maintainer guides. `TERAX.md` at the repo root is the living architecture doc and the source of truth; these guides elaborate on specific areas without duplicating it.
 
