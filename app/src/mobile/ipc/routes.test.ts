@@ -5,6 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as shim from "./core";
 import {
+  forgetDesktopListeners,
   type Invoker,
   isPhoneLocal,
   PhoneRefused,
@@ -14,6 +15,7 @@ import {
 
 afterEach(() => {
   setRemoteInvoker(null);
+  forgetDesktopListeners();
   clearMocks();
 });
 
@@ -176,11 +178,10 @@ describe("mobile invoke routing", () => {
       "plugin:event|unlisten:hylla://prefs-changed",
     ]);
     expect(remote).toHaveBeenCalledTimes(1);
-    expect(remote).toHaveBeenCalledWith(
-      "plugin:event|listen",
-      { event: "pty://x", handler: 0 },
-      undefined,
-    );
+    expect(remote).toHaveBeenCalledWith("plugin:event|listen", {
+      event: "pty://x",
+      handler: 0,
+    });
   });
 
   it("re-exports every runtime export of the real core", () => {

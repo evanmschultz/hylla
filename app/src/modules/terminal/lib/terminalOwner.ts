@@ -4,6 +4,7 @@
  * apps. `TERMINAL_OWNER_EVENT` in `src-tauri/src/lib.rs` is the twin.
  */
 
+import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -137,35 +138,54 @@ export function watchOwnership(
   word: (w: Ownership | null) => void,
 ): () => void {
   let live = true;
-  let told = false;
+  let told = 0;
 
   const show = (next: Ownership | null): void => {
     if (!live) return;
-    told = true;
+    told += 1;
     word(next);
   };
 
-  invoke<unknown>("terminal_owner", { id: pty }).then(
-    (raw) => {
-      // A word that already landed is newer than this read, whichever way it
-      // went.
-      if (!told) show(ownershipOf(raw));
-    },
-    () => {
-      if (!told) show(null);
-    },
-  );
+  const read = (): void => {
+    const asked = told;
+    invoke<unknown>("terminal_owner", { id: pty }).then(
+      (raw) => {
+        // A word that already landed is newer than this read, whichever way
+        // it went.
+        if (told === asked) show(ownershipOf(raw));
+      },
+      () => {
+        if (told === 0) show(null);
+      },
+    );
+  };
+  read();
+
+  const heard = (next: Ownership): void => {
+    if (next.pty === pty) show(next);
+  };
+  takes.add(heard);
+
+  // Words sent while the link was down never arrive, so a new link reads again.
+  const offLink = onLinkStatus((status) => {
+    if (status === "live") read();
+  });
 
   const stop = listen<unknown>(TERMINAL_OWNER_EVENT, (event) => {
     const next = ownershipOf(event.payload);
-    if (next?.pty === pty) show(next);
+    if (next !== null) heard(next);
   });
 
   return () => {
     live = false;
+    takes.delete(heard);
+    offLink();
     void stop.then((off) => off()).catch(() => {});
   };
 }
+
+/** Every watcher, so a take's own answer is drawn like the event it matches. */
+const takes = new Set<(w: Ownership) => void>();
 
 /**
  * Draws who has `pty` until the returned call. Nothing here decays: the side
@@ -201,8 +221,11 @@ export function watchTerminalOwner(
  * Takes the terminal by pointer, which is a person saying with a tap what a
  * keystroke says. NEVER reached from a hotkey: ownership moves on bytes going
  * into the session or on this, and a shortcut the app handles does neither.
- * Rejects with the desktop's refusal, which the caller must show.
+ * Rejects with the desktop's refusal, which the caller must show. A phone's
+ * take answers with the new owner, which is drawn even if the event is lost.
  */
-export function takeTerminal(pty: number): Promise<void> {
-  return invoke<void>("terminal_take", { id: pty });
+export async function takeTerminal(pty: number): Promise<void> {
+  const next = ownershipOf(await invoke<unknown>("terminal_take", { id: pty }));
+  if (next === null) return;
+  for (const draw of [...takes]) draw(next);
 }
