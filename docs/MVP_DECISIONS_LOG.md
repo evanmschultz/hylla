@@ -15033,3 +15033,17 @@ Extends DL-348 items 2-3 ("a summary's context is its immediate children and dep
 
 Broken if: a barrel or `__init__` file summarised before what it re-exports; a type summarised
 before the trait or interface it implements.
+
+## DL-399 · THE APP STANDS ALONE; THE CLI STAYS FOR THE ORG SERVER AND SCRIPTING; NO TUI (dev-ruled 2026-09-26)
+
+Considered and rejected: removing the CLI so the app is the only binary.
+
+1. **The desktop app needs nothing else installed.** Its own binary serves MCP and runs the lagom gate
+   (DL-394 item 3); no `hylla` or `lagom` on PATH is required by anything the app starts. Lagom is a
+   linked dependency, never a separate install.
+2. **The CLI stays**, because the org server runs headless and scripting (CI, hooks, automation) needs
+   it. It is the same crates, not a second product.
+3. **No TUI.**
+
+Broken if: a desktop-only install that fails for want of a `hylla` or `lagom` on PATH; a
+headless deployment that needs a display.
