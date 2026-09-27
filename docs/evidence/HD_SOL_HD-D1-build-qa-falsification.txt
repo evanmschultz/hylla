@@ -1,9 +1,0 @@
-VERDICT: REFUTED
-
-- **BLOCKING — “unknown harness” names an unreachable surface.** `HD-D1` requires saying an unknown/no-parser harness still runs, but Text mode is reachable only after selecting a compiled adapter. `HarnessKind` has only Claude, Codex, and Omp, and `routes.rs:278-287` rejects every other kind. DL-304 itself says adding a fourth harness requires compiled edits and adapter declaration remains deferred (`MVP_DECISIONS_LOG.md:12326-12331`). Acceptance must distinguish “a supported adapter using Text mode” from “a new harness kind.”
-
-- **MAJOR — the content oracle does not require truth against shipped behavior.** `HD-D1.json:20,63-64` grades only whether five statements are present and unqualified. In particular, DL-304 calls the server-boundary audit *planned* (`:12315-12317`), while `hylla-mcp/src/tools/audit.rs:1-22` is read-only and never records calls. Prose implying a present server-boundary write can therefore pass the stated oracle. Require explicit current/planned scoping and verification against the parser, promotion, audit, and adapter paths.
-
-Measured counts, not verdict grounds: QA twin `0/0/0/0`; target planned `1 symbol / 70 LOC / 0 test LOC / 1 file`; current README is 1 file, 83 physical lines (69 nonblank), 0 test LOC.
-
-No collision defect: `HD-D2` is blocked by `HD-D1` on the shared README. The leaf otherwise composes into parent acceptance clause 4. All cited paths resolve. No mutations; `git status --short` is clean.
