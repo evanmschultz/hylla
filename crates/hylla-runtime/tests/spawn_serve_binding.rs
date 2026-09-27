@@ -137,7 +137,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         profile_name: PROFILE.to_string(),
         model: "seed-model".to_string(),
         base_policy_ref: "enrichment".to_string(),
-        upstream_command: "hylla".to_string(),
+        upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_string(),
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
@@ -209,9 +209,16 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
         [(DATA_DIR_VAR.to_owned(), scratch_root.clone())].into_iter(),
     ));
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve the scratch root");
-    let serve = RunServe::resolve(&settings, &dirs, &cascade, ARTIFACT, BRANCH)
-        .await
-        .expect("resolve the run's serve binding");
+    let serve = RunServe::resolve(
+        &settings,
+        &dirs,
+        &cascade,
+        ARTIFACT,
+        BRANCH,
+        hylla_runtime::GateProgram::new(GATE).expect("absolute"),
+    )
+    .await
+    .expect("resolve the run's serve binding");
     assert_eq!(serve.data_dir(), scratch_root);
 
     let audit = AuditDb::open(format!("{base}/audit.db").as_str())
@@ -317,6 +324,18 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
     assert!(
         !mcp_args.iter().any(|a| a.contains(&scratch_root)),
         "the root must ride the server env, not its argv: {mcp_args:?}"
+    );
+
+    // THE SERVER: the route's `{hylla}` upstream is the host's own binary, so a host with no
+    // `hylla` on PATH still starts its agents' server.
+    let upstream_at = mcp_args
+        .iter()
+        .position(|a| *a == "--")
+        .unwrap_or_else(|| panic!("the gate names no upstream: {mcp_args:?}"));
+    assert_eq!(
+        mcp_args[upstream_at + 1..upstream_at + 3],
+        [GATE, "serve"],
+        "{mcp_args:?}"
     );
 
     // THE PROFILE: the one the artifact was ingested under, on the server's own argv.

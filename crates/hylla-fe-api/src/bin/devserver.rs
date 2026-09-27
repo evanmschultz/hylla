@@ -620,6 +620,15 @@ async fn main() -> Result<(), BoxError> {
         }
         return Ok(());
     }
+    // A `{hylla}` route names this binary as its agents' server, which it cannot be; starting the
+    // HTTP server under an MCP client instead would hold the port until the probe gave up.
+    if argv.get(1).is_some_and(|a| a == "serve") {
+        eprintln!(
+            "hylla devserver: this binary does not serve MCP; declare the route's upstream_command \
+             as a `hylla` binary's absolute path"
+        );
+        std::process::exit(1);
+    }
 
     // Not `?`: `Termination` renders a returned `Err` with `Debug`, which prints
     // the variant name and hides the refusal the operator has to act on.

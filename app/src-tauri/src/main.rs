@@ -1,9 +1,9 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {
-    // First, before any window: an agent this app spawned launched it as its lagom gate, and
-    // stdout is that agent's JSON-RPC channel from the first byte.
+fn main() -> std::process::ExitCode {
+    // First, before any window: an agent this app spawned launched it as its lagom gate or as the
+    // MCP server behind that gate, and stdout is that agent's JSON-RPC channel from the first byte.
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let Some(invocation) = hylla_fe_api::gate_invocation(&argv) {
         let served = tokio::runtime::Builder::new_multi_thread()
@@ -18,9 +18,12 @@ fn main() {
             });
         if let Err(e) = served {
             eprintln!("hylla gate: {e}");
-            std::process::exit(1);
+            return std::process::ExitCode::FAILURE;
         }
-        return;
+        return std::process::ExitCode::SUCCESS;
+    }
+    if let Some(code) = hylla_cli::host::serve_main(argv) {
+        return code;
     }
 
     #[cfg(target_os = "macos")]
@@ -35,5 +38,6 @@ fn main() {
         }
     }
 
-    hylla_app_lib::run()
+    hylla_app_lib::run();
+    std::process::ExitCode::SUCCESS
 }

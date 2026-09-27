@@ -871,6 +871,143 @@ async fn a_run_completes_with_no_lagom_anywhere_on_path() {
     }
 }
 
+/// GUARD. The shipped `{hylla}` upstream is the `hylla` binary running the command, found by
+/// no lookup: with an EMPTY `PATH`, the agent's tools come from a real `hylla serve` that this
+/// binary started, and that server records its session in the run's own `audit.db`.
+///
+/// The control is the same run over a bare `hylla`: with nothing on `PATH` it refuses, naming the
+/// placeholder as the fix, so the pass cannot have come from a stray install.
+#[tokio::test]
+async fn the_host_placeholder_serves_through_the_running_binary_with_nothing_on_path() {
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let agent =
+        hylla_test_support::build_scripted_node_agent(Path::new(env!("CARGO_BIN_EXE_hylla")));
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
+    settings
+        .group_create(&group)
+        .await
+        .expect("register the prompt group");
+    settings
+        .prompt_upsert(
+            &group,
+            NODE_TYPE_ONE,
+            PROMPT_ACTION,
+            &format!("role: host-probe\nrecord_dir: {}\n", record_dir.display()),
+        )
+        .await
+        .expect("declare the probe's instructions");
+    // The server refuses to start without a declared embedding route; never dialled here.
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
+    // Any program: the upstream is repointed per arm below.
+    declare_route(&settings, &agent, &agent).await;
+    drop(settings);
+
+    let empty = sandbox.dir.path().join("empty-path");
+    std::fs::create_dir_all(&empty).expect("create the empty PATH dir");
+    let run_over = |command: &'static str, run_id: &'static str| {
+        let sandbox = &sandbox;
+        let empty = &empty;
+        async move {
+            let settings = sandbox.settings().await;
+            let mut row = settings
+                .routes_get(ROUTED_AGENT)
+                .await
+                .expect("read the route")
+                .expect("declared above");
+            row.upstream_command = command.to_owned();
+            row.upstream_args = vec!["serve".to_owned()];
+            settings
+                .routes_set(&row)
+                .await
+                .expect("repoint the upstream");
+            drop(settings);
+            let audit = sandbox.audit().await;
+            let token = mint_and_record_root(&audit, run_id, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+                .await
+                .expect("mint the grant the run is admitted under")
+                .token;
+            drop(audit);
+            let mut scrubbed = Command::new(env!("CARGO_BIN_EXE_hylla"));
+            scrubbed.env("PATH", empty);
+            sandbox.run_workflow_with(&token, scrubbed)
+        }
+    };
+
+    // CONTROL: a bare `hylla` finds nothing on the empty PATH.
+    let refused = run_over("hylla", "bare-hylla-run").await;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "the control ran: {stderr}");
+    assert!(
+        stderr.contains(hylla_settings::HYLLA_PLACEHOLDER),
+        "the refusal must name the fix: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&record_dir).expect("records").count(),
+        0,
+        "an agent ran under the control"
+    );
+
+    let json = report(&run_over(hylla_settings::HYLLA_PLACEHOLDER, "host-run").await);
+    assert_eq!(json["status"], "completed", "{json}");
+
+    let records: Vec<serde_json::Value> = std::fs::read_dir(&record_dir)
+        .expect("read the record dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| {
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read a record"))
+                .expect("a record is JSON")
+        })
+        .collect();
+    assert_eq!(records.len(), 1, "one agent, one record: {records:?}");
+    let names: Vec<&str> = records[0]["tools"]
+        .as_array()
+        .expect("the agent listed tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"hylla_enrichment_context"),
+        "the real server's tools never reached the agent: {names:?}"
+    );
+
+    // Only a real `hylla serve` writes its own session row; a stub or a failed start writes none.
+    let audit = sandbox.audit().await;
+    let mut served = 0;
+    for run in audit
+        .runs_by_workflow(WF_ID, None)
+        .await
+        .expect("workflow runs")
+        .items
+    {
+        served += audit
+            .runs_by_agent(&run.agent_id, None)
+            .await
+            .expect("agent runs")
+            .items
+            .iter()
+            .filter(|row| row.run_kind == "mcp-serve")
+            .count();
+    }
+    assert!(
+        served > 0,
+        "no server session was recorded in the run's audit.db"
+    );
+}
+
 /// GUARD. A capability nobody minted is refused, and refused BEFORE anything is
 /// composed, spawned, or written outside `audit.db`.
 ///
