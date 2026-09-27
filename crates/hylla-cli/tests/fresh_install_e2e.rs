@@ -151,6 +151,14 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
     // dir, so the HOME diff below judges Hylla alone and no run touches the
     // real cache.
     let toolchain_home = tempfile::tempdir().expect("toolchain home tempdir");
+    // Same principle for rustup, which the server's `cargo` calls reach: unset,
+    // it resolves `$HOME/.rustup` under the fake HOME. It must be the REAL one,
+    // never a temp dir — an empty rustup home holds no toolchain, so a rustup
+    // proxied `rust-analyzer` cannot start and ingest refuses.
+    let rustup_home: PathBuf = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rustup")))
+        .expect("RUSTUP_HOME or HOME names the real rustup home");
     let env: Vec<(&str, &str)> = vec![
         ("HOME", home.path().to_str().expect("utf8 home tempdir")),
         (
@@ -159,6 +167,10 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
                 .path()
                 .to_str()
                 .expect("utf8 toolchain home tempdir"),
+        ),
+        (
+            "RUSTUP_HOME",
+            rustup_home.to_str().expect("utf8 rustup home"),
         ),
         (
             "HYLLA_DATA_DIR",

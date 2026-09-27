@@ -298,15 +298,24 @@ def unremovable_failures() -> list[str]:
         stuck = lane / land.GENERATED / "pinned"
         stuck.parent.mkdir()
         stuck.write_text("x")
-        os.chflags(stuck, stat.UF_IMMUTABLE)
+        # macOS: an immutable flag. Elsewhere: a read-only parent refuses the unlink, which root
+        # ignores — so root without chflags has no way to pin the file, and the case is skipped aloud.
+        if hasattr(os, "chflags"):
+            pin, unpin = (lambda: os.chflags(stuck, stat.UF_IMMUTABLE)), (lambda: os.chflags(stuck, 0))
+        elif os.geteuid() != 0:
+            pin, unpin = (lambda: os.chmod(stuck.parent, 0o555)), (lambda: os.chmod(stuck.parent, 0o755))
+        else:
+            print("SKIP  unremovable lane: root on a platform without chflags cannot pin a file")
+            return bad
+        pin()
         try:
             rc = land_main("stuck", "--reap")
             if rc == 0:
                 bad.append("--reap reported success while the lane is still on disk")
             if not lane.exists():
-                bad.append("control: the immutable file did not keep the lane on disk")
+                bad.append("control: the pinned file did not keep the lane on disk")
         finally:
-            os.chflags(stuck, 0)
+            unpin()
     return bad
 
 
