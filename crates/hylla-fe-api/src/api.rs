@@ -155,6 +155,7 @@ impl IntoResponse for FeError {
             // own refusal, verbatim. A 500 would send them to file a bug.
             | FeError::PromptProfile(_)
             | FeError::SkipListDeclaration(_)
+            | FeError::IngestWaitDeclaration(_)
             | FeError::IngestRootMissing { .. } => StatusCode::BAD_REQUEST,
             // The REQUEST named something this surface cannot carry, and the
             // message names it: the caller fixes the request, so 400 — never a
@@ -515,6 +516,34 @@ fn prompt_profile_error(err: hylla_prompt::ProfileResolveError) -> FeError {
     }
 }
 
+/// The declared ingest wait: shipped < the `ingest.wait` row < `env`, the
+/// order every host composes. Only that row is read, so an unrelated malformed
+/// row cannot refuse the ingest form.
+#[cfg(feature = "work-board")]
+async fn declared_ingest_wait(
+    settings: &hylla_settings::SettingsDb,
+    env: hylla_config::Layer,
+) -> Result<u64, FeError> {
+    let refused = |e: hylla_config::ConfigError| FeError::IngestWaitDeclaration(Box::new(e));
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::INGEST_WAIT_DEFAULTS_TOML).map_err(refused)?,
+    );
+    let row = settings
+        .setting_get(hylla_config::INGEST_WAIT_ROW)
+        .await
+        .map_err(|e| FeError::IngestWaitRead(Box::new(e)))?;
+    cascade.push(
+        hylla_config::component_layer(row.into_iter().map(|e| (e.key, e.value)))
+            .map_err(refused)?,
+    );
+    cascade.push(env);
+    Ok(hylla_config::resolve_ingest_wait(&cascade)
+        .map_err(refused)?
+        .value
+        .get())
+}
+
 /// settings.db holds the bodies the request's declared prompt set carries,
 /// which the gate checks; the host's declared config file is the taxonomy's
 /// file layer.
@@ -632,6 +661,8 @@ impl PromptProfileGate for SettingsPromptGate {
         Ok(crate::dto::IngestChoices {
             artifact_types,
             prompt_sets,
+            wait_timeout_ms: declared_ingest_wait(&self.settings, hylla_config::Layer::from_env())
+                .await?,
         })
     }
 
@@ -3185,6 +3216,7 @@ mod tests {
             Ok(crate::dto::IngestChoices {
                 artifact_types: Vec::new(),
                 prompt_sets: Vec::new(),
+                wait_timeout_ms: 1,
             })
         }
 
@@ -3754,6 +3786,101 @@ mod tests {
             0,
             "a faulted gate published nodes"
         );
+    }
+
+    /// The form's ingest wait is the declaration: shipped when no row, the row
+    /// when one exists, env over both, and a zero row refused by name as the
+    /// operator's `400`.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn the_ingest_wait_the_form_reads_is_the_declared_one() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        let no_env = hylla_config::Layer::default;
+        assert_eq!(
+            declared_ingest_wait(&settings, no_env()).await.unwrap(),
+            1_800_000,
+            "no row: the shipped wait"
+        );
+        let gate = SettingsPromptGate::new(settings.clone(), None);
+        assert_eq!(
+            gate.ingest_choices()
+                .await
+                .expect("choices")
+                .wait_timeout_ms,
+            1_800_000,
+            "the choices the form loads carry the wait"
+        );
+
+        settings
+            .setting_set(
+                hylla_config::INGEST_WAIT_ROW,
+                &serde_json::json!({"timeout_ms": 2500}),
+            )
+            .await
+            .expect("declare the wait");
+        assert_eq!(
+            gate.ingest_choices()
+                .await
+                .expect("choices")
+                .wait_timeout_ms,
+            2500
+        );
+        let env = hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_INGEST__WAIT__TIMEOUT_MS".to_owned(),
+            "700".to_owned(),
+        )));
+        assert_eq!(declared_ingest_wait(&settings, env).await.unwrap(), 700);
+
+        settings
+            .setting_set(
+                hylla_config::INGEST_WAIT_ROW,
+                &serde_json::json!({"timeout_ms": 0}),
+            )
+            .await
+            .expect("declare a zero wait");
+        let error = declared_ingest_wait(&settings, no_env())
+            .await
+            .expect_err("a zero wait is refused");
+        assert!(
+            matches!(&error, FeError::IngestWaitDeclaration(_)),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("ingest.wait.timeout_ms"),
+            "{error}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+
+        for (ms, ok) in [(2_147_483_647_i64, true), (2_147_483_648, false)] {
+            settings
+                .setting_set(
+                    hylla_config::INGEST_WAIT_ROW,
+                    &serde_json::json!({"timeout_ms": ms}),
+                )
+                .await
+                .expect("declare the wait");
+            let got = gate.ingest_choices().await;
+            if ok {
+                assert_eq!(
+                    got.expect("the ceiling is served").wait_timeout_ms,
+                    2_147_483_647
+                );
+                continue;
+            }
+            let error = got.expect_err("above the ceiling is refused");
+            assert!(
+                matches!(&error, FeError::IngestWaitDeclaration(_)),
+                "{error:?}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.contains("ingest.wait.timeout_ms") && text.contains("2147483647"),
+                "{text}"
+            );
+            assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+        }
     }
 
     /// The gate's two fault classes take two statuses. A locked store or an

@@ -37,12 +37,14 @@ pub struct SettingsArgs {
 /// `hylla settings` actions.
 #[derive(Debug, clap::Subcommand)]
 pub enum SettingsAction {
-    /// Stores a row. `notify`, `board.channel` and `doc.pdf_gate` merge the
-    /// given fields over the stored row; `models.<algo>`, `providers.<id>`,
-    /// `lagom.policy.<name>` and `deny_set.<name>` replace it whole.
+    /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate` and
+    /// `ingest.wait` merge the given fields over the stored row;
+    /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` and
+    /// `deny_set.<name>` replace it whole.
     Set {
-        /// `notify`, `board.channel`, `doc.pdf_gate`, `models.<algo>`,
-        /// `providers.<id>`, `lagom.policy.<name>` or `deny_set.<name>`.
+        /// `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
+        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
+        /// `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         value: String,

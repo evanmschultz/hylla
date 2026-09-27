@@ -128,6 +128,10 @@ pub(crate) fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()>
         Layer::defaults(hylla_config::NOTIFY_DEFAULTS_TOML)
             .context("build the question-notify defaults layer")?,
     );
+    cascade.push(
+        Layer::defaults(hylla_config::INGEST_WAIT_DEFAULTS_TOML)
+            .context("build the ingest-wait defaults layer")?,
+    );
     Ok(())
 }
 

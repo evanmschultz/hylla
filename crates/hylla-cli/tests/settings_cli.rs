@@ -146,6 +146,26 @@ async fn set_get_refuse_and_reset_notify() {
     assert_eq!(field(&got, "notify.enabled")["source"], json!("shipped"));
 }
 
+/// The browser timer ceiling is the longest wait stored; one above is refused
+/// by name before any write.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ingest_wait_write_holds_the_timer_ceiling_and_refuses_above_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let at = json!({"timeout_ms": 2_147_483_647_i64});
+    settings_set(data, "ingest.wait", &at.to_string());
+    assert_eq!(stored(data, "ingest.wait").await, Some(at.clone()));
+
+    let stderr = refused(data, "ingest.wait", r#"{"timeout_ms":2147483648}"#);
+    assert!(stderr.contains("ingest.wait.timeout_ms"), "{stderr}");
+    assert!(stderr.contains("2147483647"), "{stderr}");
+    assert_eq!(
+        stored(data, "ingest.wait").await,
+        Some(at),
+        "a refusal wrote"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merge_keeps_the_row_sparse_and_reset_field_removes_one() {
     let dir = tempfile::tempdir().expect("tempdir");

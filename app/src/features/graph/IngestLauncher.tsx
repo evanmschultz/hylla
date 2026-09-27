@@ -194,6 +194,30 @@ function LeftOut({
   );
 }
 
+/** `45 s`, `12 min`, `1 h 30 min` — whole units, largest first. */
+export function spokenDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const parts = [
+    h > 0 ? `${h} h` : "",
+    m > 0 ? `${m} min` : "",
+    s > 0 && h === 0 ? `${s} s` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" ") : "0 s";
+}
+
+/** Longest wait a browser timer holds; the backend refuses above it. */
+export const MAX_WAIT_MS = 2_147_483_647;
+
+/** The CLI line that raises the wait, never past the ceiling; null at it. */
+export function raiseWaitCommand(waitMs: number): string | null {
+  if (waitMs >= MAX_WAIT_MS) return null;
+  const next = Math.min(waitMs * 2, MAX_WAIT_MS);
+  return `hylla settings set ingest.wait '{"timeout_ms": ${next}}'`;
+}
+
 /** The typed refusals the ignore list can fix. */
 function ignoreFixes(body: WireErrorBody | undefined): boolean {
   return Boolean(body?.unparseable || body?.type_does_not_cover);
@@ -230,6 +254,16 @@ export function IngestLauncher({
   const [status, setStatus] = React.useState<string | null>(null);
   const [notRead, setNotRead] = React.useState<NotRead | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [startedAt, setStartedAt] = React.useState(0);
+  const [now, setNow] = React.useState(0);
+  const [gaveUpAfter, setGaveUpAfter] = React.useState<number | null>(null);
+
+  // The backend reports no phases, so elapsed time is the honest progress.
+  React.useEffect(() => {
+    if (!busy) return;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [busy]);
   const ignoreId = React.useId();
   const ignoreHintId = React.useId();
 
@@ -277,27 +311,38 @@ export function IngestLauncher({
     async (e: React.FormEvent) => {
       e.preventDefault();
       const path = repo.trim();
-      if (!path || !type || !promptSet) return;
+      if (!path || !type || !promptSet || !choices) return;
       setError(null);
       setStatus(null);
       setNotRead(null);
+      setGaveUpAfter(null);
       const patterns = ignore
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean);
+      const start = Date.now();
+      setStartedAt(start);
+      setNow(start);
       setBusy(true);
       try {
-        const summary = await client.ingestStart({
-          repo: path,
-          artifact: { artifact_id: basename(path), branch: "main" },
-          version: "0.0.0",
-          artifact_type: type,
-          prompt_profile: promptSet,
-          ignore: patterns,
-        });
+        const summary = await client.ingestStart(
+          {
+            repo: path,
+            artifact: { artifact_id: basename(path), branch: "main" },
+            version: "0.0.0",
+            artifact_type: type,
+            prompt_profile: promptSet,
+            ignore: patterns,
+          },
+          choices.wait_timeout_ms,
+        );
         setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
         setNotRead(summary.not_read);
       } catch (err) {
+        if (err instanceof HyllaClientError && err.timeoutMs !== undefined) {
+          setGaveUpAfter(err.timeoutMs);
+          return;
+        }
         const body = err instanceof HyllaClientError ? err.body : undefined;
         if (ignoreFixes(body)) setIgnoreOpen(true);
         setError(
@@ -307,7 +352,7 @@ export function IngestLauncher({
         setBusy(false);
       }
     },
-    [client, repo, type, promptSet, ignore],
+    [client, repo, type, promptSet, ignore, choices],
   );
 
   const refusal = error ? splitRefusal(error) : null;
@@ -442,6 +487,52 @@ export function IngestLauncher({
           </label>
         </details>
       </form>
+      {busy && choices && (
+        <div
+          className="rounded-md bg-muted px-2 py-1 text-xs"
+          data-testid="ingest-progress"
+        >
+          <p role="status">Ingesting…</p>
+          {/* Outside the live region: a per-second count would be read aloud every second. */}
+          <p data-testid="ingest-elapsed">
+            {spokenDuration(now - startedAt)} so far
+          </p>
+          <p className="text-muted-foreground">
+            Waits up to {spokenDuration(choices.wait_timeout_ms)}.
+          </p>
+        </div>
+      )}
+      {gaveUpAfter !== null && (
+        <Alert data-tone="warning" data-testid="ingest-timeout">
+          <AlertTitle>Stopped waiting</AlertTitle>
+          <AlertDescription>
+            <p data-testid="ingest-timeout-headline">
+              No answer after {spokenDuration(gaveUpAfter)}.
+            </p>
+            <ul className="list-disc pl-4">
+              <li>The ingest may still be running.</li>
+              <li>Check the artifact list before you ingest again.</li>
+            </ul>
+            <details className="mt-1">
+              <summary className="cursor-pointer">How to wait longer</summary>
+              {raiseWaitCommand(gaveUpAfter) === null ? (
+                <p className="mt-1">This is already the longest wait.</p>
+              ) : (
+                <>
+                  <p className="mt-1">
+                    The wait is the{" "}
+                    <code className="font-mono">ingest.wait</code> setting. To
+                    raise it:
+                  </p>
+                  <code className="block break-words font-mono">
+                    {raiseWaitCommand(gaveUpAfter)}
+                  </code>
+                </>
+              )}
+            </details>
+          </AlertDescription>
+        </Alert>
+      )}
       {status && (
         <div
           className="rounded-md bg-muted px-2 py-1 text-xs"

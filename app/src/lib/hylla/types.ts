@@ -345,6 +345,8 @@ export interface PromptSetChoice {
 export interface IngestChoices {
   artifact_types: ArtifactTypeChoice[];
   prompt_sets: PromptSetChoice[];
+  /** How long the app waits for one ingest, ms: the declared `ingest.wait`. */
+  wait_timeout_ms: number;
 }
 
 /** Saves or clears the user's prompt set for one type. */

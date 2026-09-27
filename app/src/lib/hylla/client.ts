@@ -312,8 +312,12 @@ export interface HyllaClient {
   graphStats(scope: Scope | null): Promise<GraphStats>;
   /** Cheap O(1) live-growth poll marker (F1) — poll this, refetch view when it moves. */
   graphHead(scope: Scope | null): Promise<GraphHead>;
-  /** Runs a code-only ingest SYNCHRONOUSLY; resolves only once the batch has landed. */
-  ingestStart(request: IngestRequest): Promise<IngestSummary>;
+  /**
+   * Runs a code-only ingest SYNCHRONOUSLY; resolves only once the batch has
+   * landed. `waitMs` is the declared `ingest.wait` ({@link IngestChoices}),
+   * required because an ingest outlasts a read's deadline.
+   */
+  ingestStart(request: IngestRequest, waitMs: number): Promise<IngestSummary>;
   /** Every artifact type and prompt set an ingest may declare. */
   ingestChoices(): Promise<IngestChoices>;
   /** Saves (or clears) the user's prompt set for one type. */
@@ -532,11 +536,14 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/graph_head", { query: scopeToQuery(scope) });
   }
 
-  async ingestStart(request: IngestRequest): Promise<IngestSummary> {
+  async ingestStart(
+    request: IngestRequest,
+    waitMs: number,
+  ): Promise<IngestSummary> {
     const t = this.transport;
     return t.kind === "tauri"
-      ? tauriInvoke("hylla_ingest_start", { request })
-      : httpRequest(t.baseUrl, "/ingest", { body: request });
+      ? tauriInvoke("hylla_ingest_start", { request }, waitMs)
+      : httpRequest(t.baseUrl, "/ingest", { body: request, timeoutMs: waitMs });
   }
 
   async ingestChoices(): Promise<IngestChoices> {
