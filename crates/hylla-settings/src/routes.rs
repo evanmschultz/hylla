@@ -24,6 +24,11 @@ use crate::{
     util::Listing,
 };
 
+/// An [`AgentRouteRow::upstream_command`] of exactly this token names the Hylla binary of the host
+/// starting the run, filled in by that host. A desktop-only install has no `hylla` on `PATH`, so a
+/// route that meant "this Hylla" by the bare name would not start there.
+pub const HYLLA_PLACEHOLDER: &str = "{hylla}";
+
 /// The shipped default routes: ordinary rows the user edits or removes like any other. A default
 /// ships so a fresh install can run its own summaries; nothing reads this file after seeding.
 const SEED_AGENT_ROUTES: &str = include_str!("../seed/agent_routes.json");

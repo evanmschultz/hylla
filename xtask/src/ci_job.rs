@@ -18,8 +18,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, env_guard, exact_pins,
-    fmt_gate, foundation, prepush, test_doubles_guard, workflow_drift,
+    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, env_guard,
+    exact_pins, fmt_gate, foundation, prepush, test_doubles_guard, workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -137,6 +137,13 @@ const CLIPPY: Tool = Tool {
            on PATH",
 };
 
+const CARGO_DENY: Tool = Tool {
+    what: "cargo-deny",
+    probe: Probe::Runs("cargo", &["deny", "--version"]),
+    hint: "install cargo-deny 0.20.2 (the version the workflows pin): \
+           cargo install --locked cargo-deny@0.20.2",
+};
+
 /// What cannot reach the Tauri suites. Each entry is prose or process state that no build
 /// compiles and no test reads — `out_of_tree_reads_are_never_on_the_unaffected_list` scans every
 /// crate those suites build for manifest-relative and `include*!` reads and fails if one lands
@@ -185,6 +192,7 @@ pub const JOBS: &[Job] = &[
                        Homebrew rust on PATH",
             },
             CLIPPY,
+            CARGO_DENY,
             Tool {
                 what: "python3",
                 probe: Probe::OnPath(&["python3"]),
@@ -267,12 +275,7 @@ pub const JOBS: &[Job] = &[
                        pins): brew install osv-scanner, or \
                        https://github.com/google/osv-scanner/releases",
             },
-            Tool {
-                what: "cargo-deny",
-                probe: Probe::Runs("cargo", &["deny", "--version"]),
-                hint: "install cargo-deny 0.20.2 (the version .github/workflows/security.yml \
-                       pins): cargo install --locked cargo-deny@0.20.2",
-            },
+            CARGO_DENY,
         ],
     },
     Job {
@@ -407,54 +410,80 @@ fn foundation_locked(root: &Path) -> Result<()> {
     foundation::check(root, &["--locked".to_owned()])
 }
 
+fn bans_files(root: &Path) -> Result<()> {
+    dep_hygiene::bans_files_check(root)
+}
+
+/// The lint steps that format, build or run suites, after the manifest-only guards.
+fn lint_build_steps(root: &Path) -> Vec<Step> {
+    vec![
+        // A Task, not a `cargo fmt` command: exit status alone cannot tell a clean tree from a
+        // rustfmt that never ran, and both are exit 0 (fmt_gate).
+        task("cargo fmt --all -- --check", fmt_gate::check),
+        cmd(
+            root,
+            "cargo",
+            &[
+                "clippy",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
+        // The sweep deletes scratch without asking, so its guards need a test nothing skips.
+        cmd(root, "python3", &["-B", ".claude/tools/reap_test.py"]),
+        cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
+        // land.py commits and merges; its refusals are what stop a bad merge.
+        cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
+        // targetgc.py must stay report-only; its suite locks the absence of a delete path.
+        cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
+        // The device sweep deletes simulators and containers; its refusals need the same lock.
+        cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
+        // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
+        // a refusal that has quietly stopped firing.
+        cmd(
+            root,
+            "python3",
+            &["-B", ".claude/hooks/cargo_target_guard_test.py"],
+        ),
+    ]
+}
+
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
     match job.name {
-        "lint" => vec![
-            task("workflow drift", workflow_drift::check),
-            task("action pins", action_pins::check),
-            // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
-            // ignore no date governs is the one nobody re-reads.
-            task("advisory ignores", advisory_ignores::check),
-            task("case collisions", case_guard::check),
-            task("env-guard", env_guard::check),
-            task("test-doubles-guard", test_doubles_guard::check),
-            // Here rather than only in `cargo xtask ci`: this job's filter is
-            // Always, so it is the one tier that sees a package.json-only
-            // change, and the FE half of the rule is unguarded anywhere else.
-            task("exact-pins", exact_pins::check),
-            // A Task, not a `cargo fmt` command: exit status alone cannot tell a clean tree from a
-            // rustfmt that never ran, and both are exit 0 (fmt_gate).
-            task("cargo fmt --all -- --check", fmt_gate::check),
-            cmd(
-                root,
-                "cargo",
-                &[
-                    "clippy",
-                    "--all-targets",
-                    "--all-features",
-                    "--workspace",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
-            ),
-            // The sweep deletes scratch without asking, so its guards need a test nothing skips.
-            cmd(root, "python3", &["-B", ".claude/tools/reap_test.py"]),
-            cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
-            // land.py commits and merges; its refusals are what stop a bad merge.
-            cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
-            // targetgc.py must stay report-only; its suite locks the absence of a delete path.
-            cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
-            // The device sweep deletes simulators and containers; its refusals need the same lock.
-            cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
-            // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
-            // a refusal that has quietly stopped firing.
-            cmd(
-                root,
-                "python3",
-                &["-B", ".claude/hooks/cargo_target_guard_test.py"],
-            ),
-        ],
+        "lint" => {
+            let mut out = vec![
+                task("workflow drift", workflow_drift::check),
+                task("action pins", action_pins::check),
+                // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
+                // ignore no date governs is the one nobody re-reads.
+                task("advisory ignores", advisory_ignores::check),
+                task("case collisions", case_guard::check),
+                task("env-guard", env_guard::check),
+                task("test-doubles-guard", test_doubles_guard::check),
+                // Here rather than only in `cargo xtask ci`: this job's filter is
+                // Always, so it is the one tier that sees a package.json-only
+                // change, and the FE half of the rule is unguarded anywhere else.
+                task("exact-pins", exact_pins::check),
+            ];
+            // Duplicate dependencies and silenced unused ones (DL-401), every graph. Independent:
+            // each reads the manifests alone, so a red one must not hide the others or the build
+            // checks after it. cargo-shear itself is absent until approved (DL-382).
+            out.push(independent(task("bans files", bans_files)));
+            out.push(independent(task(
+                "unused-dep ignore reasons",
+                dep_hygiene::ignore_reasons_check,
+            )));
+            for args in dep_hygiene::duplicate_args() {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                out.push(independent(cmd(root, "cargo", &args)));
+            }
+            out.extend(lint_build_steps(root));
+            out
+        }
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
         // indirection has masked an exit status. Absolute, because a relative program path is
         // resolved against xtask's cwd or the child's depending on the platform.
@@ -523,6 +552,8 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             let mut out = vec![cmd(root, "osv-scanner", &osv)];
             // `--config` and `--manifest-path` are cargo-deny's own options, so both precede
             // `check`; after it they parse as the WHICH positional and the run dies on usage.
+            // Bans are named out: duplicates are judged per graph by `lint` (dep_hygiene), and
+            // deny.toml carries no `[bans]`, whose defaults would warn on every duplicate here.
             for m in DENY_MANIFESTS {
                 out.push(cmd(
                     root,
@@ -534,6 +565,9 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                         "--config",
                         "deny.toml",
                         "check",
+                        "advisories",
+                        "licenses",
+                        "sources",
                     ],
                 ));
             }
@@ -1553,11 +1587,40 @@ mod tests {
         for m in DENY_MANIFESTS {
             assert!(
                 l.iter().any(|s| s.contains(&format!(
-                    "deny --manifest-path {m} --config deny.toml check"
+                    "deny --manifest-path {m} --config deny.toml check advisories licenses sources"
                 ))),
                 "{m}: {l:?}"
             );
         }
+    }
+
+    /// DL-401: a dropped graph is a set of duplicated crates no gate sees. The checks read
+    /// manifests only, so they run before the build steps and do not stop them. cargo-shear is
+    /// a new tool awaiting approval (DL-382): until then no lint step or required tool names it,
+    /// and this test is the line to flip when it is approved.
+    #[test]
+    fn lint_checks_duplicate_deps_and_ignore_reasons_in_every_graph() {
+        let s = steps(job("lint").unwrap(), &root());
+        let l: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
+        let fmt = l.iter().position(|x| x.starts_with("cargo fmt")).unwrap();
+        for m in DENY_MANIFESTS {
+            let deny = format!(
+                "cargo deny --manifest-path {m} --config {} check bans",
+                dep_hygiene::bans_file(m)
+            );
+            let at = l.iter().position(|x| x.starts_with(&deny));
+            assert!(at.is_some_and(|i| i < fmt), "{deny}: {l:?}");
+            assert!(s[at.unwrap()].independent, "{deny}");
+        }
+        for label in ["bans files", "unused-dep ignore reasons"] {
+            let at = l.iter().position(|x| *x == label);
+            assert!(at.is_some_and(|i| i < fmt), "{label}: {l:?}");
+            assert!(s[at.unwrap()].independent, "{label}");
+        }
+        assert!(!l.iter().any(|x| x.contains("shear")), "{l:?}");
+        let tools: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
+        assert!(tools.contains(&"cargo-deny"), "{tools:?}");
+        assert!(!tools.contains(&"cargo-shear"), "{tools:?}");
     }
 
     /// osv-scanner judges vulnerabilities; cargo-deny judges yanked crates, licences and sources.

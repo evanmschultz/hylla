@@ -3,7 +3,7 @@
 //! **STDOUT PROTOCOL PURITY** (this build unit's acceptance criterion):
 //! while serving, stdout must carry ONLY the MCP JSON-RPC stream `rmcp`'s
 //! stdio transport writes. The sink is not a decision any argument reaches:
-//! `main.rs` passes a compiled `LogSink::Stderr` literal, so there is no
+//! [`crate::host`] passes a compiled `LogSink::Stderr` literal, so there is no
 //! argument-derived value that could name stdout. It installs the seam before
 //! it parses the CLI, which is also why records emitted DURING parse land on
 //! stderr rather than ahead of a subscriber. This is why

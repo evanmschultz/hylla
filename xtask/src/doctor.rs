@@ -235,6 +235,19 @@ pub fn checks(root: &Path) -> Vec<Check> {
             "cargo-llvm-cov (nightly coverage job)",
             cargo_sub(root, "llvm-cov", "cargo install --locked cargo-llvm-cov"),
         ),
+        req(
+            "cargo-deny (duplicate crates, advisories, licences)",
+            cargo_sub(root, "deny", "cargo install --locked cargo-deny@0.20.2"),
+        ),
+        // Optional: a new tool awaiting approval (DL-382), and no gate runs it yet.
+        opt(
+            "cargo-shear (`cargo xtask unused-deps`; not a gate)",
+            cargo_sub(root, "shear", "cargo install --locked cargo-shear@1.14.0"),
+        ),
+        opt(
+            "cargo-bloat (size report's growth by crate)",
+            cargo_sub(root, "bloat", "cargo install --locked cargo-bloat"),
+        ),
         req("node (app/package.json engines)", node_check(root)),
         req("pnpm (app/package.json packageManager)", pnpm_check(root)),
         req("TypeScript 7 (`tsc --version`)", tsc_check(root)),
