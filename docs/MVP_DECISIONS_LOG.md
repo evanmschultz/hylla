@@ -15183,3 +15183,36 @@ Board question 9054c581 on the Board UX card; the developer accepted the recomme
 
 Broken if: status and urgency share one field; a hand-set Blocking; a level shown by colour alone;
 a status renamed underneath instead of labelled.
+
+## DL-407 · WAVE-1 BUILDER FORKS, RULED BY THE ORCHESTRATOR (2026-09-27, HYLLA §4)
+
+Forks the wave-1 fix round raised. None touches the scope of a ruled requirement; the one that
+does (`*.env` beyond `.env`) went to the developer.
+
+1. **Sessions replay: chunked, never capped.** `reload_ring_bytes` is user-declared with no
+   maximum; a cap would be a compiled limit on a declaration. Every byte stays reachable.
+2. **Sessions daemon that cannot leave its launcher's session fails loud** (`DaemonError::Detach`)
+   rather than run where closing the terminal kills every shell. The app spawns it correctly.
+3. **act jobs are serialised host-wide** by one lock held from clean to end: correctness over
+   speed. **The lock lives in the git common dir**, so every worktree shares it whatever its
+   `TMPDIR`. **A failed clean or lock fails the job** (blocks the push), never a named skip.
+4. **Exact-pin checker:** git `tag` pins stay accepted (owned packages pin by release tag);
+   `rev` must be a full commit id; unmodelled pnpm constructs (`$name` overrides, `catalog:` in
+   overrides, `packageExtensions`) are refused loudly; `workspace:^` and `workspace:~` are REFUSED
+   (a range at publish; none is used), `workspace:*` stays.
+5. **Plain-text split:** a grapheme cluster longer than the declared size refuses the whole ingest
+   (`ClusterOverSize`), like any size the input cannot take; an opt-in with no declared size refuses
+   (`PlainTextNeedsSplitSize`). Grapheme-safe cuts apply to every split (a correctness fix); the
+   blank-line-first preference applies to the plain-text route ONLY, so existing code and PDF `_N`
+   boundaries do not move.
+6. **The `plain-text` label is a real node field and artifact metadata** (DL-386 item 2 requires
+   both); edge provenance alone does not meet it. The schema change is owed, not a choice.
+7. **Default prompt bodies and taxonomy for `plain-text.*` and `jsonl.*` ship as editable
+   definitions** (DL-402 scope: prompts are declared, our defaults are downloadable definitions),
+   with `plain-text.File` and `jsonl.File` as file-root kinds.
+8. The `hashbrown` 0.15.5 → 0.17.1 move for one gix crate, from adding `unicode-segmentation`, is
+   accepted: 0.17.1 was already in the lock, released 2026-05-09, not yanked.
+
+Broken if: a compiled cap on the replay; a silent skip of a failed act clean; a short `rev`
+accepted; `workspace:^` accepted; code or PDF split boundaries moved by the plain-text preference;
+a `plain-text` node without the label field.
