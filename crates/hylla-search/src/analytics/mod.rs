@@ -20,7 +20,8 @@ pub mod shortest_path;
 pub mod stats;
 
 pub use community_projection::{
-    CommunityError, CommunityProjection, EdgeKindWeights, WeightedEdge, community_projection,
+    CommunityError, CommunityProjection, DroppedRows, EdgeKindWeights, SelfLink, SelfLinkTreatment,
+    WeightedEdge, community_projection,
 };
 pub use concept_group::{ConceptGroup, get_concept_group, get_concept_group_bounded};
 pub use god_nodes::{GodNodesResult, KindFilter, NodeRank, god_nodes, is_behavior_carrier};
