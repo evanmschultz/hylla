@@ -378,17 +378,11 @@ pub async fn run(
         return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
     }
 
-    // Validate + bit-pack `--release-version` FIRST, before ANY write (before
-    // `pipeline.ingest` consumes a committed band). The mapping row is recorded
-    // AFTER a successful ingest, but parsing must fail BEFORE it: a malformed or
-    // overflowing `--release-version` used to error only inside
-    // `record_release_mapping`, AFTER `ingest` had already committed a band that
-    // no retry could reclaim (write-once). Parsing up-front keeps the band
-    // uncommitted on a bad flag. The packed value, when present, takes DL-3
-    // precedence as a `SemverBitpack` release stamp; with no `--release-version`
-    // a git ingest instead records a `GitOrdinal` stamp (DL-24), so the
-    // explicit-wins precedence is resolved in `build_release_mapping` before the
-    // write, never after a band is spent.
+    // Validate + bit-pack `--release-version` FIRST, before ANY write: a bad
+    // flag must leave the band uncommitted. The packed value, when present,
+    // takes DL-3 precedence as a `SemverBitpack` release stamp; with no
+    // `--release-version` a git ingest records a `GitOrdinal` stamp (DL-24),
+    // resolved in `build_release_mapping`.
     let release_version = args
         .release_version
         .as_deref()
@@ -523,17 +517,29 @@ pub async fn run(
             pipeline
         }
     };
-    // Dirty-tree default-reject flows through the pipeline (ratified): a dirty
-    // work tree without `--allow-dirty` errors BEFORE any write, so
-    // `record_release_mapping` below never runs and no provenance-lying mapping
-    // row is recorded. `--allow-dirty` ingests the dirty tree and (F11) records
-    // no mapping row either.
+    // The mapping publishes in the SAME transaction as the graph head, so a
+    // mapping the store would refuse — this commit already ingested — refuses
+    // the whole ingest before any write instead of after it. A dirty tree
+    // matches no commit, so `--allow-dirty` claims no release identity (F11).
     // The refusal is lifted out of `IngestError`: its transparent variant
     // forwards `source()`, so left wrapped the typed refusal is never a chain
     // element and `--json` could not report it as data.
-    let report = pipeline
-        .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, args.allow_dirty)
-        .await
+    let ingested = if args.allow_dirty {
+        pipeline
+            .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, true)
+            .await
+    } else {
+        let mapping = release_mapping(
+            snapshot,
+            &args.repo,
+            release_version,
+            args.release_label.clone(),
+        )?;
+        pipeline
+            .ingest_with_publication(&args.repo, artifact.clone(), snapshot, mapping)
+            .await
+    };
+    let report = ingested
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
             IngestError::Unparseable(refusal) => anyhow::Error::new(refusal),
@@ -550,21 +556,8 @@ pub async fn run(
         })
         .with_context(|| format!("ingest {}", args.repo))?;
 
-    // Mapping recorded AFTER a successful ingest so a failed ingest never
-    // leaves a stray write-once row that could not later be rewritten.
-    record_release_mapping(
-        &storage,
-        &artifact,
-        snapshot,
-        &args.repo,
-        release_version,
-        args.release_label,
-        args.allow_dirty,
-    )
-    .await?;
-
     // The checkout these path ids are relative to (DL-348 item 4). Recorded
-    // AFTER a successful ingest, for the same reason as the mapping above, and
+    // AFTER a successful ingest, so a refused one leaves no root behind, and
     // CANONICAL so it is the same string the GDD trust gate resolves a target
     // to. Nothing else on the machine can supply it: the corpus deliberately
     // holds no absolute path, and one trusted directory may cover many
@@ -780,31 +773,17 @@ fn parse_release_version(s: &str) -> anyhow::Result<Version> {
     })
 }
 
-/// Records the write-once snapshot↔version mapping row for this ingest, or
-/// nothing when there is no release identity to claim.
+/// The snapshot↔version mapping this ingest publishes, or `None` when there is
+/// no release identity to claim.
 ///
-/// F11: `allow_dirty` ingests record NO row (dirty tree matches no commit).
-/// Otherwise git provenance is resolved via [`head_provenance`] (a non-git root
-/// is fine — `None`, no hash; any other git error is fail-loud) and the row is
-/// composed by [`build_release_mapping`]. Duplicate `(artifact, snapshot)` is a
-/// loud [`StorageError::SnapshotVersionConflict`].
-///
-/// `release_version` arrives ALREADY validated + bit-packed (an `i64` from
-/// [`parse_release_version`] hoisted to the top of [`run`]) — this fn performs
-/// NO further parse, so a malformed flag can never reach here after a committed
-/// band exists.
-async fn record_release_mapping(
-    storage: &LibsqlStorage,
-    artifact: &ArtifactRef,
+/// A non-git root carries no provenance; any other git error is fail-loud,
+/// before any write.
+fn release_mapping(
     snapshot: Snapshot,
     repo: &Utf8Path,
     release_version: Option<i64>,
     release_label: Option<String>,
-    allow_dirty: bool,
-) -> anyhow::Result<()> {
-    if allow_dirty {
-        return Ok(());
-    }
+) -> anyhow::Result<Option<SnapshotVersion>> {
     let provenance = match head_provenance(repo) {
         Ok(prov) => Some(prov),
         Err(GitError::NotAGitRepo { .. }) => None,
@@ -813,17 +792,12 @@ async fn record_release_mapping(
                 .context("resolve git HEAD provenance for snapshot↔version mapping"));
         }
     };
-    let Some(mapping) = build_release_mapping(
+    Ok(build_release_mapping(
         snapshot,
         release_version,
         release_label,
         provenance.as_ref(),
-    ) else {
-        return Ok(());
-    };
-    Storage::record_snapshot_version(storage, artifact, &mapping)
-        .await
-        .map_err(|e| anyhow::Error::new(e).context("record snapshot↔version mapping row"))
+    ))
 }
 
 /// Composes the write-once snapshot↔version mapping row (pure, no I/O), or
@@ -1514,10 +1488,8 @@ mod tests {
 
     /// REFUTE-1 lock: a malformed/overflowing `--release-version` is rejected
     /// BEFORE `pipeline.ingest` runs, so NO committed band is consumed — the
-    /// artifact must be ABSENT after the error. Guards against the pre-fix
-    /// ordering where parsing happened only inside `record_release_mapping`,
-    /// AFTER `ingest` had already committed a band that write-once mapping could
-    /// never later reclaim. `2097152.0.0` = component ≥ 2^21 (a typed overflow),
+    /// artifact must be ABSENT after the error. `2097152.0.0` = component ≥
+    /// 2^21 (a typed overflow),
     /// exercising the pack path, not just the split path.
     #[tokio::test]
     async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {

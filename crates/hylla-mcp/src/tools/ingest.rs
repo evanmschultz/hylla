@@ -1657,8 +1657,17 @@ impl HyllaServer {
         if let Some(runtime) = content_embedding {
             pipeline = pipeline.with_content_embedding(runtime);
         }
+        // The caller's release identity publishes in the SAME transaction as
+        // the graph head, so a refused mapping leaves no graph behind. Explicit
+        // semver only (DL-25 Q1: this surface has no auto-git path).
+        let mapping = SnapshotVersion {
+            snapshot,
+            version: Some(ReleaseStamp::semver(version)),
+            label: None,
+            git_hash: None,
+        };
         let report = pipeline
-            .ingest(&repo, artifact.clone(), snapshot)
+            .ingest_with_publication(&repo, artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(|err| match err {
                 IngestError::PlanRefused(refusal) => {
@@ -1669,23 +1678,6 @@ impl HyllaServer {
                 }
                 other => IngestToolError::from(other),
             })?;
-
-        // Record the caller's release identity write-once at the auto snapshot
-        // (mirrors the CLI's snapshot↔version mapping). A re-ingest lands a fresh
-        // committed band, so this key never collides on a repeat ingest.
-        storage
-            .record_snapshot_version(
-                &artifact,
-                &SnapshotVersion {
-                    snapshot,
-                    // Explicit-semver MCP ingest ⇒ SemverBitpack stamp (DL-25 Q1:
-                    // no auto-git path exists on this surface, so no GitOrdinal).
-                    version: Some(ReleaseStamp::semver(version)),
-                    label: None,
-                    git_hash: None,
-                },
-            )
-            .await?;
 
         // The checkout these path ids are relative to (DL-348 item 4). CANONICAL,
         // so it is the same string the GDD trust gate resolves a target to.

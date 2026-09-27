@@ -344,7 +344,9 @@ pub struct EnrichmentContextParams {
     /// The snapshot the node + its children are read AS OF, in canonical wire
     /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
     /// `git_hash:<hash>`) — the whole context view is one pinned snapshot.
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
     /// never exceed the pin (AC3).
     #[serde(default)]
@@ -627,7 +629,9 @@ pub struct EnrichmentReadyParams {
     pub branch: String,
     /// The snapshot the frontier is computed AS OF, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
     /// never exceed the pin (AC3).
     #[serde(default)]
@@ -787,7 +791,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -1006,7 +1010,7 @@ impl HyllaServer {
         // only. The per-item `check_write(kind)` below stays the symmetric kind
         // half (SPEC §1.1.16), independent of this identity gate.
         let bounded = self
-            .resolve_authority(params.artifact_id, params.branch, "@LATEST", None)
+            .resolve_authority(params.artifact_id, params.branch, Some("@LATEST"), None)
             .await?;
         // DL-92 (§1.1.30): capture the resolved authority ceiling (Copy) BEFORE the
         // artifact_ref move, so the per-item write-band gate below can hold every
@@ -1251,7 +1255,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -1512,7 +1516,7 @@ mod tests {
             node_id,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
         }
     }
@@ -1522,7 +1526,7 @@ mod tests {
         EnrichmentReadyParams {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
             claim: None,
         }
@@ -4221,6 +4225,44 @@ mod tests {
             std::collections::HashSet::from([n1.core.id.to_string(), n2.core.id.to_string()]),
             "HEAD offers both bands"
         );
+
+        let unpinned = server
+            .run_enrichment_ready(EnrichmentReadyParams {
+                version_pin: None,
+                ..ready_params(&artifact, "snapshot:1000000")
+            })
+            .await
+            .expect("ready unpinned");
+        let ids_unpinned: std::collections::HashSet<String> = unpinned
+            .units
+            .iter()
+            .flat_map(|u| u.node_ids.clone())
+            .collect();
+        assert_eq!(ids_unpinned, ids_head, "no pin is the latest (DL-257)");
+    }
+
+    /// DL-257 (context): no pin reads the node as of HEAD; a band-2 node a
+    /// band-1 pin cannot resolve is found.
+    #[tokio::test]
+    async fn context_without_a_pin_reads_the_latest() {
+        let artifact = artifact();
+        let n1 = node_at(&artifact, "one", "code.Function", 1);
+        let n2 = node_at(&artifact, "two", "code.Function", 2);
+        let n2_id = n2.core.id.to_string();
+        let server = server_with_bands(vec![n1, n2]).await;
+
+        server
+            .run_enrichment_context(ctx_params(n2_id.clone(), &artifact, "snapshot:1000000"))
+            .await
+            .expect_err("control: a band-1 pin cannot see the band-2 node");
+        let out = server
+            .run_enrichment_context(EnrichmentContextParams {
+                version_pin: None,
+                ..ctx_params(n2_id.clone(), &artifact, "snapshot:1000000")
+            })
+            .await
+            .expect("unpinned context reads HEAD");
+        assert_eq!(out.node_id, n2_id);
     }
 
     /// branch-A-cannot-see-B (ready): a main-bound frontier never contains a

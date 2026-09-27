@@ -367,8 +367,12 @@ decompressed, 10,000 pages.
 > current ingest deletes GDD working rows before it builds the new version — even if the ingest then
 > fails. The designed behaviour is to refuse, with an explicit cleanup override; it is not built yet.
 
-**Re-ingesting unchanged content is not detected.** It can replace existing summaries and repeat
-embedding cost. Refusing an unchanged re-ingest is planned for after MVP.
+**A git commit is ingested once.** `hylla ingest repo` on a commit an earlier ingest already
+recorded is refused before anything is written. Commit a change, then ingest again.
+
+**Re-ingesting unchanged content is not otherwise detected.** A checkout that is not a git repo, or
+an `--allow-dirty` ingest, can replace existing summaries and repeat embedding cost. Refusing an
+unchanged re-ingest is planned for after MVP.
 
 **Interrupted ingests.** If an ingest reports an unsupported retained checkpoint, it names the exact
 candidate to abandon:
@@ -383,8 +387,9 @@ older versions cannot be ingested after newer ones.
 
 ## Search, navigation and skills
 
-Read tools take `artifact_id`, `branch` and `version_pin`. A pin is `@LATEST`,
-`snapshot:<integer>`, `release:<major.minor.patch>` or `git_hash:<hash>`; an optional
+Read tools take `artifact_id` and `branch`. Leave out `version_pin` to read the latest.
+To read another point in time, pass a pin: `@LATEST`,
+`snapshot:<integer>`, `release:<major.minor.patch>` or `git_hash:<hash>`. An optional
 `version_range` (`<lower>..<upper>`) narrows the window and may not exceed the pin. Snapshot numbers
 count ingests; release versions and commit numbers identify releases — they are different axes.
 
