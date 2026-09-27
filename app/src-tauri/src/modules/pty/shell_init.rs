@@ -178,6 +178,12 @@ fn apply_common(cmd: &mut CommandBuilder, cwd: Option<String>, blocks: bool) {
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env(TERMINAL_ENV, "1");
+    // A Hylla pane is never inside tmux. Inherited from a Hylla launched in
+    // tmux, these would route agent alerts to the launching pane's tty and
+    // make a tmux run here think it is nested. A tmux started in the pane
+    // sets its own.
+    cmd.env_remove("TMUX");
+    cmd.env_remove("TMUX_PANE");
     if blocks {
         cmd.env(BLOCKS_ENV, "1");
     }
@@ -1115,7 +1121,12 @@ fn which_in_path(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_shell_override;
+    use super::{
+        apply_common, retire_forked_fish_init, sanitize_shell_override, BLOCKS_ENV, CACHE_DIR,
+        FISH_CONF_FILE, FISH_REINSTALL_PROMPT, FORKED_FISH_CONF_FILE, TERMINAL_ENV,
+        USER_ZDOTDIR_ENV,
+    };
+    use portable_pty::CommandBuilder;
 
     #[test]
     fn rejects_non_enumerated_override() {
@@ -1132,11 +1143,112 @@ mod tests {
         assert_eq!(sanitize_shell_override(None), None);
     }
 
-    use super::{
-        apply_common, retire_forked_fish_init, BLOCKS_ENV, CACHE_DIR, FISH_CONF_FILE,
-        FISH_REINSTALL_PROMPT, FORKED_FISH_CONF_FILE, TERMINAL_ENV, USER_ZDOTDIR_ENV,
-    };
-    use portable_pty::CommandBuilder;
+    const OUTER_TMUX: &str = "/tmp/tmux-0/launcher,1,0";
+
+    #[test]
+    fn pane_env_drops_an_inherited_tmux() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.env("TMUX", OUTER_TMUX);
+        cmd.env("TMUX_PANE", "%99");
+        apply_common(&mut cmd, Some(dir.path().display().to_string()), false);
+        assert_eq!(cmd.get_env("TMUX"), None);
+        assert_eq!(cmd.get_env("TMUX_PANE"), None);
+    }
+
+    // Real shell in a real PTY, launched as if Hylla ran inside tmux: the pane
+    // shell must not see the launcher's tmux, and a tmux started from it must
+    // give its own panes a TMUX/TMUX_PANE naming that new server.
+    #[cfg(unix)]
+    #[test]
+    fn pane_shell_is_outside_tmux_and_a_tmux_it_starts_is_inside() {
+        use portable_pty::{native_pty_system, PtySize};
+        use std::time::{Duration, Instant};
+
+        if std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            eprintln!(
+                "SKIP pane_shell_is_outside_tmux_and_a_tmux_it_starts_is_inside: tmux not on PATH"
+            );
+            return;
+        }
+        let sock = format!("hylla-test-shinit-{}", std::process::id());
+        struct Server(String);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                // Only this test's socket; a failure leaves nothing to clean.
+                let _ = std::process::Command::new("tmux")
+                    .args(["-L", &self.0, "kill-server"])
+                    .output();
+            }
+        }
+        let _server = Server(sock.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        let inner = dir.path().join("inner");
+        let inner_sh = dir.path().join("inner.sh");
+        std::fs::write(
+            &inner_sh,
+            format!(
+                "printf '%s|%s' \"$TMUX\" \"$TMUX_PANE\" > '{}'; tmux wait-for -S done\n",
+                inner.display()
+            ),
+        )
+        .unwrap();
+        let outer_sh = dir.path().join("outer.sh");
+        std::fs::write(
+            &outer_sh,
+            format!(
+                "printf '%s|%s' \"${{TMUX-unset}}\" \"${{TMUX_PANE-unset}}\" > '{}'\n\
+                 tmux -L {sock} -f /dev/null new-session -d \"sh '{}'; sleep 30\"\n\
+                 tmux -L {sock} wait-for done\n",
+                outer.display(),
+                inner_sh.display()
+            ),
+        )
+        .unwrap();
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.arg(outer_sh.to_str().unwrap());
+        cmd.env("TMUX", OUTER_TMUX);
+        cmd.env("TMUX_PANE", "%99");
+        apply_common(&mut cmd, Some(dir.path().display().to_string()), false);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("pane shell never finished");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        drop(_server);
+        assert!(status.success(), "{status:?}");
+
+        assert_eq!(std::fs::read_to_string(&outer).unwrap(), "unset|unset");
+        let got = std::fs::read_to_string(&inner).unwrap();
+        let (tmux, pane) = got.split_once('|').unwrap();
+        assert!(tmux.contains(&sock), "inner TMUX {tmux:?}");
+        assert!(
+            pane.starts_with('%') && pane != "%99",
+            "inner TMUX_PANE {pane:?}"
+        );
+    }
 
     const SCRIPTS: [(&str, &str); 7] = [
         ("zshenv", include_str!("scripts/zshenv.zsh")),
