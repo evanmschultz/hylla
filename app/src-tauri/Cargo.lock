@@ -3811,11 +3811,7 @@ dependencies = [
  "hylla-findings",
  "hylla-model",
  "hylla-storage",
- "serde",
- "serde_json",
  "thiserror 2.0.20",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -3828,14 +3824,11 @@ dependencies = [
  "hylla-audit",
  "hylla-blob-fs",
  "hylla-checks",
- "hylla-concept",
  "hylla-config",
  "hylla-doc",
  "hylla-enrich",
- "hylla-gdd",
  "hylla-harness",
  "hylla-ingest",
- "hylla-llm",
  "hylla-log",
  "hylla-mcp",
  "hylla-model",
@@ -3978,19 +3971,11 @@ dependencies = [
 name = "hylla-gdd"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "bage",
  "camino",
- "futures",
- "hylla-ingest",
  "hylla-model",
  "hylla-storage",
- "serde",
- "serde_json",
  "thiserror 2.0.20",
- "tokio",
- "tracing",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -4212,11 +4197,9 @@ dependencies = [
  "hylla-model",
  "hylla-storage",
  "serde",
- "serde_json",
  "thiserror 2.0.20",
  "tokio",
  "toml 1.1.2+spec-1.1.0",
- "tracing",
 ]
 
 [[package]]
