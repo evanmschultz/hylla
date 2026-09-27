@@ -64,7 +64,9 @@
 //! [`LAGOM_ASSET_NAMES_STEP`], route refs to lagom assets as names, then
 //! [`LSP_STATUS_STEP`] `lsp_servers.experimental_capabilities`,
 //! `.ready_signals` and `.ready_failures`, the server status notifications a
-//! declaration watches to know when its server has finished loading). Each
+//! declaration watches to know when its server has finished loading, then
+//! [`TRUST_REQUESTS_STEP`] `trust_requests`, the paths a refused GDD leg asks
+//! the owner about). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -79,7 +81,7 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = LSP_STATUS_STEP;
+pub const SCHEMA_VERSION: i64 = TRUST_REQUESTS_STEP;
 
 /// The version the step adding the declared status notifications to
 /// `lsp_servers` stamps. ONE constant, so its place in the sequence moves in
@@ -100,6 +102,10 @@ pub(crate) const ROUTE_EFFORT_STEP: i64 = ARTIFACT_TYPES_STEP + 1;
 /// route refs become names and the retired `lagom` row goes. ONE constant, so
 /// its place in the sequence moves in one place.
 pub(crate) const LAGOM_ASSET_NAMES_STEP: i64 = ROUTE_EFFORT_STEP + 1;
+
+/// The version the `trust_requests` table step stamps. ONE constant, so its
+/// place in the sequence moves in one place.
+pub(crate) const TRUST_REQUESTS_STEP: i64 = LSP_STATUS_STEP + 1;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -1216,6 +1222,25 @@ CREATE TABLE IF NOT EXISTS artifact_type_default_prompt (
     )
 }
 
+/// The [`TRUST_REQUESTS_STEP`] table: one row per path a refused GDD leg asks
+/// the owner to decide. `path` is the canonical key, so asking twice keeps one
+/// row. A request grants nothing — decisions live in `trusted_paths` only.
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
+fn trust_requests_ddl() -> String {
+    // The total mint: `abs(random())` overflows on `i64::MIN` (see
+    // [`DDL_UUID_MINT_TOTAL`]).
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    format!(
+        "CREATE TABLE IF NOT EXISTS trust_requests (
+    path         TEXT PRIMARY KEY NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('dir', 'repo')),
+    requested_at TEXT NOT NULL,
+    uuid         TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
 /// The v31 tables: every settings.db table created before `uuid` became part
 /// of each new table's shape. Every row in every Hylla database carries a uuid.
 const V31_UUID_TABLES: [&str; 14] = [
@@ -2094,6 +2119,10 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                     }
                 }
             }
+        }
+        from if from == TRUST_REQUESTS_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&trust_requests_ddl()).await.seal()?;
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -5829,11 +5858,65 @@ mod tests {
                 ROUTE_EFFORT_STEP,
                 LAGOM_ASSET_NAMES_STEP,
                 LSP_STATUS_STEP,
+                TRUST_REQUESTS_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 40],
+            [35, 36, 37, 38, 39, 40, 41, 41],
             "a shipped step number never moves; a new step appends"
         );
+    }
+
+    /// A file a released build left at the lsp-status step gains `trust_requests`,
+    /// and a raw insert there carries a uuid (DL-321) and a second request for
+    /// the same path is refused by the key rather than duplicated.
+    #[tokio::test]
+    async fn trust_requests_step_upgrades_a_shipped_file() {
+        assert_eq!(LSP_STATUS_STEP, 40, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..LSP_STATUS_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert!(
+            !column_exists(&early, "trust_requests", "path")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the table, or this test proves nothing"
+        );
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let insert = "INSERT INTO trust_requests (path, kind, requested_at) \
+                      VALUES ('/w/repo', 'repo', '2026-01-01T00:00:00Z')";
+        db.conn().execute(insert, ()).await.expect("insert");
+        let mut rows = db
+            .conn()
+            .query("SELECT uuid FROM trust_requests", ())
+            .await
+            .expect("select");
+        let uuid: String = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("one row")
+            .get(0)
+            .expect("uuid");
+        drop(rows);
+        assert_eq!(uuid.len(), 36, "a v4 uuid: {uuid}");
+        assert!(
+            db.conn().execute(insert, ()).await.is_err(),
+            "path is the key"
+        );
+        assert_every_uuid_mint_is_total(db.conn()).await;
     }
 
     /// A file a released build left at the artifact-types step gains

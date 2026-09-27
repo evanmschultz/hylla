@@ -59,7 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::HyllaServer;
 use crate::authority::ShadowSessionIdentity;
 use crate::authority_gate::enforce_write_authority;
-use crate::error::McpError;
+use crate::error::{McpError, Untrusted};
 
 // S5 — the gated-write INVENTORY LOCK is now DERIVED from exhaustive no-wildcard
 // enums, NOT a hand-maintained string array: every GDD WRITE leg MUST route
@@ -2097,18 +2097,17 @@ impl HyllaServer {
     /// TOFU-eligible, or already bound to it). Fails CLOSED — absent gate, no
     /// `Trusted` row, or every trusted root bound to a RIVAL artifact all refuse
     /// with the located arm's typed `UntrustedRepo` (`trust_required` wire tag).
+    /// A refusal asks the owner about the artifact's recorded checkout, as the
+    /// located arm does; with no checkout on record there is nothing to ask.
     ///
     /// WEAKER THAN THE LOCATED ARM, deliberately: artifact-granular, never
     /// path-granular, because the node names no path to be granular about.
     async fn artifact_trust_gate(&self, artifact: &ArtifactRef) -> Result<(), GddToolError> {
-        let refuse = || {
-            GddToolError::Scope(McpError::UntrustedRepo {
-                path: format!("{}@{}", artifact.artifact_id, artifact.branch),
-                decision: TrustDecision::Unknown,
-            })
-        };
+        let refuse =
+            |path: String, reason| GddToolError::Scope(McpError::UntrustedRepo { path, reason });
+        let named = || format!("{}@{}", artifact.artifact_id, artifact.branch);
         let Some(gate) = self.trust() else {
-            return Err(refuse());
+            return Err(refuse(named(), Untrusted::NoTrustStore));
         };
         let usable = gate
             .db
@@ -2122,7 +2121,33 @@ impl HyllaServer {
                         .artifact_id
                         .is_none_or(|bound| bound == artifact.artifact_id.as_str())
             });
-        if usable { Ok(()) } else { Err(refuse()) }
+        if usable {
+            return Ok(());
+        }
+        let Some(root) = gate
+            .artifact_root(artifact.artifact_id.as_str(), artifact.branch.as_str())
+            .await?
+        else {
+            return Err(refuse(named(), Untrusted::NoFolderOnRecord));
+        };
+        let requested = artifact.artifact_id.as_str();
+        match gate.binding(&root).await? {
+            TrustBinding::Unknown => {
+                gate.request(&root).await?;
+                Err(refuse(root.into_string(), Untrusted::Asked))
+            }
+            TrustBinding::Denied => Err(refuse(root.into_string(), Untrusted::Denied)),
+            TrustBinding::Trusted {
+                root,
+                bound_artifact: Some(bound),
+            } if bound != requested => Err(GddToolError::TrustBindingMismatch {
+                root: root.into_string(),
+                bound_artifact: bound,
+                requested_artifact: requested.to_string(),
+            }),
+            // Trusted for this artifact between the list read and now.
+            TrustBinding::Trusted { .. } => Ok(()),
+        }
     }
 
     /// The checkout `artifact`'s root-relative path ids resolve against, as
@@ -3885,7 +3910,7 @@ impl HyllaServer {
         let Some(gate) = self.trust() else {
             return Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: canonical.into_string(),
-                decision: TrustDecision::Unknown,
+                reason: Untrusted::NoTrustStore,
             }));
         };
         // F3(c): corpus sentinel is binding-exempt (single-sourced vs the U2 ns).
@@ -3918,12 +3943,22 @@ impl HyllaServer {
             }),
             TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: canonical.into_string(),
-                decision: TrustDecision::Denied,
+                reason: Untrusted::Denied,
             })),
-            TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
-                path: canonical.into_string(),
-                decision: TrustDecision::Unknown,
-            })),
+            // No decision yet: ask the owner. The artifact's checkout is what
+            // gets asked about when the target lies in it, so one answer covers
+            // every file an agent edits there.
+            TrustBinding::Unknown => {
+                let root = gate
+                    .artifact_root(artifact.artifact_id.as_str(), artifact.branch.as_str())
+                    .await?
+                    .filter(|root| canonical.starts_with(root));
+                gate.request(root.as_deref().unwrap_or(&canonical)).await?;
+                Err(GddToolError::Scope(McpError::UntrustedRepo {
+                    path: canonical.into_string(),
+                    reason: Untrusted::Asked,
+                }))
+            }
         }
     }
 
@@ -4093,13 +4128,13 @@ impl HyllaServer {
                         // rival: re-read the effective TARGET decision to report
                         // Denied vs Unknown.
                         _ => {
-                            let decision = match gate.binding(&target).await? {
-                                TrustBinding::Denied => TrustDecision::Denied,
-                                _ => TrustDecision::Unknown,
+                            let reason = match gate.binding(&target).await? {
+                                TrustBinding::Denied => Untrusted::Denied,
+                                _ => Untrusted::LostDuringCall,
                             };
                             Err(GddToolError::Scope(McpError::UntrustedRepo {
                                 path: target.into_string(),
-                                decision,
+                                reason,
                             }))
                         }
                     },
@@ -4167,11 +4202,11 @@ impl HyllaServer {
             }),
             TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: path.to_string(),
-                decision: TrustDecision::Denied,
+                reason: Untrusted::Denied,
             })),
             TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: path.to_string(),
-                decision: TrustDecision::Unknown,
+                reason: Untrusted::LostDuringCall,
             })),
         }
     }
@@ -4206,7 +4241,7 @@ impl HyllaServer {
             Err(hylla_settings::SettingsError::TrustReserveLost { .. }) => {
                 Err(GddToolError::Scope(McpError::UntrustedRepo {
                     path: path.to_string(),
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::LostDuringCall,
                 }))
             }
             Err(e) => Err(e.into()),
@@ -4230,11 +4265,11 @@ impl HyllaServer {
             TrustBinding::Trusted { .. } => Ok(TofuReservation::Nothing),
             TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: target.as_str().to_string(),
-                decision: TrustDecision::Denied,
+                reason: Untrusted::Denied,
             })),
             TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: target.as_str().to_string(),
-                decision: TrustDecision::Unknown,
+                reason: Untrusted::LostDuringCall,
             })),
         }
     }
@@ -6951,12 +6986,94 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
             "{err:?}"
         );
+    }
+
+    /// An untrusted leg leaves the owner a request for the artifact's
+    /// checkout — the whole tree, not the one file — and a decision made
+    /// anywhere takes it off the pending list.
+    #[tokio::test]
+    async fn an_untrusted_leg_asks_the_owner_about_the_artifact_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let path = root.join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), path.as_str(), "code.Function");
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        db.artifact_root_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            &root,
+        )
+        .await
+        .expect("record the checkout");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(TrustGate::new(db.clone()));
+
+        assert!(db.trust_requests_pending().await.unwrap().is_empty());
+        server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("untrusted read must refuse");
+        let pending: Vec<_> = db
+            .trust_requests_pending()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(pending, vec![root.clone()]);
+
+        db.trust_set(&root, TrustKind::Repo, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        assert!(db.trust_requests_pending().await.unwrap().is_empty());
+    }
+
+    /// With no recorded checkout the request names the refused path itself.
+    #[tokio::test]
+    async fn an_untrusted_leg_outside_any_checkout_asks_about_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let canonical = Utf8PathBuf::from_path_buf(std::fs::canonicalize(&path).unwrap()).unwrap();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(
+            id.clone(),
+            scope.clone(),
+            path.to_str().unwrap(),
+            "code.Function",
+        );
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(TrustGate::new(db.clone()));
+
+        server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("untrusted read must refuse");
+        let pending: Vec<_> = db
+            .trust_requests_pending()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(pending, vec![canonical]);
     }
 
     /// DL-79 head-band unify (fork A) at the MCP LAYER: after `promote_working`
@@ -8242,7 +8359,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::NoFolderOnRecord,
                     ..
                 })
             ),
@@ -8256,6 +8373,101 @@ mod tests {
             .await
             .expect("trusted whole-file read");
         assert_eq!(ok.text, SRC);
+    }
+
+    /// A locator-less refusal tells the truth about who is asked: with the
+    /// artifact's checkout on record the owner gets a request for it and the
+    /// message says so; a denial of that checkout names the settings undo; a
+    /// server with no settings.db says trust cannot be checked.
+    #[tokio::test]
+    async fn a_locator_less_refusal_asks_about_the_recorded_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("book.pdf").build();
+        let page = || {
+            let mut n = node(id.clone(), scope.clone(), "unused", "file.Source");
+            n.core.locator = None;
+            n.core.content = Some(SRC.to_string());
+            n
+        };
+
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        db.artifact_root_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            &root,
+        )
+        .await
+        .expect("record the checkout");
+        let server = server_with(page(), scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(TrustGate::new(db.clone()));
+        let err = server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("no trusted folder — refused");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "trust-required: `{root}` has no trust decision yet. The owner is asked in the Hylla app; retry once it is trusted."
+            )
+        );
+        let pending: Vec<_> = db
+            .trust_requests_pending()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(pending, vec![root.clone()]);
+
+        db.trust_set(&root, TrustKind::Repo, TrustDecision::Denied)
+            .await
+            .unwrap();
+        let err = server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("denied checkout — refused");
+        assert!(
+            matches!(
+                &err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    reason: Untrusted::Denied,
+                    path,
+                }) if path == root.as_str()
+            ),
+            "{err}"
+        );
+        assert!(db.trust_requests_pending().await.unwrap().is_empty());
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![page()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        let storeless = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let err = storeless
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("no settings.db — refused");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    reason: Untrusted::NoTrustStore,
+                    ..
+                })
+            ),
+            "{err}"
+        );
     }
 
     /// sol F5 (CR ACCEPTANCE (a), PRODUCTION SHAPE): a BOUND serve that crashes
@@ -9417,7 +9629,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
@@ -9899,7 +10111,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
@@ -12403,7 +12615,7 @@ mod tests {
     /// The load-bearing refusal: with a trust gate that trusts NOTHING (empty
     /// table → `Unknown`), EVERY gdd leg — edit_region, create_file,
     /// delete_file, move_file — refuses with the typed
-    /// `McpError::UntrustedRepo{decision: Unknown}` and writes NOTHING to disk.
+    /// `McpError::UntrustedRepo{reason: Asked}` and writes NOTHING to disk.
     /// A headless agent cannot self-grant, so `Unknown` is a hard refuse.
     #[tokio::test]
     async fn tools_gdd_untrusted_repo_refuses_every_leg_and_writes_nothing() {
@@ -12452,7 +12664,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
@@ -12560,7 +12772,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Denied,
+                    reason: Untrusted::Denied,
                     ..
                 })
             ),
@@ -13178,7 +13390,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Denied,
+                    reason: Untrusted::Denied,
                     ..
                 })
             ),
@@ -13455,7 +13667,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Denied,
+                    reason: Untrusted::Denied,
                     ..
                 })
             ),
@@ -13678,7 +13890,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Denied,
+                    reason: Untrusted::Denied,
                     ..
                 })
             ),
@@ -15077,7 +15289,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),

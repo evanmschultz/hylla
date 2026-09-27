@@ -116,7 +116,7 @@ pub use authority::{
     AuthorityBinding, AuthorityParseError, ShadowSessionIdentity, VersionPin, VersionRange,
 };
 pub use authority_gate::{BoundedRead, resolve_bounded_read};
-pub use error::McpError;
+pub use error::{McpError, Untrusted};
 pub use registry::AuthorityClass;
 pub use scope::ScopeBinding;
 pub use tools::card::{CardPin, CardPinError};
@@ -153,6 +153,17 @@ impl TrustGate {
         canonical: &camino::Utf8Path,
     ) -> Result<hylla_settings::TrustBinding, hylla_settings::SettingsError> {
         self.db.trust_binding(canonical).await
+    }
+
+    /// Leaves `path` for the owner to decide in the app. A headless agent
+    /// cannot grant itself trust; without this its refusal reaches no human.
+    pub(crate) async fn request(
+        &self,
+        path: &camino::Utf8Path,
+    ) -> Result<(), hylla_settings::SettingsError> {
+        self.db
+            .trust_request_record(path, hylla_settings::TrustKind::Repo)
+            .await
     }
 
     /// The checkout `(artifact_id, branch)` was ingested from, or `None` when

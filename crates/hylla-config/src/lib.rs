@@ -50,8 +50,8 @@ pub use board_channel::{
 pub use cascade::Cascade;
 pub use components::{
     BoardChannelRow, COMPONENTS, Component, ComponentOwner, NOTIFY_ROW, NOTIFY_SHIPPED_JSON,
-    NotifyRow, ResolvedField, component, component_layer, merge_row, resolve_components,
-    resolve_keys,
+    NotifyRow, PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON, PdfGateRow, ResolvedField, component,
+    component_layer, merge_row, resolve_components, resolve_keys,
 };
 pub use data_dir::{
     DATA_DIR_VAR, DataDirs, DataFlavor, HYLLA_APP_ID, PathProvenance, ResolvedPath,

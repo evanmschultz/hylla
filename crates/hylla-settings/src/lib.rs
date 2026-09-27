@@ -59,6 +59,7 @@ mod settings;
 mod skills;
 mod skip_list;
 mod trust;
+mod trust_request;
 mod unit_rules;
 mod util;
 mod vocab;
@@ -126,6 +127,7 @@ pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
+pub use trust_request::TrustRequest;
 pub use unit_rules::{shipped_language_requirements, shipped_unit_rules};
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
@@ -312,7 +314,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 40);
+        assert_eq!(v, 41);
 
         for table in [
             "settings",
@@ -341,6 +343,7 @@ mod tests {
             "artifact_types",
             "prompt_group_types",
             "artifact_type_default_prompt",
+            "trust_requests",
         ] {
             let mut rows = db
                 .conn()

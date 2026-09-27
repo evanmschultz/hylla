@@ -64,6 +64,9 @@ test.describe("app shell", () => {
         switch (cmd) {
           case "hylla_app_store_entries":
             return [];
+          // The main window's trust prompt polls this; none pending here.
+          case "hylla_trust_requests":
+            return [];
           default:
             return null;
         }
