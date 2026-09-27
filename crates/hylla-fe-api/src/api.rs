@@ -46,6 +46,10 @@ static SEARCH_BLEND_WEIGHTS: std::sync::LazyLock<hylla_search::BlendWeights> =
             ucb_c: w.ucb_c.value,
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
+            base_scale: w.base_scale.value,
+            relevance_half_saturation: w.relevance_half_saturation.value,
+            explore_tail_fraction: w.explore_tail_fraction.value,
+            retrieve_depth: w.retrieve_depth.value,
         }
     });
 
@@ -70,8 +74,8 @@ pub trait FeApi: Send + Sync {
     /// Absent `mode`: `hylla_search::search_weighted` (imports facet +
     /// qualified-identifier ranking, then the weighted-graph blend), the leg
     /// the MCP search tool's keyword mode also serves. Present `mode`:
-    /// `hylla_search::vector_search` over the host's declared embedding route,
-    /// ranking outside the blend, with the same fail-loud contract
+    /// `hylla_search::vector_search_weighted` over the host's declared
+    /// embedding route, ranked through the same blend, with the same fail-loud contract
     /// `hylla_search` already promises — a vector request NEVER falls back to
     /// keyword.
     async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError>;
@@ -97,6 +101,16 @@ pub trait FeApi: Send + Sync {
     /// run handle, no status polling: the returned summary IS the outcome,
     /// so a failure can never present as a silently-stuck run.
     async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError>;
+
+    /// Every artifact type and prompt set an ingest may declare, with the
+    /// user's saved prompt set per type.
+    async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, FeError>;
+
+    /// Saves or clears the user's prompt set for one type.
+    async fn ingest_type_default_set(
+        &self,
+        req: crate::dto::IngestTypeDefaultRequest,
+    ) -> Result<(), FeError>;
 
     /// Bottom-up-summary coverage for one artifact's scope.
     async fn enrichment_coverage(
@@ -132,6 +146,16 @@ impl IntoResponse for FeError {
             FeError::MissingEmbeddingDeclaration { .. }
             | FeError::UnresolvableContentEmbedding(_)
             | FeError::LanguageServerMissing(_)
+            | FeError::Unparseable(_)
+            | FeError::TypeDoesNotCover(_)
+            | FeError::CallIgnore(_)
+            // Same class: a prompt body this corpus declares it wants and does
+            // not hold is the OPERATOR's to write, and the message names the
+            // profile and every coordinate that missed — the MCP ingest tool's
+            // own refusal, verbatim. A 500 would send them to file a bug.
+            | FeError::PromptProfile(_)
+            | FeError::SkipListDeclaration(_)
+            | FeError::IngestWaitDeclaration(_)
             | FeError::IngestRootMissing { .. } => StatusCode::BAD_REQUEST,
             // The REQUEST named something this surface cannot carry, and the
             // message names it: the caller fixes the request, so 400 — never a
@@ -149,14 +173,32 @@ impl IntoResponse for FeError {
             }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
+        (status, Json(self.wire_body())).into_response()
+    }
+}
+
+impl FeError {
+    /// `{"error": "<message>"}`, plus the refusal as data beside the message
+    /// so a client branches on it without parsing prose. One shape for the
+    /// devserver's HTTP body and the desktop's IPC error.
+    #[must_use]
+    pub fn wire_body(&self) -> serde_json::Value {
         let mut body = serde_json::json!({ "error": self.to_string() });
-        // The refusal rides as data beside the message, so a client reads the
-        // install hint without parsing prose.
-        if let FeError::LanguageServerMissing(missing) = &self {
-            body["language_server_missing"] =
-                serde_json::to_value(missing).expect("LanguageServerMissing serializes");
+        match self {
+            FeError::LanguageServerMissing(missing) => {
+                body["language_server_missing"] =
+                    serde_json::to_value(missing).expect("LanguageServerMissing serializes");
+            }
+            FeError::Unparseable(refusal) => {
+                body["unparseable"] = serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            FeError::TypeDoesNotCover(refusal) => {
+                body["type_does_not_cover"] =
+                    serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            _ => {}
         }
-        (status, Json(body)).into_response()
+        body
     }
 }
 
@@ -295,6 +337,12 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
             FeError::MissingEmbeddingDeclaration { eligible_nodes }
         }
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
+        IngestError::Unparseable(refusal) => FeError::Unparseable(refusal),
+        IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
+        // The only gate this host installs is [`PromptProfileGate`]'s, and it
+        // runs on memory after the walk: every refusal it raises is about the
+        // declaration, never a store fault.
+        IngestError::PlanRefused(refusal) => FeError::PromptProfile(refusal),
         IngestError::ReadArtifact(source)
         | IngestError::Apply(source)
         | IngestError::UpsertArtifact(source)
@@ -330,6 +378,10 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
                 files: u.files,
             })
             .collect(),
+        ignore_patterns: report.ignore_patterns,
+        files_ignored_by_call: report.files_ignored_by_call,
+        not_read: report.not_read,
+        skip_list: report.skip_list,
     }
 }
 
@@ -363,6 +415,21 @@ pub trait LanguageServerSource: Send + Sync {
 
     /// Every language's unit declaration.
     async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError>;
+
+    /// The container tier each language declares above the file — a Go package
+    /// is a directory, a Rust crate a manifest root.
+    ///
+    /// Owed by this host for the same reason the units are: the prompt gate
+    /// DEMANDS a body for every container an ingest will mint, so a host that
+    /// declares none refuses nothing and mints nothing, and one corpus ends up
+    /// with a package tier via CLI or MCP and a flat file list from the desktop.
+    async fn language_containers(
+        &self,
+    ) -> Result<hylla_ingest::builder::LanguageContainers, FeError>;
+
+    /// The skip list this host declares, so the desktop and devserver skip what
+    /// CLI and MCP skip for the same stored row.
+    async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError>;
 }
 
 /// Where a host records the checkout an ingested artifact's root-relative path
@@ -382,6 +449,251 @@ pub trait ArtifactRootSink: Send + Sync {
         artifact: &hylla_model::ArtifactRef,
         root: &camino::Utf8Path,
     ) -> Result<(), FeError>;
+}
+
+/// The gate every ingest host owes: the profile this artifact is summarized
+/// under must be able to serve it BEFORE a node is published (DL-253).
+///
+/// A port for the same reason [`LanguageServerSource`] is one — this is the FE
+/// CONTRACT crate and the host owns the store. What it must NOT be is a second
+/// copy of the rule: the implementation below calls `hylla-prompt`, the same
+/// entry point the MCP tool and the CLI command call, so three ingest hosts
+/// cannot drift into accepting three different profiles for one corpus.
+#[async_trait]
+pub trait PromptProfileGate: Send + Sync {
+    /// The checks an ingest declaring `artifact_type` and `prompt_set`
+    /// installs on its pipeline, each run after the walk and before the first
+    /// write. Refuses an undeclared type or a set that does not serve it.
+    async fn ingest_declaration(
+        &self,
+        artifact_type: &str,
+        prompt_set: &str,
+    ) -> Result<IngestDeclared, crate::FeError>;
+
+    /// Records the prompt set a successful ingest of `artifact` declared, so
+    /// enrichment is asked under it.
+    async fn record_prompt_set(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+        prompt_set: &str,
+    ) -> Result<(), crate::FeError>;
+
+    /// Every type and prompt set the app may offer.
+    async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, crate::FeError>;
+
+    /// Saves or clears the user's prompt set for one type.
+    async fn set_type_default(
+        &self,
+        artifact_type: &str,
+        prompt_set: Option<&str>,
+    ) -> Result<(), crate::FeError>;
+}
+
+/// What one ingest declared, checked: the type's coverage and the prompt
+/// gate, both installed on the pipeline.
+pub struct IngestDeclared {
+    /// The declared type and what it covers.
+    pub artifact_type: hylla_ingest::ArtifactTypeCover,
+    /// The prompt gate over the declared set.
+    pub gate: Arc<dyn hylla_ingest::PlanGate>,
+    /// The set, normalized.
+    pub prompt_set: String,
+}
+
+/// Splits the gate's ONE error type onto the two statuses it owes.
+///
+/// [`hylla_prompt::ProfileResolveError`] carries the caller's refused
+/// declaration AND a store, driver or declaration-read fault, so a single
+/// variant here answers `400` to a locked `settings.db` and sends an operator
+/// editing prompt bodies against a fault no edit reaches. Named rather than
+/// inlined so the classification is drivable without a wedged store.
+#[cfg(feature = "work-board")]
+fn prompt_profile_error(err: hylla_prompt::ProfileResolveError) -> FeError {
+    if err.is_declaration_refusal() {
+        FeError::PromptProfile(Box::new(err))
+    } else {
+        FeError::PromptProfileFault(Box::new(err))
+    }
+}
+
+/// The declared ingest wait: shipped < the `ingest.wait` row < `env`, the
+/// order every host composes. Only that row is read, so an unrelated malformed
+/// row cannot refuse the ingest form.
+#[cfg(feature = "work-board")]
+async fn declared_ingest_wait(
+    settings: &hylla_settings::SettingsDb,
+    env: hylla_config::Layer,
+) -> Result<u64, FeError> {
+    let refused = |e: hylla_config::ConfigError| FeError::IngestWaitDeclaration(Box::new(e));
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::INGEST_WAIT_DEFAULTS_TOML).map_err(refused)?,
+    );
+    let row = settings
+        .setting_get(hylla_config::INGEST_WAIT_ROW)
+        .await
+        .map_err(|e| FeError::IngestWaitRead(Box::new(e)))?;
+    cascade.push(
+        hylla_config::component_layer(row.into_iter().map(|e| (e.key, e.value)))
+            .map_err(refused)?,
+    );
+    cascade.push(env);
+    Ok(hylla_config::resolve_ingest_wait(&cascade)
+        .map_err(refused)?
+        .value
+        .get())
+}
+
+/// settings.db holds the bodies the request's declared prompt set carries,
+/// which the gate checks; the host's declared config file is the taxonomy's
+/// file layer.
+///
+/// The taxonomy resolves exactly as the MCP and CLI hosts resolve it: shipped
+/// declaration, then the host's config file, then the environment, then the
+/// stored rows. The HOST names the file, because the host resolved its own
+/// cascade; this contract crate owns no second reading of it.
+///
+/// The request names the type and prompt set every time; the per-type choice
+/// this store holds is read only to pre-fill the app's visible field.
+#[cfg(feature = "work-board")]
+#[derive(Clone)]
+pub struct SettingsPromptGate {
+    settings: hylla_settings::SettingsDb,
+    config_path: Option<camino::Utf8PathBuf>,
+}
+
+#[cfg(feature = "work-board")]
+impl SettingsPromptGate {
+    /// The gate over `settings`, with `config_path` as the taxonomy's file
+    /// layer — `None` for a host that declares no config file.
+    #[must_use]
+    pub fn new(
+        settings: hylla_settings::SettingsDb,
+        config_path: Option<camino::Utf8PathBuf>,
+    ) -> Self {
+        Self {
+            settings,
+            config_path,
+        }
+    }
+}
+
+#[cfg(feature = "work-board")]
+#[async_trait]
+impl PromptProfileGate for SettingsPromptGate {
+    async fn ingest_declaration(
+        &self,
+        artifact_type: &str,
+        prompt_set: &str,
+    ) -> Result<IngestDeclared, crate::FeError> {
+        let taxonomy =
+            hylla_prompt::Taxonomy::resolve(self.config_path.as_deref(), Some(&self.settings))
+                .await
+                .map_err(prompt_profile_error)?;
+        let declaration = hylla_prompt::resolve_ingest_declaration(
+            &taxonomy,
+            &self.settings,
+            artifact_type,
+            prompt_set,
+            hylla_prompt::SUMMARIZE_ACTION,
+        )
+        .await
+        .map_err(prompt_profile_error)?;
+        Ok(IngestDeclared {
+            artifact_type: declaration.artifact_type().clone(),
+            prompt_set: declaration.group().as_str().to_owned(),
+            gate: Arc::new(declaration.gate().clone()),
+        })
+    }
+
+    async fn record_prompt_set(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+        prompt_set: &str,
+    ) -> Result<(), crate::FeError> {
+        let set = hylla_settings::ProfileName::parse(prompt_set)
+            .map_err(|e| FeError::PromptProfileFault(Box::new(e)))?;
+        self.settings
+            .artifact_prompt_profile_set(
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                &set,
+            )
+            .await
+            .map_err(|e| FeError::PromptProfileFault(Box::new(e)))
+    }
+
+    async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, crate::FeError> {
+        let fault = |e: hylla_settings::SettingsError| FeError::PromptProfileFault(Box::new(e));
+        let mut artifact_types = Vec::new();
+        for t in self
+            .settings
+            .artifact_type_list(None)
+            .await
+            .map_err(fault)?
+            .items
+        {
+            let default = self
+                .settings
+                .artifact_type_default_prompt(&t.name)
+                .await
+                .map_err(fault)?;
+            artifact_types.push(crate::dto::ArtifactTypeChoice {
+                name: t.name.as_str().to_owned(),
+                description: t.description.as_str().to_owned(),
+                covers: t.covers,
+                default_prompt_set: default.map(|d| d.as_str().to_owned()),
+            });
+        }
+        let mut prompt_sets = Vec::new();
+        for g in self.settings.group_list(None).await.map_err(fault)?.items {
+            let serves = self
+                .settings
+                .prompt_group_types(&g.name)
+                .await
+                .map_err(fault)?;
+            prompt_sets.push(crate::dto::PromptSetChoice {
+                name: g.name.as_str().to_owned(),
+                description: g.description.map(|d| d.as_str().to_owned()),
+                serves: serves.iter().map(|s| s.as_str().to_owned()).collect(),
+            });
+        }
+        Ok(crate::dto::IngestChoices {
+            artifact_types,
+            prompt_sets,
+            wait_timeout_ms: declared_ingest_wait(&self.settings, hylla_config::Layer::from_env())
+                .await?,
+        })
+    }
+
+    async fn set_type_default(
+        &self,
+        artifact_type: &str,
+        prompt_set: Option<&str>,
+    ) -> Result<(), crate::FeError> {
+        let name = |raw: &str| {
+            hylla_settings::ProfileName::parse(raw).map_err(|e| FeError::PromptProfile(Box::new(e)))
+        };
+        let artifact_type = name(artifact_type)?;
+        match prompt_set {
+            Some(set) => self
+                .settings
+                .artifact_type_default_prompt_set(&artifact_type, &name(set)?)
+                .await
+                .map_err(|e| match e {
+                    hylla_settings::ArtifactTypeError::Settings(inner) => {
+                        FeError::PromptProfileFault(Box::new(inner))
+                    }
+                    refused => FeError::PromptProfile(Box::new(refused)),
+                }),
+            None => self
+                .settings
+                .artifact_type_default_prompt_clear(&artifact_type)
+                .await
+                .map(|_| ())
+                .map_err(|e| FeError::PromptProfileFault(Box::new(e))),
+        }
+    }
 }
 
 /// settings.db is where machine-local state lives, on both hosts.
@@ -423,17 +735,7 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .collect();
         let servers =
             hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
-                let candidates = decl
-                    .candidates()
-                    .iter()
-                    .map(|c| hylla_ingest::ServerCandidate {
-                        command: c.command.clone(),
-                        args: c.args.clone(),
-                        install_hint: c.install_hint.clone(),
-                        initialization_options: c.initialization_options.clone(),
-                        send_process_id: c.send_process_id,
-                    })
-                    .collect();
+                let candidates = decl.candidates().iter().map(server_candidate).collect();
                 (decl.language().to_owned(), candidates)
             }))
             .with_language_requirements(requirements)
@@ -473,6 +775,67 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             .map_err(|e| FeError::UnitDeclarations(Box::new(e)))?;
         hylla_ingest::EmbeddingUnits::new(rules).map_err(|e| FeError::UnitDeclarations(Box::new(e)))
     }
+
+    async fn language_containers(
+        &self,
+    ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
+        self.unit_language_containers()
+            .await
+            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))
+    }
+
+    async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+        self.ingest_skip_list()
+            .await
+            .map(hylla_ingest::skiplist::SkipList::from_declaration)
+            .map_err(|e| match e {
+                hylla_settings::SkipListReadError::Declaration(_) => {
+                    FeError::SkipListDeclaration(Box::new(e))
+                }
+                hylla_settings::SkipListReadError::Settings(_) => {
+                    FeError::SkipListRead(Box::new(e))
+                }
+            })
+    }
+}
+
+/// One declared candidate as the one ingest launches. Every field is named on
+/// both sides, so a member either side adds fails to compile here.
+#[cfg(feature = "work-board")]
+fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::ServerCandidate {
+    let hylla_settings::LspCandidate {
+        command,
+        args,
+        install_hint,
+        initialization_options,
+        send_process_id,
+        experimental_capabilities,
+        ready_signals,
+        ready_failures,
+    } = declared;
+    hylla_ingest::ServerCandidate {
+        command: command.clone(),
+        args: args.clone(),
+        install_hint: install_hint.clone(),
+        initialization_options: initialization_options.clone(),
+        send_process_id: *send_process_id,
+        experimental_capabilities: experimental_capabilities.clone(),
+        ready_signals: ready_signals
+            .iter()
+            .map(|s| hylla_ingest::ReadySignal {
+                method: s.method.clone(),
+                when: s.when.clone(),
+            })
+            .collect(),
+        ready_failures: ready_failures
+            .iter()
+            .map(|f| hylla_ingest::ReadyFailure {
+                method: f.method.clone(),
+                when: f.when.clone(),
+                message_pointer: f.message_pointer.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// The declared milliseconds as the bounds a session observes. Every field is
@@ -505,11 +868,17 @@ fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::
         shutdown_timeout: ms(shutdown_timeout_ms),
         exit_deadline: ms(exit_deadline_ms),
         exit_poll: ms(exit_poll_ms),
-        // Placeholders. The handshake members belong to the SERVER and are
-        // declared per candidate, so `ServerCandidate::handshake` overwrites
-        // both before any session is configured; nothing reads what is set here.
+        // Placeholders. The handshake members and status notifications belong
+        // to the SERVER and are declared per candidate, so
+        // `ServerCandidate::handshake` overwrites all five before any session
+        // is configured; nothing reads what is set here.
         process_id: None,
         initialization_options: None,
+        experimental_capabilities: None,
+        ready_failures: Vec::new(),
+        ready_signals: Vec::new(),
+        // No declared bound yet: bage's own default tail.
+        stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }
 }
 
@@ -532,6 +901,9 @@ pub struct LiveFeApi {
     /// that supplies none serves no GDD leg either, so there is no reader to
     /// starve.
     artifact_roots: Option<Arc<dyn ArtifactRootSink>>,
+    /// The profile gate an ingest passes before publishing. A host that supplies
+    /// none holds no prompt store either, so there is no profile to check.
+    prompt_profiles: Option<Arc<dyn PromptProfileGate>>,
     lsp_workspace_root: Option<camino::Utf8PathBuf>,
     /// Shared by every ingest this host starts, so a branch's servers stay
     /// warm between ingests for as long as the declared pool policy allows.
@@ -549,6 +921,7 @@ impl LiveFeApi {
             vector_search: VectorSearchMode::Exact,
             language_servers: None,
             artifact_roots: None,
+            prompt_profiles: None,
             lsp_workspace_root: None,
             lsp_session_pool: hylla_ingest::LspSessionPool::new(),
         }
@@ -576,6 +949,44 @@ impl LiveFeApi {
     pub fn with_language_server_source(mut self, source: Arc<dyn LanguageServerSource>) -> Self {
         self.language_servers = Some(source);
         self
+    }
+
+    /// The source [`Self::with_language_server_source`] wired, if any.
+    ///
+    /// Public for the same reason [`Self::prompt_profile_gate`] is: a host's own
+    /// wiring line lives in a `main` that opens four databases, and a line no
+    /// test can reach is a line whose deletion leaves every suite green.
+    #[must_use]
+    pub fn language_server_source(&self) -> Option<&dyn LanguageServerSource> {
+        self.language_servers.as_deref()
+    }
+
+    /// The sink [`Self::with_artifact_root_sink`] wired, if any.
+    #[must_use]
+    pub fn artifact_root_sink(&self) -> Option<&dyn ArtifactRootSink> {
+        self.artifact_roots.as_deref()
+    }
+
+    /// Takes the gate an ingest passes before publishing: the profile this
+    /// artifact is summarized under must still serve it.
+    ///
+    /// A host serving enrichment that omits this publishes graphs a later
+    /// `hylla_enrichment_context` refuses node by node, with the corpus already
+    /// written.
+    #[must_use]
+    pub fn with_prompt_profile_gate(mut self, gate: Arc<dyn PromptProfileGate>) -> Self {
+        self.prompt_profiles = Some(gate);
+        self
+    }
+
+    /// The gate [`Self::with_prompt_profile_gate`] wired, if any.
+    ///
+    /// Public so a HOST can prove its own wiring: the builder line lives in a
+    /// `main` that opens four databases, and a line no test can reach is a line
+    /// whose deletion leaves every suite green.
+    #[must_use]
+    pub fn prompt_profile_gate(&self) -> Option<&dyn PromptProfileGate> {
+        self.prompt_profiles.as_deref()
     }
 
     /// Takes the store an ingest records its artifact root in — the checkout
@@ -719,15 +1130,18 @@ impl LiveFeApi {
             .into_iter()
             .next()
             .ok_or(FeError::EmptyQueryEmbedding)?;
-        let hits = hylla_search::vector_search(
+        // The index is HEAD-only, so recency decays from HEAD.
+        let now = Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot);
+        Ok(hylla_search::vector_search_weighted(
             self.storage.as_ref(),
             &embedding,
             k,
             q.scope.as_ref(),
             self.vector_search,
+            &self.weights,
+            now,
         )
-        .await?;
-        Ok(Page::complete(hits))
+        .await?)
     }
 
     /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so
@@ -776,6 +1190,19 @@ impl LiveFeApi {
                 return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
             }
         };
+        let call_ignore = hylla_ingest::CallIgnore::new(&req.ignore)?;
+        // Read BEFORE any write; the checks themselves run inside the pipeline,
+        // after the walk and before the first write. THE SAME checks the MCP
+        // tool and the CLI command install, through the same entry point. A
+        // host with nowhere to read a declaration from refuses rather than
+        // ingesting unchecked.
+        let declarations = self
+            .prompt_profiles
+            .as_ref()
+            .ok_or(FeError::IngestDeclarationUnavailable)?;
+        let declared = declarations
+            .ingest_declaration(&req.artifact_type, &req.prompt_profile)
+            .await?;
         // Bit-pack the release identity FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path CLI/MCP
         // use). A malformed string fails HERE, stranding no rows; a well-formed
@@ -795,26 +1222,40 @@ impl LiveFeApi {
         let mapping = exact_release_mapping(snapshot, release);
         // Without a source nothing is declared: an embedding ingest refuses any
         // parser node rather than guessing its class.
-        let (language_servers, embedding_units) = match &self.language_servers {
-            Some(source) => (
-                source.language_servers().await?,
-                source.embedding_units().await?,
-            ),
-            None => (
-                hylla_ingest::LanguageServers::default(),
-                hylla_ingest::EmbeddingUnits::default(),
-            ),
-        };
+        let (language_servers, embedding_units, language_containers, skip_list) =
+            match &self.language_servers {
+                Some(source) => (
+                    source.language_servers().await?,
+                    source.embedding_units().await?,
+                    source.language_containers().await?,
+                    source.skip_list().await?,
+                ),
+                None => (
+                    hylla_ingest::LanguageServers::default(),
+                    hylla_ingest::EmbeddingUnits::default(),
+                    hylla_ingest::builder::LanguageContainers::default(),
+                    hylla_ingest::skiplist::SkipList::shipped(),
+                ),
+            };
         // The declarations say WHICH servers; the host says WHERE their copy
         // lives, so neither this crate nor the settings store resolves a path.
         let language_servers = match &self.lsp_workspace_root {
             Some(root) => language_servers.in_workspace_root(root.clone()),
             None => language_servers,
         };
-        let report = code_only_pipeline(self.storage.clone(), runtime)
+        let pipeline = code_only_pipeline(self.storage.clone(), runtime)
             .with_language_servers(language_servers)
             .with_session_pool(self.lsp_session_pool.clone())
+            // Without it this host drops every file into `ungrouped_files` while
+            // CLI and MCP build a package tier over the same repo, and the gate
+            // plans no container.
+            .with_language_containers(language_containers)
             .with_embedding_units(embedding_units)
+            .with_call_ignore(call_ignore)
+            .with_skip_list(skip_list)
+            .with_artifact_type(declared.artifact_type)
+            .with_plan_gate(declared.gate);
+        let report = pipeline
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
@@ -835,6 +1276,11 @@ impl LiveFeApi {
                 })?;
             sink.record_artifact_root(&req.artifact, &root).await?;
         }
+        // Recorded AFTER publication, as the CLI and MCP hosts do: the corpus
+        // and settings are separate databases.
+        declarations
+            .record_prompt_set(&req.artifact, &declared.prompt_set)
+            .await?;
 
         Ok(ingest_summary(report))
     }
@@ -1045,6 +1491,25 @@ impl FeApi for LiveFeApi {
                 "ingest refused"
             );
         })
+    }
+
+    async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, FeError> {
+        self.prompt_profiles
+            .as_ref()
+            .ok_or(FeError::IngestDeclarationUnavailable)?
+            .ingest_choices()
+            .await
+    }
+
+    async fn ingest_type_default_set(
+        &self,
+        req: crate::dto::IngestTypeDefaultRequest,
+    ) -> Result<(), FeError> {
+        self.prompt_profiles
+            .as_ref()
+            .ok_or(FeError::IngestDeclarationUnavailable)?
+            .set_type_default(&req.artifact_type, req.prompt_set.as_deref())
+            .await
     }
 
     async fn enrichment_coverage(
@@ -1291,9 +1756,10 @@ mod tests {
     fn embedding_api(storage: Arc<dyn Storage>) -> LiveFeApi {
         LiveFeApi::new(storage)
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
-            .with_language_server_source(Arc::new(FixedServers(
+            .with_language_server_source(Arc::new(FixedServers::new(
                 hylla_ingest::LanguageServers::default(),
             )))
+            .with_prompt_profile_gate(any_declaration())
     }
 
     /// Persisted vectors, read back through the REAL index rather than a
@@ -2060,13 +2526,19 @@ mod tests {
         assert_eq!(fe.items[1].id, retracted.core.id);
 
         let w = &*SEARCH_BLEND_WEIGHTS;
-        let r = (1.0 - w.activation_weight) + w.activation_weight * w.decay_floor;
+        let (activation_weight, veracity_weight) =
+            (w.activation_weight.get(), w.veracity_weight.get());
+        let r = (1.0 - activation_weight) + activation_weight * w.decay_floor.get();
+        // The adapter's relevance is expressed on the shared range BEFORE the
+        // gate multiplies, so the expectation must normalise too.
         let blended = |base: f32, veracity: Option<f32>| {
             let g = match veracity {
                 None => 1.0,
-                Some(v) => (1.0 - w.veracity_weight) + w.veracity_weight * v as f64,
+                Some(v) => (1.0 - veracity_weight) + veracity_weight * v as f64,
             };
-            base as f64 * g * r
+            let normalised =
+                hylla_search::normalize_relevance(base, w.relevance_half_saturation, w.base_scale);
+            normalised as f64 * g * r
         };
         let expected_clean = blended(plain_clean.score, None);
         assert!(
@@ -2330,7 +2802,7 @@ mod tests {
     async fn search_honours_host_injected_blend_weights() {
         let storage = store().await;
         let operator = hylla_search::BlendWeights {
-            veracity_weight: 0.0,
+            veracity_weight: hylla_model::UnitWeight::new(0.0).unwrap(),
             ..*SEARCH_BLEND_WEIGHTS
         };
         let api = LiveFeApi::new(storage.clone()).with_blend_weights(operator);
@@ -2372,7 +2844,7 @@ mod tests {
     async fn search_keeps_a_retracted_node_under_a_served_one_despite_exploration() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone()).with_blend_weights(hylla_search::BlendWeights {
-            ucb_c: 100.0,
+            ucb_c: hylla_model::NonNegativeWeight::new(100.0).unwrap(),
             ..*SEARCH_BLEND_WEIGHTS
         });
         let artifact = artifact();
@@ -2411,6 +2883,81 @@ mod tests {
             "retracted {} must score strictly under live {}",
             page.items[1].score,
             page.items[0].score
+        );
+    }
+
+    /// The mark must reach the FE, not just the ranker. `/search` serialises
+    /// `Page<SearchHit>` with no DTO in between; a DTO introduced later that
+    /// omits the field drops the mark silently, which is how a surface loses it.
+    #[tokio::test]
+    async fn an_exploration_pick_reaches_the_api_and_its_json_carrying_the_mark() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // The name must NOT equal the query, or every hit lands a tier above
+        // `Blended` and exploration correctly has no claim on any of them.
+        let nodes: Vec<_> = (0..12)
+            .map(|i| {
+                node(
+                    &artifact,
+                    &format!("fe{i}.rs"),
+                    "code.Function",
+                    &format!("feexploreterm item{i}"),
+                )
+            })
+            .collect();
+        let coldest = nodes[11].core.id.clone();
+        let warm: Vec<_> = nodes[..11].iter().map(|n| n.core.id.clone()).collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.clone(),
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        for _ in 0..60 {
+            storage
+                .record_activation(&warm, Snapshot::new(1))
+                .await
+                .expect("record_activation");
+        }
+
+        let page = api
+            .search(SearchRequest {
+                query: "feexploreterm".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("search");
+        let lifted: Vec<_> = page
+            .items
+            .iter()
+            .filter(|hit| hit.explored == Some(true))
+            .collect();
+        assert_eq!(
+            lifted.len(),
+            1,
+            "control: exactly one pick: {:?}",
+            page.items
+        );
+        assert_eq!(lifted[0].id, coldest);
+
+        let wire = serde_json::to_value(&page).expect("serialize the page the route returns");
+        let marked: Vec<_> = wire["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter(|hit| hit["explored"] == serde_json::json!(true))
+            .collect();
+        assert_eq!(
+            marked.len(),
+            1,
+            "the mark must survive to JSON, where the FE reads it: {wire}"
         );
     }
 
@@ -2536,6 +3083,9 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/hylla-io/ingest-fixture", "main").unwrap();
         let summary = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: artifact.clone(),
                 version: "0.0.1".into(),
@@ -2625,18 +3175,242 @@ mod tests {
     const ABSENT_SERVER: &str = "hylla-fe-api-absent-language-server";
     const INSTALL_HINT: &str = "cargo install hylla-fe-api-absent-language-server";
 
+    /// A declaration port that type-checks every ingest against a type covering
+    /// `covers` and runs no prompt check: these tests are about the pipeline
+    /// beneath the declaration, which the three-host tests prove over a real
+    /// settings.db.
+    struct FixedDeclaration {
+        covers: Vec<&'static str>,
+    }
+
+    struct NoPromptCheck;
+
+    impl hylla_ingest::PlanGate for NoPromptCheck {
+        fn check(&self, _plan: &hylla_ingest::IngestPlan) -> Result<(), hylla_ingest::PlanRefusal> {
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl PromptProfileGate for FixedDeclaration {
+        async fn ingest_declaration(
+            &self,
+            artifact_type: &str,
+            prompt_set: &str,
+        ) -> Result<IngestDeclared, FeError> {
+            Ok(IngestDeclared {
+                artifact_type: hylla_ingest::ArtifactTypeCover {
+                    name: artifact_type.to_owned(),
+                    covers: self.covers.iter().map(|c| (*c).to_owned()).collect(),
+                },
+                gate: Arc::new(NoPromptCheck),
+                prompt_set: prompt_set.to_owned(),
+            })
+        }
+
+        async fn record_prompt_set(&self, _: &ArtifactRef, _: &str) -> Result<(), FeError> {
+            Ok(())
+        }
+
+        async fn ingest_choices(&self) -> Result<crate::dto::IngestChoices, FeError> {
+            Ok(crate::dto::IngestChoices {
+                artifact_types: Vec::new(),
+                prompt_sets: Vec::new(),
+                wait_timeout_ms: 1,
+            })
+        }
+
+        async fn set_type_default(&self, _: &str, _: Option<&str>) -> Result<(), FeError> {
+            Ok(())
+        }
+    }
+
+    /// Every kind a test fixture here produces.
+    fn any_declaration() -> Arc<FixedDeclaration> {
+        Arc::new(FixedDeclaration {
+            covers: vec![
+                "rust",
+                "go",
+                "typescript",
+                "python",
+                "markdown",
+                "json",
+                "toml",
+                "yaml",
+                "lockfile",
+                "dockerfile",
+                "github-actions",
+            ],
+        })
+    }
+
     /// A fixed declaration standing in for the host's settings.db.
-    struct FixedServers(hylla_ingest::LanguageServers);
+    struct FixedServers {
+        servers: hylla_ingest::LanguageServers,
+        containers: hylla_ingest::builder::LanguageContainers,
+    }
+
+    impl FixedServers {
+        fn new(servers: hylla_ingest::LanguageServers) -> Self {
+            Self {
+                servers,
+                containers: hylla_ingest::builder::LanguageContainers::default(),
+            }
+        }
+
+        fn with_containers(
+            mut self,
+            containers: hylla_ingest::builder::LanguageContainers,
+        ) -> Self {
+            self.containers = containers;
+            self
+        }
+    }
 
     #[async_trait]
     impl LanguageServerSource for FixedServers {
         async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
-            Ok(self.0.clone())
+            Ok(self.servers.clone())
         }
 
         async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
             Ok(hylla_ingest::testing::shipped_embedding_units())
         }
+
+        async fn language_containers(
+            &self,
+        ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
+            Ok(self.containers.clone())
+        }
+
+        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+            Ok(hylla_ingest::skiplist::SkipList::shipped())
+        }
+    }
+
+    /// The fixed servers, with the skip list read through settings.db's own
+    /// source impl: the one leg under test is the row reaching the walk.
+    #[cfg(feature = "work-board")]
+    struct SettingsSkipList {
+        fixed: FixedServers,
+        settings: hylla_settings::SettingsDb,
+    }
+
+    #[cfg(feature = "work-board")]
+    #[async_trait]
+    impl LanguageServerSource for SettingsSkipList {
+        async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
+            self.fixed.language_servers().await
+        }
+
+        async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
+            self.fixed.embedding_units().await
+        }
+
+        async fn language_containers(
+            &self,
+        ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
+            self.fixed.language_containers().await
+        }
+
+        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+            LanguageServerSource::skip_list(&self.settings).await
+        }
+    }
+
+    /// An FE api whose skip list is `row` in a fresh settings.db.
+    #[cfg(feature = "work-board")]
+    async fn api_with_skip_row(storage: Arc<dyn Storage>, row: serde_json::Value) -> LiveFeApi {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .setting_set(hylla_config::SKIP_LIST_ROW, &row)
+            .await
+            .expect("write the skip-list row");
+        embedding_api(storage).with_language_server_source(Arc::new(SettingsSkipList {
+            fixed: FixedServers::new(hylla_ingest::LanguageServers::default()),
+            settings,
+        }))
+    }
+
+    /// A VALID row is applied, not only read: the declared directory drops out
+    /// of the walk and the summary names the file and the layer that skipped it.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn ingest_start_applies_a_valid_settings_skip_row() {
+        let storage = embedding_store().await;
+        let api = api_with_skip_row(storage, serde_json::json!({"dirs": ["generated"]})).await;
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        std::fs::create_dir(dir.path().join("generated")).expect("generated dir");
+        std::fs::write(
+            dir.path().join("generated/out.rs"),
+            "fn bar() -> i32 {\n    2\n}\n",
+        )
+        .expect("write generated fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let summary = api
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/fe-skip-row", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("a valid skip row ingests");
+        assert_eq!(summary.files_ingested, 1, "{:?}", summary.not_read);
+        let declared = summary.skip_list.declared.expect("the applied list");
+        assert_eq!(declared.dirs.literals, vec!["generated"]);
+        assert_eq!(declared.dirs.provenance, "settings:ingest.skip");
+        let skipped: Vec<_> = summary
+            .not_read
+            .groups
+            .iter()
+            .filter(|g| g.reason == hylla_ingest::NotReadReason::SkipList)
+            .flat_map(|g| g.files.iter().map(|f| f.as_str()))
+            .collect();
+        assert_eq!(skipped, ["generated/out.rs"]);
+    }
+
+    /// A malformed row is the OPERATOR's to fix, and the message names the key:
+    /// a 500 sends them to file a bug about their own declaration.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn a_malformed_skip_row_answers_400_before_the_walk() {
+        let storage = embedding_store().await;
+        let api = api_with_skip_row(storage, serde_json::json!({"dirs": ["a/b"]})).await;
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/fe-bad-skip-row", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("a separator in a dir name never matches");
+        assert!(
+            matches!(&error, FeError::SkipListDeclaration(_)),
+            "expected FeError::SkipListDeclaration, got {error:?}"
+        );
+        assert!(
+            error.to_string().contains("ingest.skip.dirs"),
+            "the refusal names the key, got {error}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
     /// settings.db's declared root markers reach the desktop and devserver
@@ -2662,7 +3436,7 @@ mod tests {
     }
 
     fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
-        Arc::new(FixedServers(hylla_ingest::LanguageServers::new([(
+        Arc::new(FixedServers::new(hylla_ingest::LanguageServers::new([(
             "rust".to_owned(),
             vec![hylla_ingest::ServerCandidate {
                 install_hint: Some(INSTALL_HINT.to_owned()),
@@ -2685,6 +3459,9 @@ mod tests {
 
         let error = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: ArtifactRef::new("github.com/hylla-io/no-server", "main").unwrap(),
                 version: "0.0.1".into(),
@@ -2809,7 +3586,7 @@ mod tests {
     #[tokio::test]
     async fn ingest_start_surfaces_the_typed_missing_embedding_declaration() {
         let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
+        let api = LiveFeApi::new(storage.clone()).with_prompt_profile_gate(any_declaration());
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(
@@ -2821,6 +3598,9 @@ mod tests {
 
         let error = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: ArtifactRef::new("github.com/hylla-io/embed-decl-fixture", "main")
                     .unwrap(),
@@ -2837,6 +3617,389 @@ mod tests {
             }
             other => panic!("expected FeError::MissingEmbeddingDeclaration, got {other:?}"),
         }
+    }
+
+    /// THE THIRD INGEST HOST runs the same profile rule the MCP tool and the CLI
+    /// command run: a declared prompt set that cannot serve the walk refuses
+    /// BEFORE a node is published.
+    ///
+    /// The control is a second artifact through the SAME api declaring a set
+    /// that holds every body, which must ingest — without it a gate that
+    /// refused everything would look identical to one that read the bodies.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn a_pinned_profile_that_cannot_serve_refuses_before_any_node_is_published() {
+        let storage = embedding_store().await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_artifact_types()
+            .await
+            .expect("seed types");
+        let api = embedding_api(storage.clone())
+            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        // DECLARED but EMPTY: the profile exists and serves the type, so the
+        // refusal is about the bodies it holds rather than about the name.
+        let code = hylla_settings::ProfileName::parse("code").expect("type");
+        let group = hylla_settings::ProfileName::parse("math-books").expect("usable name");
+        settings.group_create(&group).await.expect("create profile");
+        settings
+            .prompt_group_types_set(&group, std::slice::from_ref(&code))
+            .await
+            .expect("serve code");
+        let full = hylla_settings::ProfileName::parse("full").expect("usable name");
+        settings.group_create(&full).await.expect("create profile");
+        for (node_type, action) in hylla_prompt::Taxonomy::shipped()
+            .expect("taxonomy")
+            .required_coordinates()
+        {
+            settings
+                .prompt_upsert(&full, &node_type, &action, "body")
+                .await
+                .expect("seed body");
+        }
+        settings
+            .prompt_group_types_set(&full, std::slice::from_ref(&code))
+            .await
+            .expect("serve code");
+        let pinned = ArtifactRef::new("github.com/hylla-io/fe-pinned", "main").unwrap();
+
+        let error = api
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "math-books".into(),
+                ignore: Vec::new(),
+                repo: repo.clone(),
+                artifact: pinned.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("a profile holding no body cannot serve an ingest");
+        assert!(
+            matches!(&error, FeError::PromptProfile(_)),
+            "expected FeError::PromptProfile, got {error:?}"
+        );
+        assert!(
+            error.to_string().contains("math-books"),
+            "the refusal must name the profile, got {error}"
+        );
+        // A missing body is the OPERATOR's to write, and the message says which
+        // one: a 500 sends them to file a bug about their own declaration.
+        let refusal = error.to_string();
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            refusal.contains("code.") && refusal.contains("summarize"),
+            "the body names no coordinate to fix: {refusal}"
+        );
+        assert_eq!(
+            storage
+                .graph_head(Some(Scope::Artifact(pinned.clone())))
+                .await
+                .expect("read the refused artifact's head")
+                .node_count,
+            0,
+            "a refused profile published nodes"
+        );
+
+        let covered = ArtifactRef::new("github.com/hylla-io/fe-covered", "main").unwrap();
+        let summary = api
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "full".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: covered.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("a set holding every body ingests");
+        assert!(summary.nodes_written > 0, "the control published nothing");
+        assert_eq!(
+            settings
+                .artifact_prompt_profile_get(covered.artifact_id.as_str(), "main")
+                .await
+                .expect("read the pin"),
+            Some(full),
+            "the host recorded no prompt set, so enrichment would run without one"
+        );
+    }
+
+    /// The fault half of the test above, through the same host: a stored
+    /// taxonomy row the store cannot read answers `500`, never the `400` that
+    /// sends an operator editing prompt bodies. A row no reader admits is the
+    /// store fault producible on demand.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn a_pin_row_the_store_cannot_read_answers_500_before_any_node_is_published() {
+        let storage = embedding_store().await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        let api = embedding_api(storage.clone())
+            .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(settings.clone(), None)));
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let faulted = ArtifactRef::new("github.com/hylla-io/fe-corrupt-taxonomy", "main").unwrap();
+        settings
+            .setting_set(
+                &hylla_settings::node_type_key("code.function_item"),
+                &serde_json::json!({"not": "a node type"}),
+            )
+            .await
+            .expect("plant a taxonomy row no reader admits");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: faulted.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("an unreadable taxonomy row faults");
+        assert!(
+            matches!(&error, FeError::PromptProfileFault(_)),
+            "expected FeError::PromptProfileFault, got {error:?}"
+        );
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            storage
+                .graph_head(Some(Scope::Artifact(faulted)))
+                .await
+                .expect("read the faulted artifact's head")
+                .node_count,
+            0,
+            "a faulted gate published nodes"
+        );
+    }
+
+    /// The form's ingest wait is the declaration: shipped when no row, the row
+    /// when one exists, env over both, and a zero row refused by name as the
+    /// operator's `400`.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn the_ingest_wait_the_form_reads_is_the_declared_one() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        let no_env = hylla_config::Layer::default;
+        assert_eq!(
+            declared_ingest_wait(&settings, no_env()).await.unwrap(),
+            1_800_000,
+            "no row: the shipped wait"
+        );
+        let gate = SettingsPromptGate::new(settings.clone(), None);
+        assert_eq!(
+            gate.ingest_choices()
+                .await
+                .expect("choices")
+                .wait_timeout_ms,
+            1_800_000,
+            "the choices the form loads carry the wait"
+        );
+
+        settings
+            .setting_set(
+                hylla_config::INGEST_WAIT_ROW,
+                &serde_json::json!({"timeout_ms": 2500}),
+            )
+            .await
+            .expect("declare the wait");
+        assert_eq!(
+            gate.ingest_choices()
+                .await
+                .expect("choices")
+                .wait_timeout_ms,
+            2500
+        );
+        let env = hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_INGEST__WAIT__TIMEOUT_MS".to_owned(),
+            "700".to_owned(),
+        )));
+        assert_eq!(declared_ingest_wait(&settings, env).await.unwrap(), 700);
+
+        settings
+            .setting_set(
+                hylla_config::INGEST_WAIT_ROW,
+                &serde_json::json!({"timeout_ms": 0}),
+            )
+            .await
+            .expect("declare a zero wait");
+        let error = declared_ingest_wait(&settings, no_env())
+            .await
+            .expect_err("a zero wait is refused");
+        assert!(
+            matches!(&error, FeError::IngestWaitDeclaration(_)),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("ingest.wait.timeout_ms"),
+            "{error}"
+        );
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+
+        for (ms, ok) in [(2_147_483_647_i64, true), (2_147_483_648, false)] {
+            settings
+                .setting_set(
+                    hylla_config::INGEST_WAIT_ROW,
+                    &serde_json::json!({"timeout_ms": ms}),
+                )
+                .await
+                .expect("declare the wait");
+            let got = gate.ingest_choices().await;
+            if ok {
+                assert_eq!(
+                    got.expect("the ceiling is served").wait_timeout_ms,
+                    2_147_483_647
+                );
+                continue;
+            }
+            let error = got.expect_err("above the ceiling is refused");
+            assert!(
+                matches!(&error, FeError::IngestWaitDeclaration(_)),
+                "{error:?}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.contains("ingest.wait.timeout_ms") && text.contains("2147483647"),
+                "{text}"
+            );
+            assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    /// The gate's two fault classes take two statuses. A locked store or an
+    /// unreadable declaration answered `400 … cannot serve it` sends an operator
+    /// editing prompt bodies against a fault no edit reaches — and the sibling
+    /// `UnitDeclarations` raised by the SAME function already answers `500`.
+    ///
+    /// Driven through the production classifier rather than a wedged store,
+    /// because both classes must be observable and only one of them is
+    /// producible on demand.
+    #[cfg(feature = "work-board")]
+    #[test]
+    fn the_prompt_profile_gate_answers_a_store_fault_and_a_refused_declaration_apart() {
+        let refusal =
+            prompt_profile_error(hylla_prompt::ProfileResolveError::UnpromptedUnitKinds {
+                kinds: vec!["code.function_item".to_owned()],
+            });
+        assert!(
+            matches!(refusal, FeError::PromptProfile(_)),
+            "a refused declaration must stay the caller's: {refusal:?}"
+        );
+        assert_eq!(refusal.into_response().status(), StatusCode::BAD_REQUEST);
+
+        let fault = prompt_profile_error(hylla_prompt::ProfileResolveError::Taxonomy(
+            hylla_config::ConfigError::MissingKey("prompts.node_types".to_owned()),
+        ));
+        assert!(
+            matches!(fault, FeError::PromptProfileFault(_)),
+            "a declaration-read fault was classed as the caller's: {fault:?}"
+        );
+        assert_eq!(
+            fault.into_response().status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "a fault the caller cannot fix by editing a body must not read as their input"
+        );
+    }
+
+    /// THE THIRD INGEST HOST builds the DECLARED container tier above the file,
+    /// as the CLI and MCP hosts do. Without it every file hangs straight off the
+    /// artifact with no package tier, while this host's own prompt gate DEMANDS a
+    /// `code.package` body for a tier it never mints — and the only signal was a
+    /// `tracing::info!` no desktop user sees.
+    ///
+    /// The control is the SAME repo through an api whose source declares NO
+    /// container, which must mint none: without it a host hardcoding a tier would
+    /// look identical to one reading the declaration.
+    #[tokio::test]
+    async fn the_fe_ingest_host_builds_the_declared_container_above_the_file() {
+        use hylla_model::{ContainerScope, LanguageContainer};
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let container_kinds = |storage: Arc<dyn Storage>, artifact: ArtifactRef| async move {
+            let mut kinds = Vec::new();
+            let mut nodes = storage.nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            });
+            while let Some(node) = nodes.next().await {
+                let kind = node.expect("drain nodes").core.kind.to_string();
+                if kind.starts_with("container.") && kind != "container.artifact" {
+                    kinds.push(kind);
+                }
+            }
+            kinds
+        };
+
+        let declared: hylla_ingest::builder::LanguageContainers = [(
+            "rust".to_owned(),
+            LanguageContainer::new("package", ContainerScope::Directory).expect("usable kind"),
+        )]
+        .into_iter()
+        .collect();
+
+        let storage = embedding_store().await;
+        let api = LiveFeApi::new(Arc::clone(&storage))
+            .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
+            .with_language_server_source(Arc::new(
+                FixedServers::new(hylla_ingest::LanguageServers::default())
+                    .with_containers(declared),
+            ))
+            .with_prompt_profile_gate(any_declaration());
+        let grouped =
+            ArtifactRef::new("github.com/hylla-io/fe-container-declared", "main").unwrap();
+        api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+            repo: repo.clone(),
+            artifact: grouped.clone(),
+            version: "0.0.1".into(),
+        })
+        .await
+        .expect("ingest under a declared container");
+        assert_eq!(
+            container_kinds(Arc::clone(&storage), grouped).await,
+            ["container.package"],
+            "this host ingests with no declared container tier"
+        );
+
+        let flat = ArtifactRef::new("github.com/hylla-io/fe-container-undeclared", "main").unwrap();
+        embedding_api(Arc::clone(&storage))
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: flat.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("ingest with no declared container");
+        assert!(
+            container_kinds(storage, flat).await.is_empty(),
+            "the control minted a container no declaration asked for"
+        );
     }
 
     /// The root is user-typed FE input, so a 500 sends an operator to file a
@@ -2856,6 +4019,9 @@ mod tests {
 
         let error = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo: repo.clone(),
                 artifact: ArtifactRef::new("github.com/hylla-io/absent-root", "main").unwrap(),
                 version: "0.0.1".into(),
@@ -2912,6 +4078,9 @@ mod tests {
 
         let error = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo: repo.clone(),
                 artifact: ArtifactRef::new("github.com/hylla-io/root-under-file", "main").unwrap(),
                 version: "0.0.1".into(),
@@ -2969,6 +4138,9 @@ mod tests {
 
         let error = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo: repo.clone(),
                 artifact: ArtifactRef::new("github.com/hylla-io/over-long-name", "main").unwrap(),
                 version: "0.0.1".into(),
@@ -3061,6 +4233,9 @@ mod tests {
         let _default = tracing::subscriber::set_default(subscriber);
 
         api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             repo: missing_repo.clone(),
             artifact: ArtifactRef::new("github.com/hylla-io/logged-refusal", "main").unwrap(),
             version: "0.0.1".into(),
@@ -3106,6 +4281,9 @@ mod tests {
         );
 
         api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             repo: good_repo,
             artifact: ArtifactRef::new("github.com/hylla-io/logged-success", "main").unwrap(),
             version: "0.0.2".into(),
@@ -3152,6 +4330,9 @@ mod tests {
 
         let outcome = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: ArtifactRef::new("github.com/hylla-io/unreadable-root", "main").unwrap(),
                 version: "0.0.1".into(),
@@ -3219,6 +4400,9 @@ mod tests {
             ArtifactRef::new("github.com/hylla-io/fe-unresolvable-neighbour", "main").unwrap();
         embedding_api(storage.clone())
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo: repo.clone(),
                 artifact: neighbour.clone(),
                 version: "0.0.1".into(),
@@ -3234,6 +4418,9 @@ mod tests {
         let api = LiveFeApi::new(storage.clone()).with_content_embedding(Err(resolve_error));
         let error = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: artifact.clone(),
                 version: "0.0.1".into(),
@@ -3380,6 +4567,9 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/hylla-io/fe-encoding", "main").unwrap();
 
         api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             repo,
             artifact: artifact.clone(),
             version: "1.2.3".into(),
@@ -3419,7 +4609,7 @@ mod tests {
     #[tokio::test]
     async fn fe_api_malformed_release_version_records_no_mapping_row() {
         let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
+        let api = LiveFeApi::new(storage.clone()).with_prompt_profile_gate(any_declaration());
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
@@ -3428,6 +4618,9 @@ mod tests {
 
         let err = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: artifact.clone(),
                 version: "1.2".into(),
@@ -3472,6 +4665,9 @@ mod tests {
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             repo,
             artifact,
             version: "0.0.1".into(),
@@ -3544,6 +4740,9 @@ mod tests {
         let release = hylla_model::ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap());
         let mapping = exact_release_mapping(snapshot, release);
         let request = IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             repo,
             artifact: artifact.clone(),
             version: "1.2.3".into(),
@@ -3604,6 +4803,9 @@ mod tests {
         std::fs::write(dir.path().join("lib.rs"), "fn value() -> i32 { 1 }\n").expect("write");
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         let request = IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             repo: repo.clone(),
             artifact: artifact.clone(),
             version: "2.0.0".into(),
@@ -3702,6 +4904,9 @@ mod tests {
 
         let error = embedding_api(storage.clone())
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: artifact.clone(),
                 version: "2.0.0".into(),
@@ -3755,6 +4960,9 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
 
         api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             repo: repo.clone(),
             artifact: artifact.clone(),
             version: "1.0.0".into(),
@@ -3780,6 +4988,9 @@ mod tests {
         );
 
         api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
             repo: repo.clone(),
             artifact: artifact.clone(),
             version: "2.0.0".into(),
@@ -3804,6 +5015,9 @@ mod tests {
 
         let err = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: artifact.clone(),
                 version: "1.0.0".into(),
@@ -3827,8 +5041,10 @@ mod tests {
         );
     }
 
+    /// This host binds no document reader, so a PDF refuses the whole ingest
+    /// naming the setting, with nothing published and a 400 the user can act on.
     #[tokio::test]
-    async fn code_only_ingest_reports_document_routes_as_skipped() {
+    async fn code_only_ingest_refuses_a_document_it_cannot_read() {
         let storage = store().await;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/code-only-doc-fixture", "main").unwrap();
@@ -3837,22 +5053,60 @@ mod tests {
             .expect("write pdf");
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
 
-        let summary = LiveFeApi::new(storage)
+        let error = LiveFeApi::new(storage.clone())
+            .with_prompt_profile_gate(any_declaration())
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
-                artifact,
+                artifact: artifact.clone(),
                 version: "1.0.0".into(),
             })
             .await
-            .expect("document route is skipped, not loaded");
-        assert_eq!(summary.files_walked, 1);
-        assert_eq!(summary.files_ingested, 0);
-        assert_eq!(summary.files_skipped, 1);
-        assert_eq!(
-            summary.nodes_written, 1,
-            "the artifact node is minted even when every route is skipped (DL-348 item 2)"
+            .expect_err("a document with no reader refuses");
+        let FeError::Unparseable(refusal) = &error else {
+            panic!("expected FeError::Unparseable, got {error:?}");
+        };
+        assert!(
+            refusal.to_string().contains("doc.pdfium_lib_path"),
+            "{refusal}"
         );
-        assert_eq!(summary.edges_written, 0);
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            storage
+                .graph_head(Some(Scope::Artifact(artifact)))
+                .await
+                .expect("head")
+                .node_count,
+            0
+        );
+    }
+
+    /// A host with nowhere to read a declaration from refuses rather than
+    /// ingesting unchecked.
+    #[tokio::test]
+    async fn a_host_with_no_declaration_source_refuses_every_ingest() {
+        let storage = store().await;
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn f() {}\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let error = LiveFeApi::new(storage)
+            .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                repo,
+                artifact: artifact(),
+                version: "1.0.0".into(),
+            })
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(error, FeError::IngestDeclarationUnavailable),
+            "{error:?}"
+        );
     }
 
     /// The wired leg, proven by ROWS: an fe-api ingest of eligible content
@@ -3876,6 +5130,9 @@ mod tests {
 
         let summary = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: artifact.clone(),
                 version: "0.0.1".into(),
@@ -3910,6 +5167,9 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         let summary = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
                 repo,
                 artifact: artifact.clone(),
                 version: "0.0.1".into(),
@@ -3955,6 +5215,80 @@ mod tests {
         );
     }
 
+    /// The vector leg ranks through the same blend as the keyword leg: over
+    /// real libsql, a refuted node at the SAME distance as a clean one is
+    /// served below it, though the index's own tie-break serves it first.
+    #[tokio::test]
+    async fn vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-vector-blend", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut refuted = make_node(&artifact, "a_refuted", 1);
+        refuted.core.content = Some("refuted body".into());
+        refuted.core.veracity = Some(0.0);
+        let mut clean = make_node(&artifact, "b_clean", 1);
+        clean.core.content = Some("clean body".into());
+        // The fixture embedder answers every query with this vector, so both
+        // nodes sit at the same distance from it.
+        let writes = [&refuted, &clean]
+            .iter()
+            .map(|n| hylla_storage::EmbeddingWrite {
+                node_id: n.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: n.version.version_start,
+                expected_content_fingerprint: n.core.content_fingerprint(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                    hylla_ingest::testing::expected_vector(),
+                ),
+            })
+            .collect();
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![refuted.clone(), clean.clone()],
+            ))
+            .await
+            .expect("seed nodes");
+        hylla_search::vector::apply_embedding_outcomes(storage.as_ref(), &scope, writes)
+            .await
+            .expect("seed embeddings");
+
+        let raw = hylla_search::vector_search(
+            storage.as_ref(),
+            &hylla_ingest::testing::expected_vector(),
+            std::num::NonZeroU32::new(8).expect("non-zero"),
+            Some(&scope),
+            VectorSearchMode::Exact,
+        )
+        .await
+        .expect("raw top-k");
+        assert_eq!(
+            raw.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![refuted.core.id.clone(), clean.core.id.clone()],
+            "control: unblended, the index serves the refuted node first"
+        );
+        assert_eq!(raw[0].score, raw[1].score, "control: equal distance");
+
+        let page = api
+            .search(SearchRequest {
+                query: "anything".to_string(),
+                scope: Some(scope),
+                mode: Some(VectorMode { k: 8 }),
+                ..Default::default()
+            })
+            .await
+            .expect("vector search");
+        assert_eq!(
+            page.items.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![clean.core.id, refuted.core.id],
+            "the refuted node is demoted by rank and still served"
+        );
+        assert!(page.items[1].score < page.items[0].score);
+    }
+
     /// Vector mode with NO declared embedding route refuses LOUDLY. The keyword
     /// leg would happily answer the same request, which is exactly the silent
     /// fallback this refusal exists to make impossible.
@@ -3990,8 +5324,13 @@ mod tests {
             .expect("write pdf");
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
 
+        // The PDF has no reader on this host, so the call leaves it out: an
+        // empty walk is the zero-eligible case.
         let summary = api
             .ingest_start(IngestRequest {
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: vec!["*.pdf".into()],
                 repo,
                 artifact: artifact.clone(),
                 version: "0.0.1".into(),
@@ -4020,6 +5359,36 @@ mod tests {
     /// DL-161 zero-eligible EXEMPTION and must stay a PASS, and the FE mirrors
     /// this DTO (`app/src/lib/hylla/types.ts`) so a key rename breaks it
     /// silently.
+    #[test]
+    fn ingest_summary_carries_the_skip_list_and_every_skipped_file() {
+        use hylla_ingest::skiplist::{SkipList, SkipListReport};
+        let skip_list = SkipListReport {
+            declared: Some(Box::new(SkipList::shipped())),
+        };
+        let mut not_read = hylla_ingest::NotRead::default();
+        not_read.push(
+            hylla_ingest::NotReadReason::SkipList,
+            "node_modules/x.js".into(),
+        );
+        let report = hylla_ingest::IngestReport {
+            skip_list: skip_list.clone(),
+            not_read,
+            ..Default::default()
+        };
+        let summary = ingest_summary(report);
+        assert_eq!(summary.skip_list, skip_list);
+        let wire = serde_json::to_value(&summary).expect("serialize");
+        assert_eq!(
+            wire["not_read"]["groups"][0]["files"][0], "node_modules/x.js",
+            "{wire}"
+        );
+        assert_eq!(
+            wire["not_read"]["groups"][0]["reason"], "skip_list",
+            "{wire}"
+        );
+        assert!(wire["skip_list"].get("skipped").is_none(), "{wire}");
+    }
+
     #[test]
     fn ingest_summary_receipt_is_the_reports_embedded_count() {
         // No configured pass (`Vectorless`/`Unknown` both collapse to `None`).
@@ -4087,6 +5456,10 @@ mod tests {
                 "windows_closed",
                 "embedded",
                 "unserved_languages",
+                "ignore_patterns",
+                "files_ignored_by_call",
+                "not_read",
+                "skip_list",
             ]
         );
     }

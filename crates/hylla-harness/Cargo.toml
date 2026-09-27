@@ -20,6 +20,12 @@ thiserror = { workspace = true }
 camino = { workspace = true }
 url = { workspace = true }
 lagom-core = { workspace = true }
+# The gate a spawn's `.mcp.json` launches runs inside the Hylla binary itself (`lagom_gate`), so
+# lagom is linked, never installed. Same owned package and tag as lagom-core.
+lagom-proxy = { workspace = true }
+# The committed-band encoding a pinned `edge_version` is derived from, so the band
+# rule lives once. A leaf with no hylla deps.
+hylla-model = { path = "../hylla-model" }
 # Direct killpg(2) syscall for cross-platform process-GROUP teardown. Shelling
 # out to kill(1) misparses the negative-pgid group target on Linux util-linux
 # (needs `--`), silently leaking forked descendants → the CI hang (2026-07-14).
@@ -35,6 +41,10 @@ hylla-workflow = { path = "../hylla-workflow" }
 # UNTRUSTED upstream agent inputs into the composed child prompt (W9-E FINDING 1).
 # One-way edge (harness → llm); hylla-llm has ZERO hylla deps, so no cycle.
 hylla-llm = { path = "../hylla-llm" }
+# WHERE the agent-protocol seed lands, so the claude adapter can DELIVER it by
+# flag rather than restate its path and rot. A leaf with zero deps; the content
+# stays opaque here, only the dest is read.
+hylla-agent-skill = { path = "../hylla-agent-skill" }
 # child audit run id = UUIDv7 (RunMeta pk). Reuses the workspace uuid pin; v7
 # feature added here (workspace enables v4+serde — features union additively).
 uuid = { workspace = true, features = ["v7"] }
@@ -42,6 +52,10 @@ uuid = { workspace = true, features = ["v7"] }
 xxhash-rust = { workspace = true }
 
 [dev-dependencies]
+# Adapter tests read the SHIPPED floor asset rather than restating it, so a
+# widened vouch list cannot leave every negative arm green. Workspace pin,
+# already loaded by hylla-runtime for the same assets.
+toml = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 insta = { workspace = true }

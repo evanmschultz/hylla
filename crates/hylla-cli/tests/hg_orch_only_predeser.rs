@@ -476,15 +476,24 @@ fn json_kind(value: &Value) -> &'static str {
     }
 }
 
+/// A key no parameterless op declares. Poisons only a schema that refuses what
+/// it did not declare, which is the sole deserialization fault such an op has.
+const UNDECLARED_POISON_KEY: &str = "hg3_undeclared_poison";
+
 fn poison_candidates(wire_name: &str, schema: &Value, valid: &Value) -> Vec<(String, Value)> {
     let object_schema = resolve_schema(schema, schema, wire_name, "$", 0);
-    let properties = object_schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .unwrap_or_else(|| panic!("{wire_name}: root schema has no properties object: {schema}"));
     let valid_object = valid
         .as_object()
         .unwrap_or_else(|| panic!("{wire_name}: synthesized root is not an object: {valid}"));
+    // A parameterless op declares no property to mistype, so carving it out
+    // here would exempt it from the ordering claim this test makes about EVERY
+    // Sm op. An undeclared key is its one deserialization fault; an op that
+    // accepts one calibrates nothing and fails loudly at the call site.
+    let Some(properties) = object_schema.get("properties").and_then(Value::as_object) else {
+        let mut poison = valid_object.clone();
+        poison.insert(UNDECLARED_POISON_KEY.to_owned(), json!("poison"));
+        return vec![("$.additionalProperties".to_owned(), Value::Object(poison))];
+    };
     let incompatible_values = [
         json!({}),
         json!([]),
@@ -541,18 +550,59 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 
 /// Refused by the HANDLER while VALIDATING a declaration whose shape deserialized but whose
 /// CONTENT no registry admits — a schema-synthesized string is a valid `String` and is not a
-/// declared mode token, group name, variable name or workflow identity. Reaching any of these
-/// proves the parameters deserialized.
+/// declared mode token, group name, variable name, query key or workflow identity — nor a phone link a
+/// synthesized `enabled: true` with no address could declare. Reaching any of these proves the
+/// parameters deserialized. The board tools' card, column and question refusals come from the
+/// same stage: a synthesized string names no declared column and no stored card or question.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 5] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 13] = [
+    ("artifact-type-not-found", "name"),
+    ("invalid-covers", "name"),
+    ("invalid-query-setting", "key"),
+    ("prompt-set-not-found", "name"),
+    ("card-not-found", "card_id"),
+    ("column-undeclared", "column"),
+    ("question-not-found", "question_id"),
     ("invalid-harness-mode", "field"),
+    ("invalid-phone-link", "refused"),
     ("invalid-prompt-group", "hylla_error"),
     ("invalid-route-env-name", "column"),
     ("unknown-harness-profile", "profile_name"),
     ("workflow-definition-invalid", "field"),
 ];
+
+/// The one tag whose naming field is a LIST: a phone-link save reports every refusal at once.
+/// Named, so a list anywhere else is still refused.
+const WITNESS_NAMES_AS_LIST: &str = "invalid-phone-link";
+
+/// Whether `tag`'s naming field names something: a nonempty string, or — for
+/// [`WITNESS_NAMES_AS_LIST`] only — a nonempty list of them.
+fn names_something(tag: &str, value: Option<&Value>) -> bool {
+    let named = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
+    value.is_some_and(|v| {
+        named(v)
+            || (tag == WITNESS_NAMES_AS_LIST
+                && v.as_array()
+                    .is_some_and(|all| !all.is_empty() && all.iter().all(named)))
+    })
+}
+
+/// A positive control on the oracle itself, run inside the one test this binary may hold:
+/// the helper spawn pins `0 filtered out`, so a second `#[test]` here breaks it.
+fn only_the_phone_link_refusal_may_name_what_it_refused_with_a_list() {
+    let list = json!(["listen: set an address"]);
+    assert_eq!(
+        (
+            names_something("invalid-phone-link", Some(&list)),
+            names_something("invalid-harness-mode", Some(&list)),
+            names_something("invalid-phone-link", Some(&json!([]))),
+            names_something("invalid-harness-mode", Some(&json!("mode"))),
+        ),
+        (true, false, false, true)
+    );
+}
 
 fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
     if response.pointer("/error/data/hylla_error") == Some(&json!(WITNESS_UNDECLARED)) {
@@ -652,10 +702,7 @@ fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
             "{wire_name}: {tag} refusal changed code: {response}"
         );
         assert!(
-            response
-                .pointer(&format!("/error/data/{names}"))
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty()),
+            names_something(tag, response.pointer(&format!("/error/data/{names}"))),
             "{wire_name}: {tag} refusal does not name what it refused via {names}: {response}"
         );
         return;
@@ -705,9 +752,18 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
         Some(&json!(-32602)),
         "{wire_name}: Sm refusal code changed: {response}"
     );
+    // A board-state write names the board, not settings, in its refusal.
+    let tag = if matches!(
+        wire_name,
+        "hylla_card_move" | "hylla_card_archive" | "hylla_card_unarchive"
+    ) {
+        "board-write-forbidden"
+    } else {
+        "settings-admin-forbidden"
+    };
     assert_eq!(
         response.pointer("/error/data/hylla_error"),
-        Some(&json!("settings-admin-forbidden")),
+        Some(&json!(tag)),
         "{wire_name}: Sm refusal tag changed: {response}"
     );
     assert!(
@@ -749,7 +805,8 @@ fn write_cli_config(root: &tempfile::TempDir) -> std::path::PathBuf {
     std::fs::write(
         &config_path,
         format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+            // The corpus stays under the root: a workflow run refuses an overridden one.
+            "data_dir = {:?}\n\n{}",
             data_dir.to_str().expect("utf8 data dir"),
             hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
         ),
@@ -828,6 +885,10 @@ fn run_pipe_helper(mode: &str) {
             None,
             Duration::from_secs(1),
             Duration::from_secs(1),
+            hylla_llm::DeclaredWidth {
+                width: NonZeroU32::new(8).expect("nonzero embedding dimension"),
+                request: false,
+            },
         )
         .expect("bounded helper embedder");
         let embedding = ContentEmbeddingRuntime::new(
@@ -861,6 +922,7 @@ fn every_sm_op_refuses_before_deserialization() {
         run_pipe_helper(&mode);
         return;
     }
+    only_the_phone_link_refusal_may_name_what_it_refused_with_a_list();
 
     let bound_root = tempfile::tempdir().expect("bound serve tempdir");
     let unbound_root = tempfile::tempdir().expect("unbound serve tempdir");

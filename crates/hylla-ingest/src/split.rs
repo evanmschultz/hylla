@@ -10,20 +10,30 @@
 //! split removed. Every edge that named the original is re-pointed here, so the
 //! transform leaves no dangling endpoint.
 //!
-//! WHAT SPLITS IS WHAT THE DECLARATION SAYS EMBEDS ITS CONTENT. A container
-//! embeds only its summary (DL-348 item 6), so its bytes are not an embedding
-//! unit and splitting them would tear the containment tree for nothing. The
-//! caller supplies that classification; this module decides no kind itself, and
-//! a function-level unit that ALSO contains nodes — a body with interstitial
-//! runs between its declarations — still splits, with those children re-pointed
-//! to the piece whose bytes hold them.
+//! WHAT SPLITS IS WHAT THE DECLARATION SAYS EMBEDS ITS CONTENT. The caller
+//! supplies that classification; this module decides no kind itself. A unit
+//! that ALSO contains nodes — a body with interstitial runs between its
+//! declarations — reaches this transform having ALREADY given its bytes to
+//! those children, so it splits as a LOCATOR-ONLY unit whose pieces store no
+//! second copy of them (DL-348 item 7), with the children re-pointed to the
+//! piece whose bytes hold them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 
 use bage::region::hash_region;
+use camino::Utf8PathBuf;
+use hylla_model::edge::ANNOTATES_VERB;
 use hylla_model::{ContainsSpan, Edge, EdgeFamily, HashHex, Node, NodeId};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Where a node's bytes are: the file, and the half-open range inside it.
+///
+/// File AND range, never the offset alone — two nodes in different files share
+/// offsets freely, so a range test without the path places an edge on whichever
+/// unit happens to straddle the same number.
+type Extent = (Utf8PathBuf, u64, u64);
 
 /// A validated content-split size in characters.
 ///
@@ -53,14 +63,34 @@ pub enum SplitSizeError {
     },
 }
 
-impl SplitSize {
-    /// A size declared with no model to check it against.
-    #[must_use]
-    pub fn declared(chars: NonZeroUsize) -> Self {
-        Self(chars)
-    }
+/// A piece id a node in the same graph already carries.
+///
+/// `_N` is the ruled spelling (DL-320), so a unit named `foo` beside a sibling
+/// genuinely named `foo_0` has no collision-free enumeration available. Two
+/// nodes under one id would clobber each other in the write, so the split
+/// refuses and names both, which an operator can act on.
+///
+/// The per-ingest knob is named as the DECLARATION spells it: every route
+/// reaches this refusal, and a CLI flag sends an MCP caller to a switch its
+/// route has no way to set.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "splitting {unit} ({chars} chars) mints piece id {piece}, which another node in this artifact already carries: rename one of them, or declare a size above {chars} so {unit} is not split — `split_max_chars` for this ingest, or `ingest.split.max_chars` globally"
+)]
+pub struct SplitIdCollision {
+    /// The over-size unit that was being split.
+    pub unit: NodeId,
+    /// The minted id another node already owns.
+    pub piece: NodeId,
+    /// Character length of the unit's content.
+    pub chars: usize,
+}
 
+impl SplitSize {
     /// A declared size checked against the embedding model's input cap.
+    ///
+    /// The ONLY constructor: an unchecked one beside a `pub` transform is a
+    /// route on which an over-cap size walks past the cap check.
     ///
     /// # Errors
     /// [`SplitSizeError::AboveModelCap`] when the declared size is one no piece
@@ -88,7 +118,7 @@ impl SplitSize {
 }
 
 /// One unit the transform split, for the ingest report.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitUnit {
     /// The path id the pieces enumerate.
     pub original: NodeId,
@@ -123,44 +153,113 @@ impl SplitReport {
 /// Deterministic in its inputs alone: piece ids come from the original path id
 /// and an ordinal, so re-ingesting unchanged bytes at an unchanged size
 /// re-derives the identical graph.
+///
+/// # Errors
+/// [`SplitIdCollision`] when a minted piece id is one another node already
+/// carries.
 pub fn split_oversized_content(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
     size: SplitSize,
     content_unit: &dyn Fn(&Node) -> bool,
-) -> SplitReport {
+) -> Result<SplitReport, SplitIdCollision> {
+    split_oversized_units(nodes, edges, size, content_unit, &|_| None)
+}
+
+/// [`split_oversized_content`] for a graph that also holds LOCATOR-ONLY units —
+/// a document section stores no bytes and embeds the region its locator names,
+/// so it is exactly as over-size as a unit carrying content.
+///
+/// `region_text` answers such a node's region text, or `None` when it cannot
+/// be read as text; a `None` unit is left whole and the embedding guard
+/// judges it. Its pieces stay locator-only, each naming and hashing its own
+/// sub-range, so content is still stored once.
+///
+/// # Errors
+/// [`SplitIdCollision`] when a minted piece id is one another node already
+/// carries. Raised before `nodes` is rewritten, so a refused split leaves the
+/// graph as it was.
+pub fn split_oversized_units(
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+    size: SplitSize,
+    content_unit: &dyn Fn(&Node) -> bool,
+    region_text: &dyn Fn(&Node) -> Option<String>,
+) -> Result<SplitReport, SplitIdCollision> {
     let mut pieces_of: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-    let mut piece_bytes: HashMap<NodeId, (u64, u64)> = HashMap::new();
+    let mut piece_bytes: HashMap<NodeId, Extent> = HashMap::new();
     let mut units: BTreeMap<NodeId, SplitUnit> = BTreeMap::new();
     let mut rebuilt: Vec<Node> = Vec::with_capacity(nodes.len());
 
-    for node in std::mem::take(nodes) {
-        let Some(fragments) = oversize_fragments(&node, size, content_unit) else {
+    // Every fragmentation decided, and every minted id checked, BEFORE a byte
+    // of the graph moves: a refusal half-way through a rewrite would leave the
+    // caller a graph that is neither the original nor a split one.
+    let mut plan: HashMap<usize, (Vec<String>, usize, bool)> = HashMap::new();
+    let taken: HashSet<&NodeId> = nodes.iter().map(|n| &n.core.id).collect();
+    for (index, node) in nodes.iter().enumerate() {
+        let Some((fragments, chars, locator_only)) =
+            oversize_fragments(node, size, content_unit, region_text)
+        else {
+            continue;
+        };
+        for ordinal in 0..u32::try_from(fragments.len()).unwrap_or(u32::MAX) {
+            let piece = node.core.id.piece(ordinal);
+            if taken.contains(&piece) {
+                return Err(SplitIdCollision {
+                    unit: node.core.id.clone(),
+                    piece,
+                    chars,
+                });
+            }
+        }
+        plan.insert(index, (fragments, chars, locator_only));
+    }
+    drop(taken);
+
+    for (index, node) in std::mem::take(nodes).into_iter().enumerate() {
+        let Some((fragments, chars, locator_only)) = plan.remove(&index) else {
             rebuilt.push(node);
             continue;
         };
         let original = node.core.id.clone();
-        let chars = node.core.content.as_ref().map_or(0, |c| c.chars().count());
         let mut minted = Vec::with_capacity(fragments.len());
         let mut byte_cursor = node.core.locator.as_ref().map_or(0, |l| l.start_byte);
-        let ranges_are_real = locator_spans_the_content(&node);
+        let (mut line, mut col) = node
+            .core
+            .locator
+            .as_ref()
+            .map_or((1, 0), |l| (l.start_line, l.start_col));
+        let ranges_are_real = locator_only || locator_spans_the_content(&node);
 
         for (ordinal, fragment) in fragments.iter().enumerate() {
             let ordinal = u32::try_from(ordinal).expect("a unit holds fewer than 2^32 pieces");
             let id = original.piece(ordinal);
             let mut piece = node.clone();
             piece.core.id = id.clone();
-            piece.core.content = Some(fragment.clone());
+            piece.core.content = (!locator_only).then(|| fragment.clone());
             let fragment_len = u64::try_from(fragment.len()).expect("a fragment fits in u64");
             if ranges_are_real && let Some(locator) = piece.core.locator.as_mut() {
+                let (end_line, end_col) = advance(line, col, fragment);
                 locator.start_byte = byte_cursor;
                 locator.end_byte = byte_cursor + fragment_len;
+                locator.start_line = line;
+                locator.start_col = col;
+                locator.end_line = end_line;
+                locator.end_col = end_col;
+                (line, col) = (end_line, end_col);
                 locator.region_hash =
                     HashHex::parse(hash_region(fragment.as_bytes(), 0, fragment.len()))
                         .expect("bage region_hash is always a well-formed 16-char hex digest");
             }
             if let Some(locator) = piece.core.locator.as_ref() {
-                piece_bytes.insert(id.clone(), (locator.start_byte, locator.end_byte));
+                piece_bytes.insert(
+                    id.clone(),
+                    (
+                        locator.file_path.clone(),
+                        locator.start_byte,
+                        locator.end_byte,
+                    ),
+                );
             }
             byte_cursor += fragment_len;
             minted.push(id);
@@ -180,35 +279,65 @@ pub fn split_oversized_content(
 
     *nodes = rebuilt;
     if pieces_of.is_empty() {
-        return SplitReport::default();
+        return Ok(SplitReport::default());
     }
-    let node_starts: HashMap<NodeId, u64> = nodes
+    let node_starts: HashMap<NodeId, (Utf8PathBuf, u64)> = nodes
         .iter()
         .filter_map(|node| {
-            node.core
-                .locator
-                .as_ref()
-                .map(|locator| (node.core.id.clone(), locator.start_byte))
+            node.core.locator.as_ref().map(|locator| {
+                (
+                    node.core.id.clone(),
+                    (locator.file_path.clone(), locator.start_byte),
+                )
+            })
         })
         .collect();
     repoint_edges(edges, &pieces_of, &piece_bytes, &node_starts);
-    SplitReport {
+    Ok(SplitReport {
         units: units.into_values().collect(),
-    }
+    })
 }
 
-/// The fragments an over-size content leaf splits into, or `None` when the node
-/// is not a split candidate.
+/// The fragments an over-size unit splits into, its character length, and
+/// whether its text came from its locator rather than stored content; `None`
+/// when the node is not a split candidate.
 fn oversize_fragments(
     node: &Node,
     size: SplitSize,
     content_unit: &dyn Fn(&Node) -> bool,
-) -> Option<Vec<String>> {
-    let content = node.core.content.as_deref()?;
-    if content.chars().count() <= size.chars() || !content_unit(node) {
+    region_text: &dyn Fn(&Node) -> Option<String>,
+) -> Option<(Vec<String>, usize, bool)> {
+    if !content_unit(node) {
         return None;
     }
-    Some(split_text(content, size.chars()))
+    let (text, locator_only) = match node.core.content.as_deref() {
+        Some(content) => (content.to_owned(), false),
+        None if node.core.locator.is_some() => (region_text(node)?, true),
+        None => return None,
+    };
+    let chars = text.chars().count();
+    if chars <= size.chars() {
+        return None;
+    }
+    Some((split_text(&text, size.chars()), chars, locator_only))
+}
+
+/// Line and column reached after reading `text` from `(line, col)`.
+///
+/// A column is a byte offset within its own line, so a fragment holding no
+/// line break only moves the column along.
+fn advance(line: u32, col: u32, text: &str) -> (u32, u32) {
+    let breaks = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
+    match text.rfind('\n') {
+        Some(at) => (
+            line.saturating_add(breaks),
+            u32::try_from(text.len() - at - 1).unwrap_or(u32::MAX),
+        ),
+        None => (
+            line,
+            col.saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX)),
+        ),
+    }
 }
 
 /// A node's content is exactly the bytes its locator names.
@@ -232,7 +361,7 @@ fn locator_spans_the_content(node: &Node) -> bool {
 /// cuts at `limit` rather than growing past it. Fragments PARTITION the input:
 /// their concatenation is byte-identical to `text`, which is what makes the
 /// split lossless.
-fn split_text(text: &str, limit: usize) -> Vec<String> {
+pub(crate) fn split_text(text: &str, limit: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
@@ -258,32 +387,76 @@ fn split_text(text: &str, limit: usize) -> Vec<String> {
     out
 }
 
-/// Re-points every edge that named a split original.
+/// Re-points every edge that named a split original, on BOTH sides.
+///
+/// An edge OUT of a split unit lands on the piece whose bytes carry it: the
+/// target's own position decides, exactly as it does for `contains`, so a
+/// nested declaration's edge stays under the piece it sits in. A target outside
+/// the unit's bytes — a callee in another file, another declaration — has no
+/// position inside the unit to place it by, and the HEAD is right for it
+/// because the head carries the declaration a cross-unit reference names.
 ///
 /// A `contains` edge INTO a split unit fans out to EVERY piece — the parent
-/// contains all of them — and the affected container's spans are renumbered in
-/// byte order so the pieces tile it exactly. A `contains` edge OUT of one
-/// follows the child's bytes to the piece that holds them, so a body's
-/// interstitial runs stay under the piece they are part of. Every other edge
-/// attaches to piece `_0`, the head of the unit, which is where a reference to
-/// the declaration lands.
+/// contains all of them — each landing on the parent piece whose own bytes hold
+/// it, taking that piece's range as its span and a fresh ordinal in byte order.
+/// An `annotates` edge INTO one binds a tier-2 marker to the BYTES it marks, so
+/// it follows them to the piece holding the site; left on the head, the pieces
+/// below it would carry no tier-2 scope at all. Every other edge INTO one lands
+/// on the head, where a reference to the DECLARATION resolves.
+///
+/// SPANS TILE ONLY WHERE THE PIECES CARRY REAL BYTE RANGES, and the ordinals
+/// are contiguous either way — so a contiguous ordinal run is NOT evidence of a
+/// tiling. Two residuals, both measured and both pinned by tests: a split unit
+/// with NO locator has no piece range to narrow to, so the fan REPEATS the
+/// original span once per piece; and a span is never re-cut at a piece
+/// boundary, so a child straddling a cut names bytes past its new parent's end
+/// while the piece after the cut holds no span for them.
 fn repoint_edges(
     edges: &mut Vec<Edge>,
     pieces_of: &HashMap<NodeId, Vec<NodeId>>,
-    piece_bytes: &HashMap<NodeId, (u64, u64)>,
-    node_starts: &HashMap<NodeId, u64>,
+    piece_bytes: &HashMap<NodeId, Extent>,
+    node_starts: &HashMap<NodeId, (Utf8PathBuf, u64)>,
 ) {
     let mut rebuilt: Vec<Edge> = Vec::with_capacity(edges.len());
     let mut renumber: HashSet<NodeId> = HashSet::new();
+    // A split original is gone from `node_starts`; its first piece opens at the
+    // same byte, so an edge naming it is still placeable.
+    let position_of = |id: &NodeId| -> Option<&(Utf8PathBuf, u64)> {
+        node_starts
+            .get(id)
+            .or_else(|| node_starts.get(pieces_of.get(id)?.first()?))
+    };
 
     for edge in std::mem::take(edges) {
-        if let Some(pieces) = pieces_of.get(&edge.to) {
-            if edge.edge_family == EdgeFamily::Contains {
-                renumber.insert(edge.from.clone());
+        let from_pieces = pieces_of.get(&edge.from);
+        let to_pieces = pieces_of.get(&edge.to);
+        if from_pieces.is_none() && to_pieces.is_none() {
+            rebuilt.push(edge);
+            continue;
+        }
+        match to_pieces {
+            Some(pieces) if edge.edge_family == EdgeFamily::Contains => {
+                // Per piece, never once for the fan: the pieces tile a range
+                // wider than any one of them, so a single placement taken from
+                // the first would hang later pieces off a parent whose bytes
+                // end before they begin.
                 for piece in pieces {
+                    let from = match from_pieces {
+                        None => edge.from.clone(),
+                        Some(parents) => piece_holding(
+                            parents,
+                            piece_bytes,
+                            piece_bytes
+                                .get(piece)
+                                .map(|(path, start, _)| (path.clone(), *start))
+                                .as_ref(),
+                        ),
+                    };
+                    renumber.insert(from.clone());
                     let mut fanned = edge.clone();
+                    fanned.from = from;
                     fanned.to = piece.clone();
-                    if let (Some(span), Some((start, end))) =
+                    if let (Some(span), Some((_, start, end))) =
                         (fanned.span.as_mut(), piece_bytes.get(piece))
                     {
                         span.start = *start;
@@ -291,44 +464,48 @@ fn repoint_edges(
                     }
                     rebuilt.push(fanned);
                 }
-                continue;
             }
-            let mut moved = edge;
-            moved.to = pieces[0].clone();
-            rebuilt.push(moved);
-            continue;
+            to_pieces => {
+                let from = match from_pieces {
+                    None => edge.from.clone(),
+                    Some(pieces) => piece_holding(pieces, piece_bytes, position_of(&edge.to)),
+                };
+                if edge.edge_family == EdgeFamily::Contains {
+                    renumber.insert(from.clone());
+                }
+                let mut moved = edge;
+                if let Some(pieces) = to_pieces {
+                    moved.to = if moved.relation_kind.as_deref() == Some(ANNOTATES_VERB) {
+                        piece_holding(pieces, piece_bytes, position_of(&from))
+                    } else {
+                        pieces[0].clone()
+                    };
+                }
+                moved.from = from;
+                rebuilt.push(moved);
+            }
         }
-        if let Some(pieces) = pieces_of.get(&edge.from) {
-            let mut moved = edge;
-            moved.from = if moved.edge_family == EdgeFamily::Contains {
-                let holder =
-                    piece_holding(pieces, piece_bytes, node_starts.get(&moved.to).copied());
-                renumber.insert(holder.clone());
-                holder
-            } else {
-                pieces[0].clone()
-            };
-            rebuilt.push(moved);
-            continue;
-        }
-        rebuilt.push(edge);
     }
 
     renumber_container_spans(&mut rebuilt, &renumber);
     *edges = rebuilt;
 }
 
-/// The piece whose byte range holds `start`, or the head piece when the child
-/// has no locator to place it by.
+/// The piece whose bytes hold `target`, or the head piece when nothing places
+/// it there.
 ///
-/// Never `None`: a child must land somewhere, and leaving it on an id the split
+/// File AND offset must both match: pieces of one unit can only hold a target
+/// in their own file, and an offset test alone would claim a same-numbered
+/// position in an unrelated file.
+///
+/// Never `None`: an edge must land somewhere, and leaving it on an id the split
 /// removed is the one outcome this whole transform exists to prevent.
 fn piece_holding(
     pieces: &[NodeId],
-    piece_bytes: &HashMap<NodeId, (u64, u64)>,
-    start: Option<u64>,
+    piece_bytes: &HashMap<NodeId, Extent>,
+    target: Option<&(Utf8PathBuf, u64)>,
 ) -> NodeId {
-    let Some(start) = start else {
+    let Some((path, start)) = target else {
         return pieces[0].clone();
     };
     pieces
@@ -336,7 +513,7 @@ fn piece_holding(
         .find(|piece| {
             piece_bytes
                 .get(*piece)
-                .is_some_and(|(from, to)| (*from..*to).contains(&start))
+                .is_some_and(|(file, from, to)| file == path && (*from..*to).contains(start))
         })
         .unwrap_or(&pieces[0])
         .clone()
@@ -454,6 +631,13 @@ mod tests {
         }
     }
 
+    fn annotates(from: NodeId, to: NodeId) -> Edge {
+        Edge {
+            relation_kind: Some(hylla_model::edge::ANNOTATES_VERB.into()),
+            ..depends(from, to)
+        }
+    }
+
     fn depends(from: NodeId, to: NodeId) -> Edge {
         Edge {
             from,
@@ -471,7 +655,8 @@ mod tests {
     }
 
     fn size(chars: usize) -> SplitSize {
-        SplitSize::declared(NonZeroUsize::new(chars).expect("positive"))
+        SplitSize::checked_against_cap(NonZeroUsize::new(chars).expect("positive"), u64::MAX)
+            .expect("under any cap")
     }
 
     /// A declaration under which every node embeds its content.
@@ -491,7 +676,8 @@ mod tests {
         let mut nodes = vec![node(id(&["lib.rs", "big"]), Some(big), 0)];
         let mut edges = Vec::new();
 
-        let report = split_oversized_content(&mut nodes, &mut edges, size(20), &unit_rule());
+        let report = split_oversized_content(&mut nodes, &mut edges, size(20), &unit_rule())
+            .expect("no piece id collision");
 
         assert!(nodes.len() > 1, "split must mint pieces: {nodes:?}");
         assert_eq!(report.units.len(), 1);
@@ -518,7 +704,8 @@ mod tests {
         let build = || {
             let mut nodes = vec![node(original.clone(), Some(big), 0)];
             let mut edges = Vec::new();
-            let report = split_oversized_content(&mut nodes, &mut edges, size(16), &unit_rule());
+            let report = split_oversized_content(&mut nodes, &mut edges, size(16), &unit_rule())
+                .expect("no piece id collision");
             (nodes, report)
         };
 
@@ -585,7 +772,8 @@ mod tests {
             depends(original.clone(), callee.clone()),
         ];
 
-        split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule());
+        split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
+            .expect("no piece id collision");
 
         let live: HashSet<&str> = nodes.iter().map(|n| n.core.id.as_str()).collect();
         for edge in &edges {
@@ -653,7 +841,8 @@ mod tests {
             for limit in [1, 2, 7, 13, 20] {
                 let mut nodes = vec![node(id(&["lib.rs", "big"]), Some(text), 0)];
                 let mut edges = Vec::new();
-                split_oversized_content(&mut nodes, &mut edges, size(limit), &unit_rule());
+                split_oversized_content(&mut nodes, &mut edges, size(limit), &unit_rule())
+                    .expect("no piece id collision");
                 let rejoined: String = nodes
                     .iter()
                     .map(|n| n.core.content.clone().unwrap_or_default())
@@ -703,7 +892,8 @@ mod tests {
         let mut edges = vec![depends(id(&["lib.rs", "caller"]), original.clone())];
         let before = nodes.clone();
 
-        let report = split_oversized_content(&mut nodes, &mut edges, size(100), &unit_rule());
+        let report = split_oversized_content(&mut nodes, &mut edges, size(100), &unit_rule())
+            .expect("no piece id collision");
 
         assert!(report.is_empty());
         assert_eq!(nodes, before);
@@ -723,7 +913,8 @@ mod tests {
             &mut edges,
             size(10),
             &summary_only("file.Source"),
-        );
+        )
+        .expect("no piece id collision");
 
         assert!(
             report.is_empty(),
@@ -772,7 +963,8 @@ mod tests {
             ),
         ];
 
-        let report = split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule());
+        let report = split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
+            .expect("no piece id collision");
 
         assert_eq!(report.units.len(), 1, "the content unit splits");
         let live: HashSet<&str> = nodes.iter().map(|n| n.core.id.as_str()).collect();
@@ -804,13 +996,606 @@ mod tests {
         );
     }
 
+    /// Every piece owes its OWN dependencies: an outgoing edge whose target
+    /// sits in a piece's bytes belongs to that piece, or the pieces below the
+    /// head depend on nothing, compute dependency level 0, and are never
+    /// re-summarised when what they use changes (DL-348 items 2, 3).
+    #[test]
+    fn an_outgoing_edge_lands_on_the_piece_whose_bytes_carry_its_target() {
+        let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu";
+        let wide = id(&["lib.rs", "wide"]);
+        let inner = [
+            (id(&["lib.rs", "wide", "a"]), 4u64),
+            (id(&["lib.rs", "wide", "b"]), 30),
+            (id(&["lib.rs", "wide", "c"]), 60),
+        ];
+        // Same OFFSET as `b`, a different FILE: a placement that tests the
+        // number alone would put this on `b`'s piece.
+        let elsewhere = id(&["other.rs", "helper"]);
+        let mut nodes = vec![node(wide.clone(), Some(big), 0)];
+        for (child, at) in &inner {
+            nodes.push(node(child.clone(), Some("x"), *at));
+        }
+        let mut far = node(elsewhere.clone(), Some("y"), 30);
+        if let Some(locator) = far.core.locator.as_mut() {
+            locator.file_path = Utf8PathBuf::from("other.rs");
+        }
+        nodes.push(far);
+        let mut edges: Vec<Edge> = inner
+            .iter()
+            .map(|(child, _)| depends(wide.clone(), child.clone()))
+            .collect();
+        edges.push(depends(wide.clone(), elsewhere.clone()));
+
+        let report = split_oversized_content(&mut nodes, &mut edges, size(22), &unit_rule())
+            .expect("no piece id collision");
+
+        assert!(report.units[0].pieces.len() >= 3, "several pieces");
+        let holder = |target: &NodeId| -> NodeId {
+            edges
+                .iter()
+                .find(|e| &e.to == target && e.edge_family == EdgeFamily::DependsOn)
+                .expect("edge survives")
+                .from
+                .clone()
+        };
+        let owners: Vec<NodeId> = inner.iter().map(|(child, _)| holder(child)).collect();
+        for ((child, at), owner) in inner.iter().zip(&owners) {
+            let piece = nodes
+                .iter()
+                .find(|n| &n.core.id == owner)
+                .expect("owner is a live node");
+            let locator = piece.core.locator.as_ref().expect("piece keeps a locator");
+            assert!(
+                (locator.start_byte..locator.end_byte).contains(at),
+                "{child} sits at byte {at}, outside {owner}'s {}..{}",
+                locator.start_byte,
+                locator.end_byte
+            );
+        }
+        assert_eq!(
+            owners.iter().collect::<HashSet<_>>().len(),
+            3,
+            "three targets in three pieces land on three different pieces: {owners:?}"
+        );
+        assert_eq!(
+            holder(&elsewhere),
+            wide.piece(0),
+            "a target in another file is placed by no piece's bytes, so it stays on the head"
+        );
+    }
+
+    /// A tier-2 marker binds to the BYTES it marks, so it must follow them into
+    /// the piece that holds them. Left on the head, every site in the unit
+    /// annotates one piece and the tier-2 scope of the pieces below it is
+    /// empty. Every OTHER incoming family names the DECLARATION, which is the
+    /// head, so this family is placed differently on purpose.
+    #[test]
+    fn an_annotates_edge_lands_on_the_piece_whose_bytes_its_site_marks() {
+        let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+        let wide = id(&["lib.rs", "wide"]);
+        let site = id(&["lib.rs", "wide", "#tier2:resource:0"]);
+        let caller = id(&["lib.rs", "caller"]);
+        let mut nodes = vec![
+            node(wide.clone(), Some(big), 0),
+            node(site.clone(), Some("s"), 50),
+            node(caller.clone(), Some("c"), 500),
+        ];
+        let mut edges = vec![
+            annotates(site.clone(), wide.clone()),
+            depends(caller.clone(), wide.clone()),
+        ];
+
+        split_oversized_content(&mut nodes, &mut edges, size(20), &unit_rule())
+            .expect("no piece id collision");
+
+        let target = |from: &NodeId| -> NodeId {
+            edges
+                .iter()
+                .find(|e| &e.from == from)
+                .expect("edge survives")
+                .to
+                .clone()
+        };
+        let holder = nodes
+            .iter()
+            .find(|n| n.core.id == target(&site))
+            .expect("the annotated id is a live node");
+        let locator = holder.core.locator.as_ref().expect("piece keeps a locator");
+        assert!(
+            (locator.start_byte..locator.end_byte).contains(&50),
+            "the site at byte 50 annotates {}, which spans {}..{}",
+            holder.core.id,
+            locator.start_byte,
+            locator.end_byte
+        );
+        assert_eq!(
+            target(&caller),
+            wide.piece(0),
+            "a call names the declaration, so it still lands on the head"
+        );
+    }
+
+    /// A unit its children already hold the bytes of arrives here with no
+    /// content of its own, so its pieces store none either: a piece that gained
+    /// no child would otherwise keep bytes a child of another piece already
+    /// carries (DL-348 item 7).
+    #[test]
+    fn a_container_splits_from_its_region_and_its_pieces_store_no_second_copy() {
+        let file = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+        let unit = id(&["lib.rs", "wide"]);
+        let child = id(&["lib.rs", "wide", "inner"]);
+        let mut container = node(unit.clone(), None, 0);
+        container.core.locator = Some(locator(0, file.len() as u64));
+        let mut nodes = vec![container, node(child.clone(), Some(file), 0)];
+        let mut edges = vec![contains(
+            unit.clone(),
+            child.clone(),
+            Some(ContainsSpan {
+                ordinal: 0,
+                start: 0,
+                end: file.len() as u64,
+            }),
+        )];
+
+        let report = split_oversized_units(&mut nodes, &mut edges, size(18), &unit_rule(), &|n| {
+            let l = n.core.locator.as_ref()?;
+            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+        })
+        .expect("no piece id collision");
+
+        let minted = &report
+            .units
+            .iter()
+            .find(|u| u.original == unit)
+            .expect("the container's region is a split candidate")
+            .pieces;
+        let pieces: Vec<&Node> = nodes
+            .iter()
+            .filter(|n| minted.contains(&n.core.id))
+            .collect();
+        assert!(pieces.len() > 1, "the container's region is over size");
+        assert!(
+            pieces.iter().all(|n| n.core.content.is_none()),
+            "a piece of a container stores no second copy of its children's bytes"
+        );
+        assert!(
+            edges.iter().any(|e| pieces
+                .iter()
+                .any(|p| p.core.id == e.from && e.to.as_str().starts_with(child.as_str()))),
+            "the child still hangs from a piece"
+        );
+    }
+
+    /// Both endpoints split: the `to` side must not consume the edge and leave
+    /// `from` naming an id the split removed.
+    #[test]
+    fn an_edge_between_two_split_units_keeps_both_endpoints_live() {
+        let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+        let wide = id(&["lib.rs", "wide"]);
+        let tall = id(&["lib.rs", "tall"]);
+        let mut nodes = vec![
+            node(wide.clone(), Some(big), 0),
+            node(tall.clone(), Some(big), 500),
+        ];
+        let mut edges = vec![depends(wide.clone(), tall.clone())];
+
+        split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
+            .expect("no piece id collision");
+
+        let live: HashSet<&str> = nodes.iter().map(|n| n.core.id.as_str()).collect();
+        for edge in &edges {
+            assert!(
+                live.contains(edge.from.as_str()),
+                "dangling `from` {}",
+                edge.from
+            );
+            assert!(live.contains(edge.to.as_str()), "dangling `to` {}", edge.to);
+        }
+    }
+
+    /// Both sides split and the target is NESTED in the source: the edge leaves
+    /// from the source piece holding the target's bytes. The target's own id is
+    /// gone by then, so only its first piece can place it; landing on the head
+    /// instead leaves the piece that really uses it depending on nothing.
+    #[test]
+    fn an_edge_to_a_nested_unit_that_also_split_leaves_the_piece_holding_it() {
+        let file = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+        let unit = id(&["lib.rs", "wide"]);
+        let child = id(&["lib.rs", "wide", "inner"]);
+        let mut container = node(unit.clone(), None, 0);
+        container.core.locator = Some(locator(0, file.len() as u64));
+        let mut nodes = vec![container, node(child.clone(), Some(&file[20..]), 20)];
+        let mut edges = vec![depends(unit.clone(), child.clone())];
+
+        let report = split_oversized_units(&mut nodes, &mut edges, size(18), &unit_rule(), &|n| {
+            let l = n.core.locator.as_ref()?;
+            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+        })
+        .expect("no piece id collision");
+
+        assert!(
+            [&unit, &child]
+                .iter()
+                .all(|split| report.units.iter().any(|u| &u.original == *split)),
+            "precondition: both endpoints split: {:?}",
+            report.units
+        );
+        let [edge] = edges.as_slice() else {
+            panic!("one dependency in, one out: {edges:?}");
+        };
+        assert_eq!(edge.to, child.piece(0), "a reference names the head");
+        let holder = nodes
+            .iter()
+            .find(|n| n.core.id == edge.from)
+            .expect("the source is a live node");
+        let l = holder.core.locator.as_ref().expect("piece keeps a locator");
+        assert!(
+            (l.start_byte..l.end_byte).contains(&20),
+            "the target opens at byte 20, outside {}'s {}..{}",
+            edge.from,
+            l.start_byte,
+            l.end_byte
+        );
+        assert_ne!(edge.from, unit.piece(0), "the head ends before byte 20");
+    }
+
+    /// `_N` is the ruled spelling, so a sibling genuinely named `wide_0` leaves
+    /// no collision-free enumeration: refuse, naming both, rather than let two
+    /// nodes clobber each other under one id.
+    #[test]
+    fn a_piece_id_a_sibling_already_carries_is_refused_by_name() {
+        let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+        let wide = id(&["lib.rs", "wide"]);
+        let sibling = id(&["lib.rs", "wide_0"]);
+        let mut nodes = vec![
+            node(wide.clone(), Some(big), 0),
+            node(sibling.clone(), Some("s"), 500),
+        ];
+        let before = nodes.clone();
+        let mut edges = vec![depends(sibling.clone(), wide.clone())];
+
+        let error = split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
+            .expect_err("the minted id is taken");
+
+        assert_eq!(error.unit, wide);
+        assert_eq!(error.piece, sibling);
+        assert_eq!(error.chars, big.chars().count());
+        let message = error.to_string();
+        // A run launched with the per-ingest flag overrides the global key, so
+        // a refusal naming only the global one sends the operator to a knob
+        // this run never read.
+        for needle in [
+            sibling.as_str(),
+            "split_max_chars",
+            "ingest.split.max_chars",
+        ] {
+            assert!(
+                message.contains(needle),
+                "the refusal must name {needle}: {message}"
+            );
+        }
+        assert!(
+            !message.contains("--split-max-chars"),
+            "every route reaches this refusal, and a CLI flag names a switch an \
+             MCP caller cannot set: {message}"
+        );
+        assert_eq!(nodes, before, "a refused split leaves the graph as it was");
+    }
+
+    /// The tiling `ContainsSpan` promises, held where the pieces carry real
+    /// byte ranges: replaying a container's spans in ordinal order walks the
+    /// split child's bytes front to back with no gap and no overlap.
+    #[test]
+    fn the_fan_of_a_split_child_tiles_its_original_span() {
+        let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+        let file = id(&["lib.rs"]);
+        let unit = id(&["lib.rs", "wide"]);
+        let mut nodes = vec![
+            node(file.clone(), None, 0),
+            node(unit.clone(), Some(big), 0),
+        ];
+        let mut edges = vec![contains(
+            file.clone(),
+            unit,
+            Some(ContainsSpan {
+                ordinal: 0,
+                start: 0,
+                end: big.len() as u64,
+            }),
+        )];
+
+        split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
+            .expect("no piece id collision");
+
+        let mut fan: Vec<ContainsSpan> = edges
+            .iter()
+            .filter(|e| e.from == file)
+            .filter_map(|e| e.span)
+            .collect();
+        fan.sort_by_key(|s| s.ordinal);
+        assert!(fan.len() > 1, "the unit must split: {fan:?}");
+        let mut cursor = 0;
+        for (ordinal, span) in fan.iter().enumerate() {
+            assert_eq!(u32::try_from(ordinal), Ok(span.ordinal), "{fan:?}");
+            assert_eq!(span.start, cursor, "a gap or an overlap: {fan:?}");
+            cursor = span.end;
+        }
+        assert_eq!(cursor, big.len() as u64, "the fan stops short: {fan:?}");
+    }
+
+    /// RESIDUAL, measured: a split unit carrying NO locator has no piece ranges
+    /// to narrow to, so the fan repeats the ORIGINAL span once per piece — an
+    /// overlap, not a gap. Reachable wherever content is not byte-addressable
+    /// (PDF/EPUB pages, SPEC §6.6). Pinned so the shape is visible rather than
+    /// discovered again.
+    #[test]
+    fn a_fanned_contains_span_repeats_when_the_pieces_have_no_byte_range() {
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+        let doc = id(&["book.epub"]);
+        let page = id(&["book.epub", "page-1"]);
+        let mut unlocated = node(page.clone(), Some(text), 0);
+        unlocated.core.locator = None;
+        let mut nodes = vec![node(doc.clone(), None, 0), unlocated];
+        let whole = ContainsSpan {
+            ordinal: 0,
+            start: 0,
+            end: text.len() as u64,
+        };
+        let mut edges = vec![contains(doc, page, Some(whole))];
+
+        split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
+            .expect("no piece id collision");
+
+        let spans: Vec<ContainsSpan> = edges.iter().filter_map(|e| e.span).collect();
+        assert!(spans.len() > 1, "the page splits: {spans:?}");
+        assert!(
+            spans
+                .iter()
+                .all(|s| (s.start, s.end) == (whole.start, whole.end)),
+            "every piece keeps the original range: {spans:?}"
+        );
+    }
+
+    /// RESIDUAL, measured: a `contains` span is never RE-CUT to the piece it
+    /// lands on, so a child whose bytes straddle a cut names bytes past its new
+    /// parent's end, and the piece after the cut holds no span for them.
+    #[test]
+    fn a_child_straddling_a_cut_names_bytes_past_its_parent_piece() {
+        let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+        let unit = id(&["lib.rs", "wide"]);
+        let child = id(&["lib.rs", "wide", "straddles"]);
+        let mut straddling = node(child.clone(), Some("x"), 10);
+        if let Some(l) = straddling.core.locator.as_mut() {
+            l.end_byte = 30;
+        }
+        let mut nodes = vec![node(unit.clone(), Some(big), 0), straddling];
+        let mut edges = vec![contains(
+            unit.clone(),
+            child.clone(),
+            Some(ContainsSpan {
+                ordinal: 0,
+                start: 10,
+                end: 30,
+            }),
+        )];
+
+        split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
+            .expect("no piece id collision");
+
+        let edge = edges
+            .iter()
+            .find(|e| e.to == child)
+            .expect("the child keeps a parent");
+        assert_eq!(edge.from, unit.piece(0), "placed by its START byte");
+        let span = edge.span.expect("the span survives");
+        let parent = nodes
+            .iter()
+            .find(|n| n.core.id == edge.from)
+            .expect("the parent is a live node");
+        let end = parent
+            .core
+            .locator
+            .as_ref()
+            .expect("a piece has a locator")
+            .end_byte;
+        assert_eq!(
+            (span.start, span.end, end),
+            (10, 30, 17),
+            "the span is the child's own, uncut by the piece boundary"
+        );
+    }
+
+    /// A section stores no bytes and embeds its locator's region, so it is
+    /// split from that region: its pieces tile the range, hash their own bytes,
+    /// and stay locator-only so content is still stored once.
+    #[test]
+    fn a_locator_only_unit_splits_from_its_region_and_stores_no_content() {
+        let file = "# Notes\n\nalpha beta gamma delta epsilon zeta eta theta iota kappa\n";
+        let section = id(&["notes.md", "notes"]);
+        let mut unit = node(section.clone(), None, 0);
+        unit.core.kind = "doc.Section".into();
+        unit.core.locator = Some(locator(0, file.len() as u64));
+        let mut nodes = vec![unit];
+        let mut edges = vec![contains(id(&["notes.md"]), section.clone(), None)];
+
+        let report = split_oversized_units(&mut nodes, &mut edges, size(20), &unit_rule(), &|n| {
+            let l = n.core.locator.as_ref()?;
+            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+        })
+        .expect("no piece id collision");
+
+        assert_eq!(report.units.len(), 1, "the region is over size");
+        assert!(nodes.len() > 1);
+        let mut cursor = 0u64;
+        let mut rebuilt = String::new();
+        for piece in &nodes {
+            assert_eq!(piece.core.content, None, "a piece stores no second copy");
+            let l = piece.core.locator.as_ref().expect("piece keeps a locator");
+            assert_eq!(l.start_byte, cursor, "pieces tile without a gap");
+            let bytes = &file[l.start_byte as usize..l.end_byte as usize];
+            assert!(bytes.chars().count() <= 20, "piece over the declared size");
+            assert_eq!(
+                l.region_hash,
+                HashHex::parse(hash_region(
+                    file.as_bytes(),
+                    l.start_byte as usize,
+                    l.end_byte as usize
+                ))
+                .unwrap(),
+                "a piece's anchor hashes its own region of the file"
+            );
+            rebuilt.push_str(bytes);
+            cursor = l.end_byte;
+        }
+        assert_eq!(rebuilt, file, "no byte of the region is lost");
+        assert_eq!(
+            edges
+                .iter()
+                .filter(|e| e.to.as_str().starts_with(section.as_str()))
+                .count(),
+            nodes.len(),
+            "the file contains every piece"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_region_leaves_the_unit_whole() {
+        let mut unit = node(id(&["notes.md", "notes"]), None, 0);
+        unit.core.locator = Some(locator(0, 500));
+        let mut nodes = vec![unit.clone()];
+        let report =
+            split_oversized_units(&mut nodes, &mut Vec::new(), size(20), &unit_rule(), &|_| {
+                None
+            })
+            .expect("no piece id collision");
+        assert!(report.is_empty());
+        assert_eq!(nodes, vec![unit]);
+    }
+
+    /// Both sides split: every fanned piece hangs from the PARENT piece whose
+    /// own bytes hold it. Placed once for the whole fan, every piece after the
+    /// first lands on a parent that ends before it begins.
+    #[test]
+    fn each_piece_of_a_split_child_hangs_from_the_parent_piece_holding_it() {
+        let file = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+        let unit = id(&["lib.rs", "wide"]);
+        let child = id(&["lib.rs", "wide", "inner"]);
+        let mut container = node(unit.clone(), None, 0);
+        container.core.locator = Some(locator(0, file.len() as u64));
+        let mut nodes = vec![container, node(child.clone(), Some(&file[20..]), 20)];
+        let mut edges = vec![contains(
+            unit.clone(),
+            child.clone(),
+            Some(ContainsSpan {
+                ordinal: 0,
+                start: 20,
+                end: file.len() as u64,
+            }),
+        )];
+
+        split_oversized_units(&mut nodes, &mut edges, size(18), &unit_rule(), &|n| {
+            let l = n.core.locator.as_ref()?;
+            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+        })
+        .expect("no piece id collision");
+
+        let extent = |id: &NodeId| -> (u64, u64) {
+            let l = nodes
+                .iter()
+                .find(|n| &n.core.id == id)
+                .expect("a live node")
+                .core
+                .locator
+                .as_ref()
+                .expect("piece keeps a locator");
+            (l.start_byte, l.end_byte)
+        };
+        let fanned: Vec<&Edge> = edges
+            .iter()
+            .filter(|e| e.edge_family == EdgeFamily::Contains)
+            .collect();
+        assert!(fanned.len() > 1, "precondition: the child split too");
+        assert!(
+            fanned.iter().map(|e| &e.from).collect::<HashSet<_>>().len() > 1,
+            "every piece hangs from one parent: {:?}",
+            fanned.iter().map(|e| e.from.as_str()).collect::<Vec<_>>()
+        );
+        for edge in fanned {
+            let (from_start, from_end) = extent(&edge.from);
+            let (to_start, _) = extent(&edge.to);
+            assert!(
+                (from_start..from_end).contains(&to_start),
+                "{} opens at {to_start}, outside its parent {}'s {from_start}..{from_end}",
+                edge.to,
+                edge.from
+            );
+        }
+    }
+
+    /// A locator points at a place, so a piece's line and column are its OWN.
+    /// Left as the original's, everything that opens a node at its locator —
+    /// an editor, a GDD edit, a reviewer — lands somewhere else.
+    #[test]
+    fn each_piece_carries_the_line_and_column_of_its_own_bytes() {
+        let big = "alpha beta\ngamma delta\nepsilon zeta\neta theta iota\n";
+        let mut nodes = vec![node(id(&["lib.rs", "big"]), Some(big), 0)];
+        nodes[0].core.locator = Some(Locator {
+            start_line: 1,
+            start_col: 0,
+            end_line: 5,
+            end_col: 0,
+            ..locator(0, big.len() as u64)
+        });
+        let mut edges = Vec::new();
+
+        split_oversized_content(&mut nodes, &mut edges, size(12), &unit_rule())
+            .expect("no piece id collision");
+
+        assert!(nodes.len() > 2, "precondition: several pieces");
+        assert!(
+            nodes
+                .iter()
+                .filter_map(|n| n.core.locator.as_ref().map(|l| l.start_line))
+                .collect::<HashSet<_>>()
+                .len()
+                > 1,
+            "every piece kept the original's start line"
+        );
+        for piece in &nodes {
+            let l = piece.core.locator.as_ref().expect("piece keeps a locator");
+            let before = &big[..l.start_byte as usize];
+            let after = &big[..l.end_byte as usize];
+            let at = |text: &str| -> (u32, u32) {
+                let line = 1 + text.matches('\n').count() as u32;
+                let col = text
+                    .rfind('\n')
+                    .map_or(text.len(), |nl| text.len() - nl - 1) as u32;
+                (line, col)
+            };
+            assert_eq!(
+                (l.start_line, l.start_col),
+                at(before),
+                "{} opens at the wrong place",
+                piece.core.id
+            );
+            assert_eq!(
+                (l.end_line, l.end_col),
+                at(after),
+                "{} closes at the wrong place",
+                piece.core.id
+            );
+        }
+    }
+
     #[test]
     fn piece_byte_ranges_tile_the_original_and_rehash_their_own_bytes() {
         let big = "alpha beta gamma delta epsilon zeta eta theta";
         let mut nodes = vec![node(id(&["lib.rs", "big"]), Some(big), 40)];
         let mut edges = Vec::new();
 
-        split_oversized_content(&mut nodes, &mut edges, size(12), &unit_rule());
+        split_oversized_content(&mut nodes, &mut edges, size(12), &unit_rule())
+            .expect("no piece id collision");
 
         let mut cursor = 40u64;
         for piece in &nodes {

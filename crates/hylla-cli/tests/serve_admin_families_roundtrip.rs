@@ -158,7 +158,10 @@ fn serve_admin_group_round_trip() {
     let mut serve = Serve::start("admin-group-roundtrip");
     let name = json!({"name": "probe-group-7f3a"});
 
-    serve.ok("hylla_admin_group_create", name.clone());
+    serve.ok(
+        "hylla_admin_group_create",
+        json!({"name": "probe-group-7f3a", "description": "Probe prompts."}),
+    );
 
     let got = serve.ok("hylla_admin_group_get", name.clone());
     assert_eq!(
@@ -198,11 +201,19 @@ fn serve_admin_group_round_trip() {
     );
 }
 
+/// Both delete refusals keep their OWN code over the wire: templates keying on
+/// a group is `group-in-use`, a saved profile naming it is
+/// `group-named-by-profiles`. The profile case uses the shipped `default`
+/// profile, which `hylla serve` seeds before it binds and which names the
+/// shipped `default` component.
 #[test]
 fn serve_admin_group_delete_refuses_a_referenced_group() {
     let mut serve = Serve::start("admin-group-inuse");
     let group = "probe-group-inuse";
-    serve.ok("hylla_admin_group_create", json!({"name": group}));
+    serve.ok(
+        "hylla_admin_group_create",
+        json!({"name": group, "description": "Probe prompts."}),
+    );
     serve.ok(
         "hylla_admin_prompt_upsert",
         json!({
@@ -221,6 +232,59 @@ fn serve_admin_group_delete_refuses_a_referenced_group() {
             .and_then(Value::as_array)
             .is_some_and(|rows| !rows.is_empty()),
         "the refusal must name the referencing templates: {err}"
+    );
+
+    let err = serve.refused(
+        "hylla_admin_group_delete",
+        json!({"name": "default"}),
+        "group-named-by-profiles",
+    );
+    assert_eq!(
+        err.pointer("/data/profiles"),
+        Some(&json!(["default"])),
+        "the refusal must name the profiles that name the component: {err}"
+    );
+    serve.ok("hylla_admin_group_get", json!({"name": "default"}));
+}
+
+/// A component is never born without a description: a missing field and a
+/// blank one are both refused, and neither creates the group.
+#[test]
+fn serve_admin_group_create_requires_a_description() {
+    let mut serve = Serve::start("admin-group-description");
+    let group = "probe-group-undescribed";
+
+    let missing = serve.call("hylla_admin_group_create", json!({"name": group}));
+    // rmcp reports a parameter the schema requires as a tool error result.
+    assert_eq!(
+        missing.pointer("/result/isError"),
+        Some(&json!(true)),
+        "a create with no description must be refused: {missing}"
+    );
+    assert!(
+        missing
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.contains("description")),
+        "the refusal must name the missing description: {missing}"
+    );
+    for blank in ["", "   ", "\u{200B}"] {
+        let err = serve.refused(
+            "hylla_admin_group_create",
+            json!({"name": group, "description": blank}),
+            "invalid-description",
+        );
+        assert!(
+            err.pointer("/message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.contains("description")),
+            "the refusal must say a description is needed: {err}"
+        );
+    }
+    serve.refused(
+        "hylla_admin_group_get",
+        json!({"name": group}),
+        "group-not-found",
     );
 }
 
@@ -291,6 +355,7 @@ fn harness_profile(name: &str) -> Value {
     json!({
         "name": name,
         "argv": ["claude", "-p"],
+        "env_names": ["PATH"],
         "config_dir": "/tmp/probe-config",
         "output_mode": "json",
         "timeout_ms": 60_000,
@@ -332,6 +397,11 @@ fn serve_admin_harness_round_trip() {
         Some("json"),
         "the declared output mode must round-trip: {row}"
     );
+    assert_eq!(
+        row.get("env_names"),
+        Some(&json!(["PATH"])),
+        "the declared pass-through names must round-trip: {row}"
+    );
 
     let deleted = serve.ok("hylla_admin_harness_delete", json!({"name": name}));
     assert_eq!(
@@ -372,6 +442,81 @@ fn serve_admin_harness_upsert_refuses_a_declared_env_value() {
     );
 }
 
+/// A non-NAME `env_names` element is the caller's to fix, so it is a typed
+/// invalid-declaration refusal that locates the element and never echoes it:
+/// the element may be a pasted secret.
+#[test]
+fn serve_admin_harness_upsert_refuses_a_non_name_env_name() {
+    let placeholder = "QZSYNTHETICPLACEHOLDERVALUE9X4TVB8";
+    let mut serve = Serve::start("admin-harness-env-name");
+    let mut profile = harness_profile("probe-harness-env-name");
+    profile["env_names"] = json!(["PATH", placeholder]);
+
+    let err = serve.refused(
+        "hylla_admin_harness_upsert",
+        json!({"profile": profile}),
+        "invalid-declaration",
+    );
+    let rendered = err.to_string();
+    assert!(rendered.contains("env_names"), "no column: {err}");
+    assert!(rendered.contains("element 1"), "no position: {err}");
+    assert!(!rendered.contains(placeholder), "echoed the element: {err}");
+
+    let listed = serve.ok("hylla_admin_harness_list", json!({}));
+    assert!(
+        harness_row(&listed, "probe-harness-env-name").is_none(),
+        "a refused declaration wrote a row: {listed}"
+    );
+}
+
+/// The listed row named `name`, if any.
+fn harness_row<'a>(listed: &'a Value, name: &str) -> Option<&'a Value> {
+    listed
+        .get("profiles")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
+        })
+}
+
+/// An upsert omitting `env_names` is refused rather than read as "none": the
+/// write replaces the row, so a default would silently strip the stored
+/// pass-through.
+#[test]
+fn serve_admin_harness_upsert_refuses_an_omitted_env_names() {
+    let name = "probe-harness-omit";
+    let mut serve = Serve::start("admin-harness-omit");
+    serve.ok(
+        "hylla_admin_harness_upsert",
+        json!({"profile": harness_profile(name)}),
+    );
+    let mut profile = harness_profile(name);
+    profile
+        .as_object_mut()
+        .expect("object")
+        .remove("env_names")
+        .expect("declared");
+
+    // rmcp reports a parameter that fails to deserialize as an `isError` tool
+    // result, not a JSON-RPC error, so either shape counts as refused.
+    let response = serve.call("hylla_admin_harness_upsert", json!({"profile": profile}));
+    let refused = response.get("error").is_some()
+        || response.pointer("/result/isError") == Some(&json!(true));
+    assert!(refused, "an omitted env_names was accepted: {response}");
+    assert!(
+        response.to_string().contains("missing field `env_names`"),
+        "refusal does not name it: {response}"
+    );
+
+    let listed = serve.ok("hylla_admin_harness_list", json!({}));
+    assert_eq!(
+        harness_row(&listed, name).and_then(|row| row.get("env_names")),
+        Some(&json!(["PATH"])),
+        "the stored pass-through changed: {listed}"
+    );
+}
+
 #[test]
 fn serve_admin_harness_upsert_refuses_an_undeclared_output_mode() {
     let mut serve = Serve::start("admin-harness-mode");
@@ -405,10 +550,12 @@ fn serve_admin_routes_round_trip() {
         "kind": "claude",
         "profile_name": "probe-harness",
         "model": "claude-opus-5",
-        "base_policy_ref": "policies/probe.json",
+        "base_policy_ref": "researcher",
         "upstream_command": "claude",
         "upstream_args": ["-p"],
         "upstream_env_names": ["ANTHROPIC_BASE_URL"],
+        "deny_set_ref": null,
+            "effort": null,
     });
 
     let set = serve.ok("hylla_admin_routes_set", json!({"route": route}));
@@ -459,8 +606,12 @@ fn serve_admin_routes_set_names_an_undeclared_profile() {
             "kind": "claude",
             "profile_name": "no-such-profile",
             "model": "claude-opus-5",
-            "base_policy_ref": "policies/probe.json",
+            "base_policy_ref": "researcher",
             "upstream_command": "claude",
+            "upstream_args": [],
+            "upstream_env_names": [],
+            "deny_set_ref": null,
+            "effort": null,
         }}),
         "unknown-harness-profile",
     );
@@ -483,10 +634,89 @@ fn serve_admin_routes_set_names_an_undeclared_profile() {
             "kind": "claude",
             "profile_name": "no-such-profile",
             "model": "claude-opus-5",
-            "base_policy_ref": "policies/probe.json",
+            "base_policy_ref": "researcher",
             "upstream_command": "claude",
+            "upstream_args": [],
+            "upstream_env_names": [],
+            "deny_set_ref": null,
+            "effort": null,
         }}),
     );
+}
+
+/// A route set omitting any declared column is refused rather than read as
+/// "none": the write replaces the row, so a default would silently strip what
+/// is stored.
+#[test]
+fn serve_admin_routes_set_refuses_an_omitted_declared_column() {
+    let mut serve = Serve::start("admin-routes-omit");
+    serve.ok(
+        "hylla_admin_harness_upsert",
+        json!({"profile": harness_profile("probe-harness")}),
+    );
+    let route = json!({
+        "agent_type": "probe-agent-omit",
+        "kind": "claude",
+        "profile_name": "probe-harness",
+        "model": "claude-opus-5",
+        "base_policy_ref": "researcher",
+        "upstream_command": "claude",
+        "upstream_args": ["-p", "b c"],
+        "upstream_env_names": ["ANTHROPIC_BASE_URL"],
+        "deny_set_ref": "claude-default",
+        "effort": "low",
+    });
+    serve.ok("hylla_admin_routes_set", json!({"route": route}));
+
+    for field in [
+        "upstream_args",
+        "upstream_env_names",
+        "deny_set_ref",
+        "effort",
+    ] {
+        let mut omitted = route.clone();
+        omitted
+            .as_object_mut()
+            .expect("object")
+            .remove(field)
+            .expect("declared");
+
+        // rmcp reports a parameter that fails to deserialize as an `isError`
+        // tool result, not a JSON-RPC error, so either shape counts as refused.
+        let response = serve.call("hylla_admin_routes_set", json!({"route": omitted}));
+        let refused = response.get("error").is_some()
+            || response.pointer("/result/isError") == Some(&json!(true));
+        assert!(refused, "an omitted {field} was accepted: {response}");
+        assert!(
+            response
+                .to_string()
+                .contains(&format!("missing field `{field}`")),
+            "refusal does not name {field}: {response}"
+        );
+
+        let listed = serve.ok("hylla_admin_routes_list", json!({}));
+        let row = listed
+            .get("routes")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.get("agent_type").and_then(Value::as_str) == Some("probe-agent-omit")
+                })
+            })
+            .unwrap_or_else(|| panic!("the stored route must survive: {listed}"));
+        for kept in [
+            "upstream_args",
+            "upstream_env_names",
+            "deny_set_ref",
+            "effort",
+        ] {
+            assert_eq!(
+                row.get(kept),
+                route.get(kept),
+                "omitting {field} changed stored {kept}: {row}"
+            );
+        }
+    }
 }
 
 /// `upstream_env_names` holds variable NAMES. A pasted VALUE is refused before
@@ -509,9 +739,12 @@ fn serve_admin_routes_set_refuses_a_pasted_env_value() {
             "kind": "claude",
             "profile_name": "probe-harness",
             "model": "claude-opus-5",
-            "base_policy_ref": "policies/probe.json",
+            "base_policy_ref": "researcher",
             "upstream_command": "claude",
+            "upstream_args": [],
             "upstream_env_names": ["ANTHROPIC_BASE_URL", pasted],
+            "deny_set_ref": null,
+            "effort": null,
         }}),
         "invalid-route-env-name",
     );

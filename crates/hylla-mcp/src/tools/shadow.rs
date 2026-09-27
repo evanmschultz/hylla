@@ -419,7 +419,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id.clone(),
                 params.branch.clone(),
-                "@LATEST",
+                Some("@LATEST"),
                 None,
             )
             .await?;

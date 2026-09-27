@@ -47,7 +47,7 @@ describe("mobile invoke routing", () => {
     expect((err as Error).message).toContain("pty_open");
   });
 
-  it("refuses pty_close_all, secrets_* and ai_http_* before either invoker sees them", async () => {
+  it("refuses the desktop's reload lifecycle, secrets_* and ai_http_* before either invoker sees them", async () => {
     const local: string[] = [];
     mockIPC((cmd) => {
       local.push(cmd);
@@ -57,7 +57,9 @@ describe("mobile invoke routing", () => {
     setRemoteInvoker(remote as unknown as Invoker);
 
     for (const cmd of [
-      "pty_close_all",
+      "pty_detach_all",
+      "pty_reap_unclaimed",
+      "pty_reattach",
       "secrets_get",
       "secrets_get_all",
       "ai_http_stream",
@@ -85,6 +87,7 @@ describe("mobile invoke routing", () => {
       "plugin:event|emit",
       "plugin:event|emit_to",
       "link_pair",
+      "link_pair_cancel",
       "link_open",
       "link_send",
       "link_close",
@@ -93,10 +96,16 @@ describe("mobile invoke routing", () => {
       "link_device_public_key",
       "phone_unlock",
       "phone_lock_state",
+      "question_link_take",
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(true);
     }
+    // The opened-link event is the phone's own, so its listener stays here.
+    expect(
+      isPhoneLocal("plugin:event|listen", { event: "hylla://question-link" }),
+    ).toBe(true);
     for (const cmd of [
+      "question_link_takex",
       "phone_unlockx",
       "phone_lock_statex",
       "phone_lock",
@@ -104,7 +113,7 @@ describe("mobile invoke routing", () => {
       "plugin:biometricx|status",
       "link_other",
       "pty_open",
-      "pty_close_all",
+      "pty_reap_unclaimed",
       "plugin:event|listen",
       "plugin:event|unlisten",
       "plugin:opener|open_path",

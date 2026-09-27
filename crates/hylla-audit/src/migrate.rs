@@ -6,28 +6,27 @@
 //! build fails loudly ([`AuditError::UnsupportedSchemaVersion`]) rather than
 //! being read through stale column assumptions.
 //!
-//! Five versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
+//! Seven versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
 //! to `contributions`, [`DDL_V2`]) + v3 (adds `workflow_admissions`, the spawn
 //! lineage record, [`DDL_V3`]) + v4 (pins each admission's graph scope,
-//! [`DDL_V4`]) + v5 (records the deny declaration a run applied, [`DDL_V5`]).
+//! [`DDL_V4`]) + v5 (records the deny declaration a run applied, [`DDL_V5`]) +
+//! v6 (a `uuid` on every row of every table, [`DDL_V6`]) + v7 (why a failed run
+//! stopped, [`DDL_V7`]).
 //! Each future change appends a `DDL_V{n}` step
 //! keyed on the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`];
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
 //! steps, never edits to an old block.
 
-use libsql::Connection;
+use libsql::{Connection, TransactionBehavior};
 
 use crate::{AuditError, error::SealDriverError};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 7;
 
-/// The v1 DDL (all four audit tables) applied as one `execute_batch`. The
-/// `user_version` stamp is a SEPARATE `execute_batch` issued after the DDL —
-/// they are NOT one atomic unit (each statement autocommits). Crash-recovery
-/// rests on every `CREATE` being `IF NOT EXISTS` and the stamp landing only
-/// after the DDL: a fresh open re-runs the idempotent DDL and re-stamps, never
-/// reading half-built schema.
+/// The v1 DDL (all four audit tables) applied as one `execute_batch`. [`migrate`]
+/// runs it and its `user_version` stamp in one transaction; every `CREATE` is
+/// also `IF NOT EXISTS`, so a file an older build left half-built still opens.
 ///
 /// Column contract (the durable audit store, SPEC section M INV-213 — FROZEN):
 /// - `runs`: one finished agent run; `run_id` = caller-minted UUIDv7 PK;
@@ -242,6 +241,185 @@ ALTER TABLE runs ADD COLUMN applied_deny_json TEXT;
 const V5_COLUMN_PRESENT: &str =
     "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'applied_deny_json'";
 
+/// A random RFC 4122 v4 UUID as lowercase hyphenated text, evaluated per row.
+/// SQL-side so every insert path — including a raw writer that never names the
+/// column — gets one without this crate taking a `uuid` dependency. The variant
+/// nibble uses `random() & 3` rather than `abs(random()) % 4`: `abs` raises an
+/// integer-overflow error on `i64::MIN`, which would fail an insert at random.
+macro_rules! uuid_v4_default {
+    () => {
+        "DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || \
+         substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || \
+         substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))"
+    };
+}
+
+/// v6: a `uuid` on every row of every audit table — every Hylla row is
+/// addressable by an opaque id independent of its natural key.
+///
+/// `NOT NULL UNIQUE` with a per-row expression default. SQLite's `ADD COLUMN`
+/// accepts neither a `UNIQUE` constraint nor a parenthesised expression default,
+/// so every table is REBUILT, all five in ONE explicit `BEGIN`/`COMMIT` like
+/// [`DDL_V2`]: a crash mid-step rolls back to intact v5. Existing rows are
+/// backfilled by the default as they are copied, so an upgraded row gets a
+/// fresh uuid exactly once.
+///
+/// A rebuild is not self-idempotent — replaying it would re-mint every uuid —
+/// so the step is guarded by [`v6_uuid_tables`]: all five tables carry the
+/// column or none do, and anything else is corruption.
+///
+/// Each table keeps its v5 shape verbatim (constraints included) with `uuid`
+/// appended LAST, so positional reads of the existing columns are unchanged.
+/// `gc_id` is copied explicitly so the journal keeps its ids.
+///
+/// FROZEN once released, like [`DDL_V1`].
+const DDL_V6: &str = concat!(
+    r#"
+BEGIN;
+CREATE TABLE runs_v6 (
+    run_id            TEXT PRIMARY KEY NOT NULL,
+    workflow_id       TEXT,
+    agent_id          TEXT NOT NULL,
+    run_kind          TEXT NOT NULL,
+    step_key          TEXT,
+    harness           TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    started_ms        INTEGER NOT NULL,
+    ended_ms          INTEGER,
+    outcome           TEXT NOT NULL,
+    usage_json        TEXT NOT NULL,
+    transcript_xxh64  TEXT NOT NULL,
+    applied_deny_json TEXT,
+    uuid              TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#"
+);
+INSERT INTO runs_v6 (run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
+                     started_ms, ended_ms, outcome, usage_json, transcript_xxh64,
+                     applied_deny_json)
+    SELECT run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
+           started_ms, ended_ms, outcome, usage_json, transcript_xxh64, applied_deny_json
+    FROM runs;
+DROP TABLE runs;
+ALTER TABLE runs_v6 RENAME TO runs;
+
+CREATE TABLE tool_calls_v6 (
+    run_id        TEXT NOT NULL,
+    seq           INTEGER NOT NULL,
+    ts_ms         INTEGER NOT NULL,
+    tool_name     TEXT NOT NULL,
+    args_json     TEXT NOT NULL,
+    result_digest TEXT NOT NULL,
+    result_bytes  INTEGER NOT NULL,
+    is_error      INTEGER NOT NULL CHECK (is_error IN (0, 1)),
+    uuid          TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (run_id, seq)
+);
+INSERT INTO tool_calls_v6 (run_id, seq, ts_ms, tool_name, args_json, result_digest,
+                           result_bytes, is_error)
+    SELECT run_id, seq, ts_ms, tool_name, args_json, result_digest, result_bytes, is_error
+    FROM tool_calls;
+DROP TABLE tool_calls;
+ALTER TABLE tool_calls_v6 RENAME TO tool_calls;
+
+CREATE TABLE contributions_v6 (
+    run_id              TEXT NOT NULL,
+    step_key            TEXT,
+    region_anchor_xxh64 TEXT NOT NULL,
+    agent_id            TEXT NOT NULL,
+    pct                 REAL NOT NULL CHECK (pct >= 0 AND pct <= 1),
+    uuid                TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#"
+);
+INSERT INTO contributions_v6 (run_id, step_key, region_anchor_xxh64, agent_id, pct)
+    SELECT run_id, step_key, region_anchor_xxh64, agent_id, pct FROM contributions;
+DROP TABLE contributions;
+ALTER TABLE contributions_v6 RENAME TO contributions;
+
+CREATE TABLE gc_log_v6 (
+    gc_id        INTEGER PRIMARY KEY,
+    ts_ms        INTEGER NOT NULL,
+    retention    TEXT NOT NULL,
+    pruned_runs  INTEGER NOT NULL,
+    pruned_calls INTEGER NOT NULL,
+    uuid         TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#"
+);
+INSERT INTO gc_log_v6 (gc_id, ts_ms, retention, pruned_runs, pruned_calls)
+    SELECT gc_id, ts_ms, retention, pruned_runs, pruned_calls FROM gc_log;
+DROP TABLE gc_log;
+ALTER TABLE gc_log_v6 RENAME TO gc_log;
+
+CREATE TABLE workflow_admissions_v6 (
+    workflow_run_id        TEXT PRIMARY KEY NOT NULL,
+    root_workflow_run_id   TEXT NOT NULL,
+    parent_workflow_run_id TEXT,
+    parent_agent_run_id    TEXT,
+    depth                  INTEGER NOT NULL,
+    definition_ancestry    TEXT NOT NULL CHECK (json_valid(definition_ancestry)),
+    capability_hash        TEXT NOT NULL,
+    created_ms             INTEGER NOT NULL,
+    artifact_id            TEXT NOT NULL,
+    branch                 TEXT NOT NULL,
+    snapshot               INTEGER NOT NULL,
+    uuid                   TEXT NOT NULL UNIQUE "#,
+    uuid_v4_default!(),
+    r#"
+);
+INSERT INTO workflow_admissions_v6 (workflow_run_id, root_workflow_run_id,
+                                    parent_workflow_run_id, parent_agent_run_id, depth,
+                                    definition_ancestry, capability_hash, created_ms,
+                                    artifact_id, branch, snapshot)
+    SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id,
+           parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms,
+           artifact_id, branch, snapshot
+    FROM workflow_admissions;
+DROP TABLE workflow_admissions;
+ALTER TABLE workflow_admissions_v6 RENAME TO workflow_admissions;
+COMMIT;
+"#
+);
+
+/// v7: `runs.failure_detail` — why a run that did not succeed stopped, in the agent's own words.
+/// The run dir holding its transcript and stderr is deleted after promotion, so without this
+/// column the reason survives nowhere.
+///
+/// NULLABLE WITH NO DEFAULT: a row written before the column existed recorded no reason, and a
+/// successful run has none.
+///
+/// Not self-idempotent, like [`DDL_V5`]; guarded by [`V7_COLUMN_PRESENT`].
+///
+/// FROZEN once released, like [`DDL_V1`].
+const DDL_V7: &str = r#"
+ALTER TABLE runs ADD COLUMN failure_detail TEXT;
+"#;
+
+/// Whether [`DDL_V7`]'s column is already present.
+const V7_COLUMN_PRESENT: &str =
+    "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'failure_detail'";
+
+/// The tables [`DDL_V6`] rebuilds, which is every table audit.db has.
+const V6_TABLES: [&str; 5] = [
+    "runs",
+    "tool_calls",
+    "contributions",
+    "gc_log",
+    "workflow_admissions",
+];
+
+/// How many of [`V6_TABLES`] already carry [`DDL_V6`]'s `uuid` column.
+const V6_UUID_TABLES: &str = "SELECT count(*) FROM (
+    SELECT name FROM pragma_table_info('runs') WHERE name = 'uuid'
+    UNION ALL SELECT name FROM pragma_table_info('tool_calls') WHERE name = 'uuid'
+    UNION ALL SELECT name FROM pragma_table_info('contributions') WHERE name = 'uuid'
+    UNION ALL SELECT name FROM pragma_table_info('gc_log') WHERE name = 'uuid'
+    UNION ALL SELECT name FROM pragma_table_info('workflow_admissions') WHERE name = 'uuid'
+)";
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await.seal()?;
@@ -255,13 +433,40 @@ async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
 
 /// Whether [`DDL_V5`] has already landed on this file.
 async fn v5_column_present(conn: &Connection) -> Result<bool, AuditError> {
-    let mut rows = conn.query(V5_COLUMN_PRESENT, ()).await.seal()?;
+    column_present(conn, V5_COLUMN_PRESENT).await
+}
+
+/// Whether the column a `pragma_table_info` count query names is present.
+async fn column_present(conn: &Connection, query: &str) -> Result<bool, AuditError> {
+    let mut rows = conn.query(query, ()).await.seal()?;
     let row = rows
         .next()
         .await
         .seal()?
         .ok_or_else(|| AuditError::CorruptRow("pragma_table_info returned no row".into()))?;
     Ok(row.get::<i64>(0).seal()? > 0)
+}
+
+/// Whether [`DDL_V6`] has already landed: `false` when no table carries `uuid`,
+/// `true` when all do. A partial set cannot come from the one-transaction step,
+/// so it is refused rather than guessed at.
+async fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
+    let mut rows = conn.query(V6_UUID_TABLES, ()).await.seal()?;
+    let row = rows
+        .next()
+        .await
+        .seal()?
+        .ok_or_else(|| AuditError::CorruptRow("pragma_table_info returned no row".into()))?;
+    let present = row.get::<i64>(0).seal()?;
+    match usize::try_from(present) {
+        Ok(0) => Ok(false),
+        Ok(n) if n == V6_TABLES.len() => Ok(true),
+        _ => Err(AuditError::CorruptRow(format!(
+            "{present} of {} audit tables {V6_TABLES:?} carry a uuid column; \
+             the v6 step writes all or none",
+            V6_TABLES.len()
+        ))),
+    }
 }
 
 /// Migrates the connection's database up to [`SCHEMA_VERSION`].
@@ -273,58 +478,69 @@ async fn v5_column_present(conn: &Connection) -> Result<bool, AuditError> {
 /// # Errors
 /// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
-    let current = user_version(conn).await?;
-    if current > SCHEMA_VERSION {
-        return Err(AuditError::UnsupportedSchemaVersion {
-            found: current,
-            supported: SCHEMA_VERSION,
-        });
-    }
-    // Step-wise from the on-disk version to SCHEMA_VERSION. Every step is
-    // crash-safe re-runnable and its `user_version` stamp lands only AFTER the
-    // step's batch, so a crash mid-migration re-runs the same step whole on the
-    // next open, never reading half-built schema. Two distinct mechanisms back
-    // that: DDL_V1 relies on `CREATE ... IF NOT EXISTS` (autocommitting,
-    // idempotent); DDL_V2 relies on its explicit `BEGIN`/`COMMIT` (a crash
-    // mid-rebuild rolls back to intact v1, un-stamped).
-    let mut v = current;
-    while v < SCHEMA_VERSION {
-        match v {
-            0 => {
-                conn.execute_batch(DDL_V1).await.seal()?;
-            }
-            1 => {
-                conn.execute_batch(DDL_V2).await.seal()?;
-            }
-            2 => {
-                // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-                conn.execute_batch(DDL_V3).await.seal()?;
-            }
-            3 => {
-                conn.execute_batch(DDL_V4).await.seal()?;
-            }
-            4 => {
-                // ADD COLUMN cannot say IF NOT EXISTS, so the guard replaces the
-                // self-idempotence the other additive steps get from their SQL.
-                if !v5_column_present(conn).await? {
-                    conn.execute_batch(DDL_V5).await.seal()?;
-                }
-            }
-            // Unreachable while SCHEMA_VERSION == 5: every gap has a step above.
+    // Several processes open one audit.db at once. Each step therefore reads
+    // the version, runs, and stamps under ONE write lock: a process that read
+    // an old version outside the lock would replay a rebuild over a newer
+    // schema and stamp the file backwards.
+    loop {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .seal()?;
+        let v = user_version(&tx).await?;
+        if v > SCHEMA_VERSION {
+            return Err(AuditError::UnsupportedSchemaVersion {
+                found: v,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        if v == SCHEMA_VERSION {
+            tx.commit().await.seal()?;
+            return Ok(());
+        }
+        let step = match v {
+            0 => DDL_V1,
+            1 => in_open_tx(DDL_V2)?,
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            2 => DDL_V3,
+            3 => in_open_tx(DDL_V4)?,
+            // ADD COLUMN cannot say IF NOT EXISTS, so the guard replaces the
+            // self-idempotence the other additive steps get from their SQL.
+            4 if v5_column_present(&tx).await? => "",
+            4 => DDL_V5,
+            // A replayed rebuild would re-mint every uuid, so the guard is what
+            // keeps an existing row's id stable.
+            5 if v6_uuid_tables(&tx).await? => "",
+            5 => in_open_tx(DDL_V6)?,
+            6 if column_present(&tx, V7_COLUMN_PRESENT).await? => "",
+            6 => DDL_V7,
+            // Unreachable while SCHEMA_VERSION == 7: every gap has a step above.
             other => {
                 return Err(AuditError::CorruptRow(format!(
                     "no migration step from schema version {other}"
                 )));
             }
-        }
-        v += 1;
-        // `PRAGMA user_version = ?` rejects a bound parameter; `v` is a trusted
-        // in-crate step counter, never user input.
-        conn.execute_batch(&format!("PRAGMA user_version = {v}"))
+        };
+        tx.execute_batch(step).await.seal()?;
+        // `PRAGMA user_version = ?` rejects a bound parameter; the value is a
+        // trusted in-crate step counter, never user input.
+        tx.execute_batch(&format!("PRAGMA user_version = {}", v + 1))
             .await
             .seal()?;
+        tx.commit().await.seal()?;
     }
-    Ok(())
+}
+
+/// A frozen step's statements without its own `BEGIN`/`COMMIT`, for running
+/// inside the step transaction [`migrate`] already holds; a nested `BEGIN` is
+/// a driver error.
+fn in_open_tx(ddl: &'static str) -> Result<&'static str, AuditError> {
+    ddl.trim()
+        .strip_prefix("BEGIN;")
+        .and_then(|body| body.strip_suffix("COMMIT;"))
+        .ok_or_else(|| {
+            AuditError::CorruptRow("a rebuild step is not one BEGIN/COMMIT block".to_owned())
+        })
 }
 
 /// FILE-BACKED only. An in-memory database cannot observe a real pre-existing
@@ -443,6 +659,63 @@ mod tests {
         );
     }
 
+    /// A migration that read the version while a rival was mid-step must not
+    /// replay that step over the rival's result. The rival holds the write lock
+    /// through its v4 step and a scoped row; replaying v4 over it would copy the
+    /// row without its scope and fail, or stamp the file backwards.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_migration_waits_for_a_rivals_step_instead_of_replaying_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rival = file_conn(dir.path()).await;
+        seed_v3(&rival).await;
+        rival
+            .execute_batch("PRAGMA busy_timeout = 30000")
+            .await
+            .expect("rival busy timeout");
+        let tx = rival
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("rival lock");
+        tx.execute_batch(in_open_tx(DDL_V4).expect("v4 body"))
+            .await
+            .expect("rival v4");
+        tx.execute_batch(
+            "INSERT INTO workflow_admissions VALUES \
+             ('w1','w1',NULL,NULL,0,'[\"d\"]','h',9,'art','main',7); \
+             PRAGMA user_version = 4;",
+        )
+        .await
+        .expect("rival row and stamp");
+
+        let late = file_conn(dir.path()).await;
+        late.execute_batch("PRAGMA busy_timeout = 30000")
+            .await
+            .expect("busy timeout");
+        let migrating = tokio::spawn(async move { migrate(&late).await });
+        // Long enough for the late migration to read the version, if it reads
+        // outside the lock.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tx.commit().await.expect("rival commit");
+
+        migrating
+            .await
+            .expect("task")
+            .expect("the late migration resumes after the rival's step");
+        assert_eq!(
+            scalar_i64(&rival, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            scalar_i64(
+                &rival,
+                "SELECT count(*) FROM workflow_admissions WHERE artifact_id = 'art'"
+            )
+            .await,
+            1,
+            "the rival's scoped row survives"
+        );
+    }
+
     /// A v3 admission carries no scope and none can be invented, so the step
     /// REFUSES rather than backfilling authority nobody granted — and the v3 row
     /// survives the rollback intact.
@@ -508,7 +781,10 @@ mod tests {
 
         migrate(&conn).await.expect("upgrade");
 
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 5);
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
         let mut rows = conn
             .query("SELECT run_id, applied_deny_json FROM runs", ())
             .await
@@ -565,7 +841,10 @@ mod tests {
 
         migrate(&conn).await.expect("replayed v5 step");
 
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 5);
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
         let mut rows = conn
             .query("SELECT applied_deny_json FROM runs", ())
             .await
@@ -612,13 +891,41 @@ mod tests {
         assert!(rows.next().await.expect("drain").is_none());
     }
 
-    /// Shipped DDL blocks are FROZEN: editing one diverges existing installs
-    /// (which never re-run it) from fresh ones. Byte length is the mechanical
-    /// tripwire; reshapes belong in a NEW `DDL_V{n}` step.
+    /// FNV-1a over a DDL block. A byte-LENGTH lock passes any edit that keeps
+    /// the count — renaming a column, swapping two constraints — which is the
+    /// edit a freeze exists to catch; a digest does not.
+    const fn ddl_digest(block: &str) -> u64 {
+        let bytes = block.as_bytes();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut i = 0;
+        while i < bytes.len() {
+            hash ^= bytes[i] as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            i += 1;
+        }
+        hash
+    }
+
+    /// EVERY shipped DDL block is FROZEN: editing one diverges existing installs
+    /// (which never re-run it) from fresh ones, and no suite anywhere else can
+    /// see that divergence — an upgraded file and a fresh file would simply have
+    /// different schemas. Reshapes belong in a NEW `DDL_V{n}` step.
     #[test]
-    fn shipped_ddl_v1_v2_bytes_are_frozen() {
-        assert_eq!(DDL_V1.len(), 1283);
-        assert_eq!(DDL_V2.len(), 529);
+    fn every_shipped_ddl_block_is_frozen() {
+        for (name, block, digest) in [
+            ("DDL_V1", DDL_V1, 0x7284_6ed6_a28e_15c0_u64),
+            ("DDL_V2", DDL_V2, 0xa50c_2d11_d6d7_d24d),
+            ("DDL_V3", DDL_V3, 0xff9c_b844_5fcb_cba1),
+            ("DDL_V4", DDL_V4, 0x3884_9298_93f6_d90d),
+            ("DDL_V5", DDL_V5, 0xbe4d_8615_ecec_126d),
+            ("DDL_V6", DDL_V6, 0x0635_f936_c01d_9ffc),
+        ] {
+            assert_eq!(
+                ddl_digest(block),
+                digest,
+                "{name} was edited, not appended to"
+            );
+        }
         assert!(!DDL_V1.contains("workflow_admissions"));
         assert!(!DDL_V2.contains("workflow_admissions"));
     }
@@ -631,8 +938,18 @@ mod tests {
         let conn = file_conn(dir.path()).await;
         migrate(&conn).await.expect("first");
         migrate(&conn).await.expect("second");
-        // Un-stamp to force every later step to re-execute against its own
-        // tables — the exact state a crash between a step and its stamp leaves.
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+
+        // Un-stamp a v5-shaped file to force v3 onward to re-execute against
+        // their own tables. A v6 file cannot sit at stamp 2 — the v6 rebuild
+        // commits only after stamp 5 — so the rewind starts from v5's shape;
+        // the v6 replay is `replaying_the_v6_step_keeps_every_existing_uuid`.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v5(&conn).await;
         conn.execute_batch("PRAGMA user_version = 2")
             .await
             .expect("rewind");
@@ -651,21 +968,439 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = file_conn(dir.path()).await;
         migrate(&conn).await.expect("migrate");
-        conn.execute_batch(
-            "INSERT INTO workflow_admissions \
-             VALUES ('w1','w0',NULL,NULL,4096,'[\"d\"]','h',7,'art','main',1)",
-        )
+        let columns = "workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
+                       parent_agent_run_id, depth, definition_ancestry, capability_hash, \
+                       created_ms, artifact_id, branch, snapshot";
+        conn.execute_batch(&format!(
+            "INSERT INTO workflow_admissions ({columns}) \
+             VALUES ('w1','w0',NULL,NULL,4096,'[\"d\"]','h',7,'art','main',1)"
+        ))
         .await
         .expect("deep lineage is accepted, not capped");
         assert_eq!(
             scalar_i64(&conn, "SELECT depth FROM workflow_admissions").await,
             4096
         );
-        conn.execute_batch(
-            "INSERT INTO workflow_admissions \
-             VALUES ('w2','w0',NULL,NULL,1,'not-json','h',7,'art','main',1)",
-        )
+        conn.execute_batch(&format!(
+            "INSERT INTO workflow_admissions ({columns}) \
+             VALUES ('w2','w0',NULL,NULL,1,'not-json','h',7,'art','main',1)"
+        ))
         .await
         .expect_err("malformed ancestry rejected at the storage layer");
+    }
+
+    /// Seeds a real v5 file (schema + stamp): the last shape shipped without uuids.
+    async fn seed_v5(conn: &Connection) {
+        seed_v4(conn).await;
+        conn.execute_batch(DDL_V5).await.expect("v5");
+        conn.execute_batch("PRAGMA user_version = 5")
+            .await
+            .expect("stamp");
+    }
+
+    /// One row in every v5 table, written the way a v5 build wrote them.
+    async fn populate_v5(conn: &Connection) {
+        conn.execute_batch(
+            "INSERT INTO runs (run_id, workflow_id, agent_id, run_kind, step_key, harness, \
+             model, started_ms, ended_ms, outcome, usage_json, transcript_xxh64, \
+             applied_deny_json) \
+             VALUES ('old-r1','wf','a','agent','s','claude','opus',1,2,'ok','{}','xh','[]'); \
+             INSERT INTO runs (run_id, agent_id, run_kind, harness, model, started_ms, \
+             outcome, usage_json, transcript_xxh64) \
+             VALUES ('old-r2','a','agent','claude','opus',3,'ok','{}','xh2'); \
+             INSERT INTO tool_calls (run_id, seq, ts_ms, tool_name, args_json, \
+             result_digest, result_bytes, is_error) \
+             VALUES ('old-r1',0,1,'t','{}','d',3,0), ('old-r1',1,2,'t','{}','d',4,1); \
+             INSERT INTO contributions (run_id, step_key, region_anchor_xxh64, agent_id, pct) \
+             VALUES ('old-r1','s','cafe','a',0.5), ('old-r1','s','cafe','b',0.5); \
+             INSERT INTO gc_log (gc_id, ts_ms, retention, pruned_runs, pruned_calls) \
+             VALUES (41, 5, 'forever', 0, 0); \
+             INSERT INTO workflow_admissions (workflow_run_id, root_workflow_run_id, \
+             parent_workflow_run_id, parent_agent_run_id, depth, definition_ancestry, \
+             capability_hash, created_ms, artifact_id, branch, snapshot) \
+             VALUES ('old-w1','old-w1',NULL,NULL,0,'[\"d\"]','h',9,'art','main',1);",
+        )
+        .await
+        .expect("populate v5");
+    }
+
+    /// Every user table in `sqlite_master` — read off the file, never a list kept
+    /// here, so a table added later is covered the moment it exists.
+    async fn user_tables(conn: &Connection) -> Vec<String> {
+        let mut rows = conn
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                (),
+            )
+            .await
+            .expect("sqlite_master");
+        let mut tables = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            tables.push(row.get::<String>(0).expect("name"));
+        }
+        tables
+    }
+
+    /// `(table, uuid)` for every row of every user table, in rowid order.
+    async fn every_uuid(conn: &Connection) -> Vec<(String, Option<String>)> {
+        let mut out = Vec::new();
+        for table in user_tables(conn).await {
+            let mut rows = conn
+                .query(&format!("SELECT uuid FROM {table} ORDER BY rowid"), ())
+                .await
+                .unwrap_or_else(|e| panic!("{table} has no readable uuid column: {e}"));
+            while let Some(row) = rows.next().await.expect("row") {
+                out.push((table.clone(), row.get::<Option<String>>(0).expect("uuid")));
+            }
+        }
+        out
+    }
+
+    fn is_v4_uuid(s: &str) -> bool {
+        let b = s.as_bytes();
+        b.len() == 36
+            && b.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_digit() || (b'a'..=b'f').contains(c),
+            })
+            && b[14] == b'4'
+            && b"89ab".contains(&b[19])
+    }
+
+    /// The DL-321 observable: every table declares `uuid NOT NULL UNIQUE`, and
+    /// every row holds a distinct, v4-shaped value. Every table must hold a row,
+    /// or an empty table would pass without a single uuid being read.
+    async fn assert_every_row_carries_a_unique_uuid(conn: &Connection) {
+        let tables = user_tables(conn).await;
+        assert!(!tables.is_empty(), "no tables enumerated");
+        for table in &tables {
+            let notnull = scalar_i64(
+                conn,
+                &format!(
+                    "SELECT \"notnull\" FROM pragma_table_info('{table}') WHERE name = 'uuid'"
+                ),
+            )
+            .await;
+            assert_eq!(notnull, 1, "{table}.uuid must be declared NOT NULL");
+            let unique_indexes = scalar_i64(
+                conn,
+                &format!(
+                    "SELECT count(*) FROM pragma_index_list('{table}') AS il \
+                     JOIN pragma_index_info(il.name) AS ii \
+                     WHERE il.\"unique\" = 1 AND ii.name = 'uuid' \
+                     AND (SELECT count(*) FROM pragma_index_info(il.name)) = 1"
+                ),
+            )
+            .await;
+            assert_eq!(unique_indexes, 1, "{table}.uuid must be declared UNIQUE");
+        }
+        let all = every_uuid(conn).await;
+        for table in &tables {
+            assert!(
+                all.iter().any(|(t, _)| t == table),
+                "{table} holds no row, so none of its uuids were read"
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (table, uuid) in &all {
+            let uuid = uuid
+                .as_deref()
+                .unwrap_or_else(|| panic!("{table} row has a NULL uuid"));
+            assert!(is_v4_uuid(uuid), "{table} uuid {uuid:?} is not a v4 uuid");
+            assert!(seen.insert(uuid.to_owned()), "{table} uuid {uuid} repeats");
+        }
+    }
+
+    /// Writes one row through every production insert path `AuditDb` has.
+    async fn write_through_every_insert_path(db: &crate::AuditDb, tag: &str) {
+        let live = format!("{tag}-live");
+        db.start_live_run(&crate::LiveRunStart {
+            run_id: live.clone(),
+            workflow_id: None,
+            agent_id: "a".to_owned(),
+            run_kind: "native_mcp".to_owned(),
+            step_key: None,
+            harness: "codex".to_owned(),
+            model: "m".to_owned(),
+            started_ms: 10,
+        })
+        .await
+        .expect("live run");
+        db.start_live_tool_call(
+            &live,
+            &crate::LiveToolCallStart {
+                ts_ms: 11,
+                tool_name: "t".to_owned(),
+                args_json: "{}".to_owned(),
+            },
+        )
+        .await
+        .expect("live call");
+        let promoted = crate::RunMeta {
+            run_id: format!("{tag}-promoted"),
+            workflow_id: Some("wf".to_owned()),
+            agent_id: "a".to_owned(),
+            run_kind: "agent".to_owned(),
+            step_key: Some("s".to_owned()),
+            harness: "claude".to_owned(),
+            model: "m".to_owned(),
+            started_ms: 20,
+            ended_ms: Some(21),
+            outcome: "ok".to_owned(),
+            usage_json: "{}".to_owned(),
+            transcript_xxh64: "xh".to_owned(),
+            applied_deny_json: None,
+            failure_detail: None,
+        };
+        let call = |seq| crate::ToolCallRecord {
+            seq,
+            ts_ms: 20 + seq,
+            tool_name: "t".to_owned(),
+            args_json: "{}".to_owned(),
+            result_digest: "d".to_owned(),
+            result_bytes: 1,
+            is_error: false,
+        };
+        let contribution = |agent: &str| crate::Contribution {
+            step_key: None,
+            region_anchor_xxh64: "cafe".to_owned(),
+            agent_id: agent.to_owned(),
+            pct: 0.5,
+        };
+        db.promote(
+            &promoted,
+            &[call(0), call(1)],
+            &[contribution("a"), contribution("b")],
+        )
+        .await
+        .expect("promote");
+        let mut retried = promoted.clone();
+        retried.run_id = format!("{tag}-retried");
+        db.promote_if_absent(&retried, &[call(0)], &[contribution("a")])
+            .await
+            .expect("promote_if_absent");
+        db.gc(crate::Retention::Forever, 30).await.expect("gc");
+        db.record_admission(&crate::AdmissionRecord {
+            workflow_run_id: format!("{tag}-wf"),
+            root_workflow_run_id: format!("{tag}-wf"),
+            parent_workflow_run_id: None,
+            parent_agent_run_id: None,
+            depth: 0,
+            definition_ancestry: r#"["d"]"#.to_owned(),
+            capability_hash: "h".to_owned(),
+            created_ms: 40,
+            artifact_id: "art".to_owned(),
+            branch: "main".to_owned(),
+            snapshot: 1,
+        })
+        .await
+        .expect("admission");
+    }
+
+    /// A fresh file: every row written through every production insert path
+    /// carries a distinct uuid the writer never supplied.
+    #[tokio::test]
+    async fn fresh_file_rows_from_every_insert_path_carry_unique_uuids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = crate::AuditDb::open(&path).await.expect("open");
+        write_through_every_insert_path(&db, "fresh").await;
+        let conn = file_conn(dir.path()).await;
+        assert_eq!(
+            user_tables(&conn).await,
+            [
+                "contributions",
+                "gc_log",
+                "runs",
+                "tool_calls",
+                "workflow_admissions"
+            ]
+        );
+        assert_every_row_carries_a_unique_uuid(&conn).await;
+    }
+
+    /// A populated v5 file opened through the real open path: every pre-existing
+    /// row is backfilled with a distinct uuid, every row survives, and rows
+    /// written afterwards get their own.
+    #[tokio::test]
+    async fn populated_v5_file_upgrades_with_a_unique_uuid_on_every_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let conn = file_conn(dir.path()).await;
+            seed_v5(&conn).await;
+            populate_v5(&conn).await;
+        }
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = crate::AuditDb::open(&path).await.expect("open upgrades");
+        let conn = file_conn(dir.path()).await;
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+        assert_every_row_carries_a_unique_uuid(&conn).await;
+
+        // The upgrade kept every row and every value, not just the count.
+        for (sql, expected) in [
+            ("SELECT count(*) FROM runs", 2),
+            ("SELECT count(*) FROM tool_calls", 2),
+            ("SELECT count(*) FROM contributions", 2),
+            ("SELECT gc_id FROM gc_log", 41),
+            ("SELECT count(*) FROM workflow_admissions", 1),
+            (
+                "SELECT count(*) FROM runs WHERE run_id = 'old-r1' AND \
+                 applied_deny_json = '[]' AND transcript_xxh64 = 'xh'",
+                1,
+            ),
+            (
+                "SELECT count(*) FROM tool_calls WHERE run_id = 'old-r1' AND seq = 1 \
+                 AND is_error = 1 AND result_bytes = 4",
+                1,
+            ),
+        ] {
+            assert_eq!(scalar_i64(&conn, sql).await, expected, "{sql}");
+        }
+        // Upgraded constraints still bind.
+        conn.execute_batch(
+            "INSERT INTO contributions (run_id, region_anchor_xxh64, agent_id, pct) \
+             VALUES ('x','h','a',2.0)",
+        )
+        .await
+        .expect_err("pct CHECK survives the rebuild");
+        conn.execute_batch(
+            "INSERT INTO tool_calls (run_id, seq, ts_ms, tool_name, args_json, \
+             result_digest, result_bytes, is_error) VALUES ('old-r1',1,1,'t','{}','d',1,0)",
+        )
+        .await
+        .expect_err("tool_calls primary key survives the rebuild");
+
+        write_through_every_insert_path(&db, "after").await;
+        assert_every_row_carries_a_unique_uuid(&conn).await;
+    }
+
+    /// A crash between the v6 rebuild and its stamp re-enters step 5. The guard
+    /// must skip the rebuild, or every row would silently get a new identity.
+    #[tokio::test]
+    async fn replaying_the_v6_step_keeps_every_existing_uuid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v5(&conn).await;
+        populate_v5(&conn).await;
+        migrate(&conn).await.expect("upgrade");
+        let before = every_uuid(&conn).await;
+        conn.execute_batch("PRAGMA user_version = 5")
+            .await
+            .expect("rewind");
+
+        migrate(&conn).await.expect("replayed v6 step");
+
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+        assert_eq!(every_uuid(&conn).await, before);
+    }
+
+    /// A v6 file gains `failure_detail` with its old rows reading NULL (they recorded no reason),
+    /// and a crash between the v7 step and its stamp re-enters cleanly.
+    #[tokio::test]
+    async fn a_v6_file_gains_failure_detail_and_the_step_replays_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v5(&conn).await;
+        populate_v5(&conn).await;
+        conn.execute_batch(in_open_tx(DDL_V6).expect("v6 body"))
+            .await
+            .expect("v6");
+        conn.execute_batch("PRAGMA user_version = 6")
+            .await
+            .expect("stamp");
+        let runs = scalar_i64(&conn, "SELECT count(run_id) FROM runs").await;
+        assert!(runs > 0, "the upgrade must range over real rows");
+
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(run_id) FROM runs WHERE failure_detail IS NULL"
+            )
+            .await,
+            runs
+        );
+
+        conn.execute_batch("PRAGMA user_version = 6")
+            .await
+            .expect("rewind");
+        migrate(&conn).await.expect("replayed v7 step");
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+    }
+
+    /// Uniqueness under WRITERS THAT OVERLAP, on the on-disk substrate that is
+    /// the production one. The `UNIQUE` index makes a repeat a loud refusal
+    /// rather than a silent double, but a refusal nobody has watched is not a
+    /// proof, and a per-row default evaluated once per STATEMENT would look
+    /// correct in every single-row test above. Each task drives every insert
+    /// path, so all five tables are written concurrently.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn overlapping_writers_on_one_file_mint_distinct_uuids() {
+        const WRITERS: usize = 8;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = crate::AuditDb::open(&path).await.expect("open");
+
+        let mut handles = Vec::new();
+        for writer in 0..WRITERS {
+            let db = db.clone();
+            handles.push(tokio::spawn(async move {
+                write_through_every_insert_path(&db, &format!("race-{writer}")).await;
+            }));
+        }
+        for handle in handles {
+            handle.await.expect("task join");
+        }
+
+        let conn = file_conn(dir.path()).await;
+        assert_every_row_carries_a_unique_uuid(&conn).await;
+        // Distinctness over an empty table is vacuous; every writer's rows must
+        // actually be on disk for the assertion above to have ranged over them.
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(run_id) FROM runs").await,
+            (WRITERS * 3) as i64
+        );
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(gc_id) FROM gc_log").await,
+            WRITERS as i64
+        );
+    }
+
+    /// Some tables carrying `uuid` and others not cannot come from the
+    /// one-transaction step, so the migration refuses instead of guessing.
+    #[tokio::test]
+    async fn a_partial_uuid_column_set_refuses_to_migrate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v5(&conn).await;
+        conn.execute_batch("ALTER TABLE gc_log ADD COLUMN uuid TEXT")
+            .await
+            .expect("partial column");
+
+        let err = migrate(&conn).await.expect_err("partial set is corruption");
+
+        assert!(
+            matches!(err, AuditError::CorruptRow(ref m) if m.contains("1 of 5")),
+            "got {err:?}"
+        );
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 5);
     }
 }

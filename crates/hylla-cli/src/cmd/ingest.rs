@@ -25,18 +25,16 @@
 //! command resolves the `doc.pdfium_lib_path` config key (`hylla-config`'s
 //! `HYLLA_DOC__PDFIUM_LIB_PATH` env convention) and, when set, binds
 //! [`PdfiumDocLoader`] at that path so PDFs in the walk are actually loaded.
-//! When the key is unset, `doc_loader` stays `None` and any PDF the walk
-//! encounters is reported as a `SkipReason::NoDocLoaderConfigured` skip
-//! rather than failing the whole ingest — the same behavior this command
-//! had before the key existed.
+//! When the key is unset, `doc_loader` stays `None` and a PDF in the walk
+//! refuses the whole ingest before any write, naming the key (SPEC INV-218).
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Subcommand, ValueEnum};
 use hylla_blob_fs::FsBlobStore;
-use hylla_config::Resolved;
+use hylla_config::{Cascade, Resolved};
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::{
     CommitProvenance, GitError, IngestError, IngestPipeline, IngestReport, head_provenance,
@@ -266,7 +264,73 @@ pub struct IngestArgs {
     /// silent partial binding to an arbitrary root.
     #[arg(long)]
     pub doi: Option<String>,
+    /// Content-split size in characters for THIS ingest, overriding whatever
+    /// `ingest.split.max_chars` the cascade declares globally (DL-319: settable
+    /// globally AND per ingest).
+    ///
+    /// Checked against the declared embedding model's cap on the SAME
+    /// constructor the global value goes through, so a size no piece could ever
+    /// be embedded at refuses before any write rather than reaching the walk.
+    ///
+    /// A run that splits nothing — `--mode structural`, an undeclared embedding
+    /// route, or `fallback_policy = "reject"` — REFUSES this flag instead of
+    /// dropping it. An ambient global may sit inert under such a declaration;
+    /// a size typed for this one call and silently ignored is the quiet degrade
+    /// splitting exists to prevent.
+    #[arg(long)]
+    pub split_max_chars: Option<NonZeroUsize>,
+    /// What this artifact IS — `code`, `docs`, `paper`, `ebook`, or a type you
+    /// declared. Required: every kind the walk finds must be one it covers.
+    #[arg(long = "type")]
+    pub artifact_type: String,
+    /// The prompt set this corpus is summarized under (DL-253) — a user-named
+    /// set such as `math-books` or `rust-project`, declared to serve `--type`.
+    /// Required, every call: nothing is filled in for you. Checked BEFORE any
+    /// write: a set that is undeclared, serves another type, or holds no body
+    /// for a kind this ingest will summarize refuses with the graph
+    /// byte-identical.
+    #[arg(long)]
+    pub prompt_profile: String,
+    /// A gitignore-style pattern to leave out of THIS ingest, beyond
+    /// `.gitignore`. Repeat for more. Not saved: pass it every call.
+    #[arg(long = "ignore")]
+    pub ignore: Vec<String>,
 }
+
+/// A per-ingest `--split-max-chars` this run has nowhere to apply.
+///
+/// Typed so an operator branches the two shapes rather than substring-matching,
+/// and raised BEFORE any write so a refused flag leaves zero nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitSizeUnusable {
+    /// The run writes no embeddings, so no unit is an embedding unit to split.
+    NoEmbeddingRoute,
+    /// The declared fallback is `reject`: the operator asked for refusal of an
+    /// over-cap unit, and a per-call size cannot quietly convert that to a
+    /// split.
+    FallbackRejects,
+}
+
+impl std::fmt::Display for SplitSizeUnusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SplitSizeUnusable::NoEmbeddingRoute => f.write_str(
+                "--split-max-chars declares the size content is EMBEDDED in, but this ingest \
+                 writes no embeddings (`--mode structural`, or no models.embed_content \
+                 declaration resolved), so nothing was ingested. Drop the flag, or ingest with \
+                 `--mode embeddings` and a declared embedding route.",
+            ),
+            SplitSizeUnusable::FallbackRejects => f.write_str(
+                "--split-max-chars needs models.embed_content.fallback_policy = \"split\"; this \
+                 declaration says \"reject\", which refuses an over-cap unit rather than \
+                 splitting it, so nothing was ingested. Declare `split` to split at the size you \
+                 asked for.",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SplitSizeUnusable {}
 
 /// The CLI-side result of `hylla ingest repo`: the committed [`IngestReport`]
 /// PLUS an optional post-ingest `--doi` bind failure.
@@ -309,24 +373,23 @@ pub async fn run(
         IngestMode::Embeddings => true,
         IngestMode::Structural => false,
     };
+    // Beside the mode it contradicts, so the refusal costs no corpus open.
+    if !embed_content && args.split_max_chars.is_some() {
+        return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
+    }
 
-    // Validate + bit-pack `--release-version` FIRST, before ANY write (before
-    // `pipeline.ingest` consumes a committed band). The mapping row is recorded
-    // AFTER a successful ingest, but parsing must fail BEFORE it: a malformed or
-    // overflowing `--release-version` used to error only inside
-    // `record_release_mapping`, AFTER `ingest` had already committed a band that
-    // no retry could reclaim (write-once). Parsing up-front keeps the band
-    // uncommitted on a bad flag. The packed value, when present, takes DL-3
-    // precedence as a `SemverBitpack` release stamp; with no `--release-version`
-    // a git ingest instead records a `GitOrdinal` stamp (DL-24), so the
-    // explicit-wins precedence is resolved in `build_release_mapping` before the
-    // write, never after a band is spent.
+    // Validate + bit-pack `--release-version` FIRST, before ANY write: a bad
+    // flag must leave the band uncommitted. The packed value, when present,
+    // takes DL-3 precedence as a `SemverBitpack` release stamp; with no
+    // `--release-version` a git ingest records a `GitOrdinal` stamp (DL-24),
+    // resolved in `build_release_mapping`.
     let release_version = args
         .release_version
         .as_deref()
         .map(parse_release_version)
         .transpose()?
         .map(Version::value);
+    let call_ignore = hylla_ingest::CallIgnore::new(&args.ignore)?;
 
     // Locations resolve through the app_data_dir model (INV-010, INV-011):
     // corpus db
@@ -337,6 +400,8 @@ pub async fn run(
     // reuses this exact resolved set rather than rebuilding a second cascade.
     let (dirs, cascade, embedding_dim) =
         common::resolve_dirs_and_embedding_dim(config_path).await?;
+    let artifact = ArtifactRef::new(&args.artifact_id, &args.branch)
+        .context("construct ArtifactRef from --artifact-id/--branch")?;
     // Opening seeds the shipped unit rules and server declarations, so the data
     // dir an ingest writes never lacks the declarations its graph is read by.
     let settings = common::open_settings_db(config_path).await?;
@@ -356,6 +421,22 @@ pub async fn run(
         .unit_language_containers()
         .await
         .context("read the declared container above the file per language")?;
+    // Read BEFORE the corpus opens; the gate itself runs inside the pipeline,
+    // after the walk and before the first write, on the kinds THIS ingest will
+    // summarize. A body discovered missing after publication would leave a
+    // graph only partly summarizable and nothing to say which nodes those are.
+    let declaration = resolve_ingest_declaration(
+        config_path,
+        &settings,
+        &args.artifact_type,
+        &args.prompt_profile,
+    )
+    .await?;
+    // Read before the corpus opens, so a malformed row refuses with nothing
+    // written.
+    let skip_list = hylla_mcp::tools::ingest::declared_skip_list(&settings)
+        .await
+        .context("read the declared ingest skip list")?;
     drop(settings);
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
@@ -366,8 +447,6 @@ pub async fn run(
         vector_index,
     )
     .await?;
-    let artifact = ArtifactRef::new(args.artifact_id, args.branch)
-        .context("construct ArtifactRef from --artifact-id/--branch")?;
 
     // Default snapshot = ingest-count (band N+1 after the artifact's current
     // max; first ingest = band 1). Replaces the KILLED unix-timestamp default
@@ -378,11 +457,15 @@ pub async fn run(
     // the platform default owns it, so ingest never writes under `pwd`.
     let blobs = FsBlobStore::new(dirs.blobs.path.clone());
 
-    let doc_loader = resolve_doc_loader(config_path)?;
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
-        .with_language_servers(language_servers)
-        .with_language_containers(language_containers)
-        .with_embedding_units(embedding_units);
+    let doc_loader = resolve_doc_loader(&cascade)?;
+    let pipeline = declaration.install(
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
+            .with_language_servers(language_servers)
+            .with_language_containers(language_containers)
+            .with_embedding_units(embedding_units)
+            .with_call_ignore(call_ignore)
+            .with_skip_list(skip_list),
+    );
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
     // width came from — the identical call `serve` makes at serve.rs:145, so
@@ -411,42 +494,70 @@ pub async fn run(
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
                 .context("resolve the content-embedding runtime this ingest writes through")?;
+            // The per-ingest half of DL-319, rebound on the SAME cap-checking
+            // constructor the global declaration goes through, so one route
+            // decides every split size and none of them can skip the check.
+            let runtime = match args.split_max_chars {
+                None => runtime,
+                Some(chars) => {
+                    if runtime.fallback() != hylla_ingest::embedding::ContentFallback::Split {
+                        return Err(SplitSizeUnusable::FallbackRejects.into());
+                    }
+                    runtime
+                        .with_split_size(chars)
+                        .context("bind the --split-max-chars size this ingest splits content at")?
+                }
+            };
             pipeline.with_content_embedding(runtime)
         }
-        None => pipeline,
+        None => {
+            if args.split_max_chars.is_some() {
+                return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
+            }
+            pipeline
+        }
     };
-    // Dirty-tree default-reject flows through the pipeline (ratified): a dirty
-    // work tree without `--allow-dirty` errors BEFORE any write, so
-    // `record_release_mapping` below never runs and no provenance-lying mapping
-    // row is recorded. `--allow-dirty` ingests the dirty tree and (F11) records
-    // no mapping row either.
+    // The mapping publishes in the SAME transaction as the graph head, so a
+    // mapping the store would refuse — this commit already ingested — refuses
+    // the whole ingest before any write instead of after it. A dirty tree
+    // matches no commit, so `--allow-dirty` claims no release identity (F11).
     // The refusal is lifted out of `IngestError`: its transparent variant
     // forwards `source()`, so left wrapped the typed refusal is never a chain
     // element and `--json` could not report it as data.
-    let report = pipeline
-        .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, args.allow_dirty)
-        .await
+    let ingested = if args.allow_dirty {
+        pipeline
+            .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, true)
+            .await
+    } else {
+        let mapping = release_mapping(
+            snapshot,
+            &args.repo,
+            release_version,
+            args.release_label.clone(),
+        )?;
+        pipeline
+            .ingest_with_publication(&args.repo, artifact.clone(), snapshot, mapping)
+            .await
+    };
+    let report = ingested
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
+            IngestError::Unparseable(refusal) => anyhow::Error::new(refusal),
+            IngestError::TypeDoesNotCover(refusal) => anyhow::Error::new(refusal),
+            IngestError::PlanRefused(refusal) => {
+                match refusal.downcast::<hylla_prompt::ProfileResolveError>() {
+                    Ok(refused) => anyhow::Error::new(*refused),
+                    Err(other) => anyhow::Error::new(
+                        IngestError::<hylla_doc::DocLoadError>::PlanRefused(other),
+                    ),
+                }
+            }
             other => anyhow::Error::new(other),
         })
         .with_context(|| format!("ingest {}", args.repo))?;
 
-    // Mapping recorded AFTER a successful ingest so a failed ingest never
-    // leaves a stray write-once row that could not later be rewritten.
-    record_release_mapping(
-        &storage,
-        &artifact,
-        snapshot,
-        &args.repo,
-        release_version,
-        args.release_label,
-        args.allow_dirty,
-    )
-    .await?;
-
     // The checkout these path ids are relative to (DL-348 item 4). Recorded
-    // AFTER a successful ingest, for the same reason as the mapping above, and
+    // AFTER a successful ingest, so a refused one leaves no root behind, and
     // CANONICAL so it is the same string the GDD trust gate resolves a target
     // to. Nothing else on the machine can supply it: the corpus deliberately
     // holds no absolute path, and one trusted directory may cover many
@@ -456,8 +567,8 @@ pub async fn run(
             .with_context(|| format!("canonicalize the ingested checkout {}", args.repo))?,
     )
     .map_err(|bad| anyhow::anyhow!("ingested checkout is not UTF-8: {}", bad.display()))?;
-    common::open_settings_db(config_path)
-        .await?
+    let settings = common::open_settings_db(config_path).await?;
+    settings
         .artifact_root_set(
             artifact.artifact_id.as_str(),
             artifact.branch.as_str(),
@@ -465,6 +576,17 @@ pub async fn run(
         )
         .await
         .context("record the checkout this artifact's path ids are relative to")?;
+    // ACCEPTED RESIDUAL: the pin lands AFTER publication and cannot join the
+    // corpus transaction, because the corpus and settings are separate databases
+    // by ruling. A failure here is loud and a re-ingest re-records it.
+    settings
+        .artifact_prompt_profile_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            declaration.group(),
+        )
+        .await
+        .context("record the prompt profile this artifact is summarized under")?;
 
     // OQ5 DOI binding: recorded AFTER a successful ingest so the `doc.Doc`
     // root it targets actually exists at HEAD. A binding failure (no root /
@@ -486,6 +608,36 @@ pub async fn run(
         ingest: report,
         doi_bind_error,
     })
+}
+
+/// The type and prompt set this ingest declared, through the shared entry
+/// point every ingest host calls.
+///
+/// This function is the CLI's ADAPTER — it reads this surface's declarations and
+/// adds this surface's context to a refusal. The rule itself is `hylla-prompt`'s:
+/// a second copy here is how two ingest surfaces come to accept different
+/// declarations for one corpus.
+///
+/// # Errors
+/// Every refusal the shared resolution raises, each before any corpus write.
+async fn resolve_ingest_declaration(
+    config_path: Option<&Utf8Path>,
+    settings: &hylla_settings::SettingsDb,
+    artifact_type: &str,
+    prompt_set: &str,
+) -> anyhow::Result<hylla_prompt::IngestDeclaration> {
+    let taxonomy = hylla_prompt::Taxonomy::resolve(config_path, Some(settings))
+        .await
+        .context("read the declared prompt node-type taxonomy")?;
+    hylla_prompt::resolve_ingest_declaration(
+        &taxonomy,
+        settings,
+        artifact_type,
+        prompt_set,
+        hylla_prompt::SUMMARIZE_ACTION,
+    )
+    .await
+    .context("resolve the type and prompt set this ingest declared")
 }
 
 /// A `--doi` bind could not resolve to exactly ONE `doc.Doc` root (DL-42) —
@@ -621,31 +773,17 @@ fn parse_release_version(s: &str) -> anyhow::Result<Version> {
     })
 }
 
-/// Records the write-once snapshot↔version mapping row for this ingest, or
-/// nothing when there is no release identity to claim.
+/// The snapshot↔version mapping this ingest publishes, or `None` when there is
+/// no release identity to claim.
 ///
-/// F11: `allow_dirty` ingests record NO row (dirty tree matches no commit).
-/// Otherwise git provenance is resolved via [`head_provenance`] (a non-git root
-/// is fine — `None`, no hash; any other git error is fail-loud) and the row is
-/// composed by [`build_release_mapping`]. Duplicate `(artifact, snapshot)` is a
-/// loud [`StorageError::SnapshotVersionConflict`].
-///
-/// `release_version` arrives ALREADY validated + bit-packed (an `i64` from
-/// [`parse_release_version`] hoisted to the top of [`run`]) — this fn performs
-/// NO further parse, so a malformed flag can never reach here after a committed
-/// band exists.
-async fn record_release_mapping(
-    storage: &LibsqlStorage,
-    artifact: &ArtifactRef,
+/// A non-git root carries no provenance; any other git error is fail-loud,
+/// before any write.
+fn release_mapping(
     snapshot: Snapshot,
     repo: &Utf8Path,
     release_version: Option<i64>,
     release_label: Option<String>,
-    allow_dirty: bool,
-) -> anyhow::Result<()> {
-    if allow_dirty {
-        return Ok(());
-    }
+) -> anyhow::Result<Option<SnapshotVersion>> {
     let provenance = match head_provenance(repo) {
         Ok(prov) => Some(prov),
         Err(GitError::NotAGitRepo { .. }) => None,
@@ -654,17 +792,12 @@ async fn record_release_mapping(
                 .context("resolve git HEAD provenance for snapshot↔version mapping"));
         }
     };
-    let Some(mapping) = build_release_mapping(
+    Ok(build_release_mapping(
         snapshot,
         release_version,
         release_label,
         provenance.as_ref(),
-    ) else {
-        return Ok(());
-    };
-    Storage::record_snapshot_version(storage, artifact, &mapping)
-        .await
-        .map_err(|e| anyhow::Error::new(e).context("record snapshot↔version mapping row"))
+    ))
 }
 
 /// Composes the write-once snapshot↔version mapping row (pure, no I/O), or
@@ -715,27 +848,32 @@ fn build_release_mapping(
     })
 }
 
-/// Resolves `doc.pdfium_lib_path` from `config_path`'s cascade and, when
-/// set, binds [`PdfiumDocLoader`] at that path.
+/// Resolves `doc.pdfium_lib_path` from `cascade` and, when set, binds
+/// [`PdfiumDocLoader`] at that path under the declared `doc.pdf_gate` caps.
 ///
-/// A binding failure (e.g. the configured path has no native pdfium
-/// library) is a loud, typed error via `anyhow::Context` — never silently
+/// `cascade` is the settings-aware one, so a `doc.pdf_gate` settings.db row
+/// reaches the gate. A binding failure (e.g. the configured path has no native
+/// pdfium library) is a loud, typed error via `anyhow::Context` — never silently
 /// falling back to "no doc loader" the way an unset key does, because the
 /// operator explicitly asked for PDF support and got a broken path instead.
-fn resolve_doc_loader(config_path: Option<&Utf8Path>) -> anyhow::Result<Option<PdfiumDocLoader>> {
-    let cascade = common::build_cascade(config_path)?;
+fn resolve_doc_loader(cascade: &Cascade) -> anyhow::Result<Option<PdfiumDocLoader>> {
     let lib_path: Option<Resolved<String>> = cascade
         .resolve_optional("doc.pdfium_lib_path")
         .context("resolve doc.pdfium_lib_path")?;
     let Some(lib_path) = lib_path else {
         return Ok(None);
     };
-    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value)).with_context(|| {
-        format!(
-            "bind native pdfium library at doc.pdfium_lib_path={}",
-            lib_path.value
-        )
-    })?;
+    let declared = hylla_config::resolve_pdf_gate_caps(cascade)
+        .context("resolve the doc.pdf_gate caps every PDF is screened under")?;
+    let caps = hylla_doc::PdfGateCaps::from_declared(&declared)
+        .context("read the declared doc.pdf_gate caps")?;
+    let loader =
+        PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value), caps).with_context(|| {
+            format!(
+                "bind native pdfium library at doc.pdfium_lib_path={}",
+                lib_path.value
+            )
+        })?;
     Ok(Some(loader))
 }
 
@@ -818,6 +956,10 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -877,6 +1019,10 @@ mod tests {
             release_label: None,
             allow_dirty: false,
             doi: None,
+            split_max_chars: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
         }
     }
 
@@ -1055,6 +1201,10 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                artifact_type: "paper".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await;
@@ -1075,6 +1225,99 @@ mod tests {
         assert!(
             report.ingest.nodes_written > 100,
             "expected real non-trivial node count from two real papers, got: {report:?}"
+        );
+    }
+
+    /// A `doc.pdf_gate` row stored through `hylla settings set` reaches the
+    /// loader an ingest binds: a PDF over the row's cap is refused by the gate,
+    /// naming that cap. The shipped cap is 256 MiB, so `cap of 64` can only
+    /// come from the row.
+    ///
+    /// pdfium comes from `HYLLA_DOC__PDFIUM_LIB_PATH` when set, else the
+    /// vendored library; with neither it SKIPS loudly, and FAILS when
+    /// `HYLLA_REQUIRE_PDFIUM` is set.
+    #[tokio::test]
+    async fn a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf() {
+        const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
+        let vendored = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/pdfium/lib/libpdfium.dylib");
+        let declared = std::env::var(LIB_KEY).ok();
+        if declared.is_none() && !vendored.exists() {
+            assert!(
+                std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
+                "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
+            );
+            eprintln!("SKIP: no pdfium library ({LIB_KEY} unset, none at {vendored})");
+            return;
+        }
+
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path =
+            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{}",
+                config_dir.path().to_str().unwrap(),
+                embed_declaration()
+            ),
+        )
+        .unwrap();
+        crate::cmd::settings::run(
+            Some(&config_path),
+            crate::cmd::settings::SettingsArgs {
+                action: crate::cmd::settings::SettingsAction::Set {
+                    key: "doc.pdf_gate".into(),
+                    value: r#"{"max_file_bytes": 64}"#.into(),
+                },
+            },
+        )
+        .await
+        .expect("store the doc.pdf_gate row");
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            repo_dir.path().join("paper.pdf"),
+            format!("%PDF-1.4\n{}", "%".repeat(200)),
+        )
+        .unwrap();
+        let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
+
+        if declared.is_none() {
+            // SAFETY: nextest runs this test alone in its own process, so no
+            // sibling reads the environment while it is set.
+            unsafe {
+                std::env::set_var(LIB_KEY, vendored.as_str());
+            }
+        }
+        let result = run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                mode: IngestMode::Embeddings,
+                artifact_id: "github.com/hylla-io/pdf-gate-row".to_string(),
+                branch: "main".to_string(),
+                release_version: None,
+                release_label: None,
+                allow_dirty: false,
+                doi: None,
+                split_max_chars: None,
+                artifact_type: "paper".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+            },
+        )
+        .await;
+        if declared.is_none() {
+            // SAFETY: see above.
+            unsafe {
+                std::env::remove_var(LIB_KEY);
+            }
+        }
+        let chain = format!("{:#}", result.expect_err("the row's cap refuses the pdf"));
+        assert!(
+            chain.contains("pdf too large") && chain.contains("cap of 64"),
+            "expected the declared cap to refuse: {chain}"
         );
     }
 
@@ -1116,6 +1359,10 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1181,6 +1428,10 @@ mod tests {
             release_label: None,
             allow_dirty: false,
             doi: None,
+            split_max_chars: None,
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -1229,6 +1480,10 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1271,6 +1526,10 @@ mod tests {
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1308,6 +1567,10 @@ mod tests {
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: true,
                 doi: None,
+                split_max_chars: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1323,10 +1586,8 @@ mod tests {
 
     /// REFUTE-1 lock: a malformed/overflowing `--release-version` is rejected
     /// BEFORE `pipeline.ingest` runs, so NO committed band is consumed — the
-    /// artifact must be ABSENT after the error. Guards against the pre-fix
-    /// ordering where parsing happened only inside `record_release_mapping`,
-    /// AFTER `ingest` had already committed a band that write-once mapping could
-    /// never later reclaim. `2097152.0.0` = component ≥ 2^21 (a typed overflow),
+    /// artifact must be ABSENT after the error. `2097152.0.0` = component ≥
+    /// 2^21 (a typed overflow),
     /// exercising the pack path, not just the split path.
     #[tokio::test]
     async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {
@@ -1346,6 +1607,10 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1402,6 +1667,10 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: None,
+                split_max_chars: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1889,6 +2158,10 @@ mod tests {
                 release_label: None,
                 allow_dirty: false,
                 doi: Some("10.5/z".to_string()),
+                split_max_chars: None,
+                artifact_type: "code".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
             },
         )
         .await
@@ -1925,7 +2198,7 @@ mod tests {
         // Wrapped in the Report seam: it still exits NON-ZERO (fail-loud) even
         // though the report prints, and the `--json` shape carries BOTH the
         // committed counts AND `doi_bind_error`.
-        let wrapped = crate::report::Report::Ingest(report);
+        let wrapped = crate::report::Report::Ingest(Box::new(report));
         assert_eq!(
             format!("{:?}", wrapped.exit_code()),
             format!("{:?}", std::process::ExitCode::FAILURE),
@@ -2172,6 +2445,10 @@ mod tests {
             repo.as_str(),
             "--artifact-id",
             artifact_id,
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ]);
         let crate::cmd::Commands::Ingest {
             action: IngestAction::Repo(args),
@@ -2295,6 +2572,10 @@ mod tests {
                 "github.com/me/foo",
                 "--mode",
                 token,
+                "--type",
+                "code",
+                "--prompt-profile",
+                "default",
             ]);
             let crate::cmd::Commands::Ingest {
                 action: IngestAction::Repo(args),
@@ -2307,5 +2588,199 @@ mod tests {
             // the default and the accepted spelling could drift apart.
             assert_eq!(expected.to_string(), token);
         }
+    }
+
+    /// The flag is DECLARED on this command line, not only on `serve` — DL-253
+    /// puts the choice AT INGEST, so an artifact ingested through the CLI has to
+    /// be able to record one. Parsed from the tokens rather than matched against
+    /// rendered help, which a neighbouring token would satisfy.
+    #[test]
+    fn the_prompt_profile_is_declarable_on_the_ingest_command_line() {
+        let cli = crate::cmd::Cli::parse_from([
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "math-books",
+            "--ignore",
+            "*.jl",
+            "--ignore",
+            "LICENSE",
+        ]);
+        let crate::cmd::Commands::Ingest {
+            action: IngestAction::Repo(args),
+        } = cli.command
+        else {
+            panic!("expected ingest repo");
+        };
+        assert_eq!(args.prompt_profile, "math-books");
+        assert_eq!(args.artifact_type, "code");
+        assert_eq!(args.ignore, ["*.jl", "LICENSE"]);
+    }
+
+    /// Neither the type nor the prompt set is ever filled in: leaving either
+    /// out is a usage error before anything runs.
+    #[test]
+    fn a_missing_type_or_prompt_set_is_refused() {
+        use clap::Parser as _;
+        let base = [
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--artifact-id",
+            "github.com/me/foo",
+        ];
+        for (extra, missing) in [
+            (&["--prompt-profile", "default"][..], "--type"),
+            (&["--type", "code"][..], "--prompt-profile"),
+        ] {
+            let err = crate::cmd::Cli::try_parse_from(base.iter().chain(extra))
+                .expect_err("a required declaration is missing");
+            assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+            assert!(err.to_string().contains(missing), "{err}");
+        }
+    }
+
+    /// Declares `group` in `config_path`'s settings.db and gives it a body at
+    /// every coordinate the taxonomy that ingest will build requires.
+    async fn seed_cli_profile(config_path: &camino::Utf8Path, group: &str) {
+        let db = common::open_settings_db(Some(config_path))
+            .await
+            .expect("settings.db");
+        let name = hylla_settings::ProfileName::parse(group).expect("usable profile name");
+        db.group_create(&name).await.expect("create profile");
+        let taxonomy = hylla_mcp::prompt_profile::Taxonomy::resolve(Some(config_path), Some(&db))
+            .await
+            .expect("the taxonomy this ingest will read");
+        for (node_type, action) in taxonomy.required_coordinates() {
+            db.prompt_upsert(&name, &node_type, &action, &format!("{group} {node_type}"))
+                .await
+                .expect("seed body");
+        }
+        db.prompt_group_types_set(
+            &name,
+            &[hylla_settings::ProfileName::parse("code").unwrap()],
+        )
+        .await
+        .expect("serve code");
+    }
+
+    async fn recorded_profile(config_path: &camino::Utf8Path, artifact_id: &str) -> Option<String> {
+        common::open_settings_db(Some(config_path))
+            .await
+            .expect("settings.db")
+            .artifact_prompt_profile_get(artifact_id, "main")
+            .await
+            .expect("read the recorded profile")
+            .map(|p| p.as_str().to_owned())
+    }
+
+    /// END TO END on the CLI surface: the declared profile is RECORDED, and an
+    /// undeclared one is refused with the corpus untouched.
+    #[tokio::test]
+    async fn a_cli_declared_prompt_profile_is_recorded_and_an_undeclared_one_refuses() {
+        const ARTIFACT: &str = "github.com/hylla-io/cli-prompt-profile-fixture";
+        let repo_dir = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, &embed_declaration());
+        seed_cli_profile(&config_path, "math-books").await;
+
+        // THE CONTROL, FIRST: a profile nobody declared must refuse with the
+        // graph byte-identical, or the accept half below proves only that a run
+        // finished.
+        let mut refused = ingest_args(repo.clone(), ARTIFACT);
+        refused.prompt_profile = "no-such-profile".to_owned();
+        let err = run(Some(&config_path), refused)
+            .await
+            .expect_err("an undeclared profile cannot serve an ingest");
+        assert!(
+            format!("{err:#}").contains("no-such-profile"),
+            "the refusal must name what was declared: {err:#}"
+        );
+        assert_eq!(
+            Storage::graph_head(
+                &reopen_corpus(&config_path).await,
+                Some(Scope::Artifact(ArtifactRef::new(ARTIFACT, "main").unwrap()))
+            )
+            .await
+            .expect("read the refused artifact's head")
+            .node_count,
+            0,
+            "a refused profile published nodes"
+        );
+        assert_eq!(recorded_profile(&config_path, ARTIFACT).await, None);
+
+        let mut accepted = ingest_args(repo, ARTIFACT);
+        accepted.prompt_profile = "math-books".to_owned();
+        run(Some(&config_path), accepted)
+            .await
+            .expect("a covered profile ingests");
+        assert_eq!(
+            recorded_profile(&config_path, ARTIFACT).await.as_deref(),
+            Some("math-books"),
+            "the CLI ingest recorded no profile, so enrichment would run without one"
+        );
+    }
+
+    /// THE §1 ROUTE ON THIS SURFACE: `prompts.node_types` in the operator's own
+    /// `hylla.toml` reaches the taxonomy the CLI ingest enforces coverage
+    /// against. The declaration files a kind under a key the shipped taxonomy
+    /// never names, so a profile covering only the shipped coordinates is
+    /// REFUSED naming that key — which no compiled taxonomy could produce.
+    #[tokio::test]
+    async fn an_operator_toml_node_type_declaration_reaches_the_cli_ingest_gate() {
+        const ARTIFACT: &str = "github.com/hylla-io/cli-node-type-declaration";
+        const DECLARED_KEY: &str = "operator.function";
+        let repo_dir = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let (repo, config_path) = repo_and_config(
+            &repo_dir,
+            &config_dir,
+            "[prompts]\nnode_types = [{ raw = \"code.function_item\", semantic = \"operator-fn\", \
+             required = [{ action = \"summarize\", key = \"operator.function\" }] }]\n",
+        );
+        let db = common::open_settings_db(Some(&config_path))
+            .await
+            .expect("settings.db");
+        let name = hylla_settings::ProfileName::parse("math-books").expect("usable name");
+        db.group_create(&name).await.expect("create profile");
+        // The SHIPPED coordinates only, so the one the declaration added is the
+        // single gap — an accept-versus-control on the declaration itself.
+        for (node_type, action) in hylla_mcp::prompt_profile::Taxonomy::shipped()
+            .expect("the shipped taxonomy reads")
+            .required_coordinates()
+        {
+            assert_ne!(
+                node_type, DECLARED_KEY,
+                "the shipped taxonomy already names it"
+            );
+            db.prompt_upsert(&name, &node_type, &action, "shipped body")
+                .await
+                .expect("seed body");
+        }
+        db.prompt_group_types_set(
+            &name,
+            &[hylla_settings::ProfileName::parse("code").unwrap()],
+        )
+        .await
+        .expect("serve code");
+        drop(db);
+
+        let mut args = ingest_args(repo, ARTIFACT);
+        args.mode = IngestMode::Structural;
+        args.prompt_profile = "math-books".to_owned();
+        let err = run(Some(&config_path), args)
+            .await
+            .expect_err("the declared coordinate has no body");
+        assert!(
+            format!("{err:#}").contains(DECLARED_KEY),
+            "the operator's declaration did not reach the gate: {err:#}"
+        );
     }
 }

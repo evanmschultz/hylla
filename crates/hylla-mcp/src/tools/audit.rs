@@ -84,10 +84,13 @@ pub struct RunMetaDto {
     pub usage_json: String,
     /// xxHash64 (hex) of the full promoted transcript.
     pub transcript_xxh64: String,
-    /// The deny declaration the run applied, verbatim JSON, or `None` for a run
-    /// that recorded none. An empty declaration is a chosen full-shell spawn and
-    /// must not read as a missing field.
+    /// The builtin-tool floor the run applied, verbatim JSON (an object carrying
+    /// every floor field), or `None` for a run that recorded none. An empty floor
+    /// is a full-shell spawn and must not read as a missing field.
     pub applied_deny_json: Option<String>,
+    /// Why a run that did not succeed stopped, in the agent's own words, bounded with any cut
+    /// stated; `None` for a run that succeeded or recorded no reason.
+    pub failure_detail: Option<String>,
 }
 
 impl From<RunMeta> for RunMetaDto {
@@ -111,6 +114,7 @@ impl From<RunMeta> for RunMetaDto {
             usage_json,
             transcript_xxh64,
             applied_deny_json,
+            failure_detail,
         } = r;
         Self {
             run_id,
@@ -126,6 +130,7 @@ impl From<RunMeta> for RunMetaDto {
             usage_json,
             transcript_xxh64,
             applied_deny_json,
+            failure_detail,
         }
     }
 }
@@ -347,6 +352,7 @@ mod tests {
             usage_json: r#"{"in":10,"out":20}"#.to_owned(),
             transcript_xxh64: "deadbeef".to_owned(),
             applied_deny_json: None,
+            failure_detail: None,
         }
     }
 

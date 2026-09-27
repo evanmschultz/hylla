@@ -143,8 +143,35 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
     );
     let embed_dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM.to_string();
     let embed_cap = hylla_test_support::fixtures::FIXTURE_MAX_INPUT_TOKENS.to_string();
+    // The language server's toolchain keeps its own state under CARGO_HOME
+    // (cargo's global cache), which is the toolchain's, not Hylla's. Ambient,
+    // it is decided by whichever cargo launched this test: a rustup proxy
+    // injects the REAL `~/.cargo`, Homebrew's injects nothing and cargo falls
+    // back to `$HOME/.cargo`. Declared here, outside HOME, cwd and the data
+    // dir, so the HOME diff below judges Hylla alone and no run touches the
+    // real cache.
+    let toolchain_home = tempfile::tempdir().expect("toolchain home tempdir");
+    // Same principle for rustup, which the server's `cargo` calls reach: unset,
+    // it resolves `$HOME/.rustup` under the fake HOME. It must be the REAL one,
+    // never a temp dir — an empty rustup home holds no toolchain, so a rustup
+    // proxied `rust-analyzer` cannot start and ingest refuses.
+    let rustup_home: PathBuf = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rustup")))
+        .expect("RUSTUP_HOME or HOME names the real rustup home");
     let env: Vec<(&str, &str)> = vec![
         ("HOME", home.path().to_str().expect("utf8 home tempdir")),
+        (
+            "CARGO_HOME",
+            toolchain_home
+                .path()
+                .to_str()
+                .expect("utf8 toolchain home tempdir"),
+        ),
+        (
+            "RUSTUP_HOME",
+            rustup_home.to_str().expect("utf8 rustup home"),
+        ),
         (
             "HYLLA_DATA_DIR",
             data_dir.to_str().expect("utf8 data-dir tempdir"),
@@ -242,6 +269,10 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
             "github.com/hylla-io/fresh-install-e2e-fixture",
             "--branch",
             "main",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ],
     );
 

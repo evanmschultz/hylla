@@ -39,8 +39,8 @@ use hylla_fe_api::work_board::kanban_board;
 use hylla_fe_api::{KanbanBoard, WorkflowEvent, WorkflowEventPage};
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
-    strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile,
-    OutputMode, SettingsDb,
+    strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EnrichmentClaimPolicy, EventRow,
+    HarnessProfile, OutputMode, SettingsDb, WorkbenchLayout,
 };
 use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
@@ -66,6 +66,10 @@ pub struct HarnessProfileWire {
     /// Environment overrides.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Variable NAMES the spawn passes from its environment. Required: the
+    /// write replaces the row, so an omitted field would silently clear the
+    /// pass-through.
+    pub env_names: Vec<String>,
     /// Working dir; `None` = per-run tmp dir (INV-200 isolation).
     #[serde(default)]
     pub cwd: Option<String>,
@@ -161,6 +165,7 @@ fn to_wire_profile(p: HarnessProfile) -> HarnessProfileWire {
         name: p.name,
         argv: p.argv,
         env: p.env,
+        env_names: p.env_names,
         cwd: p.cwd.map(Utf8PathBuf::into_string),
         config_dir: p.config_dir.into_string(),
         mcp_seed: p.mcp_seed,
@@ -184,6 +189,7 @@ fn from_wire_profile(
         name: wire.name,
         argv: wire.argv,
         env: wire.env,
+        env_names: wire.env_names,
         cwd: wire.cwd.map(Utf8PathBuf::from),
         config_dir: Utf8PathBuf::from(wire.config_dir),
         mcp_seed: wire.mcp_seed,
@@ -715,13 +721,51 @@ pub async fn hylla_provider_settings_delete(
     provider_settings_delete_impl(state.settings(), &provider_id).await
 }
 
+// --- desktop layout ---------------------------------------------------------
+
+/// The saved layout; `None` means the app's shipped default applies. A row
+/// that is not a valid layout is an `Err`, never read as absent.
+#[tauri::command]
+pub async fn hylla_ui_layout_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<WorkbenchLayout>, String> {
+    state
+        .settings()
+        .workbench()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Saves the layout whole; an invalid one is refused with nothing written.
+#[tauri::command]
+pub async fn hylla_ui_layout_set(
+    state: State<'_, HyllaState>,
+    layout: WorkbenchLayout,
+) -> Result<(), String> {
+    state
+        .settings()
+        .workbench_set(&layout)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Forgets the saved layout; `true` when there was one.
+#[tauri::command]
+pub async fn hylla_ui_layout_reset(state: State<'_, HyllaState>) -> Result<bool, String> {
+    state
+        .settings()
+        .workbench_reset()
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // --- workflow definitions ---------------------------------------------------
 
 /// One `workflow_defs` row projected for a listing: identity and stamp only.
 ///
 /// The DAG body is deliberately absent — a list screen renders names, and
 /// shipping every body would hand the FE definitions that have not passed
-/// [`WorkflowDefinition::load`]'s gates. [`hylla_workflow_get`] is the gated
+/// [`WorkflowDefinition::load_stored`]'s gates. [`hylla_workflow_get`] is the gated
 /// door to a body.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkflowDefSummaryWire {
@@ -814,14 +858,16 @@ pub async fn hylla_workflow_list(
 }
 
 /// Off-Tauri core of [`hylla_workflow_get`]: reads through
-/// [`WorkflowDefinition::load`], so a stored body that no longer parses,
-/// agrees with its envelope, or validates is surfaced LOUD instead of handed
-/// back. Miss = `Ok(None)`.
+/// [`WorkflowDefinition::load_stored`] — the same call a run resolves with — so a
+/// declaration naming a stored composite reads back as the graph that WOULD run,
+/// and a stored body that no longer parses, resolves, agrees with its envelope,
+/// or validates is surfaced LOUD instead of handed back. The body returned is the
+/// RESOLVED definition. Miss = `Ok(None)`.
 async fn workflow_get_impl(
     settings: &SettingsDb,
     id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let Some(def) = WorkflowDefinition::load(settings, id)
+    let Some(def) = WorkflowDefinition::load_stored(settings, id)
         .await
         .map_err(render_persist_error)?
     else {
@@ -862,18 +908,25 @@ pub struct AgentRouteWire {
     pub profile_name: String,
     /// Model id handed to the harness.
     pub model: String,
-    /// Reference to the lagom policy asset sealed at spawn.
+    /// Name of the lagom ceiling sealed at spawn.
     pub base_policy_ref: String,
     /// `argv[0]` of the upstream command.
     pub upstream_command: String,
     /// Upstream arguments, stored as declared. Crosses IPC as a JSON array and
     /// is never joined/shell-split — a round trip would tear any element
-    /// containing a space.
-    #[serde(default)]
+    /// containing a space. Required, as every declared column below: the write
+    /// replaces the row, so a default would silently strip what is stored.
     pub upstream_args: Vec<String>,
     /// NAMES of the environment variables the upstream command needs.
-    #[serde(default)]
     pub upstream_env_names: Vec<String>,
+    /// Name of the builtin-tool deny set. Required key, nullable value: `null`
+    /// is no declaration, and an omitted key is refused rather than read as one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub deny_set_ref: Option<String>,
+    /// Reasoning effort the harness is launched at. Required key, nullable value: `null`
+    /// declares none, and an omitted key is refused so a write cannot drop a stored one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub effort: Option<String>,
     /// Last-write time (Unix seconds), OUTPUT-only (restamped on write).
     #[serde(default)]
     pub updated_at: i64,
@@ -890,6 +943,8 @@ fn to_wire_route(r: AgentRouteRow) -> AgentRouteWire {
         upstream_command: r.upstream_command,
         upstream_args: r.upstream_args,
         upstream_env_names: r.upstream_env_names,
+        deny_set_ref: r.deny_set_ref,
+        effort: r.effort,
         updated_at: r.updated_at.unix_timestamp(),
     }
 }
@@ -908,9 +963,8 @@ fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRo
         upstream_args: wire.upstream_args,
         upstream_env_names: wire.upstream_env_names,
         updated_at: donor.updated_at,
-        // The wire carries no deny-set field yet, so there is nothing to declare
-        // here and ABSENT is the only honest value.
-        deny_set_ref: None,
+        deny_set_ref: wire.deny_set_ref,
+        effort: wire.effort,
     }
 }
 
@@ -959,12 +1013,188 @@ pub async fn hylla_routes_list(
     routes_list_impl(state.settings()).await
 }
 
+// --- shipped defaults --------------------------------------------------------
+
+/// Off-Tauri core of [`hylla_shipped_differences`].
+async fn shipped_differences_impl(
+    settings: &SettingsDb,
+) -> Result<Vec<hylla_settings::ShippedDifference>, String> {
+    hylla_workflow::shipped_differences(settings)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Every seeded row that holds something other than what this release ships: the user's
+/// value and the new default, side by side.
+#[tauri::command]
+pub async fn hylla_shipped_differences(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<hylla_settings::ShippedDifference>, String> {
+    shipped_differences_impl(state.settings()).await
+}
+
+/// Off-Tauri core of [`hylla_shipped_reset`].
+async fn shipped_reset_impl(settings: &SettingsDb, id: &str) -> Result<(), String> {
+    hylla_workflow::reset_to_shipped(settings, id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Puts the shipped default back into the row `id` (`<set>/<key>`), recording it so the next
+/// release moves it again.
+#[tauri::command]
+pub async fn hylla_shipped_reset(state: State<'_, HyllaState>, id: String) -> Result<(), String> {
+    shipped_reset_impl(state.settings(), &id).await
+}
+
+// --- enrichment claim policy -------------------------------------------------
+
+/// The enrichment claim policy on the wire: how long a claim holds, and
+/// whether a caller other than the holder may submit a held node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimPolicyWire {
+    /// Lease length in milliseconds; must be greater than zero.
+    pub lease_ms: u64,
+    /// Whether another caller may submit a node someone else holds.
+    pub foreign_submit: bool,
+}
+
+/// Off-Tauri core of [`hylla_enrichment_claim_policy_get`]. `None` means no
+/// policy is declared, so every claim refuses until one is.
+async fn claim_policy_get_impl(settings: &SettingsDb) -> Result<Option<ClaimPolicyWire>, String> {
+    Ok(settings
+        .enrichment_claim_policy()
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|p| ClaimPolicyWire {
+            lease_ms: p.lease_ms.get(),
+            foreign_submit: p.foreign_submit,
+        }))
+}
+
+/// Off-Tauri core of [`hylla_enrichment_claim_policy_set`]: a zero lease is
+/// refused before any write; the answer is the row read back.
+async fn claim_policy_set_impl(
+    settings: &SettingsDb,
+    policy: ClaimPolicyWire,
+) -> Result<ClaimPolicyWire, String> {
+    let lease_ms = std::num::NonZeroU64::new(policy.lease_ms)
+        .ok_or_else(|| "lease_ms must be greater than zero".to_owned())?;
+    settings
+        .enrichment_claim_policy_set(&EnrichmentClaimPolicy {
+            lease_ms,
+            foreign_submit: policy.foreign_submit,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    claim_policy_get_impl(settings)
+        .await?
+        .ok_or_else(|| "the claim policy is absent after a successful write".to_owned())
+}
+
+/// Reads the declared enrichment claim policy; `None` when undeclared.
+#[tauri::command]
+pub async fn hylla_enrichment_claim_policy_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<ClaimPolicyWire>, String> {
+    claim_policy_get_impl(state.settings()).await
+}
+
+/// Declares the enrichment claim policy, replacing any earlier one.
+#[tauri::command]
+pub async fn hylla_enrichment_claim_policy_set(
+    state: State<'_, HyllaState>,
+    policy: ClaimPolicyWire,
+) -> Result<ClaimPolicyWire, String> {
+    claim_policy_set_impl(state.settings(), policy).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     async fn db() -> SettingsDb {
         SettingsDb::open_in_memory().await.expect("open settings")
+    }
+
+    /// The desktop's review lists a kept language-server edit with both sides, and its reset
+    /// takes the shipped row back; a row nothing ships is refused by name.
+    #[tokio::test]
+    async fn shipped_review_and_reset_through_the_command_cores() {
+        let db = db().await;
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("seed");
+        db.seed_default_ingest_declarations().await.expect("seed");
+        assert!(shipped_differences_impl(&db)
+            .await
+            .expect("review")
+            .is_empty());
+
+        db.lsp_set(&hylla_settings::LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+            install_hint: None,
+        })
+        .await
+        .expect("edit");
+        let review = shipped_differences_impl(&db).await.expect("review");
+        let ids: Vec<&str> = review.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["lsp_servers/rust"]);
+
+        shipped_reset_impl(&db, "lsp_servers/rust")
+            .await
+            .expect("reset");
+        assert!(shipped_differences_impl(&db)
+            .await
+            .expect("review")
+            .is_empty());
+        let err = shipped_reset_impl(&db, "lsp_servers/zig")
+            .await
+            .expect_err("nothing ships for zig");
+        assert_eq!(
+            err,
+            "`lsp_servers/zig` has no shipped default to reset to; \
+             `hylla settings review` lists settings you can reset"
+        );
+    }
+
+    /// The row the claim path reads is the one the command wrote, and a zero
+    /// lease leaves the prior declaration in place.
+    #[tokio::test]
+    async fn claim_policy_round_trips_and_a_zero_lease_is_refused() {
+        let db = db().await;
+        assert_eq!(claim_policy_get_impl(&db).await, Ok(None));
+
+        let declared = ClaimPolicyWire {
+            lease_ms: 45_000,
+            foreign_submit: false,
+        };
+        assert_eq!(claim_policy_set_impl(&db, declared).await, Ok(declared));
+        let stored = db
+            .enrichment_claim_policy()
+            .await
+            .expect("read")
+            .expect("declared");
+        assert_eq!(
+            (stored.lease_ms.get(), stored.foreign_submit),
+            (45_000, false)
+        );
+
+        let refused = claim_policy_set_impl(
+            &db,
+            ClaimPolicyWire {
+                lease_ms: 0,
+                foreign_submit: true,
+            },
+        )
+        .await
+        .expect_err("a zero lease holds nothing");
+        assert!(refused.contains("lease_ms"), "{refused}");
+        assert_eq!(claim_policy_get_impl(&db).await, Ok(Some(declared)));
     }
 
     /// Seeds defaults and returns a donor profile supplying the un-nameable
@@ -992,6 +1222,7 @@ mod tests {
             // tear it into two elements — see `argv_survives_verbatim`.
             argv: vec!["x".into(), "a".into(), "b c".into(), "--flag=1".into()],
             env,
+            env_names: vec!["PATH".into(), "HOME".into()],
             cwd: None,
             config_dir: "cfg".into(),
             mcp_seed: Some(serde_json::json!({ "mcpServers": {} })),
@@ -1002,6 +1233,23 @@ mod tests {
             api_base_url: Some("https://example.test/v1".into()),
             updated_at: 0,
         }
+    }
+
+    /// An IPC payload omitting `env_names` is refused at deserialization, never
+    /// read as "none": the upsert replaces the row, so a default would silently
+    /// strip the stored pass-through and fail the next spawn.
+    #[test]
+    fn a_wire_without_env_names_is_refused() {
+        let mut value = serde_json::to_value(sample_wire("omit", 1000)).expect("to json");
+        serde_json::from_value::<HarnessProfileWire>(value.clone()).expect("control parses");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("env_names")
+            .expect("wire carries env_names");
+        let err = serde_json::from_value::<HarnessProfileWire>(value)
+            .expect_err("an omitted env_names must refuse");
+        assert!(err.to_string().contains("env_names"), "{err}");
     }
 
     /// `argv` crosses wire→profile→wire as a LIST, element-for-element. Locks
@@ -1038,6 +1286,11 @@ mod tests {
             .expect("upserted row present");
         assert_eq!(got.argv, vec!["x", "a", "b c", "--flag=1"]);
         assert!(got.env.is_empty(), "no env values persisted: {:?}", got.env);
+        assert_eq!(
+            got.env_names,
+            vec!["PATH", "HOME"],
+            "passed NAMES round-trip"
+        );
         assert_eq!(got.config_dir, "cfg");
         assert_eq!(got.output_mode, "jsonl");
         assert_eq!(got.api_auth_mode, "api_key");
@@ -1192,6 +1445,7 @@ mod tests {
             name: _,
             argv: _,
             env: _,
+            env_names: _,
             cwd: _,
             config_dir: _,
             mcp_seed: _,
@@ -1290,7 +1544,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -1304,7 +1561,7 @@ mod tests {
     async fn model_settings_crud_and_validation_no_leak() {
         let db = db().await;
 
-        let mut s = model_setting("openai/gpt-x");
+        let mut s = model_setting("openrouter/z-ai/glm-5.3-flash");
         s.reasoning_effort = Some("low".into());
         model_settings_upsert_impl(
             &db,
@@ -1321,7 +1578,7 @@ mod tests {
         let listed = model_settings_list_impl(&db).await.expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].algo_id, "summary");
-        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.model, "openrouter/z-ai/glm-5.3-flash");
         assert_eq!(listed[0].setting.reasoning_effort.as_deref(), Some("low"));
         assert!(listed[0].updated_at > 0, "upsert stamped updated_at");
 
@@ -1668,6 +1925,158 @@ mod tests {
         assert_eq!(listed[0].name, "name-of-wf-good");
     }
 
+    /// A declaration referencing the shipped `judge` composite, as MCP stores it
+    /// verbatim: an agent step feeding a composite reference.
+    fn composite_declaration(id: &str, composite: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": format!("name-of-{id}"),
+            "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            "graph": {
+                "nodes": [
+                    { "kind": "agent", "id": "draft", "agent_type": "enrichment",
+                      "prompt": { "group": "g", "node_type": "enrichment", "action": "summarize" },
+                      "inputs": {} },
+                    { "kind": "composite", "id": "judge", "composite": composite,
+                      "inputs": { "candidates": { "step": "draft", "field": null } } }
+                ],
+                "edges": [ { "from": "draft", "to": "judge" } ]
+            }
+        })
+    }
+
+    /// A stored declaration naming the seeded `judge` reads back through the
+    /// command as the resolved graph a run would execute, and one naming an
+    /// undeclared composite is refused naming it — the negative arm keeps a read
+    /// path that accepted anything from passing.
+    #[tokio::test]
+    async fn a_stored_judge_declaration_reads_back_resolved() {
+        let db = db().await;
+        hylla_workflow::seed_shipped_defaults(&db)
+            .await
+            .expect("seed as the host does at startup");
+        let schema = hylla_workflow::DEFINITION_SCHEMA_VERSION;
+        db.workflow_upsert(
+            "wf-judge",
+            "name-of-wf-judge",
+            schema,
+            &composite_declaration("wf-judge", "judge"),
+        )
+        .await
+        .expect("verbatim store");
+        db.workflow_upsert(
+            "wf-ghost",
+            "name-of-wf-ghost",
+            schema,
+            &composite_declaration("wf-ghost", "no-such-composite"),
+        )
+        .await
+        .expect("verbatim store");
+
+        let read = workflow_get_impl(&db, "wf-judge")
+            .await
+            .expect("a judge declaration must read back")
+            .expect("present");
+        assert_eq!(read["id"], "wf-judge");
+        let judge = read["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == "judge")
+            .unwrap_or_else(|| panic!("judge step missing: {read}"));
+        assert_eq!(judge["kind"], "parallel", "{read}");
+        assert!(
+            judge.to_string().contains(r#""agent_type":"judge""#),
+            "the judge body must be resolved in: {read}"
+        );
+
+        let refusal = workflow_get_impl(&db, "wf-ghost")
+            .await
+            .expect_err("an undeclared composite must be refused");
+        assert!(refusal.contains("no-such-composite"), "got {refusal:?}");
+    }
+
+    /// THE ORACLE for THIS host's composite resolution source: a declaration
+    /// naming a composite NOBODY COMPILED reads back through the command as the
+    /// resolved graph a run would execute, and DELETING the row turns the same
+    /// read into a refusal naming it.
+    ///
+    /// `triage-never-shipped` is not a shipped asset, so the accept arm cannot
+    /// pass against the shipped set; and an EMPTY library refuses both arms, so it
+    /// cannot pass either.
+    #[tokio::test]
+    async fn a_stored_composite_reads_back_resolved_and_a_deletion_is_refused() {
+        const WF: &str = "wf-tauri-composite-2d78";
+        const COMPOSITE: &str = "triage-never-shipped-2d78";
+
+        let db = db().await;
+        db.composite_upsert(
+            COMPOSITE,
+            &serde_json::json!({
+                "name": COMPOSITE,
+                "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                "body": {
+                    "nodes": [ { "kind": "agent", "id": "score", "agent_type": "triager",
+                                 "prompt": { "group": "g", "node_type": "triager",
+                                             "action": "score" },
+                                 "inputs": { "candidates": { "step": "candidates",
+                                                             "field": null } } } ],
+                    "edges": []
+                }
+            }),
+        )
+        .await
+        .expect("store the composite");
+        db.workflow_upsert(
+            WF,
+            WF,
+            hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            &serde_json::json!({
+                "id": WF,
+                "name": WF,
+                "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+                "graph": {
+                    "nodes": [
+                        { "kind": "agent", "id": "draft", "agent_type": "enrichment",
+                          "prompt": { "group": "g", "node_type": "enrichment",
+                                      "action": "summarize" },
+                          "inputs": {} },
+                        { "kind": "composite", "id": "review", "composite": COMPOSITE,
+                          "inputs": { "candidates": { "step": "draft", "field": null } } }
+                    ],
+                    "edges": [ { "from": "draft", "to": "review" } ]
+                }
+            }),
+        )
+        .await
+        .expect("store the declaration verbatim");
+
+        let read = workflow_get_impl(&db, WF)
+            .await
+            .expect("a stored composite must resolve")
+            .expect("present");
+        let review = read["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == "review")
+            .unwrap_or_else(|| panic!("review step missing: {read}"));
+        assert_eq!(
+            review["kind"], "parallel",
+            "the composite was handed back unresolved: {read}"
+        );
+        assert!(
+            review.to_string().contains(r#""agent_type":"triager""#),
+            "the stored body must be resolved in: {read}"
+        );
+
+        assert!(db.composite_delete(COMPOSITE).await.expect("delete"));
+        let refusal = workflow_get_impl(&db, WF)
+            .await
+            .expect_err("a deleted composite must refuse the read");
+        assert!(refusal.contains(COMPOSITE), "got {refusal:?}");
+    }
+
     /// A body that is not a DAG document at all is named as a shape error before
     /// it can reach the DAG gates, and stores nothing.
     #[tokio::test]
@@ -1688,13 +2097,15 @@ mod tests {
             kind: "claude-code".into(),
             profile_name: "claude".into(),
             model: "opus".into(),
-            base_policy_ref: "packaging/lagom/researcher.toml".into(),
+            base_policy_ref: "researcher".into(),
             upstream_command: "claude".into(),
             // "b c" holds an embedded space: a join/split round trip would tear it.
             upstream_args: vec!["-p".into(), "b c".into()],
             // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
             // credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".into()],
+            deny_set_ref: Some("claude-default".into()),
+            effort: Some("low".into()),
             updated_at: 0,
         }
     }
@@ -1717,13 +2128,15 @@ mod tests {
         assert_eq!(got.kind, "claude-code");
         assert_eq!(got.profile_name, "claude");
         assert_eq!(got.model, "opus");
-        assert_eq!(got.base_policy_ref, "packaging/lagom/researcher.toml");
+        assert_eq!(got.base_policy_ref, "researcher");
         assert_eq!(got.upstream_command, "claude");
         assert_eq!(got.upstream_args, vec!["-p".to_owned(), "b c".to_owned()]);
         assert_eq!(
             got.upstream_env_names,
             vec!["SYNTHETIC_TOKEN_NAME".to_owned()]
         );
+        assert_eq!(got.deny_set_ref.as_deref(), Some("claude-default"));
+        assert_eq!(got.effort.as_deref(), Some("low"));
         assert!(
             got.updated_at > 0,
             "the repo must restamp, not carry the caller's 0"
@@ -1758,5 +2171,79 @@ mod tests {
             routes_list_impl(&db).await.expect("list").is_empty(),
             "a refused declaration must leave no row"
         );
+    }
+
+    /// A blank or whitespace effort is refused at the IPC write, naming the column, and no row
+    /// lands.
+    #[tokio::test]
+    async fn a_blank_or_whitespace_route_effort_is_refused() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        for bad in ["", " ", "lo w"] {
+            let mut wire = route_wire("enricher");
+            wire.effort = Some(bad.into());
+            let refusal = routes_set_impl(&db, &donor, wire)
+                .await
+                .expect_err("a malformed effort must be refused");
+            assert!(
+                refusal.contains("agent_routes.effort"),
+                "{bad:?}: {refusal}"
+            );
+            assert!(
+                routes_list_impl(&db).await.expect("list").is_empty(),
+                "{bad:?} left a row"
+            );
+        }
+    }
+
+    /// An IPC route payload omitting any declared column is refused at
+    /// deserialization, never read as "none": the set replaces the row, so a
+    /// default would silently strip what is stored.
+    #[test]
+    fn a_route_wire_omitting_a_declared_column_is_refused() {
+        let value = serde_json::to_value(route_wire("omit")).expect("to json");
+        serde_json::from_value::<AgentRouteWire>(value.clone()).expect("control parses");
+        for field in [
+            "upstream_args",
+            "upstream_env_names",
+            "deny_set_ref",
+            "effort",
+        ] {
+            let mut omitted = value.clone();
+            omitted
+                .as_object_mut()
+                .expect("object")
+                .remove(field)
+                .unwrap_or_else(|| panic!("wire carries {field}"));
+            let err = serde_json::from_value::<AgentRouteWire>(omitted)
+                .expect_err("an omitted declared column must refuse");
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
+        let mut null_deny = value;
+        null_deny["deny_set_ref"] = serde_json::Value::Null;
+        let parsed =
+            serde_json::from_value::<AgentRouteWire>(null_deny).expect("null is a declaration");
+        assert_eq!(parsed.deny_set_ref, None);
+    }
+
+    /// Re-sending a listed route keeps every declared column: an edit must
+    /// never wipe one the wire failed to carry.
+    #[tokio::test]
+    async fn re_sending_a_listed_route_keeps_every_declared_column() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        routes_set_impl(&db, &donor, route_wire("enricher"))
+            .await
+            .expect("seed");
+        let before = db.routes_get("enricher").await.expect("get").expect("row");
+        let listed = routes_list_impl(&db).await.expect("list").remove(0);
+        routes_set_impl(&db, &donor, listed).await.expect("re-send");
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.upstream_args, before.upstream_args);
+        assert_eq!(after.upstream_env_names, before.upstream_env_names);
+        assert_eq!(after.deny_set_ref, before.deny_set_ref);
+        assert!(before.deny_set_ref.is_some(), "precondition: declared");
+        assert_eq!(after.effort, before.effort);
+        assert!(before.effort.is_some(), "precondition: declared");
     }
 }

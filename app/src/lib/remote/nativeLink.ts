@@ -34,8 +34,82 @@ function linkEnd(m: unknown): LinkEnd | null {
   return null;
 }
 
+/** Also reads the native `{kind, message}` rejection every `link_*` command sends. */
 function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  if (e instanceof Error) return e.message;
+  if (
+    typeof e === "object" &&
+    e !== null &&
+    "message" in e &&
+    typeof e.message === "string"
+  ) {
+    return e.message;
+  }
+  return String(e);
+}
+
+/**
+ * The desktop's own refusal of the handshake, as `link_open` reports it. It
+ * ends the link with the desktop's code rather than {@link LINK_FAILED}, so a
+ * refusal reads as the desktop answering no and never as a desktop not reached.
+ */
+function refusal(e: unknown): { code: number; reason: string } | null {
+  if (typeof e !== "object" || e === null) return null;
+  const o = e as Record<string, unknown>;
+  if (
+    o.kind === "refused" &&
+    typeof o.code === "number" &&
+    typeof o.reason === "string"
+  ) {
+    return { code: o.code, reason: o.reason };
+  }
+  return null;
+}
+
+/**
+ * The phone's own refusal to start the link, carrying the native `kind`
+ * (`LinkCommandError::kind`, `mobile/src-tauri/src/link_commands.rs`). A locked
+ * phone, a missing pairing or an unreadable pin never reach the network, so the
+ * close code can only say the link failed; naming it a lost network would state
+ * the one cause that is certainly wrong and would retry what no retry changes.
+ */
+export class PhoneLinkError extends Error {
+  override readonly name = "PhoneLinkError";
+  constructor(
+    readonly kind: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * An unreachable desktop whose LAN address got "No route to host": what iOS
+ * answers while this app's Local Network permission is off. Still the
+ * network, never this phone's fault, so it redials like any unreachable one.
+ */
+export class LocalNetworkBlocked extends Error {
+  override readonly name = "LocalNetworkBlocked";
+}
+
+function localNetwork(e: unknown): LocalNetworkBlocked | undefined {
+  if (typeof e !== "object" || e === null) return undefined;
+  const o = e as Record<string, unknown>;
+  return o.kind === "unreachable" && o.hint === "local-network"
+    ? new LocalNetworkBlocked(message(e))
+    : undefined;
+}
+
+/**
+ * `unreachable` IS the desktop, and nothing else here is. Every other kind
+ * travels with its name for `lastFault` to place — including `unknown`, which
+ * the native side could place no better and which stays unplaced there.
+ */
+function phoneFault(e: unknown): PhoneLinkError | undefined {
+  if (typeof e !== "object" || e === null) return undefined;
+  const kind = (e as Record<string, unknown>).kind;
+  if (typeof kind !== "string" || kind === "unreachable") return undefined;
+  return new PhoneLinkError(kind, message(e));
 }
 
 /**
@@ -85,9 +159,11 @@ export function openNativeLink(path: string): WebSocketLike {
     emit("close", { code, reason });
   };
 
-  const fail = (why: string) => {
+  // The error carries what the close code cannot: a caller that wants the phone's
+  // own reason reads it here, before the close that follows.
+  const fail = (why: string, cause?: PhoneLinkError | LocalNetworkBlocked) => {
     if (phase === "closed") return;
-    emit("error", new Error(why));
+    emit("error", cause ?? new Error(why));
     finish(LINK_FAILED, why);
   };
 
@@ -144,7 +220,16 @@ export function openNativeLink(path: string): WebSocketLike {
       early = [];
       for (const m of held) receive(m);
     },
-    (e: unknown) => fail(message(e)),
+    (e: unknown) => {
+      const no = refusal(e);
+      if (no === null) {
+        fail(message(e), phoneFault(e) ?? localNetwork(e));
+        return;
+      }
+      if (phase === "closed") return;
+      emit("error", new Error(message(e)));
+      finish(no.code, no.reason);
+    },
   );
 
   return {

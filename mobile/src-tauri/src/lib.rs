@@ -2,52 +2,364 @@
 //! encrypted desktop link (device identity and link commands, keys held in the Keychain) and
 //! `tauri-plugin-store`, which the app uses only to delete the pairing link an older build kept.
 
+pub mod declaration;
 pub mod link_commands;
 pub mod link_identity;
+pub mod link_retry;
 pub mod phone_lock;
+pub mod question_link;
 
-/// App entry. On iOS the `mobile_entry_point` attribute exports this as the
-/// symbol the generated Xcode project's `main` calls; desktop `main.rs` calls
-/// it directly. Panics if the Tauri runtime fails to start — there is no
-/// caller to hand an error to.
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_store::Builder::new().build());
-    // The scanner ships no desktop target, so the host build carries no camera.
-    #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+/// Every shipped declaration into a store holding none of it, then the lock that
+/// store declares. `file` is a parameter so a test drives the real boot against
+/// its own store rather than the phone's.
+fn boot<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    file: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    use tauri_plugin_store::StoreExt;
+    let store = app.store(file)?;
+    let mut seeds = phone_lock::seed(|key| store.get(key));
+    seeds.extend(link_retry::seed(|key| store.get(key)));
+    if !seeds.is_empty() {
+        for (key, value) in seeds {
+            store.set(key, value);
+        }
+        store.save()?;
+    }
+    app.manage(phone_lock::PhoneLock::new(
+        phone_lock::LockDeclaration::parse(|key| store.get(key)),
+    ));
+    Ok(())
+}
+
+/// The shipped app, built and not yet looping: the store plugin, the boot hook,
+/// the state every link command reads, and the handler list. [`run`] holds no
+/// composition of its own, so there is none for a test to miss and none that can
+/// drift from what the phone launches.
+fn shipped<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    context: tauri::Context<R>,
+) -> tauri::Result<tauri::App<R>> {
     builder
-        .setup(|app| {
-            use tauri::Manager;
-            use tauri_plugin_store::StoreExt;
-            let store = app.store(phone_lock::STORE)?;
-            let seeds = phone_lock::seed(|key| store.get(key));
-            if !seeds.is_empty() {
-                for (key, value) in seeds {
-                    store.set(key, value);
-                }
-                store.save()?;
-            }
-            app.manage(phone_lock::PhoneLock::new(
-                phone_lock::LockDeclaration::parse(|key| store.get(key)),
-            ));
-            Ok(())
-        })
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .setup(|app| boot(app.handle(), phone_lock::STORE))
         .manage(link_identity::Secrets(std::sync::Arc::new(
             link_identity::Keychain,
         )))
         .manage(link_commands::LinkSession::default())
+        .manage(question_link::Pending::default())
         .invoke_handler(tauri::generate_handler![
             link_identity::link_device_public_key,
             link_commands::link_pair,
+            link_commands::link_pair_cancel,
             link_commands::link_open,
             link_commands::link_send,
             link_commands::link_close,
             link_commands::link_forget,
             link_commands::link_status,
             phone_lock::phone_unlock,
-            phone_lock::phone_lock_state
+            phone_lock::phone_lock_state,
+            question_link::question_link_take
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(context)
+}
+
+/// App entry. On iOS the `mobile_entry_point` attribute exports this as the
+/// symbol the generated Xcode project's `main` calls; desktop `main.rs` calls
+/// it directly. Panics if the app fails to build — there is no caller to hand
+/// an error to. `Builder::run` is `build` then `App::run`, taken apart here so
+/// the composition sits behind a call a test can make and the loop it cannot.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default();
+    // The scanner ships no desktop target, so the host build carries no camera.
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    shipped(builder, tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(on_event);
+}
+
+/// The loop's only listener: a URL iOS opened the app with.
+fn on_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunEvent) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let tauri::RunEvent::Opened { urls } = &event {
+        question_link::on_opened(app, urls);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = (app, event);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use serde_json::{json, Value};
+    use tauri::{
+        test::{mock_builder, mock_context, noop_assets, MockRuntime},
+        Manager,
+    };
+
+    use super::*;
+
+    /// A store file of this test's own, so the boot under test reads an empty
+    /// one however often the suite runs.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("hylla-mobile-{name}-{}.json", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            Self(path)
+        }
+
+        fn file(&self) -> &str {
+            self.0.to_str().expect("temp dir is utf-8")
+        }
+
+        /// What the NEXT launch reads: a seed the shell never saved is a seed
+        /// the phone loses.
+        fn saved(&self) -> HashMap<String, Value> {
+            let bytes = std::fs::read(&self.0).expect("boot saved the store");
+            serde_json::from_slice(&bytes).expect("the store is a JSON object")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A failing test's store is worth no more than its path, printed above.
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// A `HOME` of this test's own. The shipped composition names its store by
+    /// the bare file name the webview uses, so driving it resolves a real
+    /// app-data directory — and that must never be the phone owner's.
+    struct ScratchHome(std::path::PathBuf);
+
+    impl ScratchHome {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("hylla-mobile-home-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for ScratchHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn app() -> tauri::App<MockRuntime> {
+        mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .build(mock_context(noop_assets()))
+            .expect("mock app")
+    }
+
+    fn defaults(json: &str) -> HashMap<String, Value> {
+        serde_json::from_str(json).expect("shipped default is a JSON object")
+    }
+
+    /// The boot the shell runs, against a real store. Every shipped declaration
+    /// must reach it: one dropped from this composition leaves the phone with a
+    /// setting it has no screen to write, and nothing else would notice.
+    #[test]
+    fn boot_writes_every_shipped_declaration_into_a_fresh_store() {
+        let scratch = Scratch::new("boot-fresh");
+        let app = app();
+
+        boot(app.handle(), scratch.file()).expect("boot");
+
+        let saved = scratch.saved();
+        for (keys, default) in [
+            (phone_lock::KEYS.as_slice(), phone_lock::SHIPPED_DEFAULT),
+            (link_retry::KEYS.as_slice(), link_retry::SHIPPED_DEFAULT),
+        ] {
+            let want = defaults(default);
+            for key in keys {
+                assert_eq!(saved.get(*key), want.get(*key), "{key} was not booted");
+            }
+        }
+        // The lock the boot manages is parsed from that store, so a lock
+        // declaration that never landed refuses every link command.
+        app.state::<phone_lock::PhoneLock>()
+            .declaration()
+            .expect("the booted store declares the lock");
+    }
+
+    /// The two declarations are seeded apart: a phone that has only ever
+    /// declared its lock still owes a redial budget, and a composition that
+    /// stops at the first non-empty seed would strand it.
+    #[test]
+    fn a_store_holding_one_declaration_still_gets_the_other() {
+        let scratch = Scratch::new("boot-partial");
+        let held = json!({ phone_lock::KEY_ENABLED: false });
+        std::fs::write(&scratch.0, held.to_string()).expect("seed the held store");
+
+        let app = app();
+        boot(app.handle(), scratch.file()).expect("boot");
+
+        let saved = scratch.saved();
+        let want = defaults(link_retry::SHIPPED_DEFAULT);
+        for key in link_retry::KEYS {
+            assert_eq!(saved.get(key), want.get(key), "{key} was not booted");
+        }
+        assert_eq!(
+            saved.get(phone_lock::KEY_ENABLED),
+            Some(&json!(false)),
+            "the user's own lock declaration was overwritten"
+        );
+        assert!(!saved.contains_key(phone_lock::KEY_KEYCHAIN_POLICY));
+    }
+
+    /// The composition `run` ships, driven through the real setup hook to the
+    /// real store path. Nothing else observes that line: drop it, or point it at
+    /// another file, and a fresh install parses no declaration, so `PhoneLock`
+    /// takes its locked arm and every link command is refused for good.
+    ///
+    /// The builder handed in is BARE. Adding the store plugin here would supply
+    /// the one thing the boot hook needs, so dropping it from the shipped
+    /// composition would leave every test green and every phone unbooted.
+    #[test]
+    fn the_shipped_composition_boots_the_store_the_webview_reads() {
+        let home = ScratchHome::new();
+        std::env::set_var("HOME", &home.0);
+
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = "io.hylla.mobile.boot-test".into();
+        let mut app = shipped(mock_builder(), context).expect("mock app");
+
+        // Before the hook runs, so a HOME the path resolver ignored fails here
+        // rather than in the phone owner's own app-data directory.
+        let dir = app.path().app_data_dir().expect("app data dir");
+        assert!(dir.starts_with(&home.0), "boot would write to {dir:?}");
+        // The mock runtime's iteration is a no-op. It is here because `build`
+        // defers the setup hook and the hook is the whole subject.
+        #[allow(deprecated)]
+        app.run_iteration(|_, _| {});
+
+        let bytes = std::fs::read(dir.join(phone_lock::STORE))
+            .expect("the shipped boot saved the store the webview reads");
+        let saved: HashMap<String, Value> =
+            serde_json::from_slice(&bytes).expect("the store is a JSON object");
+        for (keys, default) in [
+            (phone_lock::KEYS.as_slice(), phone_lock::SHIPPED_DEFAULT),
+            (link_retry::KEYS.as_slice(), link_retry::SHIPPED_DEFAULT),
+        ] {
+            let want = defaults(default);
+            for key in keys {
+                assert_eq!(saved.get(*key), want.get(*key), "{key} was not booted");
+            }
+        }
+        app.state::<phone_lock::PhoneLock>()
+            .declaration()
+            .expect("the shipped boot manages a declared lock");
+        // Unmanaged, every command taking one is refused at the IPC boundary
+        // for a reason no screen can act on, and no test of a command's own
+        // logic sees it: the composition is where they are supplied.
+        app.state::<link_identity::Secrets>();
+        app.state::<link_commands::LinkSession>();
+    }
+
+    /// A cold start opens the URL before the webview listens: the shipped
+    /// composition holds it until the webview takes it, once, parsed against
+    /// the scheme this build's config declares.
+    #[test]
+    fn an_opened_link_waits_for_the_webview_and_is_taken_once() {
+        let home = ScratchHome::new();
+        std::env::set_var("HOME", &home.0);
+
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = "io.hylla.mobile.link-test".into();
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert(question_link::CONFIG_KEY.into(), json!({"scheme": "hylla"}));
+        let app = shipped(mock_builder(), context).expect("mock app");
+
+        let opened: tauri::Url = "hylla://question?id=hylla-work%40main%2Fquestion%2Fq1"
+            .parse()
+            .unwrap();
+        on_event(app.handle(), tauri::RunEvent::Opened { urls: vec![opened] });
+
+        let take = || question_link::question_link_take(app.state());
+        assert_eq!(
+            take(),
+            Some(question_link::OpenedLink::Question {
+                id: "hylla-work@main/question/q1".into()
+            })
+        );
+        assert_eq!(take(), None, "a link is taken once");
+    }
+
+    /// Every command name the webview calls. Restated here on purpose: the
+    /// handler list is a macro, so a name can only be checked against a second
+    /// copy — which at least makes dropping one a two-site edit rather than the
+    /// silent deletion of a screen's only route to the phone.
+    const COMMANDS: [&str; 11] = [
+        "link_device_public_key",
+        "link_pair",
+        "link_pair_cancel",
+        "link_open",
+        "link_send",
+        "link_close",
+        "link_forget",
+        "link_status",
+        "phone_unlock",
+        "phone_lock_state",
+        "question_link_take",
+    ];
+
+    fn invoke(webview: &tauri::WebviewWindow<MockRuntime>, cmd: &str) -> String {
+        let request = tauri::webview::InvokeRequest {
+            cmd: cmd.into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: "tauri://localhost".parse().expect("mock ipc url"),
+            body: tauri::ipc::InvokeBody::default(),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.to_string(),
+        };
+        match tauri::test::get_ipc_response(webview, request) {
+            Ok(body) => format!("{body:?}"),
+            Err(e) => format!("{e:?}"),
+        }
+    }
+
+    /// A name missing from the shipped handler list is a screen that can never
+    /// work — the phone calls it, the webview is told the command does not
+    /// exist, and every Rust test of the command itself still passes.
+    #[test]
+    fn every_command_the_webview_calls_is_registered() {
+        let home = ScratchHome::new();
+        std::env::set_var("HOME", &home.0);
+
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = "io.hylla.mobile.handler-test".into();
+        let app = shipped(mock_builder(), context).expect("mock app");
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("mock webview");
+
+        // The oracle read against a name nobody registered: without this, a
+        // refusal tauri stopped spelling this way would pass every name below.
+        let absent = invoke(&webview, "link_no_such_command");
+        assert!(
+            absent.contains("not found"),
+            "an unregistered command no longer reads as missing: {absent}"
+        );
+        for cmd in COMMANDS {
+            let answer = invoke(&webview, cmd);
+            assert!(
+                !answer.contains("not found"),
+                "`{cmd}` is not in the shipped handler list: {answer}"
+            );
+        }
+    }
 }

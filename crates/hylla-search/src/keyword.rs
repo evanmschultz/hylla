@@ -67,27 +67,39 @@ pub async fn search(
         return Ok(page);
     }
 
-    let segments = rank::tokenize_qualified(&query.query);
-    let effective_query = match segments.len() {
-        0 | 1 => query.query.clone(),
-        _ => segments
-            .last()
-            .expect("segments.len() > 1 guarantees a last element")
-            .to_string(),
-    };
-
-    let mut inner_query = query.clone();
-    inner_query.query = effective_query;
-
-    let mut page = storage.search(inner_query).await?;
+    let mut page = storage.search(narrowed(&query)).await?;
     page.items = rank::rerank(page.items, &query.query);
     Ok(page)
 }
 
-/// [`search`] plus the weighted-graph blend: after the FTS +
-/// keyword-bias ranking, batch-reads each returned hit's [`Activation`] and
-/// applies [`rank::blend`] (`score · g(veracity) · r(activation) + UCB`) as
-/// the final ranking stage.
+/// The query text the keyword index is actually sent: a qualified reference
+/// (`pkg.Foo`, `pkg::Foo`) narrows to its last segment, the identifier the index
+/// can match. Every other field rides through unchanged.
+pub(crate) fn narrowed(query: &SearchQuery) -> SearchQuery {
+    let segments = rank::tokenize_qualified(&query.query);
+    let mut inner = query.clone();
+    if segments.len() > 1 {
+        inner.query = segments
+            .last()
+            .expect("segments.len() > 1 guarantees a last element")
+            .to_string();
+    }
+    inner
+}
+
+/// [`search`] plus the rest of the ranking pipeline: the adapter's relevance is
+/// normalised onto the shared range, fused, blended with veracity and
+/// activation, then handed to the exploration stage.
+///
+/// **A BOUNDED PASS: THE DECLARED DEPTH OF THIS LEG IS THE ADAPTER'S OWN PAGE,
+/// and that is a real limit on exploration here.** `retrieve_depth` does NOT
+/// apply on this leg — it widens the vector leg only. Widening the read past the caller's limit
+/// would strand `next_cursor`: only the adapter that minted a cursor can
+/// interpret it, so a page cut back after a wider read would hand out a
+/// resume token pointing past rows this leg dropped. The exploration stage
+/// therefore re-orders the tail of the page the adapter returned rather than
+/// drawing on candidates below it, which is a narrower exploration than the
+/// vector leg's.
 ///
 /// A SEPARATE entry point, not a change to [`search`]'s signature, because the
 /// blend needs tuning parameters (`weights`) and a recency reference (`now`)
@@ -107,10 +119,11 @@ pub async fn search(
 /// activation decay measures from.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from the FTS read or the
-/// `activations` batch (an adapter with no activation side-table fails LOUD as
+/// Propagates any [`hylla_storage::StorageError`] from the FTS read, the
+/// `activations` batch, or the corpus-wide UCB trial count (an adapter with no
+/// activation side-table fails LOUD as
 /// [`hylla_storage::StorageError::ActivationUnsupported`] — never a silent
-/// unblended fallthrough).
+/// unblended fallthrough, and never a blend missing its exploration term).
 pub async fn search_weighted(
     storage: &dyn Storage,
     query: SearchQuery,
@@ -124,7 +137,15 @@ pub async fn search_weighted(
     }
     let ids: Vec<NodeId> = page.items.iter().map(|hit| hit.id.clone()).collect();
     let activations = storage.activations(&ids).await?;
-    page.items = rank::blend(page.items, &activations, weights, now);
+    let total_retrievals = storage.total_retrievals().await?;
+    let staged = rank::Normalized::from_relevance(
+        std::mem::take(&mut page.items),
+        weights.relevance_half_saturation,
+        weights.base_scale,
+    );
+    let served = staged.len();
+    let blended = rank::blend(staged, &activations, weights, now);
+    page.items = rank::explore(blended, served, &activations, total_retrievals, weights);
     Ok(page)
 }
 
@@ -540,14 +561,7 @@ mod tests {
         );
     }
 
-    /// Default-parity blend weights for the weighted-search tests.
-    const BLEND_W: crate::rank::BlendWeights = crate::rank::BlendWeights {
-        veracity_weight: 1.0,
-        activation_weight: 0.5,
-        ucb_c: std::f64::consts::SQRT_2,
-        decay_half_life_snapshots: 30.0,
-        decay_floor: 0.1,
-    };
+    use crate::rank::shipped_default_weights as blend_w;
 
     /// Wt4 write-isolation: `search_weighted` only READS the activation
     /// side-table to rank — it must NEVER record usage (the OQ8 reinforce hook
@@ -581,7 +595,7 @@ mod tests {
             scope: Some(scope),
             ..Default::default()
         };
-        let page = search_weighted(&storage, query, &BLEND_W, Snapshot::new(1))
+        let page = search_weighted(&storage, query, &blend_w(), Snapshot::new(1))
             .await
             .expect("weighted search");
         assert_eq!(page.items.len(), 1, "the target must still surface");
@@ -665,7 +679,7 @@ mod tests {
             scope: Some(scope),
             ..Default::default()
         };
-        let page = search_weighted(&storage, query, &BLEND_W, Snapshot::new(1))
+        let page = search_weighted(&storage, query, &blend_w(), Snapshot::new(1))
             .await
             .expect("weighted search");
         assert_eq!(page.items.len(), 2);
@@ -712,8 +726,8 @@ mod tests {
             .expect("record_activation");
 
         let weights = crate::rank::BlendWeights {
-            ucb_c: 100.0,
-            ..BLEND_W
+            ucb_c: hylla_model::NonNegativeWeight::new(100.0).unwrap(),
+            ..blend_w()
         };
         let query = SearchQuery {
             query: "ucbgateterm".to_string(),
@@ -734,6 +748,346 @@ mod tests {
             "retracted {} must score strictly under live {}",
             page.items[1].score,
             page.items[0].score
+        );
+    }
+
+    /// Seeds a corpus of `count` distinct nodes sharing one query term, with
+    /// deliberately varied body lengths and term repetition so the adapter's
+    /// bm25 spreads them across a wide relevance range rather than tying.
+    async fn seed_spread(storage: &LibsqlStorage, scope: &Scope, term: &str, count: usize) {
+        let artifact = artifact();
+        let filler = [
+            "resolve",
+            "cascade",
+            "storage",
+            "snapshot",
+            "embedding",
+            "activation",
+            "veracity",
+            "ingest",
+            "workflow",
+            "harness",
+        ];
+        let mut nodes = Vec::with_capacity(count);
+        for i in 0..count {
+            // No name equals the query text, so every hit stays in the blended
+            // tier and the tier order cannot stand in for the score order.
+            let mut n = node(
+                &artifact,
+                &format!("spread{i}.rs"),
+                if i % 2 == 0 {
+                    "code.Function"
+                } else {
+                    "code.Struct"
+                },
+                &format!("spreadsym{i}"),
+            );
+            let repeats = i % 7 + 1;
+            let body: String = std::iter::repeat_n(term, repeats)
+                .chain((0..(i % 11)).map(|j| filler[(i + j) % filler.len()]))
+                .collect::<Vec<_>>()
+                .join(" ");
+            n.core.content = Some(body);
+            nodes.push(n);
+        }
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+    }
+
+    /// DL-372 item 4's regression bar, executable rather than argued: with no
+    /// exact match and no activations, the weighted order must equal the
+    /// unweighted adapter order.
+    ///
+    /// `search` is the unranked leg and this change does not touch it, so it IS
+    /// the before-picture. The bar holds because the normalisation is strictly
+    /// increasing and, absent activations, every hit takes the same `r` and the
+    /// same `g` — so nothing the pipeline multiplies in can reorder a pair.
+    #[tokio::test]
+    async fn no_exact_match_and_no_activations_leaves_the_adapter_order_untouched() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        seed_spread(&storage, &scope, "regressionbarterm", 120).await;
+
+        let query = || SearchQuery {
+            query: "regressionbarterm".to_string(),
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let plain = search(&storage, query()).await.expect("plain");
+        let weighted = search_weighted(&storage, query(), &blend_w(), Snapshot::new(1))
+            .await
+            .expect("weighted");
+
+        assert!(
+            plain.items.len() >= 20,
+            "precondition: a page wide enough for an order to move, got {}",
+            plain.items.len()
+        );
+        assert_eq!(
+            storage.total_retrievals().await.expect("trials"),
+            0,
+            "precondition: the corpus really has no activations"
+        );
+        let names = |page: &Page<SearchHit>| {
+            page.items
+                .iter()
+                .map(|h| h.name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&plain), names(&weighted));
+        assert!(
+            weighted.items.iter().all(|h| h.explored.is_none()),
+            "nothing may be reported as explored when the corpus has no trials"
+        );
+    }
+
+    /// The keyword leg's exploration at a corpus size far past the `N ≈ 340`
+    /// where the additive term used to swamp the vector leg's whole range.
+    ///
+    /// Exploration is now a STAGE, so it is neither negligible here nor
+    /// dominant anywhere: it owns the declared tail of the served window and
+    /// nothing above it, and every pick says it was one.
+    #[tokio::test]
+    async fn at_a_large_trial_count_exploration_owns_the_tail_and_reports_itself() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        seed_spread(&storage, &scope, "explorationtailterm", 40).await;
+
+        let query = || SearchQuery {
+            query: "explorationtailterm".to_string(),
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let plain = search(&storage, query()).await.expect("plain");
+        let served = plain.items.len();
+        assert!(served >= 8, "precondition: a tail to explore, got {served}");
+
+        // Every hit but the LAST-ranked one is heavily served, so the one
+        // never-served node carries the only non-trivial exploration bid and
+        // `N` lands far past the measured 340.
+        let cold = plain.items.last().expect("a last hit").id.clone();
+        let warm: Vec<hylla_model::NodeId> = plain
+            .items
+            .iter()
+            .filter(|h| h.id != cold)
+            .flat_map(|h| std::iter::repeat_n(h.id.clone(), 50))
+            .collect();
+        storage
+            .record_activation(&warm, Snapshot::new(1))
+            .await
+            .expect("record_activation");
+        let trials = storage.total_retrievals().await.expect("trials");
+        assert!(
+            trials > 340,
+            "precondition: past the measured inversion point, got {trials}"
+        );
+
+        let weighted = search_weighted(&storage, query(), &blend_w(), Snapshot::new(1))
+            .await
+            .expect("weighted");
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        let reserved = (served as f64 * blend_w().explore_tail_fraction.get()) as usize;
+        let head = served - reserved;
+        let cold_rank = weighted
+            .items
+            .iter()
+            .position(|h| h.id == cold)
+            .expect("the cold node is still served");
+        assert_eq!(
+            cold_rank, head,
+            "the never-served node must take the first reserved position"
+        );
+        assert_eq!(
+            weighted.items[cold_rank].explored,
+            Some(true),
+            "an exploration pick a caller cannot detect is a silent cap"
+        );
+        assert!(
+            weighted.items[..head].iter().all(|h| h.explored.is_none()),
+            "exploration must not reach above the reserved tail"
+        );
+        let plain_head: Vec<_> = plain.items[..head].iter().map(|h| h.id.clone()).collect();
+        let weighted_head: Vec<_> = weighted.items[..head]
+            .iter()
+            .map(|h| h.id.clone())
+            .collect();
+        assert_eq!(
+            plain_head, weighted_head,
+            "the relevance positions above the tail are not exploration's to touch"
+        );
+    }
+
+    /// The normalisation bound is DECLARED, so a hit's score reads that hit
+    /// alone: the same node returned by two queries carries the same number.
+    ///
+    /// A bound taken from the returned page — its max, its min, its spread — is
+    /// the published failure DL-373 item 4 names, and it is invisible to any
+    /// test whose corpus is uniform, because a page-relative rescale preserves
+    /// order there. Two pages of DIFFERENT composition are what expose it.
+    #[tokio::test]
+    async fn a_hits_score_is_the_same_on_two_pages_of_different_composition() {
+        let storage = store().await;
+        let term = "declaredboundterm";
+        let quiet_artifact = artifact();
+        let loud_artifact =
+            ArtifactRef::new("github.com/hylla-io/keyword-fixture-loud", "main").unwrap();
+        let quiet_scope = Scope::Artifact(quiet_artifact.clone());
+
+        let mut quiet = node(&quiet_artifact, "quiet.rs", "code.Function", "quietsym");
+        quiet.core.content = Some(format!(
+            "{term} appearing exactly once in a long body of otherwise unrelated \
+             filler words that dilute it considerably"
+        ));
+        let mut loud = node(&loud_artifact, "loud.rs", "code.Function", "loudsym");
+        loud.core.content = Some(std::iter::repeat_n(term, 20).collect::<Vec<_>>().join(" "));
+        storage
+            .apply(ChangeSet {
+                scope: quiet_scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![quiet.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply quiet");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(loud_artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![loud.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply loud");
+
+        let run = |scope: Option<Scope>| {
+            let storage = &storage;
+            async move {
+                search_weighted(
+                    storage,
+                    SearchQuery {
+                        query: term.to_string(),
+                        scope,
+                        ..Default::default()
+                    },
+                    &blend_w(),
+                    Snapshot::new(1),
+                )
+                .await
+                .expect("weighted")
+            }
+        };
+        let alone = run(Some(quiet_scope)).await;
+        let together = run(None).await;
+        assert_eq!(alone.items.len(), 1, "control: the quiet hit pages alone");
+        assert_eq!(
+            together.items.len(),
+            2,
+            "control: the second page really has a louder companion"
+        );
+        let quiet_alone = alone.items[0].score;
+        let quiet_together = together
+            .items
+            .iter()
+            .find(|h| h.id == quiet.core.id)
+            .expect("the quiet hit is on both pages")
+            .score;
+        assert_eq!(
+            quiet_alone, quiet_together,
+            "the bound must not be read off the page"
+        );
+    }
+
+    /// DL-372 item 2 over real libsql: an exact name match wins on TIER.
+    ///
+    /// The proof that no number did it is that the exact hit's own blended
+    /// score is STRICTLY LOWER than the decoy it beats. A `+100` bonus could
+    /// only ever have produced the opposite — a higher number — and would have
+    /// lost the day some legitimate relevance passed the constant.
+    #[tokio::test]
+    async fn an_exact_name_match_outranks_a_higher_scoring_hit_on_tier_not_on_a_number() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let term = "tierproofterm";
+        // A short body repeating the term against a corpus that mostly does not
+        // carry it — the measured shape of a HIGH relevance score.
+        let mut loud = node(&artifact, "loud.rs", "code.Function", "loudneighbour");
+        loud.core.content = Some(std::iter::repeat_n(term, 12).collect::<Vec<_>>().join(" "));
+        let mut exact = node(&artifact, "exact.rs", "code.Function", term);
+        exact.core.content = Some(format!(
+            "{term} once among a great many entirely unrelated filler words placed here \
+             so the body is long and the single occurrence carries little weight at all"
+        ));
+        let mut nodes = vec![loud.clone(), exact.clone()];
+        for i in 0..200usize {
+            let mut filler = node(
+                &artifact,
+                &format!("tierfill{i}.rs"),
+                "code.Function",
+                &format!("tierfill{i}"),
+            );
+            filler.core.content = Some("unrelated filler words carrying no query term".repeat(3));
+            nodes.push(filler);
+        }
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let raw = storage
+            .search(SearchQuery {
+                query: term.to_string(),
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("adapter search");
+        let score_of = |id: &hylla_model::NodeId| {
+            raw.items
+                .iter()
+                .find(|h| &h.id == id)
+                .expect("hit present")
+                .score
+        };
+        assert!(
+            score_of(&loud.core.id) > score_of(&exact.core.id),
+            "precondition: relevance alone puts the decoy first, {} vs {}",
+            score_of(&loud.core.id),
+            score_of(&exact.core.id)
+        );
+
+        let page = search_weighted(
+            &storage,
+            SearchQuery {
+                query: term.to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            },
+            &blend_w(),
+            Snapshot::new(1),
+        )
+        .await
+        .expect("weighted");
+        assert_eq!(page.items[0].id, exact.core.id);
+        assert_eq!(page.items[0].match_tier, hylla_model::MatchTier::ExactQuery);
+        assert!(
+            page.items[0].score < page.items[1].score,
+            "the tier must win on tier, not on a bigger number: exact {} vs decoy {}",
+            page.items[0].score,
+            page.items[1].score
         );
     }
 }

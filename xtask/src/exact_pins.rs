@@ -87,11 +87,6 @@ const EXEMPT: &[Exemption] = &[
         dep: "rquickjs",
         why: "app/src-tauri's lock resolves 0.12.2 through hylla-workflow",
     },
-    Exemption {
-        file: "Cargo.toml",
-        dep: "pdfium-render",
-        why: "app/src-tauri's lock resolves 0.9.2, below this pin's own stated floor",
-    },
 ];
 
 /// One exempted entry: the manifest it lives in, the dependency it names, and
@@ -148,6 +143,12 @@ impl Violation {
 /// is REFUSED rather than reported green: a gate that scanned nothing has
 /// proved nothing about the tree it was pointed at.
 pub fn check(workspace_root: &Path) -> Result<()> {
+    check_with(workspace_root, EXEMPT)
+}
+
+/// [`check`] against a given exemption list, so the ratchet is provable on a
+/// synthetic tree without leaning on this repository's own rows.
+fn check_with(workspace_root: &Path, exempt: &[Exemption]) -> Result<()> {
     let cargo = manifests(workspace_root, "Cargo.toml")?;
     let npm = manifests(workspace_root, "package.json")?;
     anyhow::ensure!(
@@ -161,14 +162,14 @@ pub fn check(workspace_root: &Path) -> Result<()> {
         workspace_root.display()
     );
 
-    let violations = apply_exemptions(scan(workspace_root, &cargo, &npm)?);
+    let violations = apply_exemptions(scan(workspace_root, &cargo, &npm, exempt)?, exempt);
     if violations.is_empty() {
         println!(
             "exact-pins: every dependency names one version ({} Cargo.toml, {} package.json swept; \
              {} declared exemption(s))",
             cargo.len(),
             npm.len(),
-            EXEMPT.len()
+            exempt.len()
         );
         return Ok(());
     }
@@ -186,7 +187,12 @@ pub fn check(workspace_root: &Path) -> Result<()> {
 }
 
 /// Sweeps both manifest sets and returns every violation (empty = clean).
-pub fn scan(root: &Path, cargo: &[PathBuf], npm: &[PathBuf]) -> Result<Vec<Violation>> {
+pub fn scan(
+    root: &Path,
+    cargo: &[PathBuf],
+    npm: &[PathBuf],
+    exempt: &[Exemption],
+) -> Result<Vec<Violation>> {
     let mut out = Vec::new();
     for m in cargo {
         out.extend(scan_cargo(root, m)?);
@@ -194,7 +200,7 @@ pub fn scan(root: &Path, cargo: &[PathBuf], npm: &[PathBuf]) -> Result<Vec<Viola
     for m in npm {
         out.extend(scan_npm(root, m)?);
     }
-    out.extend(stale_exemptions(&out, root, cargo, npm)?);
+    out.extend(stale_exemptions(&out, root, cargo, npm, exempt)?);
     Ok(out)
 }
 
@@ -475,7 +481,7 @@ fn scan_npm(root: &Path, path: &Path) -> Result<Vec<Violation>> {
 
 // ----------------------------------------------------------------- the ratchet
 
-/// An [`EXEMPT`] row the tree no longer needs: its entry became exact, or the
+/// An exemption row the tree no longer needs: its entry became exact, or the
 /// entry is gone. Either way the row now excuses nothing and must be deleted,
 /// so the list can only ever shrink.
 fn stale_exemptions(
@@ -483,10 +489,11 @@ fn stale_exemptions(
     root: &Path,
     cargo: &[PathBuf],
     npm: &[PathBuf],
+    exempt: &[Exemption],
 ) -> Result<Vec<Violation>> {
     let present: Vec<PathBuf> = cargo.iter().chain(npm).map(|p| relative(root, p)).collect();
     let mut out = Vec::new();
-    for ex in EXEMPT {
+    for ex in exempt {
         let file = PathBuf::from(ex.file);
         let excuses = found
             .iter()
@@ -509,13 +516,13 @@ fn stale_exemptions(
     Ok(out)
 }
 
-/// Drops the entries [`EXEMPT`] excuses, leaving what the gate must report.
-fn apply_exemptions(violations: Vec<Violation>) -> Vec<Violation> {
+/// Drops the entries `exempt` excuses, leaving what the gate must report.
+fn apply_exemptions(violations: Vec<Violation>, exempt: &[Exemption]) -> Vec<Violation> {
     violations
         .into_iter()
         .filter(|v| {
             !matches!(v.reason, Reason::NotExact(_))
-                || !EXEMPT
+                || !exempt
                     .iter()
                     .any(|ex| v.file == Path::new(ex.file) && v.dep == ex.dep)
         })
@@ -529,7 +536,7 @@ fn apply_exemptions(violations: Vec<Violation>) -> Vec<Violation> {
 /// `members`, so a member declared outside the root is not reached. An entry's
 /// OWN `file_type` decides, so a symlinked directory is not descended and a link
 /// back up cannot loop the walk.
-fn manifests(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
+pub(crate) fn manifests(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -1100,7 +1107,7 @@ mod tests {
         let v = sweep(dir.path());
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(matches!(v[0].reason, Reason::Unreadable(_)));
-        assert!(check(dir.path()).is_err());
+        assert!(check_with(dir.path(), &[]).is_err());
     }
 
     /// A requirement standing where Cargo demands a string is unreadable, not
@@ -1241,7 +1248,7 @@ mod tests {
         let v = sweep(dir.path());
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(matches!(v[0].reason, Reason::Unreadable(_)));
-        assert!(check(dir.path()).is_err());
+        assert!(check_with(dir.path(), &[]).is_err());
     }
 
     /// A dependency field that is not an object, and a requirement that is not
@@ -1351,36 +1358,68 @@ mod tests {
     #[test]
     fn refuses_a_sweep_that_read_no_manifest_of_either_kind() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(check(dir.path()).is_err());
+        assert!(check_with(dir.path(), &[]).is_err());
 
         let only_cargo = tempfile::tempdir().unwrap();
         write_cargo(only_cargo.path());
         assert!(
-            check(only_cargo.path()).is_err(),
+            check_with(only_cargo.path(), &[]).is_err(),
             "a Cargo-only sweep leaves the FE tree unguarded"
         );
 
         let only_npm = tempfile::tempdir().unwrap();
         write_npm(only_npm.path());
-        assert!(check(only_npm.path()).is_err());
+        assert!(check_with(only_npm.path(), &[]).is_err());
+
+        let both = tempfile::tempdir().unwrap();
+        write_cargo(both.path());
+        write_npm(both.path());
+        check_with(both.path(), &[]).unwrap();
     }
 
     // ------------------------------------------------------------- the ratchet
+
+    /// A synthetic tree's own exemption, so the ratchet is proved without
+    /// depending on which rows this repository happens to carry.
+    const LOOSE: Exemption = Exemption {
+        file: "Cargo.toml",
+        dep: "loose",
+        why: "synthetic",
+    };
 
     /// An exemption excuses its own entry and nothing else.
     #[test]
     fn an_exemption_excuses_only_its_own_entry() {
         let dir = tempfile::tempdir().unwrap();
-        // `pdfium-render` is EXEMPT; `image` beside it is not.
+        // `loose` is exempt; `image` beside it is not.
         write(
             &dir.path().join("Cargo.toml"),
-            "[workspace.dependencies]\npdfium-render = \"0.9.3\"\nimage = \"0.25\"\n",
+            "[workspace.dependencies]\nloose = \"0.9.3\"\nimage = \"0.25\"\n",
         );
         write_npm(dir.path());
 
-        let v = sweep(dir.path());
+        let unexempt = sweep_with(dir.path(), &[]);
+        assert_eq!(unexempt.len(), 2, "both are ranges: {unexempt:?}");
+
+        let v = sweep_with(dir.path(), &[LOOSE]);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].dep, "image");
+        assert!(matches!(v[0].reason, Reason::NotExact(_)));
+        assert!(check_with(dir.path(), &[LOOSE]).is_err());
+    }
+
+    /// An exempt range, alone, passes the whole gate.
+    #[test]
+    fn an_exempt_range_alone_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[workspace.dependencies]\nloose = \"0.9.3\"\n",
+        );
+        write_npm(dir.path());
+
+        check_with(dir.path(), &[LOOSE]).unwrap();
+        assert!(check_with(dir.path(), &[]).is_err());
     }
 
     /// The ratchet: an exemption whose entry became exact FAILS, so the list
@@ -1390,17 +1429,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             &dir.path().join("Cargo.toml"),
-            "[workspace.dependencies]\npdfium-render = \"=0.9.4\"\n",
+            "[workspace.dependencies]\nloose = \"=0.9.4\"\n",
         );
         write_npm(dir.path());
 
-        let v = sweep_ratchet(dir.path());
-        assert!(
-            v.iter()
-                .any(|x| x.dep == "pdfium-render" && matches!(x.reason, Reason::StaleExemption(_))),
-            "{v:?}"
-        );
-        assert!(check(dir.path()).is_err());
+        let v = sweep_with(dir.path(), &[LOOSE]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].dep, "loose");
+        assert_eq!(v[0].table, "<exempt>");
+        assert_eq!(v[0].reason, Reason::StaleExemption("synthetic"));
+        assert!(check_with(dir.path(), &[LOOSE]).is_err());
+        check_with(dir.path(), &[]).unwrap();
     }
 
     /// …and so does one naming an entry that is gone.
@@ -1410,12 +1449,11 @@ mod tests {
         write(&dir.path().join("Cargo.toml"), "[dependencies]\n");
         write_npm(dir.path());
 
-        let v = sweep_ratchet(dir.path());
-        assert_eq!(v.len(), EXEMPT.len(), "{v:?}");
-        assert!(
-            v.iter()
-                .all(|x| matches!(x.reason, Reason::StaleExemption(_)))
-        );
+        let v = sweep_with(dir.path(), &[LOOSE]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].dep, "loose");
+        assert_eq!(v[0].reason, Reason::StaleExemption("synthetic"));
+        assert!(check_with(dir.path(), &[LOOSE]).is_err());
     }
 
     /// The real tree is the gate's subject, so its exemptions must all be LIVE
@@ -1457,23 +1495,18 @@ mod tests {
 
     // ------------------------------------------------------------------ helpers
 
-    /// The gate as `check` runs it: exemptions applied, ratchet included.
-    fn sweep_ratchet(root: &Path) -> Vec<Violation> {
+    /// The gate as `check_with` runs it: exemptions applied, ratchet included.
+    fn sweep_with(root: &Path, exempt: &[Exemption]) -> Vec<Violation> {
         let cargo = manifests(root, "Cargo.toml").unwrap();
         let npm = manifests(root, "package.json").unwrap();
-        apply_exemptions(scan(root, &cargo, &npm).unwrap())
+        apply_exemptions(scan(root, &cargo, &npm, exempt).unwrap(), exempt)
     }
 
-    /// The same sweep with the ratchet's rows dropped. [`EXEMPT`] names entries
-    /// of THIS repository, so in a synthetic tree every row is stale by
-    /// definition and would drown the behaviour under test. The ratchet keeps
-    /// its own tests, and its live proof is
-    /// `every_exemption_names_a_live_entry_in_this_repository`.
+    /// The sweep with NO exemptions. [`EXEMPT`] names entries of THIS
+    /// repository, so in a synthetic tree every row would be stale and would
+    /// drown the behaviour under test.
     fn sweep(root: &Path) -> Vec<Violation> {
-        sweep_ratchet(root)
-            .into_iter()
-            .filter(|v| !matches!(v.reason, Reason::StaleExemption(_)))
-            .collect()
+        sweep_with(root, &[])
     }
 
     fn write(path: &Path, content: &str) {

@@ -3,7 +3,7 @@
 //! **STDOUT PROTOCOL PURITY** (this build unit's acceptance criterion):
 //! while serving, stdout must carry ONLY the MCP JSON-RPC stream `rmcp`'s
 //! stdio transport writes. The sink is not a decision any argument reaches:
-//! `main.rs` passes a compiled `LogSink::Stderr` literal, so there is no
+//! [`crate::host`] passes a compiled `LogSink::Stderr` literal, so there is no
 //! argument-derived value that could name stdout. It installs the seam before
 //! it parses the CLI, which is also why records emitted DURING parse land on
 //! stderr rather than ahead of a subscriber. This is why
@@ -172,6 +172,9 @@ pub struct ServeArgs {
     /// the run. Omitted serves no prompt at all — never a guessed profile.
     #[arg(long)]
     pub prompt_profile: Option<String>,
+    /// Watch this author's questions and push answers to the Claude Code session.
+    #[arg(long)]
+    pub board_channel: Option<String>,
 }
 
 /// Converts the two loose CLI identity axes into the exact domain identity.
@@ -196,6 +199,53 @@ fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
         session_id: non_blank(&args.session_id),
         shadow_id: non_blank(&args.shadow_id),
     })
+}
+
+/// Refuses a snapshot pin that sees no node of an artifact that holds nodes: every read and the
+/// whole ready feed would answer empty, which a caller cannot tell from finished work. Names the
+/// pin and the artifact's latest ingest. An artifact holding no node at all is left to serve.
+async fn refuse_a_pin_that_sees_nothing(
+    storage: &hylla_storage_libsql::LibsqlStorage,
+    binding: &AuthorityBinding,
+) -> anyhow::Result<()> {
+    use hylla_model::{NodeQuery, Scope, SnapshotPredicate};
+    use hylla_storage::Storage;
+    let VersionPin::Snapshot(pin) = binding.version_pin else {
+        return Ok(());
+    };
+    let query = |snapshot| NodeQuery {
+        scope: Some(Scope::Artifact(binding.artifact.clone())),
+        snapshot,
+        ..NodeQuery::default()
+    };
+    let one = std::num::NonZeroU32::MIN;
+    let seen = Storage::nodes_page(storage, query(Some(SnapshotPredicate::at(pin))), one, None)
+        .await
+        .context("read the pinned snapshot's nodes")?;
+    if !seen.items.is_empty() {
+        return Ok(());
+    }
+    let head = Storage::nodes_page(storage, query(None), one, None)
+        .await
+        .context("read the artifact's current nodes")?;
+    if head.items.is_empty() {
+        return Ok(());
+    }
+    let latest = match Storage::get_artifact(storage, &binding.artifact).await {
+        Ok(meta) => format!(
+            "its latest ingest is snapshot:{}",
+            meta.latest_version.value()
+        ),
+        Err(hylla_storage::StorageError::ArtifactNotFound(_)) => {
+            "it records no latest ingest; pin @LATEST".to_owned()
+        }
+        Err(err) => return Err(err).context("read the artifact's latest ingest"),
+    };
+    anyhow::bail!(
+        "--version-pin snapshot:{} sees no node of {}, which holds nodes; {latest}",
+        pin.value(),
+        binding.artifact
+    )
 }
 
 /// Serves the Hylla MCP surface over stdio until the client disconnects
@@ -246,14 +296,23 @@ async fn build_server(
     {
         return Err(McpError::WriteIdentityRequired.into());
     }
+    let pinned = authority.clone();
     let scope = ScopeBinding::unrestricted().with_authority(authority);
     let card_pin = CardPin::from_optional_parts(args.card_id.clone(), args.agent_id.clone())
         .context("bind the per-spawn card pin")?;
+    if let Some(author) = &args.board_channel {
+        hylla_config::validate_board_channel_author(author).context("bind --board-channel")?;
+    }
+    hylla_config::refuse_retired_board_channel_keys(&common::build_cascade(config_path)?)
+        .context("check for board-channel keys serve no longer reads")?;
 
     // ONE cascade for BOTH the corpus width and the embedding declaration
     // resolved against it: a second cascade could answer differently after a
     // mid-run env edit and mint a runtime whose width the open index rejects.
     let (storage, cascade, embedding_dim) = common::open_corpus_with_cascade(config_path).await?;
+    if let Some(binding) = &pinned {
+        refuse_a_pin_that_sees_nothing(&storage, binding).await?;
+    }
     // EMBEDDINGS REQUIRED at the serve surface: a vector-less corpus
     // has nowhere for an embedding to land, so serving one is refused HERE,
     // before a byte is served or a corpus row is touched — never downgraded to a
@@ -287,8 +346,8 @@ async fn build_server(
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
     let settings = common::open_settings_db(config_path).await?;
-    // Insert-if-absent: a fresh install gets our default process as editable rows, and a row a
-    // user edited is never reverted.
+    // A fresh install gets our default process as editable rows. The seed never reverts a user's
+    // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
@@ -307,11 +366,22 @@ async fn build_server(
     let pairing_units =
         hylla_checks::DeclaredUnits::new(unit_rules.clone(), hylla_ingest::router::node_language)
             .context("hold one unit-rule declaration per language for pairing scopes")?;
+    // Absent row: surface kinds stay undeclared and the frontier names them.
+    let kind_rules = match settings
+        .enrichment_kind_rules()
+        .await
+        .context("load the declared enrichment kind rules")?
+    {
+        Some(rules) => rules.declared()?,
+        None => Default::default(),
+    };
     let eligibility = hylla_enrich::DeclaredEligibilityPolicy::new(
         unit_rules,
         hylla_ingest::router::node_language,
     )
-    .context("hold one unit-rule declaration per language")?;
+    .context("hold one unit-rule declaration per language")?
+    .with_kind_rules(kind_rules)
+    .context("hold the declared enrichment kind rules")?;
     // The config-resolved git commit identity (`gdd.commit_name`/`_email`).
     // `None` = unset: skip injection so boot never blocks non-GDD usage — the
     // GDD-commit leg ALONE then fail-loud rejects (`CommitIdentityUnset`) at call
@@ -321,14 +391,28 @@ async fn build_server(
     let commit_identity = common::resolve_commit_identity(config_path)?;
     let audit = open_audit_db(config_path).await?;
     let work = open_work_graph(config_path, &cascade).await?;
-    // Bounds and the policy root resolve per run off this cascade, so a serve that never drives a
-    // workflow is not refused for a declaration only a run needs.
+    let work_limits =
+        hylla_work::WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
+    let board_channel = board_channel(&cascade, card_pin.as_ref(), args.board_channel.as_deref())?;
+    // Resolved before serving so a broken sink declaration refuses startup
+    // rather than surfacing on the first question.
+    let notify =
+        hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
+    // Seeded from this root's flavor when `settings` was opened, so the link
+    // opens the phone app paired with this root, never the binary's build.
+    let question_link = settings
+        .question_link()
+        .await
+        .context("read the question link")?;
+    // Bounds resolve per run off this cascade, so a serve that never drives a workflow is not
+    // refused for a declaration only a run needs.
     let workflow_host = hylla_runtime::run::DeclaredRunHost::new(
         settings.clone(),
         audit.clone(),
         common::resolve_dirs(config_path)?,
         cascade,
         hylla_work::Author::new(PROJECTION_AUTHOR).context("name the projection's author")?,
+        common::own_gate()?,
     );
     let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
         .with_weights(weights)
@@ -337,6 +421,9 @@ async fn build_server(
         .with_pairing_units(pairing_units)
         .with_audit(audit)
         .with_work(work)
+        .with_work_limits(work_limits)
+        .with_notify(notify)
+        .with_question_link(question_link)
         .with_workflow_control(RuntimeWorkflowControl(workflow_host))
         .with_trust(TrustGate::new(settings.clone()))
         // Servers are rooted at a copy under this host's resolved data dir,
@@ -350,12 +437,22 @@ async fn build_server(
         // spawn is structurally refused regardless, so wiring it unconditionally
         // is safe.
         .with_settings(settings);
+    // The file an operator redeclares `prompts.node_types` in. Without it the
+    // prompt taxonomy is whatever ships, which a user cannot override.
+    let server = match config_path {
+        Some(path) => server.with_config_path(path.to_owned()),
+        None => server,
+    };
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),
         None => server,
     };
     let server = match card_pin {
         Some(pin) => server.with_card_pin(pin),
+        None => server,
+    };
+    let server = match board_channel {
+        Some(channel) => server.with_board_channel(channel),
         None => server,
     };
     let server = match &args.prompt_profile {
@@ -379,6 +476,41 @@ async fn build_server(
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;
     Ok(server)
+}
+
+/// Whose questions the board channel watches: the `--board-channel` author,
+/// on that author's card when the serve is pinned. A pin naming a different
+/// agent refuses to start rather than watch someone it was not told to.
+fn board_channel(
+    cascade: &hylla_config::Cascade,
+    pin: Option<&CardPin>,
+    flag: Option<&str>,
+) -> anyhow::Result<Option<hylla_mcp::board_channel::BoardChannel>> {
+    let Some(author) = flag else {
+        return Ok(None);
+    };
+    let (author, card) = match pin {
+        Some(pin) if author != pin.agent_id() => anyhow::bail!(
+            "--board-channel {author:?} contradicts this serve's pinned agent {:?}; \
+             a pinned serve watches its own questions",
+            pin.agent_id()
+        ),
+        Some(pin) => (author.to_owned(), Some(pin.card_id().to_owned())),
+        None => (author.to_owned(), None),
+    };
+    let poll_interval =
+        hylla_config::resolve_board_channel_interval(cascade).with_context(|| {
+            format!(
+                "--board-channel needs the `{row}` row: run `hylla settings set {row} \
+             '{{\"poll_interval_ms\":2000}}'`",
+                row = hylla_config::BOARD_CHANNEL_ROW
+            )
+        })?;
+    Ok(Some(hylla_mcp::board_channel::BoardChannel::new(
+        poll_interval,
+        hylla_work::Author::new(author).context("name the board channel's author")?,
+        card,
+    )))
 }
 
 /// Opens the `audit.db` read handle the `hylla_audit_query_*` tools resolve
@@ -440,6 +572,64 @@ mod tests {
         args: ServeArgs,
     }
 
+    fn channel_cascade() -> hylla_config::Cascade {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults("[board.channel]\npoll_interval_ms = 10\n")
+                .expect("valid toml"),
+        );
+        cascade
+    }
+
+    fn pin(agent: &str) -> CardPin {
+        CardPin::from_optional_parts(Some("card-1".into()), Some(agent.into()))
+            .expect("pin")
+            .expect("pinned")
+    }
+
+    #[test]
+    fn a_pinned_serve_watches_its_card_and_refuses_a_contradicting_author() {
+        let channel = board_channel(&channel_cascade(), Some(&pin("builder")), Some("builder"))
+            .expect("resolves")
+            .expect("on");
+        assert!(
+            format!("{channel:?}").contains("\"builder\""),
+            "{channel:?}"
+        );
+        assert!(format!("{channel:?}").contains("\"card-1\""), "{channel:?}");
+        let err = board_channel(
+            &channel_cascade(),
+            Some(&pin("builder")),
+            Some("orchestrator"),
+        )
+        .expect_err("a contradicting author refuses");
+        assert!(err.to_string().contains("contradicts"), "{err}");
+    }
+
+    #[test]
+    fn no_flag_builds_no_watch_even_with_a_row() {
+        assert!(
+            board_channel(&channel_cascade(), Some(&pin("builder")), None)
+                .expect("resolves")
+                .is_none()
+        );
+        assert!(
+            board_channel(&hylla_config::Cascade::new(), None, None)
+                .expect("resolves")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_flag_without_a_row_names_the_command() {
+        let err = board_channel(&hylla_config::Cascade::new(), None, Some("orchestrator"))
+            .expect_err("no interval refuses");
+        assert!(
+            format!("{err:#}").contains("hylla settings set board.channel"),
+            "{err:#}"
+        );
+    }
+
     /// AC5: a PARTIAL authority tuple (`--artifact-id` without `--branch`/
     /// `--version-pin`) fails LOUD from [`run`] with the typed
     /// `authority-missing` condition BEFORE any storage/server is opened — the
@@ -457,6 +647,7 @@ mod tests {
             card_id: None,
             agent_id: None,
             prompt_profile: None,
+            board_channel: None,
         };
         let err = run(None, &args).await.expect_err("partial tuple rejected");
         let mcp = err
@@ -554,6 +745,7 @@ mod tests {
             card_id: None,
             agent_id: None,
             prompt_profile: None,
+            board_channel: None,
         }
     }
 
@@ -568,6 +760,7 @@ mod tests {
             card_id: None,
             agent_id: None,
             prompt_profile: None,
+            board_channel: None,
         }
     }
 

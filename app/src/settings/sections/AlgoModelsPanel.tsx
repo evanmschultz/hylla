@@ -30,8 +30,15 @@ import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
 
-/** Closed effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset. */
-const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+/**
+ * Effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset.
+ *
+ * Held to that enum, token for token and in order, by
+ * `crates/hylla-config/tests/effort_domain_is_one_domain.rs` — no wire surface
+ * serves the domain, so a tier offered here that the backend refuses is a 400
+ * the operator meets only after picking it.
+ */
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 /** Closed over-cap policy domain (mirrors `FallbackPolicy::from_normalized`); `""` = unset. */
 const POLICIES = ["resummarize", "split", "reject"] as const;
 /** Radix `SelectItem` forbids an empty value → sentinel maps to the unset (`""`) state. */
@@ -46,15 +53,29 @@ const UNSET = "__unset__";
  * left to refuse on. Raw text keeps the operator's declaration intact until the
  * panel can store it or say no to it.
  */
-const NUMERIC_FIELDS: readonly (readonly [keyof Draft, string])[] = [
+const NUMERIC_FIELDS: readonly (readonly [
+  Exclude<keyof Draft, "carried">,
+  string,
+])[] = [
   ["max_input_tokens", "Max input tokens"],
   ["max_batch_tokens", "Max batch tokens"],
   ["embedding_dim", "Embedding dim"],
   ["margin", "Margin"],
 ];
 
+/**
+ * Row fields this panel has no editor for. Save rebuilds the row from the
+ * draft, so they ride along untouched or an operator's MCP/TOML-declared
+ * value would be erased by an unrelated edit here.
+ */
+type Carried = Pick<
+  AlgoModelSetting,
+  "max_batch_items" | "max_batch_bytes" | "request_dimensions"
+>;
+
 /** Editable draft — all raw strings so "unset" (`""`) stays distinct from `0` and forwards verbatim. */
-interface Draft {
+export interface Draft {
+  carried: Carried;
   algo_id: string;
   model: string;
   reasoning_effort: string;
@@ -67,6 +88,7 @@ interface Draft {
 }
 
 const BLANK: Draft = {
+  carried: {},
   algo_id: "",
   model: "",
   reasoning_effort: "",
@@ -84,15 +106,18 @@ const BLANK: Draft = {
  * Carries the write type's fields: save rebuilds the row from the draft, so a
  * field missing here is ERASED from a setting an operator declared elsewhere and
  * the resolver silently falls back to the shipped definition.
- *
- * The read-side inventory (`MODEL_ENTRY_LEAF_FIELDS`, hylla-config `models.rs`)
- * lists a ninth leaf, `max_batch_items`, that {@link AlgoModelSetting} does not
- * declare — the settings row carries no such field, so this path has nothing to
- * erase and the layer that declares it answers unchanged.
  */
-function toDraft(w: ModelSettingWire): Draft {
+export function toDraft(w: ModelSettingWire): Draft {
   const s = w.setting;
+  const carried: Carried = {};
+  if (s.max_batch_items !== undefined)
+    carried.max_batch_items = s.max_batch_items;
+  if (s.max_batch_bytes !== undefined)
+    carried.max_batch_bytes = s.max_batch_bytes;
+  if (s.request_dimensions !== undefined)
+    carried.request_dimensions = s.request_dimensions;
   return {
+    carried,
     algo_id: w.algo_id,
     model: s.model,
     reasoning_effort: s.reasoning_effort ?? "",
@@ -106,8 +131,8 @@ function toDraft(w: ModelSettingWire): Draft {
 }
 
 /** Build the wire payload — omit `""` fields, forward numbers VERBATIM (backend owns the cap/margin domain). */
-function toWire(d: Draft): ModelSettingWire {
-  const setting: AlgoModelSetting = { model: d.model.trim() };
+export function toWire(d: Draft): ModelSettingWire {
+  const setting: AlgoModelSetting = { ...d.carried, model: d.model.trim() };
   if (d.reasoning_effort) setting.reasoning_effort = d.reasoning_effort;
   if (d.max_input_tokens.trim())
     setting.max_input_tokens = Number(d.max_input_tokens);
@@ -367,12 +392,17 @@ export function AlgoModelsPanel() {
                 onChange={(e) => set("model", e.target.value)}
               />
             </Field>
-            <Field label="Reasoning effort" id="algo-field-reasoning_effort">
+            <Field
+              label="Reasoning effort"
+              id="algo-field-reasoning_effort"
+              hint="Saved on the algorithm. No request reads it yet."
+            >
               <TokenSelect
                 id="algo-field-reasoning_effort"
                 value={draft.reasoning_effort}
                 options={EFFORTS}
                 onChange={(v) => set("reasoning_effort", v)}
+                describedBy="algo-field-reasoning_effort-hint"
               />
             </Field>
             <Field label="Fallback policy" id="algo-field-fallback_policy">
@@ -456,10 +486,13 @@ export function AlgoModelsPanel() {
 function Field({
   label,
   id,
+  hint,
   children,
 }: {
   label: string;
   id: string;
+  /** One short line under the control, announced with it via `aria-describedby`. */
+  hint?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -468,6 +501,11 @@ function Field({
         {label}
       </Label>
       {children}
+      {hint ? (
+        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -483,18 +521,20 @@ function TokenSelect({
   value,
   options,
   onChange,
+  describedBy,
 }: {
   id: string;
   value: string;
   options: readonly string[];
   onChange: (v: string) => void;
+  describedBy?: string;
 }) {
   return (
     <Select
       value={value || UNSET}
       onValueChange={(v) => onChange(v === UNSET ? "" : v)}
     >
-      <SelectTrigger id={id}>
+      <SelectTrigger id={id} aria-describedby={describedBy}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

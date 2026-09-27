@@ -31,9 +31,9 @@ doesn't fit the roadmap.
   `docs/MVP_DECISIONS_LOG.md` beside a `WHY` comment at the pin itself.
   **Latest stable means latest stable that is MORE than 72 hours old** — anything younger sits in a
   supply-chain and fresh-regression window, so take the previous stable and note the pending bump.
-- **⚠ Never run a broad `pnpm update` in `app/` — update the named packages.** `package.json` declares
-  `streamdown: ^2.5.0`, and `streamdown 2.6.0` clears its advisories by DELETING `mermaid` outright.
-  Its dependency list is byte-identical to 2.5.0's minus that one entry, so a range-wide update takes
+- **⚠ Never run a broad `pnpm update` in `app/` — update the named packages.** `package.json` pins
+  `streamdown` at `2.5.0`, and `streamdown 2.6.0` clears its advisories by DELETING `mermaid` outright.
+  Its dependency list is byte-identical to 2.5.0's minus that one entry, so a bump to it takes
   a silent loss of Mermaid diagram rendering and presents it as a security fix. Verified 2026-09-09
   against the npm registry. The same shape can hide in any caret range: an advisory that clears
   because the vulnerable package was REMOVED is a functional regression, not a patch — check what a
@@ -59,7 +59,7 @@ doesn't fit the roadmap.
   lowercase except proper nouns/acronyms. The PR title becomes the squash commit.
 - Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest and the storage contract
   suite are blocking. **The 70% coverage floor is NOT one of them locally**: with `cargo-llvm-cov`
-  absent it degrades to a reported SKIP (`xtask/src/main.rs:138-145`). The nightly
+  absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The nightly
   `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured DL-111
   regression tripwire: its command may be red until the result is diagnosed and either fixed
   or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a
@@ -103,10 +103,11 @@ command, so a local green is the CI result without spending runner minutes. Run 
   uncommitted files never reach it, so they cannot make a push look green.
 - Linux-only changes also run the Linux jobs (`lint`, `test`, `frontend-static`) in
   [act](https://nektos.github.io/act/) from the hook: any change under `.github/`, any path with a
-  `linux` directory component, and any file containing `target_os = "linux"`. Each job runs as
-  `act push -j <job> -W .github/workflows/ci.yml --container-architecture linux/amd64
-  -P ubuntu-latest=catthehacker/ubuntu:act-latest`; the architecture flag matches the x86_64
-  hosted runners on an Apple silicon Mac. If act or a running Docker daemon is missing, the hook
+  `linux` directory component, and any file containing `target_os = "linux"`. The exact act
+  arguments are `act_args` in `xtask/src/act.rs`: the host's own container architecture
+  (`HYLLA_ACT_ARCH` overrides it), and a container that mirrors a hosted runner — non-root user
+  `runner` with sudo (`catthehacker/ubuntu:runner-latest`) under a real init (`--init`). If act or
+  a running Docker daemon is missing, the hook
   STOPS and says so — it never skips. The hook uses a standalone `act` on PATH, else the GitHub CLI
   extension `gh act` with the same arguments. Install either: `brew install act` (other hosts: the
   act installation page) or `gh extension install nektos/gh-act`.
@@ -124,20 +125,19 @@ command, so a local green is the CI result without spending runner minutes. Run 
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 
-## Phone link
+## Pairing
 
 The phone-desktop link (`crates/hylla-remote-link`, the desktop's `app/src-tauri/src/modules/remote/`,
 the phone's `mobile/src-tauri/src/link_commands.rs`) is a network boundary. SECURITY.md,
-"Phone link", states its threat model, what it hides and what it does not, and the test that locks
+"Pairing", states its threat model, what it hides and what it does not, and the test that locks
 each property. When you change it:
 
 - **Every bound is a desktop setting.** Record buckets, the keystroke tick, the chaff tail and the
-  paced record size are declared in `remote_terminal.*` and carried to the phone sealed in ADMIT.
-  The phone compiles none. A new bound gets a key, a refusal when it is missing or unusable, a line
-  in `docs/examples/desktop-settings.toml`, and an entry in
-  `the_shipped_declaration_declares_every_remote_terminal_key_but_bind`. That TOML is not only an
-  example: the desktop writes it verbatim into a data directory that has no file yet, so a key
-  missing from it is a fresh install that refuses to start once the link is turned on.
+  paced record size are declared in settings.db's `phone_link` row and carried to the phone sealed
+  in ADMIT. The phone compiles none. A new bound gets a field in `PhoneLinkTuning`
+  (`crates/hylla-settings/src/phone_link.rs`), a value in `crates/hylla-settings/seed/phone_link.json`,
+  its leaf in `app/src-tauri/src/phone_link.rs`, and a refusal in the server when it is unusable.
+  The seed is what a fresh install serves, so a bound missing from it cannot be served at all.
 - **A wire format change updates the hostile corpus.** `tests/corpus/record_plaintext.txt` carries
   hand-built record and ADMIT plaintexts, and `responder_hello_corpus_replays_without_panic` fails
   if any expected refusal stops being reached.
@@ -152,6 +152,43 @@ each property. When you change it:
   runs both. Run it locally with `cargo xtask ci-job tauri-suites`.
 - **Tailscale is guidance, not a dependency.** Documentation recommends binding to the Tailscale
   address; the link never relies on Tailscale for its security.
+
+## Open question: formats Hylla can't parse yet
+
+Help wanted.
+
+**What happens today.**
+- If Hylla meets a file it has no parser for, it stops the whole ingest and asks you to open an issue.
+- It never guesses and never falls back silently.
+- For text files, you can re-run with the opt-in flag the error names. Hylla then splits them with a
+  simple plain-text splitter and warns loudly that the result is weaker.
+- Nodes made that way are labelled `plain-text`, so search and summaries can tell.
+
+**How the plain-text splitter works, and why.**
+- It breaks at blank lines, then single lines, then spaces, then characters, only as far as needed
+  to stay under the size you declared.
+- Chunks never share text (zero overlap). Content is stored once.
+- Much standard tooling overlaps chunks to hedge against bad breaks. We chose not to: measured
+  studies found no gain from it (Chroma's chunking evaluation; arXiv 2601.14123).
+- The graph carries some neighbour context anyway: a concept agent sees the summaries of a node's
+  immediate neighbours.
+- This is a first draft. We expect to refine it (roadmap RM48).
+- The idea comes from LangChain's recursive splitter, benbrandt/text-splitter and semchunk (all MIT)
+  and Unstructured (Apache-2.0). We reimplemented the idea; no code was copied.
+
+**How to propose a change.** We change parsing only on evidence we can reproduce.
+- Share the real data you tested on, or a public corpus, so we can run it too.
+- Show results: a benchmark, a paper, or a proven project that does it better.
+- An issue or a pull request without that is welcome as a discussion, not as a change.
+
+See roadmap items RM46, RM48 and RM49 in `docs/DEFERRED.md`.
+
+## Help wanted: cheaper re-summarising
+
+- When a node's dependency changes, the node gets a new summary even if its own bytes did not
+  change, and so does everything above it, up to the artifact.
+- That is the rule, and it costs model calls.
+- We want help making it cheaper without breaking it.
 
 ## Security issues
 

@@ -22,17 +22,42 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::handshake::{Initiator, KEY_LEN, LinkError, MAX_NOISE_MESSAGE, Session, StaticKeypair};
 use crate::link::PairingLink;
 use crate::pacing::{InputPacer, OsTail, PacingError};
-use crate::record::{Inbound, LinkBounds, RecordCodec, RecordError};
+use crate::record::{Inbound, LinkBounds, PAIRING_APPROVED, RecordCodec, RecordError};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Everything the phone keeps to RESUME: where the desktop is, the key it authenticated, and
 /// the handshake bound it last declared.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PinnedDesktop {
     pub addr: SocketAddr,
+    /// Tried alongside `addr`: the desktop's other networks, as its pairing link listed them.
+    pub also: Vec<SocketAddr>,
     pub public: [u8; KEY_LEN],
     pub handshake_timeout: Duration,
+}
+
+impl PinnedDesktop {
+    pub fn addrs(&self) -> Vec<SocketAddr> {
+        std::iter::once(self.addr)
+            .chain(self.also.iter().copied())
+            .collect()
+    }
+}
+
+/// One address that did not take a connection, with the OS's own reason.
+#[derive(Debug)]
+pub struct Unreached {
+    pub addr: SocketAddr,
+    pub error: std::io::Error,
+}
+
+/// Every address and why, in the order the desktop listed them.
+fn tried(all: &[Unreached]) -> String {
+    all.iter()
+        .map(|t| format!("{}: {}", t.addr, t.error))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +66,9 @@ pub enum ClientError {
     BadPath(String),
     #[error("handshake did not finish within {0:?}")]
     HandshakeTimeout(Duration),
+    /// No address took a TCP connection.
+    #[error("no desktop address answered: {}", tried(.0))]
+    Unreachable(Vec<Unreached>),
     /// The desktop's pre-admission refusal; deliberately uniform, so it names no cause.
     #[error("desktop refused the link: {code} {reason:?}")]
     Rejected { code: u16, reason: String },
@@ -68,6 +96,7 @@ pub struct SealedClient {
     codec: RecordCodec,
     pacer: InputPacer,
     addr: SocketAddr,
+    also: Vec<SocketAddr>,
     bounds: LinkBounds,
 }
 
@@ -81,20 +110,19 @@ impl SealedClient {
         path: &str,
     ) -> Result<Self, ClientError> {
         check_path(path)?;
-        let (initiator, hello) = Initiator::pair(
-            local,
-            link.desktop_key(),
-            link.secret().as_bytes(),
-            device_label,
-            path.as_bytes(),
-        )
-        .map_err(ClientError::Handshake)?;
         Self::establish(
-            link.addr(),
+            (link.addr(), link.addrs().skip(1).collect()),
             path,
             link.handshake_timeout(),
-            initiator,
-            hello,
+            || {
+                Initiator::pair(
+                    local,
+                    link.desktop_key(),
+                    link.secret().as_bytes(),
+                    device_label,
+                    path.as_bytes(),
+                )
+            },
         )
         .await
     }
@@ -106,59 +134,62 @@ impl SealedClient {
         path: &str,
     ) -> Result<Self, ClientError> {
         check_path(path)?;
-        let (initiator, hello) = Initiator::resume(local, &desktop.public, path.as_bytes())
-            .map_err(ClientError::Handshake)?;
         Self::establish(
-            desktop.addr,
+            (desktop.addr, desktop.also.clone()),
             path,
             desktop.handshake_timeout,
-            initiator,
-            hello,
+            || Initiator::resume(local, &desktop.public, path.as_bytes()),
         )
         .await
     }
 
-    /// `handshake_timeout` bounds connect, both handshake messages, CONFIRM and ADMIT together;
-    /// a silent desktop is otherwise an unbounded hang.
+    /// Every address still untried is dialled at once and the first to take TCP carries one
+    /// handshake, so a black-holed network costs no more than a refused one. A failure before
+    /// the reply proves the desktop's key — another host holding that address, a stale route, a
+    /// silent peer — passes over to the rest with a fresh handshake. Once the key is proven the
+    /// desktop has answered as itself, and its refusal or silence is final: re-dialling it over
+    /// another network would only ask it the same question twice. `handshake_timeout` bounds
+    /// each attempt — connect, both handshake messages, CONFIRM and ADMIT together — so a silent
+    /// host costs one bound, never an unbounded hang.
     async fn establish(
-        addr: SocketAddr,
+        (addr, also): (SocketAddr, Vec<SocketAddr>),
         path: &str,
         handshake_timeout: Duration,
-        initiator: Initiator,
-        hello: Vec<u8>,
+        start: impl Fn() -> Result<(Initiator, Vec<u8>), LinkError>,
     ) -> Result<Self, ClientError> {
-        let url = format!("ws://{addr}{path}");
-        let attempt = async {
-            // One WebSocket message is one Noise message, so nothing larger is ever legitimate.
-            let ws_config = WebSocketConfig::default()
-                .max_message_size(Some(MAX_NOISE_MESSAGE))
-                .max_frame_size(Some(MAX_NOISE_MESSAGE));
-            let (mut ws, _) =
-                tokio_tungstenite::connect_async_with_config(url, Some(ws_config), true)
-                    .await
-                    .map_err(ClientError::WebSocket)?;
-            send_binary(&mut ws, hello).await?;
-            let reply = next_binary(&mut ws, Phase::Handshake).await?;
-            let (session, confirm) = initiator
-                .read_reply(&reply)
-                .map_err(ClientError::Handshake)?;
-            send_binary(&mut ws, confirm).await?;
-            // The desktop refuses after CONFIRM with the uniform close, so only ADMIT proves
-            // admission.
-            let admit = next_binary(&mut ws, Phase::Handshake).await?;
-            let (codec, bounds) =
-                RecordCodec::admitted(session, &admit).map_err(ClientError::Record)?;
-            Ok::<_, ClientError>((ws, codec, bounds))
-        };
-        let (ws, codec, bounds) = tokio::time::timeout(handshake_timeout, attempt)
+        let listed: Vec<SocketAddr> = std::iter::once(addr).chain(also.iter().copied()).collect();
+        let mut untried = listed.clone();
+        let mut unreached: Vec<Unreached> = Vec::new();
+        let mut last: Option<ClientError> = None;
+        let (ws, codec, bounds) = loop {
+            let deadline = tokio::time::Instant::now() + handshake_timeout;
+            let Some((tcp, reached)) = connect_first(&untried, deadline, &mut unreached).await
+            else {
+                unreached.sort_by_key(|t| listed.iter().position(|a| *a == t.addr));
+                return Err(last.unwrap_or(ClientError::Unreachable(unreached)));
+            };
+            untried.retain(|a| *a != reached && !unreached.iter().any(|t| t.addr == *a));
+            let (initiator, hello) = start().map_err(ClientError::Handshake)?;
+            let mut proven = false;
+            let outcome = tokio::time::timeout_at(
+                deadline,
+                handshake(tcp, reached, path, initiator, hello, &mut proven),
+            )
             .await
-            .map_err(|_| ClientError::HandshakeTimeout(handshake_timeout))??;
+            .unwrap_or(Err(ClientError::HandshakeTimeout(handshake_timeout)));
+            match outcome {
+                Ok(linked) => break linked,
+                Err(e) if proven || untried.is_empty() => return Err(e),
+                Err(e) => last = Some(e),
+            }
+        };
         let tail = OsTail::new().map_err(ClientError::Pacing)?;
         Ok(Self {
             ws,
             codec,
             pacer: InputPacer::new(bounds.keystrokes, Box::new(tail)),
             addr,
+            also,
             bounds,
         })
     }
@@ -178,6 +209,7 @@ impl SealedClient {
     pub fn pinned(&self) -> PinnedDesktop {
         PinnedDesktop {
             addr: self.addr,
+            also: self.also.clone(),
             public: *self.session().remote_static(),
             handshake_timeout: self.bounds.handshake_timeout,
         }
@@ -241,6 +273,23 @@ impl SealedClient {
             };
             if let Some(inbound) = self.codec.open(&record).map_err(ClientError::Record)? {
                 return Ok(inbound);
+            }
+        }
+    }
+
+    /// After [`Self::pair`]: the owner's answer on the desktop. Unbounded in time on purpose: the
+    /// owner may be across the room, and the phone's user ends the wait by dropping this. `Ok`
+    /// only for [`PAIRING_APPROVED`]; any other close is `Rejected` carrying its own code.
+    pub async fn owner_answer(&mut self) -> Result<(), ClientError> {
+        loop {
+            match self.recv().await? {
+                Inbound::Frame(_) => {}
+                Inbound::Close { code, reason } if (code, reason.as_str()) == PAIRING_APPROVED => {
+                    return Ok(());
+                }
+                Inbound::Close { code, reason } => {
+                    return Err(ClientError::Rejected { code, reason });
+                }
             }
         }
     }
@@ -312,6 +361,74 @@ enum Phase {
 /// Tokio's clock, so a paused test runtime drives pacing.
 fn now() -> std::time::Instant {
     tokio::time::Instant::now().into_std()
+}
+
+/// One handshake on one connection. `proven` turns true once the reply proves the desktop's
+/// key, and stays readable when the caller's bound cancels this mid-flight.
+async fn handshake(
+    tcp: TcpStream,
+    reached: SocketAddr,
+    path: &str,
+    initiator: Initiator,
+    hello: Vec<u8>,
+    proven: &mut bool,
+) -> Result<(Socket, RecordCodec, LinkBounds), ClientError> {
+    tcp.set_nodelay(true)
+        .map_err(|e| ClientError::WebSocket(e.into()))?;
+    // One WebSocket message is one Noise message, so nothing larger is ever legitimate.
+    let ws_config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_NOISE_MESSAGE))
+        .max_frame_size(Some(MAX_NOISE_MESSAGE));
+    let (mut ws, _) = tokio_tungstenite::client_async_with_config(
+        format!("ws://{reached}{path}"),
+        MaybeTlsStream::Plain(tcp),
+        Some(ws_config),
+    )
+    .await
+    .map_err(ClientError::WebSocket)?;
+    send_binary(&mut ws, hello).await?;
+    let reply = next_binary(&mut ws, Phase::Handshake).await?;
+    let (session, confirm) = initiator
+        .read_reply(&reply)
+        .map_err(ClientError::Handshake)?;
+    *proven = true;
+    send_binary(&mut ws, confirm).await?;
+    // The desktop refuses after CONFIRM with the uniform close, so only ADMIT proves admission.
+    let admit = next_binary(&mut ws, Phase::Handshake).await?;
+    let (codec, bounds) = RecordCodec::admitted(session, &admit).map_err(ClientError::Record)?;
+    Ok((ws, codec, bounds))
+}
+
+/// The first address to take TCP; every one that failed first lands in `failed` with its own OS
+/// reason. Past `deadline` every address still dialling is added as timed out, so a caller
+/// learns every network's own answer.
+async fn connect_first(
+    addrs: &[SocketAddr],
+    deadline: tokio::time::Instant,
+    failed: &mut Vec<Unreached>,
+) -> Option<(TcpStream, SocketAddr)> {
+    let mut dialling: futures::stream::FuturesUnordered<_> = addrs
+        .iter()
+        .map(|&addr| async move { (addr, TcpStream::connect(addr).await) })
+        .collect();
+    loop {
+        match tokio::time::timeout_at(deadline, dialling.next()).await {
+            Ok(Some((addr, Ok(tcp)))) => return Some((tcp, addr)),
+            Ok(Some((addr, Err(error)))) => failed.push(Unreached { addr, error }),
+            Ok(None) => return None,
+            Err(_) => {
+                for &addr in addrs {
+                    if !failed.iter().any(|t| t.addr == addr) {
+                        failed.push(Unreached {
+                            addr,
+                            error: std::io::ErrorKind::TimedOut.into(),
+                        });
+                    }
+                }
+                return None;
+            }
+        }
+    }
 }
 
 fn check_path(path: &str) -> Result<(), ClientError> {

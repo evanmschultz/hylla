@@ -18,20 +18,32 @@ REFUSES rather than guesses:
     is the merge-abort case
   · a commit subject that is not a conventional one-liner under 72 chars
 
-Never passes --no-verify: the hooks are the point.
+Never passes --no-verify: the hooks are the point. The landing commit alone sets
+GRAPHIFY_SKIP_HOOK=1: that hook rebuilds a graph of a lane about to be deleted,
+detached and by absolute path, so it recreated the deleted lane's folder.
+
+REAPING a lane, on either path, removes everything the lane minted: its
+worktree and branch, its six build dirs (`cargo clean`), and its test runtime
+(`lanetest.release`: recorded processes stopped by exact pid + identity, its
+`cas-sim-<job>-*` simulators, its data dir). A graphify rebuild still working in
+the lane is waited for first, bounded by LAND_SETTLE_SECONDS.
 """
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# ONE source of truth for the lane naming. Four files used to hardcode it, which is why the
-# rename off cascade's `cas-` prefix never took: deleting the docs left the tools minting it.
+# ONE source of truth for the lane naming: a second hardcoded copy drifts, and a tool then mints a
+# name the sweep does not recognise as owned.
 from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
+import reap as reaptool  # noqa: E402  (`reap` is this module's own verb)
+import lanetest  # noqa: E402
 
 REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
 LANES = REPO.parent / "lanes"
@@ -39,12 +51,27 @@ SUBJECT_MAX = 72
 TYPES = ("feat", "fix", "refactor", "chore", "docs", "test", "ci", "style", "perf")
 
 
-def run(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+def run(args: list[str], cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env)
+
+
+# The lane is deleted seconds after its last commit, so graphify's post-commit rebuild of it is
+# pure waste — and, run detached with absolute paths, it recreates the deleted lane's folder.
+NO_GRAPH_REBUILD = {**os.environ, "GRAPHIFY_SKIP_HOOK": "1"}
+
+
+class Refusal(RuntimeError):
+    pass
 
 
 def changed_paths(cwd: Path) -> set[str]:
-    out = run(["git", "status", "--porcelain"], cwd).stdout
+    """Uncommitted paths. A `git status` that FAILS is a refusal, never an empty set: an empty set
+    reads as a clean lane, and `worktree remove --force` then deletes whatever it could not read."""
+    done = run(["git", "status", "--porcelain"], cwd)
+    if done.returncode != 0:
+        raise Refusal(f"git status in {cwd} failed (exit {done.returncode}): "
+                      f"{(done.stderr or done.stdout).strip()}; cannot tell work from trash")
+    out = done.stdout
     paths = set()
     for line in out.splitlines():
         if len(line) > 3:
@@ -93,6 +120,8 @@ SCRATCH_MARKER = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 
+SCRATCH_MARKER_SOURCES = frozenset({".claude/tools/land.py", ".claude/tools/land_test.py"})
+
 
 def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     """Paths whose own comments say they are not meant to be kept.
@@ -104,6 +133,10 @@ def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     """
     found = set()
     for rel in paths:
+        # The two files that DEFINE the marker quote every spelling it hunts,
+        # so a content scan can never land an edit to either of them.
+        if rel in SCRATCH_MARKER_SOURCES:
+            continue
         target = lane / rel
         if not target.is_file():
             continue
@@ -144,39 +177,212 @@ def readiness(lane_name: str) -> tuple[list[str], set[str]]:
     return problems, lane_paths
 
 
+GENERATED = "graphify-out"
+# The graphify hook's own ceiling is 600 s; most rebuilds end in seconds. Past this, land proceeds
+# and says which pid may still write, rather than holding the landing for the whole ceiling.
+SETTLE_S = float(os.environ.get("LAND_SETTLE_SECONDS", "300"))
+
+
+def cwd_holders(lane: Path) -> list[int]:
+    """Pids whose working directory is inside `lane`, per one `lsof -d cwd` listing.
+
+    The graphify post-commit hook rebuilds detached with its cwd in the lane and writes by
+    ABSOLUTE path, so after the lane is deleted it recreates `<lane>/graphify-out`. Waiting for
+    these pids is the only point at which that can be prevented without killing someone's process.
+    """
+    out = run(["lsof", "-n", "-P", "-w", "-a", "-d", "cwd", "-Fpn"], Path("/"))
+    real = os.path.realpath(lane)
+    pids, pid = [], None
+    for line in out.stdout.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n") and pid is not None and pid != os.getpid():
+            path = line[1:]
+            if path == real or path.startswith(real + os.sep):
+                pids.append(pid)
+    return sorted(set(pids))
+
+
+def _alive(pid: int) -> bool:
+    # `kill(pid, 0)` succeeds on a zombie, which can write nothing; `identity` reads it as gone.
+    return lanetest.identity(pid) is not None
+
+
+def _is_graphify(pid: int) -> bool:
+    # Waited on, never killed: a name match may choose whom to WAIT for, never whom to stop.
+    return "graphify" in run(["ps", "-o", "command=", "-p", str(pid)], Path("/")).stdout
+
+
+def settle(lane: Path) -> list[int]:
+    """Wait, bounded, for the graphify rebuilds working in the lane. Returns those still running.
+
+    Any other process working in the lane is reported and not waited for: land runs on finished
+    work, and a shell parked in the lane would otherwise hold every landing for the whole bound.
+    """
+    holders = cwd_holders(lane) if lane.is_dir() else []
+    others = [p for p in holders if not _is_graphify(p)]
+    if others:
+        print(f"NOTE pids {others} have their cwd in the lane; not waited for")
+    holders = [p for p in holders if p not in others]
+    if holders:
+        print(f"waiting up to {SETTLE_S:g}s for pids {holders} working in the lane "
+              "(graphify's post-commit rebuild writes into it)")
+    deadline = time.monotonic() + SETTLE_S
+    while holders and time.monotonic() < deadline:
+        holders = [p for p in holders if _alive(p)]
+        if holders:
+            time.sleep(0.5)
+    if holders:
+        print(f"NOTE pids {holders} still run; they may recreate {lane / GENERATED} after it is "
+              f"deleted: `land.py {lane.name[len(PREFIX):]} --reap` removes that later")
+    return holders
+
+
+def _only_generated(lane: Path) -> bool:
+    return lane.is_dir() and sorted(p.name for p in lane.iterdir()) in ([], [GENERATED])
+
+
+def _drop_generated_lane(lane: Path) -> bool:
+    """Delete a deregistered lane that holds only regenerated output. True when it is gone.
+
+    Deletes `graphify-out` by name and then `rmdir`s the lane, never `rmtree` on the lane itself:
+    `rmdir` fails on anything written after the check, so work landing in that window survives.
+    """
+    shutil.rmtree(lane / GENERATED, ignore_errors=True)
+    try:
+        lane.rmdir()
+    except OSError:
+        pass  # the verdict is whether the lane is gone, asked below, never the call's success
+    return not os.path.lexists(lane)
+
+
+def remove_worktree(lane: Path) -> int:
+    """`git worktree remove`, finishing a lane git already deregistered.
+
+    `worktree remove --force` DEREGISTERS the lane before deleting its files, so a writer racing
+    the delete leaves "Directory not empty" with the lane already gone from git — and a retry then
+    reads "is not a working tree". Both mean the same state: finish it by hand when the folder
+    holds nothing but regenerated output, refuse when it holds anything else.
+    """
+    step = "reap worktree"
+    cmd = ["git", "worktree", "remove", "--force", str(lane)]
+    done = run(cmd, REPO)
+    if done.returncode == 0:
+        print(f"ok {step}")
+        return 0
+    err = done.stderr.strip() or done.stdout.strip()
+    if "not empty" in err:
+        shutil.rmtree(lane / GENERATED, ignore_errors=True)
+        done = run(cmd, REPO)
+        if done.returncode == 0:
+            print(f"ok {step} (after regenerated output)")
+            return 0
+        err = done.stderr.strip() or done.stdout.strip()
+    if "is not a working tree" in err:
+        if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
+            held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
+            print(f"FAILED at {step}: deregistered but still holds {held}", file=sys.stderr)
+            return 1
+        print(f"ok {step} (already deregistered)")
+        return 0
+    print(f"FAILED at {step}: {err}", file=sys.stderr)
+    return 1
+
+
 def reap(lane: Path, branch: str) -> int:
-    # The commit hook regenerates graphify-out inside the lane and it is
-    # gitignored, so `worktree remove` DEREGISTERS the lane and THEN fails with
-    # "Directory not empty" — leaving a folder that git no longer knows about
-    # and that the next `worktree add` on the same name refuses.
-    generated = lane / "graphify-out"
+    running = settle(lane)
+    generated = lane / GENERATED
     if generated.is_dir():
         shutil.rmtree(generated, ignore_errors=True)
         print("ok clear generated output")
 
-    for step, cmd in (
-        ("reap worktree", ["git", "worktree", "remove", "--force", str(lane)]),
-        ("reap branch", ["git", "branch", "-d", branch]),
-    ):
-        done = run(cmd, REPO)
-        if done.returncode != 0:
-            err = done.stderr.strip() or done.stdout.strip()
-            # A lane already deregistered by a half-failed remove is the case
-            # this tool exists to clean up, not a reason to stop.
-            if step == "reap worktree" and "is not a working tree" in err:
-                print("ok reap worktree (already deregistered)")
-                continue
-            if step == "reap branch" and "not found" in err:
-                print("ok reap branch (already gone)")
-                continue
-            print(f"FAILED at {step}: {err}", file=sys.stderr)
-            return 1
-        print(f"ok {step}")
+    if rc := remove_worktree(lane):
+        return rc
+    done = run(["git", "branch", "-d", branch], REPO)
+    if done.returncode == 0:
+        print("ok reap branch")
+    elif "not found" in (done.stderr + done.stdout):
+        print("ok reap branch (already gone)")
+    else:
+        print(f"FAILED at reap branch: {(done.stderr or done.stdout).strip()}", file=sys.stderr)
+        return 1
 
-    if lane.exists():
-        shutil.rmtree(lane, ignore_errors=True)
-        run(["git", "worktree", "prune"], REPO)
-        print("ok prune leftover")
+    # A writer that outlived the settle bound can recreate the folder after the remove.
+    deadline = time.monotonic() + (SETTLE_S if running else 0)
+    while True:
+        if _only_generated(lane):
+            _drop_generated_lane(lane)
+        running = [p for p in running if _alive(p)]
+        if not running or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
+        held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
+        print(f"FAILED at reap worktree: {lane} came back holding {held}", file=sys.stderr)
+        return 1
+    run(["git", "worktree", "prune"], REPO)
+    job = lane.name[len(PREFIX):]
+    root = scratch_root()
+    if root is None:
+        return 1
+    return clean_build_dirs(job, root) or release_test_runtime(job, root)
+
+
+def scratch_root() -> Path | None:
+    found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
+    if found.returncode != 0:
+        print(f"FAILED: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
+        return None
+    return Path(found.stdout.strip())
+
+
+def release_test_runtime(job: str, root: Path) -> int:
+    """Stop what `lanes.py app|sim` launched for the lane, then delete its test data dir."""
+    if not lanetest.valid_job(job):
+        # lanes.py never mints a test runtime for such a name, so there is nothing of it to stop.
+        return 0
+    try:
+        report = lanetest.release(job, str(root))
+    except (reaptool.ReapError, lanetest.LaneTestError, OSError) as e:
+        print(f"FAILED at release test runtime: {e}", file=sys.stderr)
+        return 1
+    text = lanetest.format_release(report)
+    if text:
+        print(text)
+    return 1 if report["failed"] else 0
+
+
+def clean_build_dirs(job: str, root: Path | None = None) -> int:
+    """`cargo clean` every build dir this lane owned, as `reaptool.lane_build_dirs` names them.
+
+    Which names are this lane's, and which another live lane or the Dev app owns,
+    is decided there for `reap_lane` too. `reaptool.cargo_clean` refuses a held
+    build lock and a dir cargo did not make. A kept dir is reported, not a
+    failure; an ownership listing that cannot be trusted is a failure.
+    """
+    if root is None:
+        found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
+        if found.returncode != 0:
+            print(f"FAILED at clean build dirs: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
+            return 1
+        root = Path(found.stdout.strip())
+    dirs, undecidable = reaptool.lane_build_dirs(job, REPO)
+    if undecidable:
+        print(f"FAILED at clean build dirs: {undecidable}; cleaned nothing", file=sys.stderr)
+        return 1
+    for name, why in dirs:
+        target = root / name
+        if not target.is_dir():
+            continue
+        if why:
+            print(f"kept {name}: {why}")
+            continue
+        status, detail = reaptool.cargo_clean(str(target), REPO)
+        if status == "failed":
+            print(f"FAILED at clean {target.name}: {detail}", file=sys.stderr)
+            return 1
+        print(f"ok clean {target.name} ({detail})" if status == "cleaned"
+              else f"kept {target.name}: {detail}")
     return 0
 
 
@@ -191,9 +397,20 @@ def main() -> int:
     lane_dir = LANES / f"{PREFIX}{args.lane}"
     branch_name = f"{BRANCH_PREFIX}{args.lane}"
 
+    try:
+        return _main(args, lane_dir, branch_name)
+    except Refusal as e:
+        print(f"REFUSE: {e}", file=sys.stderr)
+        return 1
+
+
+def _main(args, lane_dir: Path, branch_name: str) -> int:
     if args.reap:
         refusals = []
-        if changed_paths(lane_dir):
+        # A checkout (`.git` present) must prove itself clean. A folder git already deregistered
+        # has no status to ask; `remove_worktree` deletes it only when it holds nothing but
+        # regenerated output.
+        if os.path.lexists(lane_dir / ".git") and changed_paths(lane_dir):
             refusals.append("lane holds uncommitted work; land it instead of reaping it")
         exists = run(["git", "branch", "--list", branch_name], REPO).stdout.strip()
         merged = run(["git", "branch", "--merged", "main", "--list", branch_name], REPO)
@@ -224,12 +441,12 @@ def main() -> int:
 
     lane = LANES / f"{PREFIX}{args.lane}"
     branch = f"{BRANCH_PREFIX}{args.lane}"
-    for step, cmd, cwd in (
-        ("stage", ["git", "add", "-A"], lane),
-        ("commit", ["git", "commit", "-q", "-m", args.message], lane),
-        ("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"], REPO),
+    for step, cmd, cwd, env in (
+        ("stage", ["git", "add", "-A"], lane, None),
+        ("commit", ["git", "commit", "-q", "-m", args.message], lane, NO_GRAPH_REBUILD),
+        ("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"], REPO, None),
     ):
-        done = run(cmd, cwd)
+        done = run(cmd, cwd, env)
         if done.returncode != 0:
             print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)
             return 1

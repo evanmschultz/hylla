@@ -1,18 +1,65 @@
 import { Button } from "@/components/ui/button";
 import { LinkDot } from "@/lib/remote/LinkDot";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
+import { REMOTE_FAULT_EVENT } from "@/lib/remote/PhoneLinkFault";
+import { REMOTE_PAIR_REQUESTS_EVENT } from "@/lib/remote/PhoneWaiting";
 import {
+  type PairingStatus,
   type PhoneLinkClient,
   tauriPhoneLinkClient,
   usePhoneLink,
 } from "@/lib/remote/phoneLink";
 import { SectionHeader } from "@/settings/components/SectionHeader";
+import {
+  type PhoneLinkSettingsClient,
+  PhoneLinkSettingsForm,
+  ProblemDetails,
+  problemHeadline,
+  tauriPhoneLinkSettingsClient,
+} from "./PhoneLinkSettings";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { type JSX, useEffect, useState } from "react";
+import { type JSX, useEffect, useRef, useState } from "react";
 
-/** `REMOTE_FAULT_EVENT` in `src-tauri/src/lib.rs`. */
-const REMOTE_FAULT_EVENT = "hylla:remote-terminal-fault";
+/** `FaultKind::name` in `src-tauri/src/modules/remote/pairing.rs`. */
+export type FaultKind = "wrongKey" | "desktopPaused";
+
+/** `FaultView` in `src-tauri/src/lib.rs`; `atUnix` is unix seconds. */
+export interface LastFault {
+  kind: FaultKind;
+  atUnix: number;
+}
+
+/** What is still true, then the one act that clears it. */
+interface Reason {
+  what: string;
+  fix: string;
+}
+
+/**
+ * Two short lines per reason. The backend sends a kind and never prose, so the
+ * wording lives here, next to the screen it is read on.
+ */
+const FAULT: Record<FaultKind, Reason> = {
+  wrongKey: {
+    what: "Couldn't prove it was this phone.",
+    fix: "Pair it again: scan the code.",
+  },
+  desktopPaused: {
+    what: "You had phones held off.",
+    fix: "Open Hylla on the phone to reconnect.",
+  },
+};
+
+/**
+ * A hold still ON makes `desktopPaused`'s past tense false and its advice
+ * useless: the desktop goes on refusing whatever the phone does. That is the
+ * state this row is read in most often, so it gets its own wording.
+ */
+const HELD_OFF_NOW: Reason = {
+  what: "Phones are held off right now.",
+  fix: "Choose Resume to let this phone back on.",
+};
 
 /** `DeviceView` in `src-tauri/src/lib.rs`; both instants are unix seconds. */
 export interface PairedDevice {
@@ -22,6 +69,8 @@ export interface PairedDevice {
   expiresAt: number;
   /** The fingerprint the phone shows for its own key. */
   fingerprint: string;
+  /** Why its last attempt did not land; absent once it connects. */
+  lastFault?: LastFault | null;
 }
 
 /** `AutoRevokedView` in `src-tauri/src/lib.rs`. */
@@ -31,6 +80,18 @@ export interface AutoRevoked {
   /** Failed authentications that reached the declared limit. */
   failures: number;
 }
+
+/** `PairRequest` in `src-tauri/src/modules/remote/requests.rs`. */
+export interface PairRequest {
+  id: string;
+  /** The name the phone gave itself. Anyone can send any name. */
+  label: string;
+  fingerprint: string;
+  /** What that phone's screen shows while it waits. */
+  code: string;
+}
+
+export { REMOTE_PAIR_REQUESTS_EVENT };
 
 /** `PairingView` in `src-tauri/src/lib.rs`. */
 export type PairingView =
@@ -46,13 +107,12 @@ export type PairingView =
       devices: PairedDevice[];
       /** Phones the desktop unpaired by itself. Empty is the ordinary case. */
       autoRevoked: AutoRevoked[];
+      /** Phones that scanned the code and wait for Allow or Deny. */
+      requests: PairRequest[];
     }
   | {
-      /** Nothing declares a bind: a state to explain, not a fault. */
+      /** The link is off in settings: a state, not a fault. */
       state: "off";
-      settingsFile: string;
-      key: string;
-      envVar: string;
     };
 
 export type { LiveConnection } from "@/lib/remote/phoneLink";
@@ -66,7 +126,14 @@ export interface PairingClient extends PhoneLinkClient {
   revokeDevice(id: string): Promise<PairingView>;
   /** A new desktop key: every phone must pair again. */
   rotate(): Promise<PairingView>;
+  /** Allow or Deny a phone that scanned the code. */
+  decide(id: string, allow: boolean): Promise<PairingView>;
   onFault(listener: FaultListener): Promise<() => void>;
+  /** Fires when a phone starts or stops waiting. */
+  onRequests(listener: () => void): Promise<() => void>;
+  /** This panel is mounted, or gone: while it is on screen a scan is asked
+   * about here and nowhere else. */
+  showing(shown: boolean): Promise<void>;
 }
 
 const tauriPairingClient: PairingClient = {
@@ -74,11 +141,21 @@ const tauriPairingClient: PairingClient = {
   show: () => invoke<PairingView>("remote_pairing_show"),
   revokeDevice: (id) => invoke<PairingView>("remote_device_revoke", { id }),
   rotate: () => invoke<PairingView>("remote_link_rotate"),
+  decide: (id, allow) =>
+    invoke<PairingView>("remote_pairing_decide", { id, allow }),
   onFault: (listener) =>
     listen<string | null>(REMOTE_FAULT_EVENT, (event) =>
       listener(event.payload),
     ),
+  onRequests: (listener) =>
+    listen<PairRequest[]>(REMOTE_PAIR_REQUESTS_EVENT, () => listener()),
+  showing: (shown) => invoke("remote_pairing_panel", { shown }),
 };
+
+/** Puts the link on the clipboard without ever drawing it on screen. */
+export type CopyText = (text: string) => Promise<void>;
+
+const copyToClipboard: CopyText = (text) => navigator.clipboard.writeText(text);
 
 type State =
   | { kind: "loading" }
@@ -93,26 +170,222 @@ function when(unix: number): string {
   return new Date(unix * 1000).toLocaleString();
 }
 
+/** Beside the phone it belongs to, never once for the link: a reason on the
+ * wrong row answers a question nobody asked about that phone. */
+function DeviceFault({
+  fault,
+  paused,
+}: {
+  fault: LastFault;
+  paused: boolean;
+}): JSX.Element {
+  const { what, fix } =
+    paused && fault.kind === "desktopPaused" ? HELD_OFF_NOW : FAULT[fault.kind];
+  return (
+    <span
+      role="alert"
+      data-tone="error"
+      data-testid="pairing-device-fault"
+      className="mt-1 flex flex-col text-[12px] text-destructive"
+    >
+      <span>{what}</span>
+      <span>{fix}</span>
+      <span className="text-[11px] text-muted-foreground">
+        Last tried {when(fault.atUnix)}
+      </span>
+    </span>
+  );
+}
+
+function Problem({ text }: { text: string }): JSX.Element {
+  return (
+    <div className="flex flex-col gap-1">
+      <div
+        role="alert"
+        data-tone="error"
+        className="text-[12px] text-destructive"
+      >
+        {problemHeadline(text)}
+      </div>
+      <ProblemDetails problem={text} />
+    </div>
+  );
+}
+
+/**
+ * The code shows at once: scanning it only asks, and nothing pairs until
+ * Allow here, so a photo of it is worth nothing.
+ */
+function ScanCode({
+  qrSvg,
+  onCopy,
+  copied,
+}: {
+  qrSvg: string;
+  onCopy: () => void;
+  copied: boolean;
+}): JSX.Element {
+  return (
+    <div
+      data-testid="pairing-qr-block"
+      className="flex flex-col items-start gap-3"
+    >
+      <img
+        data-testid="pairing-qr"
+        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg)}`}
+        alt="Pairing QR code for this computer"
+        className="size-56 rounded-lg bg-white p-3"
+      />
+      <p className="text-[13px] font-medium">
+        On your phone, open Hylla and tap Scan QR code.
+      </p>
+      <p className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted-foreground">
+        <span>No camera?</span>
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto p-0 text-[12px]"
+          onClick={onCopy}
+        >
+          Copy link
+        </Button>
+        <span role="status" data-testid="pairing-copied">
+          {copied ? "Copied. Paste it in Hylla on your phone." : ""}
+        </span>
+      </p>
+    </div>
+  );
+}
+
+/** Deny's focus ring, drawn on programmatic focus too: the safe answer must be
+ * seen to be the one Enter presses. */
+export const DENY_FOCUS =
+  "focus:border-ring focus:ring-3 focus:ring-ring focus-visible:ring-ring focus:ring-offset-2 focus:ring-offset-background";
+
+/** The one question a scan raises. The question takes the code's place, so
+ * the next action is never in doubt. The match code is the check: a name is
+ * whatever the phone sent. Deny takes focus, so Enter never allows. */
+function Ask({
+  request,
+  busy,
+  first,
+  onAnswer,
+}: {
+  request: PairRequest;
+  busy: boolean;
+  first: boolean;
+  onAnswer: (allow: boolean) => void;
+}): JSX.Element {
+  const deny = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (first) deny.current?.focus();
+  }, [first]);
+  return (
+    <div
+      data-testid="pairing-request"
+      className="flex flex-col gap-3 rounded-lg border border-primary/40 p-4"
+    >
+      <p className="text-[15px] font-semibold">
+        Allow “{request.label || "A phone"}” to use this computer?
+      </p>
+      <div className="flex flex-col gap-1">
+        <p className="text-[12px]">Allow only if your phone shows:</p>
+        <p
+          data-testid="pairing-request-code"
+          className="font-mono text-3xl font-semibold tracking-wider"
+        >
+          {request.code}
+        </p>
+      </div>
+      <div className="flex gap-2">
+        <Button size="sm" disabled={busy} onClick={() => onAnswer(true)}>
+          Allow
+        </Button>
+        <Button
+          ref={deny}
+          size="sm"
+          variant="outline"
+          className={DENY_FOCUS}
+          disabled={busy}
+          onClick={() => onAnswer(false)}
+        >
+          Deny
+        </Button>
+      </div>
+      <details className="text-[11px] text-muted-foreground">
+        <summary className="cursor-pointer">Phone fingerprint</summary>
+        <code
+          data-testid="pairing-request-fingerprint"
+          className="select-text break-all font-mono"
+        >
+          {request.fingerprint}
+        </code>
+      </details>
+    </div>
+  );
+}
+
 export function PairingPanel({
   client = tauriPairingClient,
+  settingsClient = tauriPhoneLinkSettingsClient,
+  copy = copyToClipboard,
 }: {
   client?: PairingClient;
+  settingsClient?: PhoneLinkSettingsClient;
+  copy?: CopyText;
 }): JSX.Element {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   /** Kept apart from `state` so a failed action leaves the list to retry from. */
   const [actionError, setActionError] = useState<string | null>(null);
-  /** Keyed by link so a fresh offer starts hidden again: the QR is the secret, readable from across a room. */
-  const [revealedLink, setRevealedLink] = useState<string | null>(null);
-  // Holding the link is the indicator's; this list only marks who is on it.
-  const { live } = usePhoneLink(client);
+  /** The link last copied: a fresh offer is a new link, so "Copied." clears. */
+  const [copiedLink, setCopiedLink] = useState<string | null>(null);
+  /** With a phone on the link the code waits behind "Pair another phone". */
+  const [another, setAnother] = useState(false);
+  /** The phone that paired while this panel was open, named until it leaves. */
+  const [justPaired, setJustPaired] = useState<PairedDevice | null>(null);
+  const [denied, setDenied] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  /** Already shown under the switch; repeating it lower down is noise. */
+  const [switchProblem, setSwitchProblem] = useState<string | null>(null);
+  /** `null` until the row is read, so the dot never guesses. */
+  const [pairing, setPairing] = useState<PairingStatus | null>(null);
+  // Holding the link is the indicator's; this list only marks who is on it,
+  // and reads the hold so a stale reason cannot claim a phone may reconnect.
+  const { live, paused } = usePhoneLink(client);
+  /** Every device id seen, so a new one is told apart from a reconnect. */
+  const known = useRef<Set<string> | null>(null);
+
+  const adopt = (view: PairingView) => {
+    if (view.state === "on") {
+      const seen = known.current;
+      const fresh = view.devices.filter(
+        (d) => seen !== null && !seen.has(d.id),
+      );
+      if (fresh.length > 0) {
+        setJustPaired(fresh[fresh.length - 1]);
+        setAnother(false);
+      }
+      // A revoke, a rotation or an expiry takes the phone away, and its line with it.
+      const ids = new Set(view.devices.map((d) => d.id));
+      setJustPaired((was) => (was !== null && !ids.has(was.id) ? null : was));
+      known.current = ids;
+      // The next scan is a new question; the last Deny is not news any more.
+      if (view.requests.length > 0) setDenied(false);
+    } else {
+      setJustPaired(null);
+    }
+    setState({ kind: "ready", view });
+  };
+  const adoptRef = useRef(adopt);
+  adoptRef.current = adopt;
 
   useEffect(() => {
     let live = true;
     const show = () =>
       client.show().then(
-        (view) => live && setState({ kind: "ready", view }),
+        (view) => live && adoptRef.current(view),
         (e) => live && setState({ kind: "error", message: message(e) }),
       );
     void show();
@@ -120,24 +393,87 @@ export function PairingPanel({
     // the recovery minted rather than restoring a stale one.
     const unlisten = client.onFault((fault) => {
       if (!live) return;
+      // A fault or its clearing can start or stop the listener.
+      setRefresh((n) => n + 1);
       if (fault === null) void show();
       else setState({ kind: "error", message: fault });
+    });
+    // A phone that scanned is asked about at once, and one that hung up is
+    // no longer asked about.
+    const unasked = client.onRequests(() => {
+      if (live) void show();
     });
     return () => {
       live = false;
       void unlisten.then((stop) => stop());
+      void unasked.then((stop) => stop());
     };
   }, [client]);
 
+  // The main window's dialog would otherwise ask the same question a second
+  // time, behind this always-on-top window.
+  useEffect(() => {
+    let live = true;
+    client.showing(true).catch((e: unknown) => {
+      if (live) setActionError(message(e));
+    });
+    return () => {
+      live = false;
+      client.showing(false).catch((e: unknown) => {
+        // Unmounted, so no surface is left to show it in; a window that
+        // closed is forgotten by the backend on its own.
+        console.error(`Pairing panel could not say it closed: ${message(e)}`);
+      });
+    };
+  }, [client]);
+
+  const reshow = () =>
+    client.show().then(
+      (view) => adoptRef.current(view),
+      (e) => setState({ kind: "error", message: message(e) }),
+    );
+
+  // A phone that just scanned joins the link before this panel knows it
+  // enrolled; its arrival is the cue to read the list and a fresh code.
+  const onLink = live.map((c) => c.deviceId).join(",");
+  useEffect(() => {
+    const seen = known.current;
+    if (seen === null || onLink === "") return;
+    if (!onLink.split(",").some((id) => !seen.has(id))) return;
+    let live = true;
+    client.show().then(
+      (view) => live && adoptRef.current(view),
+      (e) => live && setState({ kind: "error", message: message(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, onLink]);
+
+  /** `true` once the action landed. */
   const perform = async (run: () => Promise<PairingView>) => {
     setBusy(true);
     setActionError(null);
+    setDenied(false);
     try {
-      setState({ kind: "ready", view: await run() });
+      adopt(await run());
+      return true;
     } catch (e) {
       setActionError(message(e));
+      return false;
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** A Deny leaves nothing behind to show it worked, so it says so, and the
+   * new code it minted is put in front even with a phone paired. */
+  const answer = async (id: string, allow: boolean) => {
+    const landed = await perform(() => client.decide(id, allow));
+    if (landed && !allow) {
+      setAnother(true);
+      setJustPaired(null);
+      setDenied(true);
     }
   };
 
@@ -146,70 +482,113 @@ export function PairingPanel({
     await perform(() => client.rotate());
   };
 
-  const off = state.kind === "ready" && state.view.state === "off";
-  const offerLink =
-    state.kind === "ready" && state.view.state === "on"
-      ? state.view.link
-      : null;
+  const view = state.kind === "ready" ? state.view : null;
+  const on = view?.state === "on" ? view : null;
+  const phoneOnLink =
+    on?.devices.some((d) => live.some((c) => c.deviceId === d.id)) ?? false;
+  const asking = on?.requests ?? [];
+  // Once a phone is paired or on the link, the next phone is the exception.
+  const showCode =
+    on !== null && (another || (justPaired === null && !phoneOnLink));
+
+  const onCopy = async () => {
+    if (on === null) return;
+    setActionError(null);
+    try {
+      await copy(on.link);
+      setCopiedLink(on.link);
+    } catch (e) {
+      setActionError(`Couldn't copy the link.\n${message(e)}`);
+    }
+  };
+
+  const more = (
+    <div className="flex flex-col gap-4">
+      {on !== null && (
+        <div className="flex flex-col gap-1 text-[12px]">
+          <span className="font-medium">This computer's fingerprint</span>
+          <code
+            data-testid="pairing-fingerprint"
+            className="select-text break-all font-mono text-[11px] text-muted-foreground"
+          >
+            {on.fingerprint}
+          </code>
+        </div>
+      )}
+      {confirming ? (
+        <div
+          data-testid="pairing-rotate-confirm"
+          className="flex flex-col gap-2 rounded-md border border-destructive/50 px-3 py-2 text-[12px]"
+        >
+          <span>Every paired phone is unpaired and must scan again.</span>
+          <div className="flex gap-2">
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={busy}
+              onClick={() => void rotate()}
+            >
+              Rotate key
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || on === null}
+            onClick={() => setConfirming(true)}
+          >
+            Rotate key (unpair every phone)
+          </Button>
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-start justify-between gap-3">
         <SectionHeader
-          title="Pair a phone"
-          description="Open this link in the phone app to reach this desktop's terminals."
+          title="Pairing"
+          description="Use this computer's terminals from your phone."
         />
-        <PhoneLinkDot client={client} always />
+        {pairing !== null && (
+          <PhoneLinkDot client={client} always pairing={pairing} />
+        )}
       </div>
-      {state.kind === "loading" && (
-        <div role="status" className="text-sm text-muted-foreground">
-          Loading pairing code…
-        </div>
-      )}
-      {state.kind === "error" && (
-        <div
-          role="alert"
-          data-tone="error"
-          className="text-[12px] text-destructive"
-        >
-          {state.message}
-        </div>
-      )}
-      {actionError !== null && (
-        <div
-          role="alert"
-          data-tone="error"
-          className="text-[12px] text-destructive"
-        >
-          {actionError}
-        </div>
-      )}
-      {state.kind === "ready" && state.view.state === "off" && (
-        <div
-          role="status"
-          data-testid="pairing-off"
-          className="flex flex-col gap-2 text-[12px] text-muted-foreground"
-        >
-          <span>
-            The remote terminal is off: nothing declares{" "}
-            <code className="font-mono">{state.view.key}</code>.
-          </span>
-          <span>
-            Uncomment <code className="font-mono">bind</code> in{" "}
-            <code
-              data-testid="pairing-settings-file"
-              className="select-text break-all font-mono"
-            >
-              {state.view.settingsFile}
-            </code>{" "}
-            (or set <code className="font-mono">{state.view.envVar}</code> in
-            the launch environment), then relaunch Hylla.
-          </span>
-        </div>
-      )}
-      {state.kind === "ready" &&
-        state.view.state === "on" &&
-        state.view.autoRevoked.map((gone) => (
+      <PhoneLinkSettingsForm
+        client={settingsClient}
+        onSaved={() => {
+          // A saved row supersedes whatever the last action failed on.
+          setActionError(null);
+          void reshow();
+        }}
+        refresh={refresh}
+        onProblem={setSwitchProblem}
+        onStatus={setPairing}
+        more={more}
+      >
+        {state.kind === "loading" && pairing === "on" && (
+          <div role="status" className="text-sm text-muted-foreground">
+            Loading pairing code…
+          </div>
+        )}
+        {state.kind === "error" && state.message !== switchProblem && (
+          <Problem text={state.message} />
+        )}
+        {actionError !== null && actionError !== switchProblem && (
+          <Problem text={actionError} />
+        )}
+        {on?.autoRevoked.map((gone) => (
           <div
             key={gone.fingerprint}
             role="status"
@@ -220,7 +599,7 @@ export function PairingPanel({
             <span>
               Something failed {gone.failures} times to prove it was that phone.
             </span>
-            <span>Pair it again with the code below.</span>
+            <span>Scan the code again to pair it.</span>
             <details className="text-[11px] text-muted-foreground">
               <summary className="cursor-pointer">Details</summary>
               <code
@@ -232,172 +611,146 @@ export function PairingPanel({
             </details>
           </div>
         ))}
-      {state.kind === "ready" && state.view.state === "on" && (
-        <>
-          <div className="flex flex-col gap-2">
-            <code
-              data-testid="pairing-code"
-              className="select-text break-all rounded-md bg-muted px-3 py-2 font-mono text-[12px]"
-            >
-              {state.view.link}
-            </code>
-            <span className="text-[11px] text-muted-foreground">
-              One phone can pair with this link. Expires{" "}
-              {when(state.view.expiresAtUnix)}
-            </span>
-            <div
-              data-testid="pairing-qr-block"
-              className="flex flex-col items-start gap-2"
-            >
-              {revealedLink === state.view.link ? (
-                <>
-                  <img
-                    src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(state.view.qrSvg)}`}
-                    alt="QR code of the pairing link"
-                    className="size-48 rounded-md bg-white p-2"
+        {on !== null && justPaired !== null && (
+          <p
+            role="status"
+            data-testid="pairing-just-paired"
+            className="text-[13px] font-medium"
+          >
+            <span aria-hidden="true">✓ </span>
+            {justPaired.label} is paired.
+          </p>
+        )}
+        {on !== null && (
+          <div aria-live="polite" className="flex flex-col gap-3">
+            {asking.length > 0 ? (
+              <>
+                {asking.length > 1 && (
+                  <p
+                    data-testid="pairing-request-count"
+                    className="text-[13px] font-medium"
+                  >
+                    {asking.length} phones are waiting. Allow only yours.
+                  </p>
+                )}
+                {asking.map((request, i) => (
+                  <Ask
+                    key={request.id}
+                    request={request}
+                    busy={busy}
+                    first={i === 0}
+                    onAnswer={(allow) => void answer(request.id, allow)}
                   />
-                  <span className="text-[11px] text-muted-foreground">
-                    Scan with the Hylla app, not the Camera app
-                  </span>
-                </>
-              ) : (
+                ))}
+              </>
+            ) : showCode ? (
+              <>
+                {denied && (
+                  <p
+                    role="status"
+                    data-testid="pairing-denied"
+                    className="text-[13px] font-medium"
+                  >
+                    Denied. New code shown.
+                  </p>
+                )}
+                <ScanCode
+                  qrSvg={on.qrSvg}
+                  copied={copiedLink === on.link}
+                  onCopy={() => void onCopy()}
+                />
+              </>
+            ) : (
+              <div>
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setRevealedLink(offerLink)}
+                  onClick={() => {
+                    setAnother(true);
+                    setJustPaired(null);
+                  }}
                 >
-                  Show QR code
+                  Pair another phone
                 </Button>
-              )}
-              <span className="text-[11px] text-muted-foreground">
-                This desktop:{" "}
-                <code
-                  data-testid="pairing-fingerprint"
-                  className="select-text font-mono"
-                >
-                  {state.view.fingerprint}
-                </code>
-              </span>
-            </div>
+              </div>
+            )}
           </div>
+        )}
+        {on !== null && on.devices.length > 0 && (
           <div className="flex flex-col gap-2">
             <h3 className="text-[12px] font-medium">Paired phones</h3>
-            {state.view.devices.length === 0 ? (
-              <span
-                data-testid="pairing-no-devices"
-                className="text-[12px] text-muted-foreground"
-              >
-                No phone is paired.
-              </span>
-            ) : (
-              <ul className="flex flex-col gap-2">
-                {state.view.devices.map((device) => (
-                  <li
-                    key={device.id}
-                    data-testid="pairing-device"
-                    className="flex items-center justify-between gap-3 rounded-md border px-3 py-2"
-                  >
-                    <div className="flex min-w-0 flex-col text-[12px]">
-                      <span className="flex items-center gap-2">
-                        <span
-                          data-testid="pairing-device-label"
-                          className="font-medium"
-                        >
-                          {device.label}
-                        </span>
-                        {live.some((c) => c.deviceId === device.id) ? (
-                          <span data-testid="pairing-device-live">
-                            <LinkDot
-                              tone="live"
-                              label="Connected"
-                              detail={[
-                                `${device.label} is on the link now`,
-                                device.fingerprint,
-                              ]}
-                              actions={[
-                                {
-                                  label: "Revoke",
-                                  destructive: true,
-                                  onClick: () =>
-                                    void perform(() =>
-                                      client.revokeDevice(device.id),
-                                    ),
-                                },
-                              ]}
-                            />
-                          </span>
-                        ) : null}
+            <ul className="flex flex-col gap-2">
+              {on.devices.map((device) => (
+                <li
+                  key={device.id}
+                  data-testid="pairing-device"
+                  className="flex items-start justify-between gap-3 rounded-md border px-3 py-2"
+                >
+                  <div className="flex min-w-0 flex-col text-[12px]">
+                    <span className="flex items-center gap-2">
+                      <span
+                        data-testid="pairing-device-label"
+                        className="font-medium"
+                      >
+                        {device.label}
                       </span>
+                      {live.some((c) => c.deviceId === device.id) ? (
+                        <span data-testid="pairing-device-live">
+                          <LinkDot
+                            tone="live"
+                            label="Connected"
+                            detail={[
+                              `${device.label} is on the link now`,
+                              device.fingerprint,
+                            ]}
+                            actions={[
+                              {
+                                label: "Revoke",
+                                destructive: true,
+                                onClick: () =>
+                                  void perform(() =>
+                                    client.revokeDevice(device.id),
+                                  ),
+                              },
+                            ]}
+                          />
+                        </span>
+                      ) : null}
+                    </span>
+                    {device.lastFault ? (
+                      <DeviceFault fault={device.lastFault} paused={paused} />
+                    ) : null}
+                    <details className="text-[11px] text-muted-foreground">
+                      <summary className="cursor-pointer">Details</summary>
                       <code
                         data-testid="pairing-device-fingerprint"
-                        className="select-text break-all font-mono text-[11px] text-muted-foreground"
+                        className="select-text break-all font-mono"
                       >
                         {device.fingerprint}
                       </code>
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="block">
                         Paired {when(device.enrolledAt)}; expires{" "}
                         {when(device.expiresAt)}
                       </span>
-                    </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      aria-label={`Revoke ${device.label}`}
-                      disabled={busy}
-                      onClick={() =>
-                        void perform(() => client.revokeDevice(device.id))
-                      }
-                    >
-                      Revoke
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </>
-      )}
-      <div className="flex flex-col gap-2">
-        {confirming ? (
-          <div
-            data-testid="pairing-rotate-confirm"
-            className="flex flex-col gap-2 rounded-md border border-destructive/50 px-3 py-2 text-[12px]"
-          >
-            <span>
-              Rotating the key unpairs every paired phone and ends their
-              sessions. Each phone must pair again from a new link.
-            </span>
-            <div className="flex gap-2">
-              <Button
-                variant="destructive"
-                size="sm"
-                disabled={busy}
-                onClick={() => void rotate()}
-              >
-                Rotate key
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setConfirming(false)}
-              >
-                Cancel
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div>
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={busy || state.kind === "loading" || off}
-              onClick={() => setConfirming(true)}
-            >
-              Rotate key (unpair every phone)
-            </Button>
+                    </details>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Revoke ${device.label}`}
+                    disabled={busy}
+                    onClick={() =>
+                      void perform(() => client.revokeDevice(device.id))
+                    }
+                  >
+                    Revoke
+                  </Button>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
-      </div>
+      </PhoneLinkSettingsForm>
     </div>
   );
 }

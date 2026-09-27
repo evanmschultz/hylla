@@ -1,4 +1,5 @@
 import { IS_MAC, MOD_PROP } from "@/lib/platform";
+import { VIEW_NAME } from "@/lib/viewNames";
 
 /**
  * Single source of truth for keyboard shortcuts.
@@ -35,12 +36,18 @@ export type ShortcutId =
   | "view.zoomOut"
   | "view.zoomReset"
   | "view.zenMode"
+  | "view.minimize"
+  | "view.moveLeft"
+  | "view.moveRight"
+  | "hylla.showBoard"
+  | "hylla.showGraph"
   | "ai.toggle"
   | "ai.toggleMini"
   | "ai.askSelection"
   | "agent.focusAttention"
   | "settings.open"
   | "sidebar.toggle"
+  | "editor.save"
   | "editor.undo"
   | "editor.redo"
   | "editor.aiComplete"
@@ -312,11 +319,52 @@ export const SHORTCUTS: Shortcut[] = [
     group: "View",
     defaultBindings: [{ [MOD_PROP]: true, shift: true, key: "'" }],
   },
-  // Editor entries are display-only: CodeMirror's historyKeymap binds these
-  // keys natively. We register them here so the shortcuts dialog can surface
-  // them — they don't have App-level handlers, so `useGlobalShortcuts` falls
-  // through without `preventDefault`, leaving CodeMirror to handle the event.
-  // Also excluded from the customization UI in ShortcutsSection.
+  // This app's key handler runs before the editor's and the terminal's, so a
+  // view key they use would be taken from them. `viewKeys.test.ts` holds
+  // these free of CodeMirror's defaults, vim mode and the terminal.
+  {
+    id: "hylla.showBoard",
+    label: `Show ${VIEW_NAME.kanban.toLowerCase()}`,
+    group: "View",
+    defaultBindings: [{ [MOD_PROP]: true, alt: true, shift: true, key: "b" }],
+  },
+  {
+    id: "hylla.showGraph",
+    label: `Show ${VIEW_NAME.graph.toLowerCase()}`,
+    group: "View",
+    defaultBindings: [{ [MOD_PROP]: true, alt: true, shift: true, key: "g" }],
+  },
+  // The view holding focus in the main area.
+  {
+    id: "view.minimize",
+    label: "Minimize view",
+    group: "View",
+    defaultBindings: [{ [MOD_PROP]: true, alt: true, shift: true, key: "m" }],
+  },
+  {
+    id: "view.moveLeft",
+    label: "Move view left",
+    group: "View",
+    defaultBindings: [
+      { [MOD_PROP]: true, alt: true, shift: true, key: "ArrowLeft" },
+    ],
+  },
+  {
+    id: "view.moveRight",
+    label: "Move view right",
+    group: "View",
+    defaultBindings: [
+      { [MOD_PROP]: true, alt: true, shift: true, key: "ArrowRight" },
+    ],
+  },
+  {
+    id: "editor.save",
+    label: "Save file",
+    group: "Editor",
+    defaultBindings: [{ [MOD_PROP]: true, key: "s" }],
+  },
+  // Disabled outside an editor tab, so these keys reach whatever else has
+  // focus untouched.
   {
     id: "editor.undo",
     label: "Undo",

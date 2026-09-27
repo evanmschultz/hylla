@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use hylla_settings::{SettingsDb, SettingsError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xxhash_rust::xxh64::xxh64;
@@ -223,6 +224,78 @@ pub struct Arm {
     pub body: Graph,
 }
 
+/// A declared fan-out: one agent per item a feed tool yields, until it yields
+/// none it has not already tried. The engine knows no tool and no process; every
+/// name here is the definition's (DL-311).
+///
+/// Each item's agent is handed the prompt `context_tool` renders for it, and its
+/// mint pins `bind` to that item, so the agent writes that item only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForEach {
+    /// The tool whose answer yields the items.
+    pub feed_tool: String,
+    /// The tool that renders one item's prompt, called with `bind` set to it.
+    pub context_tool: String,
+    /// The argument that carries the item: passed to `context_tool` and pinned
+    /// on the spawned agent's tools.
+    pub bind: String,
+    /// How often an item whose agent failed is tried again, and where it goes
+    /// once those tries are spent. Absent declares no retry: one attempt, and a
+    /// failed item fails the step. Omitted from the wire when absent, so an
+    /// existing step's content hash is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<ItemRetry>,
+}
+
+/// A fan-out's per-item retry (DL-311 item 3). An item fails when its agent
+/// fails, or finishes while the feed still offers the item — nothing it wrote
+/// was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ItemRetry {
+    /// Attempts after the first. `0` tries each item once.
+    pub max_retries: u32,
+    /// Where an item goes when its last attempt fails.
+    pub on_exhausted: ItemExhausted,
+}
+
+impl ItemRetry {
+    /// Every attempt an item gets: the first plus the declared retries. `None`
+    /// when that count does not fit the attempt counter; validation refuses
+    /// such a declaration, and the drive refuses it again rather than wrap.
+    #[must_use]
+    pub fn max_attempts(&self) -> Option<u32> {
+        self.max_retries.checked_add(1)
+    }
+}
+
+/// Where an item whose every attempt failed goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemExhausted {
+    /// The step fails, naming every exhausted item.
+    FailStep,
+    /// The item is handed back to the feed and reported, and the step goes on to
+    /// complete.
+    Release,
+}
+
+impl ForEach {
+    /// The first field left blank, if any. A blank name would call or pin nothing.
+    #[must_use]
+    pub fn blank_field(&self) -> Option<&'static str> {
+        [
+            ("feed_tool", &self.feed_tool),
+            ("context_tool", &self.context_tool),
+            ("bind", &self.bind),
+        ]
+        .into_iter()
+        .find(|(_, v)| v.trim().is_empty())
+        .map(|(k, _)| k)
+    }
+}
+
 /// The FIVE executable node primitives, internally tagged by `kind` (INV-209).
 /// The leaf kind (`agent`) carries `inputs` [`Selector`]s; container kinds carry
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
@@ -253,6 +326,11 @@ pub enum Node {
         /// with them its content hash and run-cache keys, are unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gate: Option<Gate>,
+        /// A declared fan-out; `None` runs one agent. Omitted from the wire when
+        /// absent, so an existing step's content hash is unchanged. Boxed: most
+        /// steps declare none, and inline it would size every node for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        for_each: Option<Box<ForEach>>,
     },
     /// Concurrent fan-out over `body` (bounded map at run time).
     Parallel {
@@ -460,7 +538,8 @@ pub enum CompositeError {
     /// The declaration references a composite no library entry declares. Carries
     /// the declared names so the refusal names what WAS available.
     #[error(
-        "composite node {reference:?} references undeclared composite {composite:?} (declared: {declared:?})"
+        "Step {reference:?} uses composite {composite:?}, which does not exist. Existing: {}.",
+        name_list(.declared)
     )]
     UnknownComposite {
         /// The referencing node's id.
@@ -474,7 +553,7 @@ pub enum CompositeError {
     /// bind. Never defaulted — an unbound input would silently resolve against
     /// whatever the caller's scope happens to expose.
     #[error(
-        "composite reference {reference:?} does not bind input {param:?} required by composite {composite:?}"
+        "Step {reference:?} does not set input {param:?}, which composite {composite:?} needs."
     )]
     UnboundParameter {
         /// The referencing node's id.
@@ -486,7 +565,7 @@ pub enum CompositeError {
     },
     /// The composite reference node, or a composite body, is structurally wrong
     /// (missing/misnamed field, a parameter selector narrowing a field).
-    #[error("malformed composite at {path}: {detail}")]
+    #[error("Composite step at {} is malformed: {detail}.", pointer_label(.path))]
     Malformed {
         /// `/`-joined location within the declaration or composite.
         path: String,
@@ -494,7 +573,7 @@ pub enum CompositeError {
         detail: String,
     },
     /// A composite asset's `schema_version` ≠ [`DEFINITION_SCHEMA_VERSION`].
-    #[error("composite {name:?} schema_version {stored} ≠ expected {expected}")]
+    #[error("Composite {name:?} is format v{stored}; this build reads v{expected}.")]
     SchemaVersionMismatch {
         /// The composite's name.
         name: String,
@@ -504,19 +583,99 @@ pub enum CompositeError {
         expected: i64,
     },
     /// The composite asset, or the lowered declaration, failed typed serde.
-    #[error("composite JSON error: {0}")]
+    #[error("Composite JSON does not decode: {0}")]
     Json(#[from] serde_json::Error),
+    /// A stored row's key disagrees with the `name` inside its body. Neither
+    /// side is trusted: resolving by one would run a body its author filed
+    /// under the other.
+    #[error("Row {row:?} holds a composite named {declared:?}.")]
+    NameMismatch {
+        /// The row's primary key.
+        row: String,
+        /// The `name` inside the stored body.
+        declared: String,
+    },
+    /// One stored row failed to admit. The headline says what is wrong, where,
+    /// and what the user can do today; the decoder's own text stays on
+    /// `source`, one level down.
+    #[error("{}", stored_row_text(.name, .path, .source))]
+    StoredRow {
+        /// The row's primary key.
+        name: String,
+        /// JSON pointer into the row's body; empty when no narrower location exists.
+        path: String,
+        /// Why it was refused.
+        #[source]
+        source: Box<CompositeError>,
+    },
+    /// `settings.db` could not be read.
+    #[error("Could not read composites from settings.db: {0}")]
+    Settings(#[from] SettingsError),
+}
+
+/// Where a composite is fixed today. No write surface exists yet, so the only
+/// honest instruction is the table itself.
+const COMPOSITE_TABLE: &str = "settings.db, table workflow_composites";
+
+fn name_list(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The [`CompositeError::StoredRow`] headline: what is wrong, where, and what
+/// to do, in that order.
+fn stored_row_text(name: &str, path: &str, source: &CompositeError) -> String {
+    match source {
+        CompositeError::SchemaVersionMismatch {
+            stored, expected, ..
+        } if stored < expected => format!(
+            "Composite {name:?} is from an older format (v{stored}; this build reads \
+             v{expected}). Update it to v{expected} by hand in {COMPOSITE_TABLE}."
+        ),
+        CompositeError::SchemaVersionMismatch {
+            stored, expected, ..
+        } => format!(
+            "Composite {name:?} is from a newer Hylla (v{stored}; this build reads \
+             v{expected}). Use that Hylla, or edit it by hand in {COMPOSITE_TABLE}."
+        ),
+        CompositeError::NameMismatch { declared, .. } => format!(
+            "Composite row {name:?} says its name is {declared:?}. Make them match in \
+             {COMPOSITE_TABLE}."
+        ),
+        _ => format!(
+            "Composite {name:?} is broken at {}. Fix it in {COMPOSITE_TABLE}.",
+            pointer_label(path)
+        ),
+    }
 }
 
 /// The composite vocabulary a declaration resolves against. Empty by default —
-/// nothing is compiled in; [`Self::shipped`] loads OUR defaults as data, exactly
-/// as a user's own assets load.
+/// nothing is compiled in. A run resolves against [`Self::from_settings_for`], the
+/// rows in `settings.db` it references; [`Self::shipped`] is only the seed those rows start
+/// from, so a user's edit, addition or deletion is what runs.
 #[derive(Debug, Clone, Default)]
 pub struct CompositeLibrary {
     defs: BTreeMap<String, CompositeDef>,
+    /// Stored names left undecoded because the declaration never referenced
+    /// them. Still reported by [`Self::declared`], so an unknown-composite
+    /// refusal names every composite that exists.
+    unloaded: BTreeSet<String>,
 }
 
-/// Our shipped default compositions, as editable JSON assets rather than code.
+/// Renders a JSON pointer for a refusal; the empty pointer is the whole body.
+pub(crate) fn pointer_label(path: &str) -> &str {
+    if path.is_empty() {
+        "the body root"
+    } else {
+        path
+    }
+}
+
+/// Our default compositions: SEED data copied into `settings.db` as ordinary
+/// editable rows, never consulted by a run.
 const SHIPPED_COMPOSITES: [&str; 2] = [
     include_str!("../definitions/composites/judge.json"),
     include_str!("../definitions/composites/fusion.json"),
@@ -534,7 +693,10 @@ impl CompositeLibrary {
     /// [`CompositeError::Json`] on a malformed asset, [`CompositeError::SchemaVersionMismatch`]
     /// on a stale one.
     pub fn insert_json(&mut self, source: &str) -> Result<(), CompositeError> {
-        let def: CompositeDef = serde_json::from_str(source)?;
+        self.admit(serde_json::from_str(source)?)
+    }
+
+    fn admit(&mut self, def: CompositeDef) -> Result<(), CompositeError> {
         if def.schema_version != DEFINITION_SCHEMA_VERSION {
             return Err(CompositeError::SchemaVersionMismatch {
                 name: def.name,
@@ -546,7 +708,7 @@ impl CompositeLibrary {
         Ok(())
     }
 
-    /// The library seeded with the shipped `judge`/`fusion` assets.
+    /// The shipped `judge`/`fusion` assets — the seed for `settings.db`.
     ///
     /// # Errors
     /// [`CompositeError`] if a shipped asset stops parsing/validating.
@@ -556,6 +718,76 @@ impl CompositeLibrary {
             lib.insert_json(src)?;
         }
         Ok(lib)
+    }
+
+    /// Every composite stored in `settings.db`, and nothing else.
+    ///
+    /// No shipped fallback: a deleted row is a composite the user removed, so a
+    /// declaration naming it refuses rather than silently running our default.
+    /// One bad row refuses the whole library, naming the row, because resolving
+    /// around it would make which composites exist depend on which ones parse.
+    ///
+    /// # Errors
+    /// [`CompositeError::Settings`] on a read failure;
+    /// [`CompositeError::StoredRow`] naming a row whose body is malformed, at
+    /// another format version, or filed under a name its body does not declare.
+    pub async fn from_settings(db: &SettingsDb) -> Result<Self, CompositeError> {
+        let mut lib = Self::new();
+        for row in db.composite_list(None).await?.items {
+            lib.admit_row(row.name, row.body)?;
+        }
+        Ok(lib)
+    }
+
+    /// The stored composites `declaration` references, and nothing else.
+    ///
+    /// A run reads only what it uses: a bad row fails the declarations that name
+    /// it, never one that names none. An unreferenced row contributes its NAME
+    /// only — no body, no timestamp is read — so no field of it can fail this
+    /// read. Its name still reaches [`Self::declared`].
+    ///
+    /// # Errors
+    /// As [`Self::from_settings`], limited to the referenced rows.
+    pub async fn from_settings_for(
+        db: &SettingsDb,
+        declaration: &Value,
+    ) -> Result<Self, CompositeError> {
+        let mut wanted = BTreeSet::new();
+        referenced_composites(declaration, &mut wanted);
+        let mut lib = Self::new();
+        for name in db.composite_names().await? {
+            if !wanted.contains(&name) {
+                lib.unloaded.insert(name);
+                continue;
+            }
+            if let Some(row) = db.composite_get(&name).await? {
+                lib.admit_row(row.name, row.body)?;
+            }
+        }
+        Ok(lib)
+    }
+
+    /// Admits one stored row, or refuses it naming the row and where in its
+    /// body the decode failed.
+    fn admit_row(&mut self, name: String, body: Value) -> Result<(), CompositeError> {
+        let refuse = |path: String, source: CompositeError| CompositeError::StoredRow {
+            name: name.clone(),
+            path,
+            source: Box::new(source),
+        };
+        let def = match CompositeDef::deserialize(&body) {
+            Ok(def) => def,
+            Err(e) => return Err(refuse(locate_def(&body), e.into())),
+        };
+        if def.name != name {
+            let source = CompositeError::NameMismatch {
+                row: name.clone(),
+                declared: def.name,
+            };
+            return Err(refuse("/name".into(), source));
+        }
+        self.admit(def)
+            .map_err(|source| refuse("/schema_version".into(), source))
     }
 
     /// The composite declared under `name`, if any.
@@ -568,9 +800,16 @@ impl CompositeLibrary {
         self.defs.values()
     }
 
-    /// Every declared composite name, sorted.
+    /// Every declared composite name, sorted — including stored rows this
+    /// library left undecoded.
     pub fn declared(&self) -> Vec<&str> {
-        self.defs.keys().map(String::as_str).collect()
+        let all: BTreeSet<&str> = self
+            .defs
+            .keys()
+            .chain(&self.unloaded)
+            .map(String::as_str)
+            .collect();
+        all.into_iter().collect()
     }
 
     /// Lowers every `{"kind":"composite",…}` node in a raw DECLARATION into the
@@ -587,9 +826,19 @@ impl CompositeLibrary {
     /// malformed reference, or a lowered declaration that is not a valid
     /// [`WorkflowDefinition`].
     pub fn resolve(&self, declaration: &Value) -> Result<WorkflowDefinition, CompositeError> {
+        Ok(serde_json::from_value(
+            self.lower_declaration(declaration)?,
+        )?)
+    }
+
+    /// [`Self::resolve`] without the final decode, for a caller that owns the
+    /// row and can name it when the decode fails. A lowered reference keeps
+    /// its position, so a pointer into the result is a pointer into the
+    /// declaration.
+    pub(crate) fn lower_declaration(&self, declaration: &Value) -> Result<Value, CompositeError> {
         let mut lowered = declaration.clone();
         self.lower(&mut lowered, "")?;
-        Ok(serde_json::from_value(lowered)?)
+        Ok(lowered)
     }
 
     /// Depth-first substitution over the raw declaration. Only a `Node` object
@@ -655,6 +904,176 @@ impl CompositeLibrary {
             body,
         }))
     }
+}
+
+/// Every composite name a raw declaration references, at any depth. Keyed on the
+/// same `kind` test [`CompositeLibrary::resolve`] lowers on, so the two cannot
+/// disagree about what counts as a reference.
+fn referenced_composites(v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Array(items) => items.iter().for_each(|i| referenced_composites(i, out)),
+        Value::Object(map) => {
+            if map.get("kind").and_then(Value::as_str) == Some(COMPOSITE_KIND) {
+                if let Some(name) = map.get("composite").and_then(Value::as_str) {
+                    out.insert(name.to_string());
+                }
+                return;
+            }
+            map.values().for_each(|c| referenced_composites(c, out));
+        }
+        _ => {}
+    }
+}
+
+// A `Value` decode reports no position, so the locators below re-decode each
+// layer on its own to find the part that refuses. They narrow through object
+// keys, graphs, nodes, arms and edges; where a field cannot be isolated further
+// (a leaf node's own fields, a subscription, a hook kind) they stop at the
+// enclosing element. Every pointer is RFC 6901, so a key holding `/` or `~`
+// cannot be misread as a path step.
+
+/// One RFC 6901 reference token.
+fn pointer_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+fn child(path: &str, key: &str) -> String {
+    format!("{path}/{}", pointer_token(key))
+}
+
+/// The first key of `map` outside `allowed`, as a pointer.
+fn unknown_key(
+    map: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+    path: &str,
+) -> Option<String> {
+    map.keys()
+        .find(|k| !allowed.contains(&k.as_str()))
+        .map(|k| child(path, k))
+}
+
+/// Where a stored composite body stops decoding as a [`CompositeDef`].
+fn locate_def(body: &Value) -> String {
+    let Value::Object(map) = body else {
+        return String::new();
+    };
+    if let Some(p) = unknown_key(map, &["name", "schema_version", "body"], "") {
+        return p;
+    }
+    if !map.get("name").is_some_and(Value::is_string) {
+        return "/name".into();
+    }
+    if !map.get("schema_version").is_some_and(Value::is_i64) {
+        return "/schema_version".into();
+    }
+    match map.get("body") {
+        None => "/body".into(),
+        Some(g) => locate_graph(g, "/body").unwrap_or_default(),
+    }
+}
+
+/// Where a lowered workflow declaration stops decoding as a
+/// [`WorkflowDefinition`].
+pub(crate) fn locate_workflow(def: &Value) -> String {
+    let Value::Object(map) = def else {
+        return String::new();
+    };
+    let allowed = [
+        "id",
+        "name",
+        "schema_version",
+        "graph",
+        "subscriptions",
+        "hook_kinds",
+    ];
+    if let Some(p) = unknown_key(map, &allowed, "") {
+        return p;
+    }
+    for field in ["id", "name"] {
+        if !map.get(field).is_some_and(Value::is_string) {
+            return child("", field);
+        }
+    }
+    if !map.get("schema_version").is_some_and(Value::is_i64) {
+        return "/schema_version".into();
+    }
+    let graph = match map.get("graph") {
+        None => return "/graph".into(),
+        Some(g) => locate_graph(g, "/graph"),
+    };
+    graph
+        .or_else(|| first_bad::<Subscription>(map.get("subscriptions"), "/subscriptions"))
+        .or_else(|| first_bad::<HookKindDecl>(map.get("hook_kinds"), "/hook_kinds"))
+        .unwrap_or_default()
+}
+
+/// The first element of an optional array field that does not decode as `T`.
+fn first_bad<T: for<'de> Deserialize<'de>>(v: Option<&Value>, path: &str) -> Option<String> {
+    match v {
+        None => None,
+        Some(Value::Array(items)) => items
+            .iter()
+            .position(|i| T::deserialize(i).is_err())
+            .map(|i| format!("{path}/{i}")),
+        Some(_) => Some(path.to_string()),
+    }
+}
+
+/// `None` when `v` decodes as a [`Graph`]; otherwise the failing pointer.
+fn locate_graph(v: &Value, path: &str) -> Option<String> {
+    if Graph::deserialize(v).is_ok() {
+        return None;
+    }
+    let Value::Object(map) = v else {
+        return Some(path.to_string());
+    };
+    if let Some(p) = unknown_key(map, &["nodes", "edges"], path) {
+        return Some(p);
+    }
+    let Some(Value::Array(nodes)) = map.get("nodes") else {
+        return Some(format!("{path}/nodes"));
+    };
+    for (i, n) in nodes.iter().enumerate() {
+        if Node::deserialize(n).is_err() {
+            return Some(locate_node(n, &format!("{path}/nodes/{i}")));
+        }
+    }
+    first_bad::<Edge>(map.get("edges"), &format!("{path}/edges")).or(Some(path.to_string()))
+}
+
+/// The failing pointer inside one node that does not decode: into a nested
+/// graph or arm when the fault is there, `/kind` when the tag is missing or
+/// unknown, otherwise the node itself.
+fn locate_node(n: &Value, path: &str) -> String {
+    let Value::Object(map) = n else {
+        return path.to_string();
+    };
+    let nested = match map.get("kind").and_then(Value::as_str) {
+        Some("parallel" | "pipeline" | "loop") => map
+            .get("body")
+            .and_then(|b| locate_graph(b, &format!("{path}/body"))),
+        Some("conditional") => locate_arms(map.get("arms"), path),
+        Some("agent") => None,
+        _ => return format!("{path}/kind"),
+    };
+    nested.unwrap_or_else(|| path.to_string())
+}
+
+/// The failing pointer among a conditional's arms: inside an arm's body when
+/// the fault is there, else the arm.
+fn locate_arms(arms: Option<&Value>, path: &str) -> Option<String> {
+    let Some(Value::Array(arms)) = arms else {
+        return Some(format!("{path}/arms"));
+    };
+    arms.iter().enumerate().find_map(|(j, arm)| {
+        if Arm::deserialize(arm).is_ok() {
+            return None;
+        }
+        let at = format!("{path}/arms/{j}");
+        arm.get("body")
+            .and_then(|b| locate_graph(b, &format!("{at}/body")))
+            .or(Some(at))
+    })
 }
 
 /// Reads a required string field off a composite reference object.
@@ -830,6 +1249,7 @@ mod tests {
                         prompt: key("enrichment"),
                         inputs: Inputs::new(),
                         gate: None,
+                        for_each: None,
                     },
                     Node::Loop {
                         id: "l".into(),
@@ -846,6 +1266,7 @@ mod tests {
                                     },
                                 )]),
                                 gate: None,
+                                for_each: None,
                             }],
                             edges: vec![],
                         },

@@ -16,6 +16,9 @@ import {
   AiStatusBarControls,
 } from "@/modules/ai/components/AiStatusBarControls";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
+import { PhoneLinkFault } from "@/lib/remote/PhoneLinkFault";
+import { PhoneWaiting } from "@/lib/remote/PhoneWaiting";
+import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { LspStatusPill } from "@/modules/lsp";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import {
@@ -187,6 +190,10 @@ export function StatusBar({
       <div className="flex shrink-0 items-center gap-1.5">
         {/* Desktop width only: the compact bar is also what the phone build
             renders, and the phone shows its own link dot in its shell. */}
+        <PhoneLinkFault
+          onOpenSettings={() => void openSettingsWindow("pairing")}
+        />
+        <PhoneWaiting onOpen={() => void openSettingsWindow("pairing")} />
         <PhoneLinkDot />
         <AgentStatusPill onClick={onOpenMini} />
         {panelOpen && hasComposer ? (

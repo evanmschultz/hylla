@@ -13,7 +13,10 @@
 //! [`ProfileName::parse`], which refuses a key nobody could see or retype, and
 //! Hylla never decides WHICH groups may exist (HYLLA.md §1).
 //!
-//! Deleting a group templates still reference is REFUSED, naming them. Cascading
+//! A group is a prompt COMPONENT (DL-378 item 2) and carries a description.
+//!
+//! Deleting a group a saved profile names, or templates still reference, is
+//! REFUSED, naming them. Cascading
 //! would destroy declared bodies and orphaning would leave rows keyed on a group
 //! no read resolves; the refusal is the only option that loses nothing.
 
@@ -21,9 +24,10 @@ use libsql::{Row, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
+use crate::prompt_profile::{profiles_naming, stored_description};
 use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
-use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
+use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 /// Why a prompt-group registry call failed.
 ///
@@ -74,11 +78,41 @@ pub struct ReferencingTemplate {
     pub action: String,
 }
 
-/// One `prompt_groups` row: a group the user declared.
+/// Why a group delete was refused or failed.
+///
+/// Its own type rather than a [`PromptGroupError`] variant: the profile
+/// reference is a delete-only outcome, and every reader of `group_get` matches
+/// [`PromptGroupError`] exhaustively.
+#[derive(Debug, Error)]
+pub enum GroupDeleteError {
+    /// Saved profiles still name this component. Checked before templates, so
+    /// the caller learns which profiles to edit first.
+    #[error("prompt component {name:?} is still named by profiles {profiles:?}")]
+    NamedByProfiles {
+        /// The component the delete targeted.
+        name: ProfileName,
+        /// Every naming profile, ascending.
+        profiles: Vec<ProfileName>,
+    },
+    /// Templates still key on the group, or storage failed.
+    #[error(transparent)]
+    Group(#[from] PromptGroupError),
+}
+
+impl From<SettingsError> for GroupDeleteError {
+    fn from(error: SettingsError) -> Self {
+        Self::Group(PromptGroupError::Settings(error))
+    }
+}
+
+/// One `prompt_groups` row: a group (component) the user declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptGroup {
     /// The declared name, normalized by [`ProfileName::parse`].
     pub name: ProfileName,
+    /// What the component is for. `None` is MISSING — a row created before
+    /// components carried descriptions — and a listing shows it as missing.
+    pub description: Option<Description>,
     /// Last-write time (UTC), set by the repo on every create.
     pub updated_at: OffsetDateTime,
 }
@@ -94,6 +128,9 @@ impl SettingsDb {
     ///
     /// # Errors
     /// Timestamp formatting, contention past the budget, or driver failures.
+    ///
+    /// A new row carries no description, and a listing marks it missing; a
+    /// re-create keeps whatever description the row already has.
     pub async fn group_create(&self, name: &ProfileName) -> Result<(), SettingsError> {
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
@@ -114,6 +151,70 @@ impl SettingsDb {
         Ok(())
     }
 
+    /// Registers `name` with `description`, or replaces the description of an
+    /// existing group. Templates filed under the group are untouched.
+    ///
+    /// # Errors
+    /// Timestamp formatting, contention past the budget, or driver failures.
+    pub async fn group_create_described(
+        &self,
+        name: &ProfileName,
+        description: &Description,
+    ) -> Result<(), SettingsError> {
+        let now = util::now_rfc3339()?;
+        let params = vec![
+            Value::Text(name.as_str().to_string()),
+            Value::Text(description.as_str().to_string()),
+            Value::Text(now),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO prompt_groups (name, description, updated_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(name) DO UPDATE SET
+                        description = excluded.description, updated_at = excluded.updated_at",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Sets the description of an existing group.
+    ///
+    /// # Errors
+    /// [`PromptGroupError::NotFound`] when the group was never created; storage
+    /// failures otherwise.
+    pub async fn group_set_description(
+        &self,
+        name: &ProfileName,
+        description: &Description,
+    ) -> Result<(), PromptGroupError> {
+        let now = util::now_rfc3339()?;
+        let params = vec![
+            Value::Text(name.as_str().to_string()),
+            Value::Text(description.as_str().to_string()),
+            Value::Text(now),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "UPDATE prompt_groups SET description = ?2, updated_at = ?3 WHERE name = ?1",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        if affected == 0 {
+            return Err(PromptGroupError::NotFound { name: name.clone() });
+        }
+        Ok(())
+    }
+
     /// Answers whether `name` was created, reading `prompt_groups` ALONE.
     ///
     /// It consults no template and no granularity row on purpose: a group with
@@ -127,7 +228,7 @@ impl SettingsDb {
         let mut rows = self
             .conn()
             .query(
-                "SELECT name, updated_at FROM prompt_groups WHERE name = ?1",
+                "SELECT name, updated_at, description FROM prompt_groups WHERE name = ?1",
                 [Value::Text(name.as_str().to_string())],
             )
             .await
@@ -152,26 +253,29 @@ impl SettingsDb {
     ) -> Result<Listing<PromptGroup>, SettingsError> {
         list_drained(
             self.conn(),
-            "SELECT name, updated_at FROM prompt_groups ORDER BY name",
+            "SELECT name, updated_at, description FROM prompt_groups ORDER BY name",
             limit,
             row_to_group,
         )
         .await
     }
 
-    /// Retires `name`, or refuses when templates still key on it. `Ok(false)`
-    /// means there was nothing registered to retire.
+    /// Retires `name`, or refuses when a saved profile names it or templates
+    /// still key on it. `Ok(false)` means there was nothing registered to
+    /// retire.
     ///
-    /// The presence probe, the reference scan and the delete run in ONE
-    /// `IMMEDIATE` transaction, so no rival can file a template between the scan
-    /// and the delete — a classify-then-delete pair would have exactly that
-    /// window, and the row it stranded is the row this refusal exists to protect.
+    /// The presence probe, both reference scans and the delete run in ONE
+    /// `IMMEDIATE` transaction, so no rival can file a template or save a
+    /// profile between the scan and the delete — a classify-then-delete pair
+    /// would have exactly that window, and the row it stranded is the row this
+    /// refusal exists to protect.
     ///
     /// # Errors
-    /// [`PromptGroupError::InUse`] when `prompt_templates` rows still key on the
-    /// group; [`SettingsError::LockRetryExhausted`] when contention outlasts the
+    /// [`GroupDeleteError::NamedByProfiles`] when a profile names the group;
+    /// [`PromptGroupError::InUse`] when `prompt_templates` rows key on it;
+    /// [`SettingsError::LockRetryExhausted`] when contention outlasts the
     /// budget; driver failures otherwise.
-    pub async fn group_delete(&self, name: &ProfileName) -> Result<bool, PromptGroupError> {
+    pub async fn group_delete(&self, name: &ProfileName) -> Result<bool, GroupDeleteError> {
         let key = || Value::Text(name.as_str().to_string());
         let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
             std::future::ready(())
@@ -186,6 +290,14 @@ impl SettingsDb {
         drop(rows); // Undrained cursor => `database is locked` on the next write.
         if !present {
             return Ok(false);
+        }
+
+        let profiles = profiles_naming(&tx, name).await?;
+        if !profiles.is_empty() {
+            return Err(GroupDeleteError::NamedByProfiles {
+                name: name.clone(),
+                profiles,
+            });
         }
 
         let mut rows = tx
@@ -210,12 +322,26 @@ impl SettingsDb {
             return Err(PromptGroupError::InUse {
                 name: name.clone(),
                 templates,
-            });
+            }
+            .into());
         }
 
         tx.execute("DELETE FROM prompt_groups WHERE name = ?1", [key()])
             .await
             .seal()?;
+        // A set created again under this name serves nothing until it says so.
+        tx.execute(
+            "DELETE FROM prompt_group_types WHERE prompt_group = ?1",
+            [key()],
+        )
+        .await
+        .seal()?;
+        tx.execute(
+            "DELETE FROM artifact_type_default_prompt WHERE prompt_group = ?1",
+            [key()],
+        )
+        .await
+        .seal()?;
         // COMMIT upgrades to EXCLUSIVE under `journal_mode=delete` and a
         // concurrent reader refuses it, so it acquires through the shared budget
         // rather than surfacing contention as a server fault.
@@ -224,18 +350,23 @@ impl SettingsDb {
     }
 }
 
-/// Reconstructs a [`PromptGroup`] from a `(name, updated_at)` row.
+/// Reconstructs a [`PromptGroup`] from a `(name, updated_at, description)` row.
 ///
 /// The stored name is re-parsed rather than wrapped: every write normalizes
 /// through [`ProfileName::parse`], so a value that fails here was inserted
 /// around the repo and is a corrupt row, not a new spelling to accept silently.
+///
+/// A corrupt row fails the whole read, naming the row: a listing that skipped
+/// it would hide a component from the user choosing between them.
 fn row_to_group(row: &Row) -> Result<PromptGroup, SettingsError> {
     let name: String = row.get(0).seal()?;
     let updated_at: String = row.get(1).seal()?;
+    let description: String = row.get(2).seal()?;
     Ok(PromptGroup {
         name: ProfileName::parse(&name).map_err(|_| {
-            SettingsError::CorruptRow("prompt_groups row has an unusable name".to_owned())
+            SettingsError::CorruptRow(format!("prompt_groups row {name:?}: unusable name"))
         })?,
+        description: stored_description("prompt_groups", &name, &description)?,
         updated_at: util::parse_rfc3339(&updated_at)?,
     })
 }
@@ -339,7 +470,7 @@ mod tests {
             .expect("template b");
 
         match db.group_delete(&group).await {
-            Err(PromptGroupError::InUse { name, templates }) => {
+            Err(GroupDeleteError::Group(PromptGroupError::InUse { name, templates })) => {
                 assert_eq!(name, group);
                 assert_eq!(
                     templates,
@@ -429,7 +560,7 @@ mod tests {
 
         db.group_create(&DEFAULT_PROFILE).await.expect("create");
         match db.group_delete(&DEFAULT_PROFILE).await {
-            Err(PromptGroupError::InUse { name, templates }) => {
+            Err(GroupDeleteError::Group(PromptGroupError::InUse { name, templates })) => {
                 assert_eq!(name, *DEFAULT_PROFILE);
                 assert_eq!(
                     templates,
@@ -442,5 +573,158 @@ mod tests {
             }
             other => panic!("the carried row must be seen as a reference, got {other:?}"),
         }
+    }
+
+    fn describe(text: &str) -> Description {
+        Description::parse(text).expect("description")
+    }
+
+    /// A component round-trips its description through create, get, list and
+    /// update. A row created without one lists as MISSING, not hidden, and a
+    /// plain re-create never wipes a description already given.
+    #[tokio::test]
+    async fn a_component_round_trips_its_description_and_a_missing_one_is_listed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let described = arbitrary();
+        let bare = ProfileName::parse("bare").expect("name");
+
+        db.group_create_described(&described, &describe("Prompts for math books."))
+            .await
+            .expect("create described");
+        db.group_create(&bare).await.expect("create bare");
+
+        assert_eq!(
+            db.group_get(&described)
+                .await
+                .expect("get")
+                .description
+                .map(|d| d.as_str().to_owned()),
+            Some("Prompts for math books.".to_owned())
+        );
+        let listing = db.group_list(None).await.expect("list");
+        let missing: Vec<&str> = listing
+            .items
+            .iter()
+            .filter(|g| g.description.is_none())
+            .map(|g| g.name.as_str())
+            .collect();
+        assert_eq!(listing.items.len(), 2, "the undescribed row must be listed");
+        assert_eq!(missing, vec!["bare"]);
+
+        db.group_create(&described).await.expect("plain re-create");
+        assert_eq!(
+            db.group_get(&described).await.expect("get").description,
+            Some(describe("Prompts for math books.")),
+            "a plain re-create must not wipe the description"
+        );
+
+        db.group_set_description(&bare, &describe("Now described."))
+            .await
+            .expect("set description");
+        assert_eq!(
+            db.group_get(&bare).await.expect("get").description,
+            Some(describe("Now described."))
+        );
+
+        let absent = ProfileName::parse("never-created").expect("name");
+        match db.group_set_description(&absent, &describe("x")).await {
+            Err(PromptGroupError::NotFound { name }) => assert_eq!(name, absent),
+            other => panic!("describing an absent group must miss, got {other:?}"),
+        }
+        assert!(
+            db.group_get(&absent).await.is_err(),
+            "a refused describe must not create the group"
+        );
+    }
+
+    /// A hand-edited description that shows nothing fails the listing LOUD,
+    /// and the error names the row so it can be found. Its sibling is valid,
+    /// so a message naming the wrong row fails here too.
+    #[tokio::test]
+    async fn a_hand_edited_blank_description_fails_the_list_naming_the_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.group_create_described(
+            &ProfileName::parse("aaa-fine").expect("name"),
+            &describe("ok"),
+        )
+        .await
+        .expect("valid sibling");
+        db.conn()
+            .execute(
+                "INSERT INTO prompt_groups (name, description, updated_at)
+                 VALUES ('hand-edited', ' ', '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("raw row");
+
+        let err = db.group_list(None).await.expect_err("corrupt row");
+        match &err {
+            SettingsError::CorruptRow(message) => {
+                assert!(message.contains("\"hand-edited\""), "{message}");
+                assert!(!message.contains("aaa-fine"), "{message}");
+            }
+            other => panic!("expected a corrupt-row error, got {other:?}"),
+        }
+    }
+
+    /// A component a saved profile names cannot be deleted, and the refusal
+    /// names EVERY naming profile. Once the profiles let go, it deletes. The
+    /// component here holds no template, so only the profile reference can
+    /// refuse.
+    #[tokio::test]
+    async fn a_component_a_profile_names_cannot_be_deleted() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let component = arbitrary();
+        let other = ProfileName::parse("other").expect("name");
+        db.group_create_described(&component, &describe("shared"))
+            .await
+            .expect("component");
+        db.group_create_described(&other, &describe("other"))
+            .await
+            .expect("other");
+        let books = ProfileName::parse("books").expect("name");
+        let algebra = ProfileName::parse("algebra-books").expect("name");
+        let unrelated = ProfileName::parse("unrelated").expect("name");
+        db.profile_create(
+            &books,
+            &describe("books"),
+            &[other.clone(), component.clone()],
+        )
+        .await
+        .expect("books");
+        db.profile_create(
+            &algebra,
+            &describe("algebra"),
+            std::slice::from_ref(&component),
+        )
+        .await
+        .expect("algebra");
+        db.profile_create(
+            &unrelated,
+            &describe("unrelated"),
+            std::slice::from_ref(&other),
+        )
+        .await
+        .expect("unrelated");
+
+        match db.group_delete(&component).await {
+            Err(GroupDeleteError::NamedByProfiles { name, profiles }) => {
+                assert_eq!(name, component);
+                assert_eq!(profiles, vec![algebra.clone(), books.clone()]);
+            }
+            other => panic!("a named component must refuse deletion, got {other:?}"),
+        }
+        assert!(db.group_get(&component).await.is_ok(), "refusal deleted it");
+
+        assert!(db.profile_delete(&algebra).await.expect("delete algebra"));
+        db.profile_update(&books, &describe("books"), std::slice::from_ref(&other))
+            .await
+            .expect("books lets go");
+        assert!(
+            db.group_delete(&component)
+                .await
+                .expect("an unnamed component deletes")
+        );
     }
 }

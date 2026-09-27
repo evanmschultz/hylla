@@ -15,13 +15,21 @@ import {
 import type { BlockMode } from "../block/lib/modeMachine";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
+import { launchCommandFault } from "./launchCommand";
 import {
   createShellIntegrationState,
   registerCwdHandler,
   registerOsc52ClipboardHandler,
   registerPromptTracker,
 } from "./osc-handlers";
-import { openPty, type PtySession } from "./pty-bridge";
+import {
+  openPty,
+  type PtyHandlers,
+  type PtySession,
+  type ReattachReply,
+  type Replayed,
+  reattachPty,
+} from "./pty-bridge";
 import { attachRemote, type RemoteTarget } from "./remote-bridge";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
@@ -48,8 +56,10 @@ import {
   poolSlotStats,
   refreshLeafSlot,
   releaseSlot,
+  setLeafOwnsSize,
   setSlotFocused,
 } from "./rendererPool";
+import { ownedByAnother, type Screen, watchOwnership } from "./terminalOwner";
 
 type Callbacks = {
   onSearchReady?: (addon: SearchAddon) => void;
@@ -104,6 +114,19 @@ type Session = {
   remote: RemoteTarget | null;
   // Disposes the bound grid's snap-back to the desktop's size (remote only).
   gridLock: (() => void) | null;
+  // What this phone's screen holds (remote only): the size the desktop gives
+  // the terminal when this phone takes control. Never the grid's own size.
+  screen: { cols: number; rows: number } | null;
+  // Set while ANOTHER device owns this leaf's terminal, so this window may not
+  // size it. `size` is what the PTY is at, null where the session is gone.
+  takenElsewhere: { size: Screen | null } | null;
+  // Stops watching who owns this leaf's session.
+  ownerWatch: (() => void) | null;
+  // Replays being parsed. A replay repeats the queries the shell once sent,
+  // and xterm answers them as if typed; none may reach the live shell.
+  replyMute: number;
+  // The replay went to the dormant ring, so the next bind parses it.
+  replayInRing: boolean;
 };
 
 const sessions = new Map<number, Session>();
@@ -301,8 +324,19 @@ export function leafIdForPty(ptyId: number): number | null {
 /** Views watching which session a leaf is bound to; the ownership cursor is one. */
 const ptyIdListeners = new Map<number, Set<() => void>>();
 
+/** Views watching every leaf's binding: saving the workspace is one. */
+const anyPtyIdListeners = new Set<() => void>();
+
 function notifyPtyId(leafId: number): void {
   for (const cb of ptyIdListeners.get(leafId) ?? []) cb();
+  for (const cb of anyPtyIdListeners) cb();
+}
+
+export function subscribeAnyPtyId(cb: () => void): () => void {
+  anyPtyIdListeners.add(cb);
+  return () => {
+    anyPtyIdListeners.delete(cb);
+  };
 }
 
 /**
@@ -408,6 +442,7 @@ configureRendererPool({
     if (!s) return null;
     return {
       writeToPty: (typed) => {
+        if (s.replyMute > 0) return;
         // Shell spawn failed (bad cwd, missing binary): Enter retries.
         if (s.spawnFailed) {
           if (typed.includes("\r")) void respawnSession(leafId);
@@ -418,15 +453,20 @@ configureRendererPool({
         else queuePendingInput(s, data);
       },
       resizePty: (cols, rows) => {
-        // The desktop owns a remote session's size; only its Size frames set it.
-        if (s.remote) return;
+        // The desktop owns a remote session's size; only its Size frames set
+        // it. A terminal another device took is theirs on the same terms, and
+        // the desktop would refuse the resize anyway — leaving this grid at a
+        // width the shell is not using.
+        if (s.remote || s.takenElsewhere) return;
         s.cols = cols;
         s.rows = rows;
         s.pty?.resize(cols, rows);
       },
       kickPty: (cols, rows) => {
         const pty = s.pty;
-        if (!pty || s.remote || cols <= 0 || rows <= 0) return;
+        if (!pty || s.remote || s.takenElsewhere || cols <= 0 || rows <= 0) {
+          return;
+        }
         // Linux only emits SIGWINCH when the winsize ioctl actually
         // changes dims, so bump +1 row then restore. The TUI receives
         // (possibly two) SIGWINCHes and repaints from scratch.
@@ -508,6 +548,11 @@ function ensureSession(
     spawnFailed: false,
     remote,
     gridLock: null,
+    screen: null,
+    takenElsewhere: null,
+    ownerWatch: null,
+    replyMute: 0,
+    replayInRing: false,
   };
   sessions.set(leafId, session);
 
@@ -517,6 +562,41 @@ function ensureSession(
   })();
 
   return session;
+}
+
+/**
+ * This phone's screen, for a leaf mirroring a desktop terminal. Sent before it
+ * is needed: the desktop resizes to it the instant this phone takes control.
+ */
+export function reportRemoteScreen(
+  leafId: number,
+  cols: number,
+  rows: number,
+): void {
+  const s = sessions.get(leafId);
+  if (!s?.remote || s.disposed || !(cols > 0) || !(rows > 0)) return;
+  if (s.screen?.cols === cols && s.screen.rows === rows) return;
+  s.screen = { cols, rows };
+  sayScreen(leafId, s);
+}
+
+/**
+ * Each attach is a new connection to the desktop, which forgot the screen the
+ * last one said; a replay starts every attach, so the screen goes again there.
+ */
+function sayScreen(leafId: number, s: Session): void {
+  const { pty, screen } = s;
+  if (!pty || !screen) return;
+  pty.resize(screen.cols, screen.rows).catch((e: unknown) => {
+    // A screen the desktop refused leaves this phone's take-over at the
+    // desktop's size, so it is said in the grid rather than swallowed.
+    deliverPtyBytes(
+      leafId,
+      new TextEncoder().encode(
+        `\r\n\x1b[31m[hylla] this phone's size was refused: ${String(e).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`,
+      ),
+    );
+  });
 }
 
 function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
@@ -637,6 +717,119 @@ function endRemoteLeaf(
   );
 }
 
+const textEncoder = new TextEncoder();
+
+// A full replay needs no word: the screen simply comes back as it was.
+const REPLAY_NOTE: Record<Replayed, string | null> = {
+  full: null,
+  truncated:
+    "\r\n\x1b[2m[hylla] reconnected. Older output was trimmed.\x1b[0m\r\n",
+  none: "\r\n\x1b[2m[hylla] reconnected. Earlier output was not kept.\x1b[0m\r\n",
+};
+
+/**
+ * Holds a reattach's output until its reply says which message is the replay:
+ * channel messages keep their order, but may arrive before or after the reply.
+ */
+function replayGate(leafId: number, s: Session) {
+  let held: Uint8Array[] | null = [];
+  let replay: ReattachReply | null = null;
+  const route = (bytes: Uint8Array) => {
+    if (replay) {
+      const got = replay;
+      replay = null;
+      writeReplay(leafId, s, bytes, got);
+      return;
+    }
+    deliverPtyBytes(leafId, bytes);
+  };
+  return {
+    onData: (bytes: Uint8Array) => {
+      if (held) held.push(bytes);
+      else route(bytes);
+    },
+    open: (got: ReattachReply) => {
+      if (got.replayBytes > 0) replay = got;
+      else noteReplay(leafId, got.replayed);
+      const early = held ?? [];
+      held = null;
+      for (const bytes of early) route(bytes);
+    },
+  };
+}
+
+function noteReplay(leafId: number, replayed: Replayed): void {
+  const note = REPLAY_NOTE[replayed];
+  if (note) deliverPtyBytes(leafId, textEncoder.encode(note));
+}
+
+// Parsed at the size it was recorded at, so its lines wrap as they did; the
+// grid then returns to the size this page gave it.
+function writeReplay(
+  leafId: number,
+  s: Session,
+  bytes: Uint8Array,
+  got: ReattachReply,
+): void {
+  s.replyMute++;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  if (term) {
+    let back: [number, number] | null = null;
+    term.write(QUEUE_MARK, () => {
+      back = [term.cols, term.rows];
+      if (got.cols > 0 && got.rows > 0) term.resize(got.cols, got.rows);
+    });
+    term.write(bytes, () => {
+      s.replyMute = Math.max(0, s.replyMute - 1);
+      if (back) term.resize(back[0], back[1]);
+    });
+  } else {
+    s.dormantRing.push(bytes);
+    s.replayInRing = true;
+  }
+  noteReplay(leafId, got.replayed);
+}
+
+/** Shells a reloaded page found still running, keyed by the leaf that held each. */
+const restoredPty = new Map<number, number>();
+
+/** The leaf's next open takes over `ptyId` instead of starting a new shell. */
+export function claimRestoredPty(leafId: number, ptyId: number): void {
+  restoredPty.set(leafId, ptyId);
+}
+
+/** Restored leaves' declared launch commands, not yet run. */
+const restoreLaunch = new Map<number, string>();
+
+/**
+ * The leaf's first NEW shell gets `cmd` typed into it. A leaf that takes its
+ * live shell back drops it unrun, or a reload would type it into whatever that
+ * shell is running.
+ */
+export function claimRestoreLaunch(leafId: number, cmd: string): void {
+  restoreLaunch.set(leafId, cmd);
+}
+
+function runRestoreLaunch(leafId: number, pty: PtySession): void {
+  const cmd = restoreLaunch.get(leafId);
+  if (cmd === undefined) return;
+  // Once: a respawn after the shell exits is a plain shell.
+  restoreLaunch.delete(leafId);
+  const fault = launchCommandFault(cmd);
+  if (fault) {
+    deliverPtyBytes(
+      leafId,
+      textEncoder.encode(
+        `\r\n\x1b[31m[hylla] this terminal's restart command was not run: ${fault}. Set it again from the tab's menu.\x1b[0m\r\n`,
+      ),
+    );
+    return;
+  }
+  // Typed, not passed to the shell's argv: the tty holds it until the prompt
+  // reads it, whatever shell the user runs.
+  void pty.write(`${cmd}\r`);
+}
+
 async function openPtyForSession(
   leafId: number,
   s: Session,
@@ -646,33 +839,53 @@ async function openPtyForSession(
     return attachRemote(s.remote, {
       onData: (bytes) => deliverPtyBytes(leafId, bytes),
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
-      onReplayBegin: () => resetForReplay(leafId, s),
+      onReplayBegin: () => {
+        resetForReplay(leafId, s);
+        sayScreen(leafId, s);
+      },
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),
     });
+  }
+  const handlers: PtyHandlers = {
+    onData: (bytes) => deliverPtyBytes(leafId, bytes),
+    onExit: (code) => {
+      s.shellExited = true;
+      s.pty = null;
+      notifyPtyId(leafId);
+      releaseOwnerWatch(s);
+      s.pendingInput = "";
+      s.commandRunning = false;
+      const slot = getSlotForLeaf(leafId);
+      if (slot) slot.term.options.disableStdin = true;
+      scheduleHiddenRelease(leafId, s);
+      if (s.callbacks.onExit) s.callbacks.onExit(code);
+      else s.pendingExit = code;
+    },
+  };
+  const live = restoredPty.get(leafId);
+  if (live !== undefined) {
+    // Once: a respawn after this shell exits must start a new one.
+    restoredPty.delete(leafId);
+    const gate = replayGate(leafId, s);
+    try {
+      const got = await reattachPty(live, { ...handlers, onData: gate.onData });
+      gate.open(got);
+      restoreLaunch.delete(leafId);
+      return got.session;
+    } catch (e) {
+      console.warn("[hylla] reattach failed, starting a new shell:", e);
+    }
   }
   const startCols = s.cols > 0 ? s.cols : 80;
   const startRows = s.rows > 0 ? s.rows : 24;
   const pty = await openPty(
     startCols,
     startRows,
-    {
-      onData: (bytes) => deliverPtyBytes(leafId, bytes),
-      onExit: (code) => {
-        s.shellExited = true;
-        s.pty = null;
-        notifyPtyId(leafId);
-        s.pendingInput = "";
-        s.commandRunning = false;
-        const slot = getSlotForLeaf(leafId);
-        if (slot) slot.term.options.disableStdin = true;
-        scheduleHiddenRelease(leafId, s);
-        if (s.callbacks.onExit) s.callbacks.onExit(code);
-        else s.pendingExit = code;
-      },
-    },
+    handlers,
     cwd,
     s.blocks,
     usePreferencesStore.getState().terminalShell || undefined,
+    usePreferencesStore.getState().terminalReplayRingBytes,
   );
   // Only resize if the bound dims changed during the spawn: a same-size
   // ResizePseudoConsole during conhost warmup is a known ConPTY trigger for
@@ -684,6 +897,7 @@ async function openPtyForSession(
   ) {
     void pty.resize(s.cols, s.rows);
   }
+  runRestoreLaunch(leafId, pty);
   return pty;
 }
 
@@ -713,7 +927,9 @@ function bindLeafToSlot(leafId: number, s: Session): void {
   if (!s.container) return;
   const altScreen = s.altScreenAtRelease;
   s.altScreenAtRelease = false;
-  acquireSlot({
+  const replayInRing = s.replayInRing;
+  s.replayInRing = false;
+  const slot = acquireSlot({
     leafId,
     container: s.container,
     snapshot: s.snapshot,
@@ -725,14 +941,20 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     cols: s.cols,
     rows: s.rows,
     // The desktop owns a mirrored grid: the phone renders it whole and pans,
-    // it never narrows it to fit.
-    ownsSize: s.remote === null,
+    // it never narrows it to fit. A terminal another device took is the same
+    // case: its size is theirs until control comes back.
+    ownsSize: s.remote === null && s.takenElsewhere === null,
     registerOsc: (term) => {
+      // A replay re-parses old output. Its copies and directories are history,
+      // and its trimmed start may have lost the marker that said a command
+      // (untrusted output) was running.
+      const replaying = () => s.replyMute > 0;
       if (s.blocks) {
-        const osc52 = registerOsc52ClipboardHandler(term);
+        const osc52 = registerOsc52ClipboardHandler(term, undefined, replaying);
         const deco = new BlockDecorations(term, {
           onCwd: (next) => {
             markSessionReady(leafId);
+            if (replaying()) return;
             if (s.lastCwd === next) return;
             s.lastCwd = next;
             s.callbacks.onCwd?.(next);
@@ -769,18 +991,26 @@ function bindLeafToSlot(leafId: number, s: Session): void {
         term,
         (next) => {
           markSessionReady(leafId);
+          if (replaying()) return;
           if (s.lastCwd === next) return;
           s.lastCwd = next;
           s.callbacks.onCwd?.(next);
         },
         shellState,
       );
-      const osc52 = registerOsc52ClipboardHandler(term);
+      const osc52 = registerOsc52ClipboardHandler(term, undefined, replaying);
       return [prompt.dispose, cwd, osc52];
     },
     onSearchReady: (addon) => s.callbacks.onSearchReady?.(addon),
   });
+  if (replayInRing) {
+    // The drain above queued the replay; replies stay muted until it parses.
+    slot.term.write(QUEUE_MARK, () => {
+      s.replyMute = Math.max(0, s.replyMute - 1);
+    });
+  }
   lockRemoteGrid(leafId, s);
+  snapToOwnerSize(leafId, s);
   s.snapshot = null;
   s.hasSlot = true;
   if (s.blocks) applyBlockMode(leafId, s.blockMode);
@@ -801,9 +1031,10 @@ function unbindLeafFromSlot(leafId: number, s: Session): void {
 }
 
 // A local leaf's size follows its grid. A remote leaf's size is the desktop's,
-// set only by Size frames: a grid fitted to the phone must never feed back.
+// set only by Size frames, and a leaf another device took is at THEIR size: a
+// grid this window did not size must never feed back.
 function adoptGridSize(s: Session, cols: number, rows: number): void {
-  if (s.remote) return;
+  if (s.remote || s.takenElsewhere) return;
   if (cols > 0) s.cols = cols;
   if (rows > 0) s.rows = rows;
 }
@@ -836,6 +1067,40 @@ function releaseGridLock(s: Session): void {
   s.gridLock = null;
 }
 
+/**
+ * Follows the PTY while ANOTHER device owns this leaf's terminal. One PTY, one
+ * size (DL-361): a window that may not move the PTY may not move its own grid
+ * either, or it draws every line wrapped at a column the shell is not using.
+ * Control coming back hands the size decision to the fit again.
+ */
+function followOwner(leafId: number, s: Session): void {
+  releaseOwnerWatch(s);
+  const pty = s.pty;
+  if (s.remote || !pty) return;
+  s.ownerWatch = watchOwnership(pty.id, (word) => {
+    if (s.disposed || s.pty?.id !== pty.id) return;
+    s.takenElsewhere = ownedByAnother(word)
+      ? { size: word?.size ?? null }
+      : null;
+    setLeafOwnsSize(leafId, s.takenElsewhere === null);
+    snapToOwnerSize(leafId, s);
+  });
+}
+
+function releaseOwnerWatch(s: Session): void {
+  s.ownerWatch?.();
+  s.ownerWatch = null;
+  s.takenElsewhere = null;
+}
+
+// Queued so output produced at the previous size is parsed at that size.
+function snapToOwnerSize(leafId: number, s: Session): void {
+  const size = s.takenElsewhere?.size;
+  if (!size) return;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  term?.write(QUEUE_MARK, () => term.resize(size.cols, size.rows));
+}
+
 function attachSession(
   leafId: number,
   container: HTMLDivElement,
@@ -859,11 +1124,15 @@ function attachSession(
         }
         s.pty = pty;
         notifyPtyId(leafId);
+        followOwner(leafId, s);
         if (s.pendingInput) {
           void pty.write(s.pendingInput);
           s.pendingInput = "";
         }
-        if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
+        // A remote leaf's own grid is the desktop's size; what it says is its
+        // screen, and only once it has measured one.
+        if (s.remote) sayScreen(leafId, s);
+        else if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
       })
       .catch((e) => {
         s.ptyOpening = false;
@@ -890,6 +1159,7 @@ export async function respawnSession(
   if (!s || s.disposed || s.remote) return;
   s.pty?.close();
   s.pty = null;
+  releaseOwnerWatch(s);
   s.snapshot = null;
   s.dormantRing = new DormantRing();
   s.shellExited = false;
@@ -898,6 +1168,8 @@ export async function respawnSession(
   s.altScreenAtRelease = false;
   s.commandRunning = false;
   s.spawnFailed = false;
+  s.replyMute = 0;
+  s.replayInRing = false;
   cancelHiddenRelease(s);
 
   const slot = getSlotForLeaf(leafId);
@@ -925,6 +1197,7 @@ export async function respawnSession(
   }
   s.pty = pty;
   notifyPtyId(leafId);
+  followOwner(leafId, s);
   if (s.pendingInput) {
     void pty.write(s.pendingInput);
     s.pendingInput = "";
@@ -953,11 +1226,22 @@ export async function leafHasForegroundProcess(
 }
 
 export function disposeSession(leafId: number): void {
+  // A restored shell whose tab closed before it was ever shown is still this
+  // leaf's to end.
+  const unclaimed = restoredPty.get(leafId);
+  if (unclaimed !== undefined) {
+    restoredPty.delete(leafId);
+    void invoke("pty_close", { id: unclaimed }).catch((e: unknown) =>
+      console.error("[hylla] pty_close failed for restored shell", e),
+    );
+  }
+  restoreLaunch.delete(leafId);
   const s = sessions.get(leafId);
   if (!s) return;
   s.disposed = true;
   cancelHiddenRelease(s);
   releaseGridLock(s);
+  releaseOwnerWatch(s);
   disposeLeafSlot(leafId);
   s.hasSlot = false;
   s.snapshot = null;

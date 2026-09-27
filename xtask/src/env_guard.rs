@@ -27,7 +27,7 @@
 //!    still route env through `hylla-config` (INV-010).
 //!
 //! `xtask` itself is exempt by construction: [`scan_roots`] only walks
-//! `crates/*/src` and `app/src-tauri/src`, never `xtask/`.
+//! `crates/*/src` and the Tauri shells' `src`, never `xtask/`.
 
 use std::path::{Path, PathBuf};
 
@@ -90,10 +90,9 @@ pub fn scan(workspace_root: &Path) -> Result<Vec<Violation>> {
     Ok(violations)
 }
 
-/// The directories the gate scans: every crate's `src/` plus the Tauri
-/// edge's `src/` (the app also must route through `hylla-config`).
-/// `xtask/` and `app/src-tauri` build scripts outside `src/` are never
-/// walked at all.
+/// The directories the gate scans: every crate's `src/` plus both Tauri
+/// shells' `src/` (they also must route through `hylla-config`).
+/// `xtask/` and build scripts outside `src/` are never walked at all.
 pub(crate) fn scan_roots(workspace_root: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let crates_dir = workspace_root.join("crates");
@@ -105,7 +104,12 @@ pub(crate) fn scan_roots(workspace_root: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    roots.push(workspace_root.join("app").join("src-tauri").join("src"));
+    for (manifest, _) in crate::ci_job::TAURI_MANIFESTS {
+        let src = workspace_root.join(manifest).with_file_name("src");
+        if src.is_dir() {
+            roots.push(src);
+        }
+    }
     roots
 }
 
@@ -379,6 +383,18 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    /// Both Tauri shells are workspace-excluded, so this walk is the only thing that reads them.
+    #[test]
+    fn the_walk_reaches_every_workspace_excluded_shell() {
+        let root = crate::workspace_root().unwrap();
+        let roots = scan_roots(&root);
+        for (m, _) in crate::ci_job::TAURI_MANIFESTS {
+            let want = root.join(m).with_file_name("src");
+            assert!(want.is_dir(), "{m}");
+            assert!(roots.contains(&want), "{m}: {roots:?}");
+        }
+    }
 
     /// A plain, non-test, non-exempt `std::env::var` read is flagged.
     #[test]

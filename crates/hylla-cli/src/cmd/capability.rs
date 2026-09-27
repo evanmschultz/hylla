@@ -36,6 +36,10 @@ pub struct MintArgs {
     /// Snapshot the grant is pinned to.
     #[arg(long)]
     pub snapshot: i64,
+    /// Id of the run this capability admits. Absent, the run takes the workflow id, so a
+    /// workflow runs once per data dir; name a new id to run it again. One capability per run id.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub run_id: Option<String>,
 }
 
 /// Mints a ROOT capability for `args.workflow_id`, durably records its LINEAGE in
@@ -47,8 +51,8 @@ pub struct MintArgs {
 /// verbatim, with no editing step. Ergonomics only — the format buys NO
 /// containment: the very next command carries the token in argv.
 ///
-/// ONE admission row per workflow id: a second mint is a loud
-/// `AuditError::RunAlreadyExists`, never a silent second credential for one run.
+/// ONE admission row per run id: a second mint for the same run is refused, naming `--run-id`,
+/// never a silent second credential for one run. The run id defaults to the workflow id.
 ///
 /// The scope comes from the operator and nowhere else — no `main` fallback, no git-HEAD
 /// inference — so the grant can never be wider than what was typed.
@@ -74,9 +78,10 @@ pub async fn run(config_path: Option<&Utf8Path>, args: MintArgs) -> anyhow::Resu
             .as_millis(),
     )
     .context("epoch-millis timestamp overflows i64")?;
-    let minted = mint_and_record_root(
+    let run_id = args.run_id.as_deref().unwrap_or(&args.workflow_id);
+    let minted = match mint_and_record_root(
         &audit,
-        &args.workflow_id,
+        run_id,
         &args.workflow_id,
         &args.artifact_id,
         &args.branch,
@@ -84,7 +89,19 @@ pub async fn run(config_path: Option<&Utf8Path>, args: MintArgs) -> anyhow::Resu
         created_ms,
     )
     .await
-    .with_context(|| format!("record root admission for workflow {}", args.workflow_id))?;
+    {
+        Ok(minted) => minted,
+        Err(hylla_audit::AuditError::RunAlreadyExists { .. }) => anyhow::bail!(
+            "run {run_id} of workflow {} already holds a capability; \
+             to run it again, mint with --run-id <new id>",
+            args.workflow_id
+        ),
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("record root admission for workflow {}", args.workflow_id)
+            });
+        }
+    };
     println!("{}", minted.token);
     Ok(minted.token)
 }
@@ -243,6 +260,7 @@ mod tests {
                 artifact_id: "github.com/hylla/never-a-default-artifact".to_owned(),
                 branch: "operator/typed-this-branch-9c1f".to_owned(),
                 snapshot: 618_033_988,
+                run_id: None,
             },
         )
         .await
@@ -316,6 +334,7 @@ mod tests {
             artifact_id: "art".to_owned(),
             branch: "main".to_owned(),
             snapshot: 1,
+            run_id: None,
         };
         let first = run(Some(&config), args()).await.expect("first mint");
         let err = run(Some(&config), args())
@@ -341,6 +360,51 @@ mod tests {
         }
     }
 
+    /// A workflow runs again under a new `--run-id`, at a new scope; each run id still holds one
+    /// capability, and the refusal of a reused one names the way out.
+    #[tokio::test]
+    async fn a_new_run_id_mints_a_second_run_and_each_run_id_holds_one_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let args = |run_id: Option<&str>, snapshot| MintArgs {
+            workflow_id: "wf-rerun".to_owned(),
+            artifact_id: "art".to_owned(),
+            branch: "main".to_owned(),
+            snapshot,
+            run_id: run_id.map(str::to_owned),
+        };
+        run(Some(&config), args(None, 1)).await.expect("first run");
+        let refused = run(Some(&config), args(None, 1_000_000))
+            .await
+            .expect_err("the default run id holds its capability");
+        assert!(
+            format!("{refused:#}").contains("--run-id"),
+            "the refusal names the way out: {refused:#}"
+        );
+
+        let second = run(Some(&config), args(Some("wf-rerun-2"), 1_000_000))
+            .await
+            .expect("a second run under its own id");
+        let audit = AuditDb::open(dir.path().join("state").join("audit.db").to_str().unwrap())
+            .await
+            .expect("reopen");
+        match audit
+            .admission_by_capability_hash(&capability_hash(second.as_bytes()))
+            .await
+            .expect("lineage lookup")
+        {
+            AdmissionLineage::Unique(record) => {
+                assert_eq!(record.workflow_run_id, "wf-rerun-2");
+                assert_eq!(record.definition_ancestry, r#"["wf-rerun"]"#);
+                assert_eq!(record.snapshot, 1_000_000);
+            }
+            other => panic!("expected a unique admission, got {other:?}"),
+        }
+        run(Some(&config), args(Some("wf-rerun-2"), 1_000_000))
+            .await
+            .expect_err("a named run id also holds one capability");
+    }
+
     /// Locks the scoping the leak oracle depends on: the uuid scan must measure the
     /// MINT, never the machine. The path-interpolating arm renders a data dir whose
     /// own name is a uuid, which an unscoped scan would report as a leak.
@@ -359,6 +423,7 @@ mod tests {
                 artifact_id: "art".to_owned(),
                 branch: "main".to_owned(),
                 snapshot: 1,
+                run_id: None,
             },
         )
         .await

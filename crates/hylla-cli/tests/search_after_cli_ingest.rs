@@ -76,6 +76,10 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
             "github.com/hylla-io/cli-search-regression-fixture",
             "--branch",
             "main",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -14,9 +14,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use card_run::{
-    ANSWER, Fixture, HOUR_MS, RUN_ID, data_dir, policy_root, racing_answer_landed,
-    suspended_with_question,
+    ANSWER, Fixture, HOUR_MS, RUN_ID, data_dir, racing_answer_landed, suspended_with_question,
 };
+use hylla_work::{Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNodeKind};
 use serde_json::{Value, json};
 
 const RACED_RUN_ID: &str = "run-card-answer-raced";
@@ -118,11 +118,10 @@ async fn devserver_answer_on_a_suspended_run_completes_it_and_refusals_carry_the
     let (raced_card, raced_question) = suspended_with_question(&fixture, RACED_RUN_ID).await;
     racing_answer_landed(&fixture, RACED_RUN_ID, &raced_question).await;
 
+    // No lagom row and no policy file anywhere: the run's ceiling and floor resolve from
+    // settings.db, the ceiling from its shipped definition.
     let root = fixture.tmp.path();
-    let (_server, addr) = start_devserver(&[
-        ("HYLLA_DATA_DIR", &data_dir(root)),
-        ("HYLLA_LAGOM__POLICY_ROOT", &policy_root(root)),
-    ]);
+    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(root))]);
 
     let refusals = [
         ("blank", answer(&card, &question, "  "), 400),
@@ -157,6 +156,66 @@ async fn devserver_answer_on_a_suspended_run_completes_it_and_refusals_carry_the
     assert_eq!(status, 409, "a second answer to an answered gate: {body}");
 }
 
+/// A board card has no run, so the devserver takes its answer (200, no run named), and refuses a
+/// second answer 409, a blank one 400 and an unknown question 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn devserver_answers_a_board_card_question() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let work = fixture.work().await;
+    let author = || Author::new("orchestrator").expect("author");
+    let card = work
+        .create_card(
+            NewCard {
+                key: "board-http".to_owned(),
+                author: author(),
+                title: "pick a name".to_owned(),
+                column: "todo".to_owned(),
+                body: String::new(),
+            },
+            &DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("board card");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "q-board-http".to_owned(),
+                author: author(),
+                body: "which name?".to_owned(),
+            },
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("a question on it");
+    drop(work);
+    let (card, question) = (card.id.as_str(), question.id.as_str());
+    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(fixture.tmp.path()))]);
+
+    let (status, body) = post(addr, "/card_answer", &answer(card, question, "   "));
+    assert_eq!(status, 400, "blank: {body}");
+    let (status, body) = post(
+        addr,
+        "/card_answer",
+        &answer(card, "hylla.work@main/question/nope", ANSWER),
+    );
+    assert_eq!(status, 404, "unknown question: {body}");
+
+    let (status, body) = post(addr, "/card_answer", &answer(card, question, ANSWER));
+    assert_eq!(status, 200, "{body}");
+    assert!(body["answer_id"].is_string(), "{body}");
+    assert_eq!(
+        (&body["run_id"], &body["step_key"], &body["run_status"]),
+        (&Value::Null, &Value::Null, &Value::Null),
+        "a board answer resumes no run: {body}"
+    );
+
+    let (status, body) = post(addr, "/card_answer", &answer(card, question, "again"));
+    assert_eq!(status, 409, "a second answer: {body}");
+    let message = body["error"].as_str().expect("typed body");
+    assert!(message.contains("already answered"), "{message}");
+}
+
 /// A devserver whose cascade declares no data dir has no run stores open, so an answer is
 /// refused 501 naming the declaration to add; nothing on the real data dir is opened.
 #[test]
@@ -169,18 +228,4 @@ fn devserver_without_a_declared_data_dir_refuses_answers_naming_the_key() {
         message.contains("data_dir") && message.contains("HYLLA_DATA_DIR"),
         "{message}"
     );
-}
-
-/// A data dir without a policy root starts, since the board needs no policy, and refuses the
-/// answer 500 naming the missing key before any answer is written.
-#[tokio::test(flavor = "multi_thread")]
-async fn devserver_answer_without_a_declared_policy_root_is_refused_naming_the_key() {
-    let fixture = Fixture::declare(HOUR_MS).await;
-    let (card, question) = suspended_with_question(&fixture, RUN_ID).await;
-    let (_server, addr) = start_devserver(&[("HYLLA_DATA_DIR", &data_dir(fixture.tmp.path()))]);
-
-    let (status, body) = post(addr, "/card_answer", &answer(&card, &question, ANSWER));
-    assert_eq!(status, 500, "{body}");
-    let message = body["error"].as_str().expect("typed body");
-    assert!(message.contains("lagom.policy_root"), "{message}");
 }

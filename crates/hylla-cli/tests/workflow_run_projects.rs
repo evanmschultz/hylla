@@ -111,6 +111,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
                     prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 })
                 .collect(),
             edges: vec![Edge {
@@ -130,24 +131,29 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         .await
         .expect("prompt body");
 
-    let policies = dir.join("policies");
-    std::fs::create_dir_all(&policies).expect("policy root");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/enrichment.toml"),
-        policies.join("enrichment.toml"),
-    )
-    .expect("copy the sealed ceiling");
-    // The route's deny-set asset resolves under the same root. The SHIPPED default is copied so
-    // this fixture cannot drift from the policy the product actually stamps.
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packaging/lagom/deny/claude-default.toml"),
-        policies.join("claude-default.toml"),
-    )
-    .expect("copy the shipped deny set");
-
     let harness = dir.join("harness.sh");
     write_script(&harness, "printf 'stub harness done\\n'\n");
+    // The route's deny set is the SHIPPED default so this fixture cannot drift from the policy
+    // the product actually stamps, with `argv_allow` pointed at the stub this probe runs instead
+    // of a real `claude`.
+    let shipped = settings
+        .deny_set("claude-default")
+        .await
+        .expect("read the shipped floor")
+        .expect("the claude floor ships")
+        .deny_set;
+    settings
+        .deny_set_set(
+            "claude-default-stub",
+            &hylla_test_support::vouching_the_stub(
+                &serde_json::to_value(&shipped).expect("floor serializes"),
+                harness.to_str().expect("utf8"),
+            )
+            .to_string(),
+        )
+        .await
+        .expect("declare the stub floor");
+
     let upstream = stub_upstream(dir);
     settings
         .seed_default_harness_profiles()
@@ -159,7 +165,10 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         .expect("read shipped profile")
         .expect("the claude default ships");
     profile.name = "run-projects-stub".to_owned();
-    profile.argv = vec![harness.to_str().expect("utf8").to_owned()];
+    profile.argv = vec![
+        harness.to_str().expect("utf8").to_owned(),
+        format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+    ];
     profile.output_mode = OutputMode::Text;
     profile.mcp_seed = Some(serde_json::json!({"mcpServers": {}}));
     profile.api_auth_mode = ApiAuthMode::Subscription;
@@ -176,12 +185,13 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
             kind: "claude".to_owned(),
             profile_name: profile.name.clone(),
             model: "declared-run-projects-model".to_owned(),
-            base_policy_ref: "enrichment.toml".to_owned(),
+            base_policy_ref: "enrichment".to_owned(),
             upstream_command: upstream.to_str().expect("utf8").to_owned(),
             upstream_args: Vec::new(),
             upstream_env_names: Vec::new(),
             updated_at: profile.updated_at,
-            deny_set_ref: Some("claude-default.toml".to_owned()),
+            deny_set_ref: Some("claude-default-stub".to_owned()),
+            effort: None,
         })
         .await
         .expect("declare the route");
@@ -203,23 +213,11 @@ async fn workflow_run_projects_one_run_node_and_its_cards_into_work_db() {
         .expect("mint the grant");
     drop(audit);
 
-    // Only the policy root is pinned by file; the data dir comes from the
-    // environment variable under test.
-    let config = tmp.path().join("hylla.toml");
-    std::fs::write(
-        &config,
-        format!(
-            "[lagom]\npolicy_root = {:?}\n",
-            tmp.path().join("policies").to_str().expect("utf8")
-        ),
-    )
-    .expect("write config");
-
+    // No config file: the data dir comes from the environment variable under test, and every
+    // route's ceiling and floor from settings.db.
     let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args([
-            "--config",
-            config.to_str().expect("utf8"),
             "--json",
             "workflow",
             "run",

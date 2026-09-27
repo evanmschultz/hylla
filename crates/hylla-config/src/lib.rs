@@ -17,49 +17,80 @@
 //!   embedding/judge models have different score distributions).
 
 pub mod batch_budget;
+pub mod board_channel;
 pub mod cascade;
+pub mod components;
 pub mod data_dir;
 pub mod git_identity;
 pub mod ingest;
+pub mod ingest_wait;
 pub mod layered;
 pub mod layers;
 pub mod log_directive;
 pub mod models;
+pub mod notify;
 pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod skip_list;
 pub mod split_size;
 pub mod storage_write;
 pub mod thresholds;
 pub mod vector_search;
 pub mod weights;
+pub mod work_limits;
 pub mod workflow_run;
 
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
+pub use board_channel::{
+    BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, RETIRED_BOARD_CHANNEL_KEYS,
+    refuse_retired_board_channel_keys, resolve_board_channel_interval,
+    validate_board_channel_author,
+};
 pub use cascade::Cascade;
+pub use components::{
+    BoardChannelRow, COMPONENTS, Component, ComponentOwner, INGEST_WAIT_SHIPPED_JSON,
+    IngestWaitRow, NOTIFY_ROW, NOTIFY_SHIPPED_JSON, NotifyRow, PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON,
+    PdfGateRow, ResolvedField, component, component_layer, merge_row, resolve_components,
+    resolve_keys,
+};
 pub use data_dir::{
-    DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath,
-    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_policy_root,
+    DATA_DIR_VAR, DataDirs, DataFlavor, HYLLA_APP_ID, PathProvenance, ResolvedPath,
+    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
+pub use ingest_wait::{
+    INGEST_WAIT_DEFAULTS_TOML, INGEST_WAIT_MAX_MS, INGEST_WAIT_ROW, INGEST_WAIT_TIMEOUT_MS_KEY,
+    resolve_ingest_wait,
+};
 pub use layered::resolve_layered;
 pub use layers::{ENV_PREFIX, Layer, PinnedLeaf};
 pub use log_directive::{RUST_LOG, resolve_log_directive};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
+pub use notify::{
+    NOTIFY_CONNECT_TIMEOUT_MS_KEY, NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY,
+    NOTIFY_TIMEOUT_MS_KEY, NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NotifyConfig, NotifyKind,
+    NotifySink, resolve_notify_config,
+};
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
-    NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt, resolve_declared_node_types,
-    resolve_node_type,
+    DeclaredTaxonomy, NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt,
+    node_type_from_union, resolve_all_node_types, resolve_declared_node_types, resolve_node_type,
+    resolve_prompt_taxonomy,
 };
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
-    EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
-    ProviderSetting, ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
-    resolve_secret_from_env, split_provider_model,
+    EMBED_CONTENT_ALGO, EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig,
+    ProviderModelRoute, ProviderRef, ProviderSetting, ResolvedProviderModel, WireModel,
+    resolve_provider, resolve_provider_model, resolve_secret_from_env, split_provider_model,
+};
+pub use skip_list::{
+    SKIP_DIRS_FIELD, SKIP_EXTENSIONS_FIELD, SKIP_FILENAMES_FIELD, SKIP_LIST_ROW,
+    SKIP_LIST_SHIPPED_JSON, SkipListDeclaration, SkipListRow, resolve_skip_list,
 };
 // Keys stay module-scoped: `workflow_run`'s backoff keys already own the
 // crate-root names.
@@ -73,6 +104,7 @@ pub use vector_search::{
     VectorSearchDeclaration, resolve_vector_search,
 };
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
+pub use work_limits::{WORK_LIMITS_DEFAULTS_TOML, WorkLimitsDecl, resolve_work_limits};
 pub use workflow_run::{
     BASE_BACKOFF_MS_KEY, EMITTER_CAPACITY_KEY, MAX_BACKOFF_MS_KEY, MAX_RETRIES_KEY,
     SPAWN_CONCURRENCY_KEY, STEP_CONCURRENCY_KEY, WORKFLOW_RUN_DEFAULTS_TOML, WorkflowRunBounds,
@@ -168,16 +200,6 @@ pub enum ConfigError {
     #[error("config key `{key}` resolved to an empty/whitespace-only path (no silent default)")]
     EmptyPathValue { key: String },
 
-    /// The lagom policy-asset root was not declared in any layer. Policy
-    /// assets are user-supplied inputs, so there is nothing to default to:
-    /// a guessed location under the data root would silently seal agents
-    /// against assets the operator never named.
-    #[error(
-        "lagom policy root `{key}` was not declared in any layer; Hylla has no default \
-         policy-asset location (declare it, no silent default)"
-    )]
-    MissingPolicyRoot { key: String },
-
     /// A numeric bound resolved outside the range its own resolver declares.
     ///
     /// The message names the key and the offending value and stops there
@@ -194,6 +216,18 @@ pub enum ConfigError {
     )]
     InvalidCap { key: String, value: i64 },
 
+    /// A wait the app's webview cannot hold: browsers fire a timer above
+    /// `ceiling` ms at once, so the app would stop waiting immediately.
+    #[error(
+        "`{key}` = {value} is above {ceiling} ms: browsers fire a longer timer at once, \
+         so the app would stop waiting immediately"
+    )]
+    AboveTimerCeiling {
+        key: String,
+        value: i64,
+        ceiling: i64,
+    },
+
     /// A declared inventory list resolved to an EMPTY array. An empty
     /// inventory matches nothing, so every consumer reads it as "no entries
     /// apply" — indistinguishable from an absent limit (§1.1.22 NO SILENT
@@ -204,6 +238,25 @@ pub enum ConfigError {
          matches nothing (no `[] = disabled`)"
     )]
     EmptyInventory { key: String },
+
+    /// A literal list holds a blank entry, which as a path-name literal would
+    /// match nothing a user meant and hides the typo that produced it.
+    #[error("config key `{key}` holds a blank entry; remove it or name what it matches")]
+    BlankListEntry { key: String },
+
+    /// A literal list holds an entry the matcher can never equal, so the typo
+    /// would skip nothing and say nothing.
+    #[error("config key `{key}` holds {entry:?}, which can never match: {reason}")]
+    UnmatchableListEntry {
+        key: String,
+        entry: String,
+        reason: &'static str,
+    },
+
+    /// The `settings.db` skip-list row carries an unknown field, a wrongly
+    /// typed value, or is not an object. `detail` is serde's own message.
+    #[error("settings row `{key}` is not a valid skip list: {detail}")]
+    InvalidSkipListRow { key: String, detail: String },
 
     /// A weighted-graph tuning parameter (blend weight, UCB coefficient, or
     /// activation decay half-life/floor) resolved to a value outside its
@@ -246,6 +299,24 @@ pub enum ConfigError {
         value: String,
         reason: String,
     },
+
+    /// A `settings.db` component row carries an unknown field, a wrongly typed
+    /// value, or is not an object. `detail` is serde's own message, which names
+    /// the field.
+    #[error("settings row `{key}` is not a valid declaration: {detail}")]
+    InvalidSettingsRow { key: String, detail: String },
+
+    /// A board-channel author that is blank or padded names no one who can ask.
+    #[error("board channel author {value:?} must be non-blank and unpadded")]
+    InvalidBoardChannelAuthor { value: String },
+
+    /// A board-channel key serve no longer reads. Refused, never ignored: an
+    /// ignored `enabled = true` is a channel the operator believes is on.
+    #[error(
+        "`{key}` is declared ({provenance}) but no longer read: turn the board channel on with \
+         `hylla serve --board-channel <author>` and remove this declaration"
+    )]
+    RetiredBoardChannelKey { key: String, provenance: String },
 
     /// The git commit identity was PARTIALLY configured — exactly one of
     /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature
@@ -290,12 +361,12 @@ pub enum ConfigError {
     EmptyModelId { algo_id: String, keypath: String },
 
     /// A `models.<algo_id>.reasoning_effort` value is outside the normalized
-    /// domain `low|medium|high|xhigh` (SPEC §7.7). Fail loud with the offending
-    /// value rather than coercing to a default tier — the domain is closed and
-    /// per-algo. Provider-CAPABILITY mismatch is a separate adapter-time check.
+    /// domain. Fail loud with the offending value rather than coercing to a
+    /// default tier. Provider-CAPABILITY mismatch is a separate adapter-time
+    /// check.
     #[error(
-        "reasoning effort `{value}` for algorithm `{algo_id}` is not one of \
-         low|medium|high|xhigh (no silent default)"
+        "reasoning effort `{value}` for algorithm `{algo_id}` is not one of {} (no silent default)",
+        crate::ReasoningEffort::domain()
     )]
     UnsupportedEffort { algo_id: String, value: String },
 
@@ -339,6 +410,14 @@ pub enum ConfigError {
          the vector index width is a required fixed parameter (no silent default width)"
     )]
     MissingEmbeddingDim { algo_id: String },
+
+    /// `models.<algo_id>.request_dimensions = true` with no `embedding_dim`:
+    /// there is no width to ask the model for.
+    #[error(
+        "`models.{algo_id}.request_dimensions` is true but `models.{algo_id}.embedding_dim` \
+         is not set; declare the width to request"
+    )]
+    RequestDimensionsWithoutWidth { algo_id: String },
 
     /// A `models.<algo_id>.margin` safety buffer resolved to a NEGATIVE integer.
     /// The margin is subtracted from `max_input_tokens` to form the effective
@@ -427,6 +506,30 @@ pub enum ConfigError {
     )]
     UnsupportedProviderAuthMode { provider: String },
 
+    /// A `providers.<p>.response_format` declaration is not a JSON object, so
+    /// no request could carry it. Refused at the settings surface, while the
+    /// operator is still looking at what they typed; the wire adapter refuses
+    /// again when it builds its client, and THAT is the enforcing boundary.
+    #[error("provider `{provider}` declares an unusable response_format: {reason}")]
+    InvalidResponseFormat {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// What is wrong with it — never the declaration itself.
+        reason: String,
+    },
+
+    /// A `providers.<p>.request_extra` declaration is not a JSON object, so it
+    /// cannot be merged into a request body. Refused where the operator writes
+    /// it; the wire adapter refuses again, and alone refuses a key colliding
+    /// with a field Hylla sets, because only the adapter owns those fields.
+    #[error("provider `{provider}` declares an unusable request_extra: {reason}")]
+    InvalidRequestExtra {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// What is wrong with it — never the declaration itself.
+        reason: String,
+    },
+
     /// Authless providers must not name an unused secret source.
     #[error(
         "provider `{provider}` uses auth_mode `none` but sets key_env_var; \
@@ -498,6 +601,15 @@ pub enum ConfigError {
          fix the declaration (its value is never rendered here)"
     )]
     NonUtf8EnvVar { var: String },
+
+    /// `notify.url` has the wrong shape. The URL is never rendered: an ntfy
+    /// topic name is itself a credential on a public server.
+    #[error("notify.url is invalid: {reason}")]
+    InvalidNotifyUrl { reason: &'static str },
+
+    /// `notify.kind` names a sink Hylla cannot speak.
+    #[error("notify.kind `{value}` is not a supported sink (supported: ntfy)")]
+    UnsupportedNotifyKind { value: String },
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well

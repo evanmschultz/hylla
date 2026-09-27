@@ -30,7 +30,9 @@ pub struct GraphStatsParams {
     pub branch: String,
     /// The snapshot pin this read is fixed at, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); resolved upper may never
     /// exceed the pin.
     #[serde(default)]
@@ -47,7 +49,9 @@ pub struct GodNodesParams {
     pub branch: String,
     /// The snapshot pin this read is fixed at, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); resolved upper may never
     /// exceed the pin.
     #[serde(default)]
@@ -111,7 +115,9 @@ pub struct ShortestPathParams {
     pub branch: String,
     /// The snapshot pin this read is fixed at, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); resolved upper may never
     /// exceed the pin.
     #[serde(default)]
@@ -165,7 +171,9 @@ pub struct ConceptGroupParams {
     pub branch: String,
     /// The snapshot pin membership is fixed at, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); resolved upper may never
     /// exceed the pin.
     #[serde(default)]
@@ -289,7 +297,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -339,7 +347,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -370,7 +378,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -399,7 +407,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -527,7 +535,7 @@ mod tests {
         GodNodesParams {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
             limit: 10,
             include_kinds: Vec::new(),
@@ -539,7 +547,7 @@ mod tests {
         GraphStatsParams {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
         }
     }
@@ -548,7 +556,7 @@ mod tests {
         ConceptGroupParams {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
         }
     }
@@ -557,7 +565,7 @@ mod tests {
         ShortestPathParams {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
             from: from.into(),
             to: to.into(),
@@ -1336,6 +1344,58 @@ mod tests {
                 .members
                 .contains(&main_b2.core.id.to_string()),
             "band-2 pin sees the band-2 member once its expresses edge is in-window"
+        );
+    }
+
+    /// DL-257, all four analytics tools: no pin reads the latest band. The
+    /// fixture's HEAD is band 2, and each tool's band-2-only fact — the node
+    /// `c`, the edge `a -> c`, the member `m2` — is present unpinned.
+    #[tokio::test]
+    async fn every_analytics_tool_without_a_pin_reads_the_latest() {
+        let (server, a, c, _d) = temporal_server().await;
+        let main = artifact();
+        let c_id = c.core.id.to_string();
+
+        let stats = server
+            .run_graph_stats(GraphStatsParams {
+                version_pin: None,
+                ..stats_params(&main, PIN_BAND_1)
+            })
+            .await
+            .expect("graph_stats unpinned");
+        assert_eq!(stats.node_count, 3, "latest counts a + b + c");
+
+        let gods = server
+            .run_god_nodes(GodNodesParams {
+                version_pin: None,
+                ..god_params(&main, PIN_BAND_1)
+            })
+            .await
+            .expect("god_nodes unpinned");
+        assert!(gods.items.iter().any(|i| i.id == c_id), "latest ranks c");
+
+        let path = server
+            .run_shortest_path(ShortestPathParams {
+                version_pin: None,
+                ..path_params(&main, PIN_BAND_1, &a.core.id.to_string(), &c_id)
+            })
+            .await
+            .expect("shortest_path unpinned");
+        assert_eq!(path.path, Some(vec![a.core.id.to_string(), c_id]));
+
+        let (server, _m1, m2, _dev) = concept_group_server().await;
+        let groups = server
+            .run_concept_group(ConceptGroupParams {
+                version_pin: None,
+                ..concept_group_params(&main, PIN_BAND_1)
+            })
+            .await
+            .expect("concept_group unpinned");
+        assert!(
+            groups.concept_groups[0]
+                .members
+                .contains(&m2.core.id.to_string()),
+            "latest includes the band-2 member"
         );
     }
 

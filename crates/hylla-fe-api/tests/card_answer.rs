@@ -5,17 +5,14 @@
 mod card_run;
 
 use card_run::{
-    AFTER, AGENT, ANSWER, DEVELOPER, Fixture, GATED, HOUR_MS, RUN_ID, data_dir,
+    AFTER, AGENT, ANSWER, DEVELOPER, Fixture, GATED, HOUR_MS, RUN_ID, data_dir, gate,
     racing_answer_landed, suspended_with_question,
 };
-use hylla_config::{
-    Cascade, ConfigError, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML,
-    resolve_data_dirs,
-};
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
 use hylla_fe_api::card_answer::{CardAnswerError, CardAnswerRunner};
 use hylla_fe_api::parse_node_id;
 use hylla_runtime::work_projection::card_key;
-use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkNodeKind};
+use hylla_work::{Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNodeKind};
 use hylla_workflow::EventEmitter;
 
 /// THE NAMED TEST. The developer answers the question on the suspended step's card: the answer
@@ -32,9 +29,9 @@ async fn card_answer_writes_the_developers_answer_and_resumes_the_run_it_waits_o
         .answer(&card, &question, ANSWER)
         .await
         .expect("the answer is accepted");
-    assert_eq!(outcome.run_id, RUN_ID);
-    assert_eq!(outcome.step_key, GATED);
-    assert_eq!(outcome.run_status, "completed");
+    assert_eq!(outcome.run_id.as_deref(), Some(RUN_ID));
+    assert_eq!(outcome.step_key.as_deref(), Some(GATED));
+    assert_eq!(outcome.run_status.as_deref(), Some("completed"));
 
     let work = fixture.work().await;
     let answer_id = parse_node_id(&outcome.answer_id).expect("answer id");
@@ -129,58 +126,6 @@ async fn card_answer_that_loses_the_race_for_a_gate_is_refused_as_answered() {
     );
 }
 
-/// A host whose cascade declares no policy root refuses the answer naming the key, and writes no
-/// answer: the resume would fail on it after the answer had landed.
-#[tokio::test(flavor = "multi_thread")]
-async fn card_answer_without_a_declared_policy_root_is_refused_before_anything_is_written() {
-    let fixture = Fixture::declare(HOUR_MS).await;
-    let (card, question) = suspended_with_question(&fixture, RUN_ID).await;
-
-    let mut undeclared = Cascade::new();
-    undeclared.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
-    undeclared.push(Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML).expect("shipped definition"));
-    undeclared.push(Layer::from_pairs(std::iter::once((
-        "HYLLA_DATA_DIR".to_owned(),
-        data_dir(fixture.tmp.path())
-            .to_str()
-            .expect("utf8 tempdir")
-            .to_owned(),
-    ))));
-    let runner = CardAnswerRunner::open(
-        fixture.settings().await,
-        fixture.audit().await,
-        resolve_data_dirs(&undeclared, None).expect("data dirs resolve"),
-        undeclared,
-        Author::new(DEVELOPER).expect("author"),
-    )
-    .await
-    .expect("opening needs no policy root");
-
-    let err = runner
-        .answer(&card, &question, ANSWER)
-        .await
-        .expect_err("no policy root is declared");
-    assert!(
-        matches!(&err, CardAnswerError::Config(e)
-            if matches!(e.as_ref(), ConfigError::MissingPolicyRoot { key } if key == "lagom.policy_root")),
-        "{err:?}"
-    );
-    assert!(
-        err.to_string().contains("lagom.policy_root"),
-        "the refusal names the key: {err}"
-    );
-    assert!(
-        fixture
-            .work()
-            .await
-            .nodes_of(WorkNodeKind::Answer)
-            .await
-            .expect("answers")
-            .is_empty(),
-        "a refused answer wrote an answer node"
-    );
-}
-
 /// Past its declared deadline the gate belongs to its expiry action; the late answer is refused
 /// and nothing is written.
 #[tokio::test(flavor = "multi_thread")]
@@ -254,6 +199,133 @@ async fn card_answer_refuses_a_question_on_a_step_with_no_gate() {
             if step_key == AFTER),
         "{err:?}"
     );
+}
+
+/// A board card in a column with one question on it, as an agent leaves it for the developer.
+async fn board_card_with_question(work: &hylla_work::WorkGraph, key: &str) -> (String, String) {
+    let author = || Author::new("orchestrator").expect("author");
+    let card = work
+        .create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: author(),
+                title: "free card".to_owned(),
+                column: "todo".to_owned(),
+                body: String::new(),
+            },
+            &DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("board card");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: format!("q-{key}"),
+                author: author(),
+                body: "which?".to_owned(),
+            },
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("a question on it");
+    (card.id.as_str().to_owned(), question.id.as_str().to_owned())
+}
+
+/// A board card has no run: the answer lands as the developer's, joined to its question, and the
+/// outcome names no run. A second answer is refused as already answered and writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn card_answer_on_a_board_card_records_the_developers_answer() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let work = fixture.work().await;
+    let (card, question) = board_card_with_question(&work, "free").await;
+    let runner = fixture.runner().await;
+
+    let outcome = runner
+        .answer(&card, &question, ANSWER)
+        .await
+        .expect("a board question takes the developer's answer");
+    assert_eq!(
+        (outcome.run_id, outcome.step_key, outcome.run_status),
+        (None, None, None),
+        "a board answer resumes no run"
+    );
+    let answer_id = parse_node_id(&outcome.answer_id).expect("answer id");
+    let answer = work.node(&answer_id).await.expect("the answer node exists");
+    assert_eq!(answer.kind, WorkNodeKind::Answer);
+    assert_eq!(answer.author.as_str(), DEVELOPER);
+    assert_eq!(answer.body, ANSWER);
+    let edges = work.edges_from(&answer_id).await.expect("answer edges");
+    assert_eq!(
+        edges
+            .iter()
+            .map(|e| (e.kind, e.to.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(WorkEdgeKind::Answers, question.as_str())],
+    );
+
+    let err = runner
+        .answer(&card, &question, "again")
+        .await
+        .expect_err("the question has its answer");
+    assert!(
+        matches!(&err, CardAnswerError::AlreadyAnswered { question_id } if question_id == &question),
+        "{err:?}"
+    );
+    let err = runner
+        .answer(&card, &question, "   ")
+        .await
+        .expect_err("blank");
+    assert!(matches!(err, CardAnswerError::EmptyAnswer), "{err:?}");
+    let unknown = "hylla.work@main/question/no-such-question";
+    let err = runner
+        .answer(&card, unknown, ANSWER)
+        .await
+        .expect_err("no such question");
+    assert!(
+        matches!(&err, CardAnswerError::UnknownQuestion { question_id } if question_id == unknown),
+        "{err:?}"
+    );
+    assert_eq!(
+        work.nodes_of(WorkNodeKind::Answer)
+            .await
+            .expect("answers")
+            .len(),
+        1,
+        "a refused answer wrote an answer node"
+    );
+}
+
+/// A board answer resumes nothing, so a host declaring no run bounds still takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn card_answer_on_a_board_card_needs_no_run_declaration() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let (card, question) = board_card_with_question(&fixture.work().await, "free").await;
+    let mut undeclared = Cascade::new();
+    undeclared.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
+    undeclared.push(Layer::from_pairs(std::iter::once((
+        "HYLLA_DATA_DIR".to_owned(),
+        data_dir(fixture.tmp.path())
+            .to_str()
+            .expect("utf8 tempdir")
+            .to_owned(),
+    ))));
+    let runner = CardAnswerRunner::open(
+        fixture.settings().await,
+        fixture.audit().await,
+        resolve_data_dirs(&undeclared, None).expect("data dirs resolve"),
+        undeclared,
+        Author::new(DEVELOPER).expect("author"),
+        gate(),
+    )
+    .await
+    .expect("opening needs no run declaration");
+
+    let outcome = runner
+        .answer(&card, &question, ANSWER)
+        .await
+        .expect("no run declaration is needed");
+    assert_eq!(outcome.run_id, None);
 }
 
 /// An id that names no card, or a question that is not on the named card, is refused by name.

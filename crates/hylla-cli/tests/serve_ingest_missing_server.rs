@@ -87,6 +87,8 @@ async fn mcp_ingest_missing_server_is_a_typed_error_with_install_hint() {
             "version": "0.0.1",
             "mode": "structural",
             "blob_root": root.path().join("blobs").to_str().expect("utf8 blobs"),
+            "artifact_type": "code",
+            "prompt_profile": "default",
         },
     }});
     writeln!(stdin, "{call}").expect("write tools/call");

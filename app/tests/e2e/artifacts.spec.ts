@@ -8,7 +8,7 @@ import {
 
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
-import { makeStandaloneRepo } from "./standalone-repo";
+import { CODE_DECLARATION, makeStandaloneRepo } from "./standalone-repo";
 
 /**
  * FE3 — artifact pane, vs the LIVE devserver (never a fixture/binding-less
@@ -70,6 +70,7 @@ async function provisionScopeArtifact(
 ): Promise<number> {
   const res = await request.post(`http://${BACKEND}/ingest`, {
     data: {
+      ...CODE_DECLARATION,
       repo: SCOPE_REPO,
       artifact: SCOPE_ARTIFACT,
       version: uniqueVersion(),

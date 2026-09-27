@@ -32,7 +32,8 @@ Long-lived interactive terminal sessions.
 - `pty_open` - create a new PTY session
 - `pty_write` - send input bytes (text or control sequences)
 - `pty_resize` - resize the PTY
-- `pty_close` / `pty_close_all` - destroy one or all sessions
+- `pty_close` - destroy one session
+- `pty_detach_all` / `pty_reattach` / `pty_reap_unclaimed` - a page reload keeps its shells: detach them, take each back, end the ones no tab took
 - `pty_has_foreground_process` / `pty_has_foreground_job` - detect whether a command is running
 - `pty_shell_name` / `pty_list_shells` - shell detection and enumeration
 
@@ -106,7 +107,7 @@ Three distinct surfaces:
 
 ### Secrets (`src-tauri/src/modules/secrets.rs`)
 
-- `secrets_get` / `secrets_set` / `secrets_delete` / `secrets_get_all` - OS keychain access, service `terax-ai`
+- `secrets_get` / `secrets_set` / `secrets_delete` / `secrets_get_all` - OS keychain access, service `hylla`
 
 ### Agent hooks (`src-tauri/src/modules/agent.rs`)
 

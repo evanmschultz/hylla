@@ -4,8 +4,15 @@ import {
   usePhoneLink,
 } from "@/lib/remote/phoneLink";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import {
+  heldBy,
+  heldByOther,
+  thisDevice,
+} from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
 import {
+  DESKTOP_DEVICE,
+  DESKTOP_NAME,
   type OwnerState,
   takeTerminal,
   watchTerminalOwner,
@@ -13,34 +20,64 @@ import {
 import { ptyIdForLeaf, subscribePtyId } from "./lib/useTerminalSession";
 
 /**
- * Who holds this terminal, drawn over the terminal and nothing else: every
- * other part of the app stays live on both devices while the other side types.
+ * What a refused take says: short, and never silent. Named only where the name
+ * is not this reader's own — a line telling you your own phone holds the
+ * terminal is worse than one that names nobody.
+ */
+export function refusalText(refusal: unknown): string {
+  const text = String(refusal);
+  if (heldBy(text) === null) return "Could not take control. Try again.";
+  const who = heldByOther(text);
+  if (who === null) return "Someone else is typing. Try again.";
+  return `${who === DESKTOP_DEVICE ? DESKTOP_NAME : who} is typing. Try again.`;
+}
+
+/**
+ * The holder, never under a name this reader also answers to: the desktop
+ * labels connections, not devices, so a phone that reconnected carries the
+ * label of the phone reading this.
+ */
+export function whoHasIt(device: string): string {
+  return device === thisDevice() ? "Someone else" : device;
+}
+
+/**
+ * Who has this terminal, drawn over the terminal and nothing else: every other
+ * part of the app stays live on both devices.
  *
- * Not held here: the view dims and says, in three words, that using it takes it
- * back. Held here: a dot, in the spirit of the system microphone dot — present
- * enough to notice, quiet enough to ignore.
+ * Not ours: the view blurs and says who has it and how to take it. Ours: a
+ * dot, in the spirit of the system microphone dot.
  */
 export function TerminalOwnerCursor({
   pty,
-  onTaken,
+  onTap,
 }: {
   pty: number | null;
-  /** Focus follows the take, so the next keystroke lands in the terminal. */
-  onTaken?: () => void;
+  /**
+   * Runs inside the tap itself, before the desktop answers: iOS raises the
+   * keyboard only for a focus made during the gesture. A refusal is shown on
+   * the blur, which stays up.
+   */
+  onTap?: () => void;
 }): React.ReactElement | null {
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
+  const [refused, setRefused] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (pty === null) return;
     setState({ held: "nobody" });
-    return watchTerminalOwner(pty, setState);
+    let drawn = "";
+    return watchTerminalOwner(pty, (next) => {
+      // A renewal repeats the same word; only a real change answers the tap.
+      const key = JSON.stringify(next);
+      if (key === drawn) return;
+      drawn = key;
+      setState(next);
+      setRefused(null);
+    });
   }, [pty]);
 
   if (pty === null || state.held === "nobody") return null;
-
-  // The phone has no pointer to click with, and telling it to click is the
-  // kind of wrong word a reader has to stop and translate.
-  const take = isPhoneBuild() ? "Tap or type" : "Click or type";
 
   if (state.held === "me") {
     return (
@@ -58,26 +95,49 @@ export function TerminalOwnerCursor({
     );
   }
 
+  // The phone has no pointer to click with, and telling it to click is the
+  // kind of wrong word a reader has to stop and translate.
+  const how = isPhoneBuild()
+    ? "Tap to take control."
+    : "Click or type to take control.";
+
   return (
-    <button
-      type="button"
+    // Never focusable: keyboard focus stays in the terminal beneath, where
+    // typing takes control. The pointer handler is that same act by finger.
+    <div
       data-testid="terminal-owner-blur"
       data-held="them"
-      // The blur is paint. Keyboard focus stays in the terminal underneath, so
-      // typing here takes the session back without touching this at all.
-      onPointerDown={() => {
-        void takeTerminal(pty).catch(() => {});
-        onTaken?.();
+      role="status"
+      aria-live="polite"
+      // A focus change here would leave the keyboard typing into nothing:
+      // the terminal underneath keeps it.
+      onMouseDown={(e) => e.preventDefault()}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        setRefused(null);
+        onTap?.();
+        takeTerminal(pty).catch((refusal: unknown) =>
+          setRefused(refusalText(refusal)),
+        );
       }}
-      aria-label={`${state.device} is typing. ${take} to take this terminal.`}
-      className="absolute inset-0 z-10 flex cursor-pointer flex-col items-center justify-center gap-1 bg-background/50 text-center backdrop-blur-[2px]"
+      className="absolute inset-0 z-10 flex cursor-pointer select-none flex-col items-center justify-center gap-1 bg-background/50 text-center backdrop-blur-[2px]"
     >
-      {/* Three words, then the device on its own line: one idea per line. */}
-      <span className="text-sm font-medium text-foreground">{take}</span>
-      <span className="text-xs text-muted-foreground">
-        {state.device} is typing
+      {/* One idea per line: who has it, then what to do. */}
+      <span className="text-sm font-medium text-foreground">
+        {whoHasIt(state.device)} has control.
       </span>
-    </button>
+      <span className="text-xs text-muted-foreground">{how}</span>
+      {refused !== null && (
+        <span
+          data-testid="terminal-owner-refused"
+          role="alert"
+          data-tone="error"
+          className="text-xs font-medium text-destructive"
+        >
+          {refused}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -98,10 +158,10 @@ export function sharedWithAnotherDevice(live: LiveConnection[]): boolean {
  */
 export function LeafOwnerCursor({
   leafId,
-  onTaken,
+  onTap,
 }: {
   leafId: number;
-  onTaken?: () => void;
+  onTap?: () => void;
 }): React.ReactElement | null {
   const pty = React.useSyncExternalStore(
     React.useCallback((cb) => subscribePtyId(leafId, cb), [leafId]),
@@ -110,5 +170,5 @@ export function LeafOwnerCursor({
   );
   const { live } = usePhoneLink(tauriPhoneLinkClient);
   if (!sharedWithAnotherDevice(live)) return null;
-  return <TerminalOwnerCursor pty={pty} onTaken={onTaken} />;
+  return <TerminalOwnerCursor pty={pty} onTap={onTap} />;
 }

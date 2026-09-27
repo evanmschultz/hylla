@@ -1,6 +1,10 @@
 import { ConnectionError, type WebSocketLike } from "@/lib/remote/connection";
-import { decodeClose } from "@/lib/remote/frames";
-import { openNativeLink } from "@/lib/remote/nativeLink";
+import { type CloseInfo, decodeClose } from "@/lib/remote/frames";
+import {
+  LocalNetworkBlocked,
+  openNativeLink,
+  PhoneLinkError,
+} from "@/lib/remote/nativeLink";
 import { createRpcClient, type RpcClient } from "@/lib/remote/rpcClient";
 
 /** The desktop's command endpoint; the sealed handshake binds it. */
@@ -10,6 +14,23 @@ export interface DialOptions {
   /** Test seam: opens the link at a desktop endpoint path in place of the native link. */
   openLink?: (path: string) => WebSocketLike;
 }
+
+/**
+ * A dial this phone refused before any socket: the close code says only that the
+ * link failed, so the native reason travels beside it rather than being read back
+ * out of prose.
+ */
+export class PhoneDialError extends ConnectionError {
+  constructor(
+    readonly phoneFault: PhoneLinkError,
+    close?: CloseInfo,
+  ) {
+    super("closed-before-auth", phoneFault.message, close);
+  }
+}
+
+/** A desktop not reached because iOS blocked the LAN dial; see {@link LocalNetworkBlocked}. */
+export class LocalNetworkDialError extends ConnectionError {}
 
 /**
  * Opens the pinned desktop's `/rpc` over the native sealed link. The handshake
@@ -28,6 +49,13 @@ export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
     }
     socket.binaryType = "arraybuffer";
     let opened = false;
+    // The link reports its own refusal here, before the close it then emits.
+    let phone: PhoneLinkError | null = null;
+    let blocked: LocalNetworkBlocked | null = null;
+    socket.addEventListener("error", (e) => {
+      if (e instanceof PhoneLinkError) phone = e;
+      if (e instanceof LocalNetworkBlocked) blocked = e;
+    });
     socket.addEventListener("open", () => {
       opened = true;
       try {
@@ -39,12 +67,25 @@ export function dialDesktop(options: DialOptions = {}): Promise<RpcClient> {
     });
     socket.addEventListener("close", (ev) => {
       if (opened) return;
+      const close = decodeClose(ev.code, ev.reason);
+      if (blocked !== null) {
+        reject(
+          new LocalNetworkDialError(
+            "closed-before-auth",
+            blocked.message,
+            close,
+          ),
+        );
+        return;
+      }
       reject(
-        new ConnectionError(
-          "closed-before-auth",
-          `the desktop did not answer (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
-          decodeClose(ev.code, ev.reason),
-        ),
+        phone === null
+          ? new ConnectionError(
+              "closed-before-auth",
+              `the desktop did not answer (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`,
+              close,
+            )
+          : new PhoneDialError(phone, close),
       );
     });
   });

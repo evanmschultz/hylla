@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use futures::StreamExt;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ChangeSet, Edge, EdgeFamily, EdgeQuery, Enrichment, EnrichmentStatus, HashHex,
@@ -187,6 +188,9 @@ pub async fn containment_children_bounded<S: EnrichmentStore>(
 /// already spend.
 struct FrontierDeps {
     contains: Vec<NodeId>,
+    /// Piece position of each spanned containment child — the only order in
+    /// which a container's bytes reassemble.
+    piece_ordinals: HashMap<NodeId, u32>,
     depends_on: Vec<NodeId>,
 }
 
@@ -204,11 +208,15 @@ async fn frontier_deps_bounded<S: EnrichmentStore>(
     });
     let mut deps = FrontierDeps {
         contains: Vec::new(),
+        piece_ordinals: HashMap::new(),
         depends_on: Vec::new(),
     };
     while let Some(edge) = stream.next().await {
         let edge = edge.map_err(HandlerError::Store)?;
         if is_containment_edge(&edge) {
+            if let Some(span) = edge.span {
+                deps.piece_ordinals.insert(edge.to.clone(), span.ordinal);
+            }
             deps.contains.push(edge.to);
         } else if is_dependency_edge(&edge) {
             deps.depends_on.push(edge.to);
@@ -332,6 +340,64 @@ pub async fn resolve_children_at<S: EnrichmentStore>(
     Ok(out)
 }
 
+/// The target's own raw bytes: its stored content, or — for a container, which
+/// stores none because every byte lives in exactly one piece — its
+/// content-bearing pieces that no child summary stands for, in piece order.
+///
+/// A summarizable piece is left out: its summary is its grounding, and
+/// inlining its bytes too would hand the agent the chain below it. An
+/// ineligible piece (the runs between units: imports, module docs, an `impl`
+/// header) has no summary, so without it here those bytes reach no agent.
+fn own_content(target: &Node, mut pieces: Vec<(u32, String)>) -> Option<String> {
+    if let Some(content) = &target.core.content {
+        return Some(content.clone());
+    }
+    pieces.sort_by_key(|(ordinal, _)| *ordinal);
+    let joined: String = pieces.into_iter().map(|(_, bytes)| bytes).collect();
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// A graph-only piece's raw text. A graph-only piece can itself be a container
+/// (a struct-shaped enum variant, a class body) whose bytes live in its own
+/// pieces; nothing summarises it, so its text is rebuilt here, dropping any
+/// summarizable piece below it exactly as [`own_content`] does.
+fn piece_text<'a, S: EnrichmentStore>(
+    store: &'a S,
+    policy: &'a dyn EligibilityPolicy,
+    scope: &'a Scope,
+    node: Node,
+    at: SnapshotPredicate,
+) -> BoxFuture<'a, Result<String, HandlerError<S::Error>>> {
+    Box::pin(async move {
+        if let Some(content) = node.core.content {
+            return Ok(content);
+        }
+        let mut pieces = Vec::new();
+        let mut stream = store.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(node.core.id.clone()),
+            snapshot: Some(at),
+            ..Default::default()
+        });
+        while let Some(edge) = stream.next().await {
+            let edge = edge.map_err(HandlerError::Store)?;
+            if let (true, Some(span)) = (is_containment_edge(&edge), edge.span) {
+                pieces.push((span.ordinal, edge.to));
+            }
+        }
+        drop(stream);
+        pieces.sort_by_key(|(ordinal, _)| *ordinal);
+        let mut text = String::new();
+        for (_, id) in pieces {
+            let piece = read_node_at(store, scope, &id, at).await?;
+            if let Eligibility::Ineligible(_) = policy.classify(&piece.core)? {
+                text.push_str(&piece_text(store, policy, scope, piece, at).await?);
+            }
+        }
+        Ok(text)
+    })
+}
+
 /// Derives [`crate::gate::containment_complete`]'s three arguments
 /// (`children`, `summaries`, `ineligible`) from resolved [`ChildStatus`]es:
 /// a child counts as summarized only once it is BOTH eligible AND actually
@@ -388,14 +454,19 @@ pub struct EnrichmentContext {
     /// Its direct containment children, each with resolved eligibility +
     /// enrichment state.
     pub children: Vec<ChildStatus>,
-    /// Its direct [`is_dependency_edge`] dependencies — imports, calls,
-    /// references — resolved at the same pin. The ready frontier holds this
+    /// Its direct [`is_dependency_edge`] dependencies — every
+    /// [`hylla_model::DEPENDENCY_VERBS`] verb — resolved at the same pin. The ready frontier holds this
     /// target back until each of these is satisfied, so withholding their
     /// summaries here would spend the wait and deliver nothing. Kept SEPARATE
     /// from `children`: [`gate_inputs`] feeds the containment-completeness
     /// gate, whose acceptance is containment-only, and folding dependencies in
     /// would silently widen what a submit demands.
     pub dependencies: Vec<ChildStatus>,
+    /// The raw text this target is summarised from alongside the summaries
+    /// above. Kept apart from `node`, whose stored content stays the CAS
+    /// anchor a submit compares against; a container stores none, so its
+    /// grounding is reassembled from its own pieces here.
+    pub own_content: Option<String>,
 }
 
 /// Store-backed logic for `hylla_enrichment_context`: read `node_id` plus its
@@ -448,7 +519,19 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
         });
     }
     let deps = frontier_deps_bounded(store, scope, &node.core.id, at).await?;
-    let children = resolve_children_at(store, policy, scope, &deps.contains, at).await?;
+    let mut children = Vec::with_capacity(deps.contains.len());
+    let mut pieces = Vec::new();
+    for id in &deps.contains {
+        let child = read_node_at(store, scope, id, at).await?;
+        let status = child_status(policy, child.clone())?;
+        if let (Some(ordinal), Eligibility::Ineligible(_)) =
+            (deps.piece_ordinals.get(id), status.eligibility)
+        {
+            pieces.push((*ordinal, piece_text(store, policy, scope, child, at).await?));
+        }
+        children.push(status);
+    }
+    let own_content = own_content(&node, pieces);
     // A dependency edge whose target does not resolve at the pin is fail-loud
     // here for the same reason a dangling containment edge is: the frontier
     // quarantines such a node rather than dispatching it, so a context read of
@@ -460,6 +543,7 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
         target_eligibility,
         children,
         dependencies,
+        own_content,
     })
 }
 
@@ -681,6 +765,56 @@ mod tests {
         );
         let (gate_ids, gate_summaries, _) = gate_inputs(&ctx.children);
         assert!(gate_ids.is_empty() && gate_summaries.is_empty());
+    }
+
+    /// What a type implements and what a barrel re-exports are waited on, so
+    /// their summaries are handed over as grounding (DL-398).
+    #[tokio::test]
+    async fn enrichment_context_carries_what_is_implemented_and_re_exported() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = fixture_policy();
+
+        let square = node(&artifact, "Square", "code.Function", 1);
+        let mut shape = node(&artifact, "Shape", "code.Function", 1);
+        shape.enrichment = Some(enriched("Shape is anything with an area"));
+        let barrel = node(&artifact, "index", "code.Function", 1);
+        let mut area = node(&artifact, "area", "code.Function", 1);
+        area.enrichment = Some(enriched("area multiplies width by height"));
+        let verb = |from: &str, to: &str, verb: &str| Edge {
+            relation_kind: Some(verb.into()),
+            ..import_edge(&artifact, from, to, 1)
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![square.clone(), shape, barrel.clone(), area],
+                edges: vec![
+                    verb("Square", "Shape", "implements"),
+                    verb("index", "area", "re-exports"),
+                ],
+            })
+            .await
+            .expect("apply");
+
+        for (target, expected) in [
+            (&square, "Shape is anything with an area"),
+            (&barrel, "area multiplies width by height"),
+        ] {
+            let ctx = enrichment_context(&storage, &policy, &scope, &target.core.id, pin1())
+                .await
+                .expect("enrichment_context");
+            let grounding: Vec<&str> = ctx
+                .dependencies
+                .iter()
+                .filter_map(|d| d.enrichment.as_ref())
+                .map(|e| e.summary.as_str())
+                .collect();
+            assert_eq!(grounding, [expected], "{}", target.core.id);
+            assert!(ctx.children.is_empty(), "never a containment child");
+        }
     }
 
     #[tokio::test]

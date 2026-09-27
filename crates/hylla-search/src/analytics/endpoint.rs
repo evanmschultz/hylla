@@ -34,6 +34,11 @@ pub(crate) struct NodeLabel {
     pub name: String,
     /// Structural kind, read from the node's own open row.
     pub kind: String,
+    /// Durable external-fact weight, read from the node's own open row, so a
+    /// consumer that ranks what it walked needs no second fetch. A stored value
+    /// outside `[0, 1]` is refused at the write boundary; one that reaches here
+    /// anyway reads as unasserted rather than breaking the rank blend's range.
+    pub veracity: Option<hylla_model::Veracity>,
 }
 
 /// THE LABEL drain — one scan of the scope for a consumer that must SHOW what
@@ -75,6 +80,10 @@ async fn drain_open_nodes(
             NodeLabel {
                 name: node.core.name.to_string(),
                 kind: node.core.kind.to_string(),
+                veracity: node
+                    .core
+                    .veracity
+                    .and_then(|v| hylla_model::Veracity::new(v).ok()),
             },
         );
     }

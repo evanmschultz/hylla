@@ -87,8 +87,11 @@ export type ClipboardWriter = (text: string) => void | Promise<void>;
 export function registerOsc52ClipboardHandler(
   term: Terminal,
   writeClipboard: ClipboardWriter = writeSystemClipboard,
+  // True while the grid parses old output: a copy made then is not the user's.
+  skip: () => boolean = () => false,
 ): () => void {
   const d = term.parser.registerOscHandler(52, (data) => {
+    if (skip()) return true;
     const text = parseOsc52Clipboard(data);
     if (text === null) return true;
     queueMicrotask(() => {

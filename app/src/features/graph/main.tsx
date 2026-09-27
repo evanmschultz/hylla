@@ -7,10 +7,10 @@ import * as React from "react";
 import ReactDOM from "react-dom/client";
 
 /**
- * Production entry for the graph window. Separate HTML route (terax
- * settings.html idiom) → bypasses main.tsx's Tauri pty/launchDir bootstrap so
- * it runs under Playwright in a plain browser AND ships as its own eager bundle
- * (vite rolldownOptions.input.graph) distinct from the main window.
+ * Standalone graph route. The app mounts the graph as a region of its one
+ * window; this route bypasses main.tsx's Tauri pty/launchDir bootstrap so the
+ * page runs alone under Playwright in a plain browser, as its own eager bundle
+ * (vite rolldownOptions.input.graph).
  *
  * StrictMode ON: the WebGL renderer mount MUST survive React 19 strict
  * double-invoke (terax-inherited). This shell proves the Suspense/error-boundary
@@ -98,12 +98,16 @@ if (!graphRoot) {
 
 paintStoredTheme(document.documentElement);
 
+// The page is a region inside the app, so the standalone route supplies the
+// one `main` landmark itself.
 ReactDOM.createRoot(graphRoot).render(
   <React.StrictMode>
-    <GraphErrorBoundary>
-      <React.Suspense fallback={<GraphFallback />}>
-        <GraphPage />
-      </React.Suspense>
-    </GraphErrorBoundary>
+    <main>
+      <GraphErrorBoundary>
+        <React.Suspense fallback={<GraphFallback />}>
+          <GraphPage />
+        </React.Suspense>
+      </GraphErrorBoundary>
+    </main>
   </React.StrictMode>,
 );

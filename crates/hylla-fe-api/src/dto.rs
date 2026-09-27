@@ -146,12 +146,65 @@ pub enum FeError {
     /// every candidate tried with its install hint. Zero nodes published.
     #[error(transparent)]
     LanguageServerMissing(hylla_ingest::LanguageServerMissing),
+    /// The walk found files Hylla cannot parse. Caller's to fix with the
+    /// call's ignore list; zero nodes published.
+    #[error(transparent)]
+    Unparseable(hylla_ingest::Unparseable),
+    /// The walk found kinds the declared type does not cover. Caller's to fix;
+    /// zero nodes published.
+    #[error(transparent)]
+    TypeDoesNotCover(hylla_ingest::TypeDoesNotCover),
+    /// A declared ignore pattern is not gitignore syntax.
+    #[error(transparent)]
+    CallIgnore(#[from] hylla_ingest::CallIgnoreError),
+    /// This host holds no store to read artifact types and prompt sets from,
+    /// so no ingest declaration can be checked. Refused rather than ingested
+    /// unchecked.
+    #[error(
+        "this host has no settings store, so an ingest's type and prompt set cannot be checked"
+    )]
+    IngestDeclarationUnavailable,
     /// The host's language-server declarations could not be read.
     #[error("read the declared language servers ingest detects: {0}")]
     LanguageServerDeclarations(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The host's per-language embedding-unit declarations could not be read.
     #[error("read the declared per-language embedding units: {0}")]
     UnitDeclarations(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The stored skip-list row is malformed or holds a literal that can never
+    /// match: the operator's to fix, and the message names the key. Raised
+    /// before any write.
+    #[error("read the declared ingest skip list: {0}")]
+    SkipListDeclaration(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The skip-list row could not be read at all. Raised before any write.
+    #[error("read the declared ingest skip list: {0}")]
+    SkipListRead(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The declared `ingest.wait` is malformed or out of range: the operator's
+    /// to fix, and the message names the key.
+    #[error("read the declared ingest wait: {0}")]
+    IngestWaitDeclaration(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The `ingest.wait` row could not be read at all.
+    #[error("read the declared ingest wait: {0}")]
+    IngestWaitRead(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The profile this artifact is summarized under cannot serve it — an
+    /// undeclared profile, or one holding no body at a coordinate the taxonomy
+    /// requires. Raised BEFORE any write, because a body discovered missing
+    /// after publication leaves a graph only partly summarizable and nothing to
+    /// say which nodes those are.
+    ///
+    /// The OPERATOR'S own declaration, and their edit to make: see
+    /// [`Self::PromptProfileFault`] for the other half of the same gate.
+    #[error("{0}")]
+    PromptProfile(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The same gate could not REACH an answer: `settings.db` refused, the
+    /// driver errored, or the node-type declaration did not read.
+    ///
+    /// Split from [`Self::PromptProfile`] because the two take different
+    /// statuses. A locked store reported as the caller's refused declaration
+    /// sends an operator editing prompt bodies against a fault no edit reaches,
+    /// and the sibling `UnitDeclarations` in the same function already answers
+    /// a store fault correctly.
+    #[error("the prompt profile this artifact is summarized under could not be checked: {0}")]
+    PromptProfileFault(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The checkout this ingest's root-relative path ids resolve against could
     /// not be recorded. LOUD, not best-effort: without the row every later GDD
     /// leg on the artifact refuses, so a success returned here would tell the
@@ -187,12 +240,10 @@ pub enum FeError {
         /// OS-level cause, verbatim from `std::io::Error` where one exists.
         cause: String,
     },
-    /// A FE-supplied identifier did not resolve to a known entity.
+    /// A FE-supplied identifier did not resolve to a known entity (404).
     ///
-    /// NOTE (U8): this variant's name is a historical artifact of the
-    /// deleted run-handle machinery; U8 replaces it with a purpose-named
-    /// typed variant (malformed node-id → 400). Retained verbatim here so
-    /// U7 stays a pure fake-async deletion.
+    /// The name is narrower than the use: `router.rs` raises it for a node id
+    /// that does not parse.
     #[error("not found: {0}")]
     IngestRunNotFound(String),
     /// A FE-supplied [`ArtifactRef`] field held only whitespace.
@@ -626,6 +677,62 @@ pub struct IngestRequest {
     /// encoding IDENTICAL to a CLI / MCP ingest (one encoding per
     /// `snapshot_versions.version` column; else the V4 range resolver mis-orders).
     pub version: String,
+    /// What this artifact IS (`code`, `docs`, …). Required: every kind the walk
+    /// finds must be one it covers.
+    pub artifact_type: String,
+    /// The prompt set the artifact is summarized under, declared to serve
+    /// `artifact_type`. Required: the app shows it pre-filled, never fills it
+    /// in behind the user.
+    pub prompt_profile: String,
+    /// Gitignore-style patterns to leave out of THIS ingest. Not saved.
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+/// One artifact type the app offers, with the user's saved prompt set for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArtifactTypeChoice {
+    /// The type's name.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+    /// The languages and formats it covers.
+    pub covers: Vec<String>,
+    /// The prompt set the user saved for it, which the field is pre-filled
+    /// from.
+    pub default_prompt_set: Option<String>,
+}
+
+/// One prompt set the app offers, with the types it serves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PromptSetChoice {
+    /// The set's name.
+    pub name: String,
+    /// What it is for, when described.
+    pub description: Option<String>,
+    /// Every type it serves.
+    pub serves: Vec<String>,
+}
+
+/// What an ingest may declare: every type and every prompt set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IngestChoices {
+    /// Every declared type, ascending.
+    pub artifact_types: Vec<ArtifactTypeChoice>,
+    /// Every prompt set, ascending.
+    pub prompt_sets: Vec<PromptSetChoice>,
+    /// How long the app waits for one ingest to answer, ms — the declared
+    /// `ingest.wait`. An ingest outlasts a read's deadline, so it gets its own.
+    pub wait_timeout_ms: u64,
+}
+
+/// Saves (or clears) the user's prompt set for one type.
+#[derive(Debug, Clone, Deserialize)]
+pub struct IngestTypeDefaultRequest {
+    /// The type.
+    pub artifact_type: String,
+    /// The prompt set; `None` clears the choice.
+    pub prompt_set: Option<String>,
 }
 
 /// Counts from one completed ingest run.
@@ -635,8 +742,8 @@ pub struct IngestSummary {
     pub files_walked: u64,
     /// Files successfully parsed and built into graph content.
     pub files_ingested: u64,
-    /// Files skipped (non-byte-addressable doc route, or a per-file parse
-    /// failure) — never silently dropped, always counted here.
+    /// Walked files not built. Zero from any current ingest: a file that
+    /// cannot be built refuses the ingest instead.
     pub files_skipped: u64,
     /// Nodes written by the batch `apply`.
     pub nodes_written: u64,
@@ -664,6 +771,16 @@ pub struct IngestSummary {
     /// a viewer who cannot see the gap reads a partial dependency picture as a
     /// complete one.
     pub unserved_languages: Vec<UnservedLanguage>,
+    /// The ignore patterns this call declared.
+    pub ignore_patterns: Vec<String>,
+    /// Files those patterns left out; not counted in `files_walked`.
+    pub files_ignored_by_call: u64,
+    /// Files Hylla itself left out before routing, each named; not counted
+    /// in `files_walked`. The skip list's drops are here, under `skip_list`.
+    pub not_read: hylla_ingest::NotRead,
+    /// The skip list applied, each list with the layer that set it. The files
+    /// it kept out are in `not_read`.
+    pub skip_list: hylla_ingest::skiplist::SkipListReport,
 }
 
 /// One walked code language no language server served, and how many files of it
@@ -762,8 +879,31 @@ pub struct KanbanBoard {
     pub columns: Vec<KanbanColumn>,
     /// Every run node at HEAD, ordered by run id.
     pub runs: Vec<KanbanRun>,
-    /// Every card at HEAD, ordered by run id then step key.
+    /// Every card at HEAD that is a step of a run, ordered by run id then step key.
     pub cards: Vec<KanbanCard>,
+    /// Every card at HEAD tied to no run, ordered by id.
+    pub free_cards: Vec<KanbanFreeCard>,
+}
+
+/// One card tied to no run, at its current column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanFreeCard {
+    /// Work-graph node id.
+    pub id: String,
+    /// Short title.
+    pub title: String,
+    /// The column the card's open window records.
+    pub column: String,
+    /// The branch its work happens on, once linked.
+    pub branch: Option<String>,
+    /// Free text.
+    pub body: String,
+    /// Comments on the card, in id order.
+    pub comments: Vec<KanbanEntry>,
+    /// Every question on the card, answered or open, in id order.
+    pub questions: Vec<KanbanQuestion>,
+    /// Outcomes recorded on the card, in id order.
+    pub outcomes: Vec<KanbanEntry>,
 }
 
 /// One declared board column.
@@ -823,8 +963,12 @@ pub struct KanbanQuestion {
     pub id: String,
     /// Who asked.
     pub author: String,
+    /// One-line title; `None` for a question written without one.
+    pub title: Option<String>,
     /// The question.
     pub body: String,
+    /// Id of the question this one follows up, when it is a follow-up.
+    pub caused_by: Option<String>,
     /// Answers, in id order; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
 }
@@ -836,21 +980,22 @@ pub struct CardAnswerRequest {
     pub card_id: String,
     /// Work-graph node id of the question on that card.
     pub question_id: String,
-    /// The answer; it is also the value the waiting gate resumes with.
+    /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
 }
 
-/// What an accepted answer wrote and how the resumed run ended.
+/// What an accepted answer wrote and how the resumed run ended. The run fields are all `None` for
+/// an answer on a board card, which resumes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardAnswerOutcome {
     /// Work-graph node id of the answer.
     pub answer_id: String,
     /// The run the answer resumed.
-    pub run_id: String,
+    pub run_id: Option<String>,
     /// The gated step the answer settled.
-    pub step_key: String,
+    pub step_key: Option<String>,
     /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
-    pub run_status: String,
+    pub run_status: Option<String>,
 }
 
 /// What the developer presents to start one DECLARED workflow at one corpus scope.

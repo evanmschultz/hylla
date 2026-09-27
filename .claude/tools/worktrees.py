@@ -1,7 +1,7 @@
 """Per-job git worktrees for builders: create, remove, and recover after a crash.
 
-A builder works on its OWN branch in its OWN worktree, never in `main/` (HYLLA §6: each cascade gets its
-own branch and worktree, merged then deleted). Lenses keep their no-`.git` clones (`copies.py`): they
+A builder works on its OWN branch in its OWN worktree, never in `main/` (HYLLA §6: each unit of work
+gets its own branch and worktree, merged then deleted). Lenses keep their no-`.git` clones (`copies.py`): they
 need no branch, and a clone has no git reach at all.
 
 WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md):
@@ -20,6 +20,8 @@ branch's history, and Claude Code's workflow tool leaves `.claude/worktrees/*` b
 PROVEN merged (ancestor, empty diff, or a tree / whitespace-exact net patch already on the default
 branch) is ever deleted, and only with `--delete`. Its worktree goes first, never forced: uncommitted
 files keep it, and so do ignored files other than build output, which `worktree remove` would delete.
+A worktree holding uncommitted or untracked files is DIRTY, never MERGED, whatever its tip says: a
+lane at main's tip with live edits passes every tip test.
 
 The default branch is resolved to a SHA from `refs/heads/<base>` once: a bare name loses to a tag of
 the same name in git's ref lookup, and a tag holding unmerged work would then read as merged.
@@ -50,12 +52,15 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
 
-# Hylla's own naming. `cas-` was cascade's, and cascade is retired (DL-355); a tool that keeps
-# minting the old prefix is how a retired process stays alive after its docs are deleted.
-PREFIX = "wt-"
+# ONE spelling, owned by reap: the sweep decides lane ownership by this prefix, so a second copy
+# here could drift and let the sweep delete a live lane's build dir.
+PREFIX = reap.WORKTREE_PREFIX
 BRANCH_PREFIX = "work/"
 _JOB = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
-_PID = re.compile(r"pid=(\d+)")
+# Stamped `lane pid=N`; lanes minted earlier carry `cascade pid=N`, and a crashed one of those must
+# still be recoverable, so only the `pid=` field is matched.
+LOCK_LABEL = "lane"
+_PID = re.compile(r"\bpid=(\d+)")
 
 
 class WorktreeError(RuntimeError):
@@ -101,7 +106,7 @@ def _locked(repo):
 
 
 def _check_job(job):
-    if not _JOB.match(job):
+    if not isinstance(job, str) or not _JOB.fullmatch(job):
         raise WorktreeError(f"job name {job!r} is not a safe branch/path component")
 
 
@@ -155,7 +160,7 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     path = os.path.join(root, PREFIX + job)
     if os.path.exists(path):
         raise WorktreeError(f"{path} already exists; a job name is never reused while its lane lives")
-    reason = f"cascade pid={pid or os.getpid()} job={job}"
+    reason = f"{LOCK_LABEL} pid={pid or os.getpid()} job={job}"
     with _locked(repo):
         try:
             _ensure_free(repo, [scratch, common_dir(repo)], env, tmp_root,
@@ -187,7 +192,7 @@ def remove(repo, job, delete_branch=True, tmp_root=None):
             done.append(f"KEPT target dirs of {job}: worktree still present")
         else:
             try:
-                report = reap.reap_lane(job, root=tmp_root)
+                report = reap.reap_lane(job, root=tmp_root, repo=repo)
                 done += [f"deleted {p}" for p in report["deleted"]]
                 done += [f"REFUSED {p}: {why}" for p, why in report["refused"]]
             except reap.ReapError as e:
@@ -273,7 +278,7 @@ def recover(repo, remove=False):
             # The lane's cargo target dir is the disk; the worktree is a rounding error beside it.
             job = os.path.basename(path)[len(PREFIX):]
             try:
-                lane_report = reap.reap_lane(job)
+                lane_report = reap.reap_lane(job, repo=repo)
                 report["removed"] += lane_report["deleted"]
                 # A refusal here is the point, not noise: the worktree is gone and something still
                 # holds the target dir. Reporting it is what stops the next reader assuming it went.
@@ -283,7 +288,9 @@ def recover(repo, remove=False):
                 report["kept_dirty"].append(f"{path}: target dirs kept ({e})")
         if remove:
             _git(repo, "worktree", "prune")
-        live = {lane.get("branch", "").removeprefix("refs/heads/") for lane in list_lanes(repo)}
+        # EVERY worktree, not just prefixed lanes: a branch checked out anywhere is held, and
+        # reporting a held branch as an orphan sends the next reader to delete live work.
+        live = {w.get("branch", "").removeprefix("refs/heads/") for w in list_worktrees(repo)}
         for ref in _git(repo, "for-each-ref", "--format=%(refname:short)",
                         f"refs/heads/{BRANCH_PREFIX}").split():
             if ref not in live:
@@ -393,7 +400,15 @@ def merged_reason(repo, base, tip, cache=None, label=None):
 
 
 def _dirty(path):
-    return len([line for line in _git(path, "status", "--porcelain").splitlines() if line.strip()])
+    # Explicit, so a worktree's `status.showUntrackedFiles=no` cannot hide untracked work: under it,
+    # `git worktree remove` without --force deletes untracked files too.
+    out = _git(path, "status", "--porcelain", "--untracked-files=normal")
+    # `assume-unchanged` (lowercase tag) and `skip-worktree` (`S`/`s`) hide an edit from `status`,
+    # and `worktree remove` deletes it. A flagged file counts whether or not it was edited: keeping
+    # an unedited one costs nothing.
+    hidden = [e for e in _git(path, "ls-files", "-v", "-z").split("\0")
+              if e and (e[0].islower() or e[0] == "S")]
+    return len([line for line in out.splitlines() if line.strip()]) + len(hidden)
 
 
 def _ignored(path):
@@ -458,6 +473,11 @@ def _classify(repo, base, base_sha, units, cache):
         else:
             it["class"], it["reason"] = _merged_or_not(
                 repo, base_sha, tip, cache, base, f", {it['dirty']} uncommitted files")
+            # A branch tip says nothing about the working tree: a lane at main's tip holding live
+            # edits reads as merged by every tip test.
+            if it["class"] == "MERGED" and it["dirty"]:
+                it["class"] = "DIRTY"
+                it["reason"] = f"{it['dirty']} uncommitted files; branch tip: {it['reason']}"
         items.append(it)
     return items
 
@@ -677,6 +697,10 @@ def _delete_remote_merged(repo, remote, head, items):
 def _delete_merged(repo, items):
     """Remove each MERGED worktree without --force, then its branch; report everything it keeps."""
     acts = []
+    for it in (i for i in items if i["class"] == "DIRTY"):
+        name = it["branch"] or f"(detached {it['tip'][:10]})"
+        acts.append(f"KEPT {name}: worktree {it['worktree']} has {it['dirty']} uncommitted files "
+                    "(DIRTY is never deleted)")
     for it in (i for i in items if i["class"] == "MERGED"):
         w, name = it["wt"], it["branch"] or f"(detached {it['tip'][:10]})"
         if w:
@@ -717,7 +741,7 @@ def _delete_merged(repo, items):
 
 def stale(repo=None, base=None, delete=False, registry=None, remote=None, delete_remote=False,
           pr_heads=None):
-    """Local branches and non-main worktrees as MERGED / LIVE / UNMERGED, and the default remote's
+    """Local branches and non-main worktrees as MERGED / DIRTY / LIVE / UNMERGED, and the default remote's
     branches as MERGED / OPEN-PR / LIVE / UNMERGED / UNDECIDABLE.
 
     `delete` removes local MERGED only, under the lane lock, re-checking dirt, ignored files and tip at
@@ -770,7 +794,7 @@ def format_stale(report):
                f"{len(wf)}")
     out += ["  " + line(it) for it in wf]
     out += report["actions"]
-    counts = {c: sum(it["class"] == c for it in items) for c in ("MERGED", "LIVE", "UNMERGED")}
+    counts = {c: sum(it["class"] == c for it in items) for c in ("MERGED", "DIRTY", "LIVE", "UNMERGED")}
     out.append("summary: " + ", ".join(f"{k.lower()} {v}" for k, v in counts.items())
                + ("" if report["delete"] else "; report only (stale --delete removes MERGED)"))
     rem = report.get("remote")

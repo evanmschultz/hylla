@@ -1,5 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import { collectConsoleErrors } from "./console-collectors";
+import {
+  installTauriShellBridge,
+  SHIPPED_DEFAULTS_ROUTES,
+} from "./tauri-shell-bridge";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
@@ -70,14 +74,6 @@ async function welcomeIsQuiet(
   expect(noisy).toEqual([]);
 }
 
-function collectConsoleErrors(page: import("@playwright/test").Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
-  });
-  return errors;
-}
-
 test.describe("the keychain speaks only when it fails", () => {
   /**
    * THIS TIER CANNOT SEE THE BROWSER GUARD, and pretending otherwise would be
@@ -141,5 +137,38 @@ test.describe("the keychain speaks only when it fails", () => {
         .locator("[data-sonner-toast]")
         .filter({ hasText: "User interaction is not allowed." }),
     ).toHaveCount(1);
+  });
+
+  /** Settings must not show "no key saved" for keys it could not read. */
+  test("Settings says the keys could not be read, and offers a retry", async ({
+    page,
+  }, testInfo) => {
+    await installTauriShellBridge(page, BACKEND, SHIPPED_DEFAULTS_ROUTES);
+    await breakTheKeychain(page);
+    await page.goto("/settings.html?tab=models", { waitUntil: "load" });
+
+    const alert = page
+      .getByRole("alert")
+      .filter({ hasText: "Saved API keys could not be read" });
+    await expect(alert).toBeVisible({ timeout: 30_000 });
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    const retry = alert.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText("Loading…")).toHaveCount(0);
+
+    const file = testInfo.outputPath(
+      `settings-keys-unreadable-${testInfo.project.name}.png`,
+    );
+    await page.screenshot({ path: file });
+    await testInfo.attach("settings-keys-unreadable", {
+      path: file,
+      contentType: "image/png",
+    });
+
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    await page.keyboard.press("Enter");
+    // Still failing, so still said — not a blank or a spinner.
+    await expect(alert).toBeVisible();
   });
 });

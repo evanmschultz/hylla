@@ -8,8 +8,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
-use hylla_remote_link::handshake::{fingerprint, LinkError, StaticKeypair, KEY_LEN};
+use hylla_remote_link::handshake::{fingerprint, match_code, LinkError, StaticKeypair, KEY_LEN};
 use hylla_remote_link::link::{LinkFormatError, PairingLink};
+use hylla_remote_link::pacing::PacingError;
 use hylla_remote_link::record::Inbound;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request};
@@ -39,7 +40,8 @@ fn admit(lock: &PhoneLock) -> Result<Option<StaticKeypair>, LinkCommandError> {
 }
 
 /// Keychain account holding the pinned desktop: its 32-byte static public key, its declared
-/// handshake timeout as big-endian milliseconds, then its `ip:port` as UTF-8.
+/// handshake timeout as big-endian milliseconds, then its `ip:port` addresses as UTF-8, joined
+/// by commas, host first.
 pub const PIN_ACCOUNT: &str = "desktop";
 const PIN_TIMEOUT_LEN: usize = 8;
 
@@ -62,6 +64,8 @@ pub enum LinkCommandError {
     NotOpen,
     RawBodyRequired,
     Locked,
+    /// The phone's user ended a pairing still waiting for the owner.
+    Cancelled,
 }
 
 impl std::fmt::Display for LinkCommandError {
@@ -83,15 +87,109 @@ impl std::fmt::Display for LinkCommandError {
             Self::NotOpen => f.write_str("no link is open"),
             Self::RawBodyRequired => f.write_str("link_send takes the frame as a raw byte body"),
             Self::Locked => f.write_str("the phone is locked; unlock it to reach the desktop"),
+            Self::Cancelled => f.write_str("pairing cancelled on this phone"),
         }
     }
 }
 
 impl std::error::Error for LinkCommandError {}
 
+/// Which posture the webview takes, by the cause this side can actually name. `refused` is the
+/// desktop ANSWERING no and `unreachable` is a desktop never reached — the one kind the webview
+/// keeps dialling — so an arm in the wrong posture either spends the declared retry budget on a
+/// desktop that can never admit this phone, or gives up on one a redial would have reached.
+/// Matched arm by arm with no wildcard: a new client failure must be placed by hand rather than
+/// inherit a cause nobody checked.
+fn client_kind(e: &ClientError) -> &'static str {
+    match e {
+        ClientError::Rejected { .. } => "refused",
+        ClientError::WebSocket(_)
+        | ClientError::Unreachable(_)
+        | ClientError::HandshakeTimeout(_)
+        | ClientError::Disconnected => "unreachable",
+        // This phone and nothing else: an endpoint it asked for wrongly, or its own OS refusing
+        // entropy for the chaff tail. Neither is the desktop or the network, and no redial
+        // changes either.
+        ClientError::BadPath(_) | ClientError::Pacing(PacingError::NoRandomness) => "phone-fault",
+        // Something answered and would not open. Which side is at fault is not decidable here,
+        // and the message travels with the kind, so the honest answer is that it is unknown. A
+        // sealed record that failed under the pacer is the same failure as one that failed
+        // without it, so the pacer it happened to ride may not change the answer.
+        ClientError::Handshake(_)
+        | ClientError::Record(_)
+        | ClientError::Pacing(PacingError::Record(_))
+        | ClientError::UnexpectedText
+        | ClientError::UnsealedClose { .. } => "unknown",
+    }
+}
+
+/// An address iOS treats as the local network: private IPv4, and link-local in either family.
+/// A tailnet address — 100.64/10, or Tailscale's ULA — rides the VPN, which the Local Network
+/// setting never governs (Apple TN3179: a local network excludes VPN interfaces).
+fn on_local_network(addr: std::net::SocketAddr) -> bool {
+    match addr.ip().to_canonical() {
+        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => ip.is_unicast_link_local(),
+    }
+}
+
+/// `local-network` when a LAN address got "No route to host": what iOS answers while its Local
+/// Network permission for this app is off, and also what a phone on another Wi-Fi gets. The
+/// webview words the fix; nothing here claims which of the two it was.
+fn hint(e: &LinkCommandError) -> Option<&'static str> {
+    let LinkCommandError::Client(ClientError::Unreachable(tried)) = e else {
+        return None;
+    };
+    tried
+        .iter()
+        .any(|t| t.error.kind() == std::io::ErrorKind::HostUnreachable && on_local_network(t.addr))
+        .then_some("local-network")
+}
+
+impl LinkCommandError {
+    /// What the webview may act on; see [`client_kind`] for the postures.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Client(e) => client_kind(e),
+            Self::Identity(_) => "identity",
+            Self::BadLink(_) => "bad-link",
+            Self::Crypto(_) => "crypto",
+            Self::NotPaired => "not-paired",
+            Self::CorruptPin { .. } => "corrupt-pin",
+            Self::UnstorableTimeout(_) => "unstorable-timeout",
+            Self::NotOpen => "not-open",
+            Self::RawBodyRequired => "raw-body-required",
+            Self::Locked => "locked",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// `{kind, message}`, plus the desktop's own close `code` and `reason` on a refusal, so the
+/// webview can stop dialling a desktop that said no without reading prose, and a `hint` when
+/// the likely fix is on this phone.
 impl serde::Serialize for LinkCommandError {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_string())
+        use serde::ser::SerializeStruct;
+        let refusal = match self {
+            Self::Client(ClientError::Rejected { code, reason }) => Some((*code, reason)),
+            _ => None,
+        };
+        let hint = hint(self);
+        // serde's contract is that the declared count equals the fields emitted. serde_json reads
+        // the names and ignores it, so only a non-self-describing format would be misled.
+        let declared = 2 + 2 * usize::from(refusal.is_some()) + usize::from(hint.is_some());
+        let mut out = s.serialize_struct("LinkCommandError", declared)?;
+        out.serialize_field("kind", self.kind())?;
+        out.serialize_field("message", &self.to_string())?;
+        if let Some((code, reason)) = refusal {
+            out.serialize_field("code", &code)?;
+            out.serialize_field("reason", reason)?;
+        }
+        if let Some(hint) = hint {
+            out.serialize_field("hint", hint)?;
+        }
+        out.end()
     }
 }
 
@@ -132,7 +230,8 @@ fn encode_pin(pin: &PinnedDesktop) -> Result<Vec<u8>, LinkCommandError> {
         .ok_or(LinkCommandError::UnstorableTimeout(pin.handshake_timeout))?;
     let mut out = pin.public.to_vec();
     out.extend_from_slice(&ms.to_be_bytes());
-    out.extend_from_slice(pin.addr.to_string().as_bytes());
+    let listed: Vec<String> = pin.addrs().iter().map(ToString::to_string).collect();
+    out.extend_from_slice(listed.join(",").as_bytes());
     Ok(out)
 }
 
@@ -146,12 +245,14 @@ fn decode_pin(stored: &[u8]) -> Result<PinnedDesktop, LinkCommandError> {
     if ms == 0 {
         return Err(corrupt());
     }
-    let addr = std::str::from_utf8(addr)
+    let addrs: Vec<std::net::SocketAddr> = std::str::from_utf8(addr)
         .ok()
-        .and_then(|a| a.parse().ok())
+        .and_then(|listed| listed.split(',').map(|a| a.parse().ok()).collect())
         .ok_or_else(corrupt)?;
+    let (addr, also) = addrs.split_first().ok_or_else(corrupt)?;
     Ok(PinnedDesktop {
-        addr,
+        addr: *addr,
+        also: also.to_vec(),
         public: *key,
         handshake_timeout: Duration::from_millis(ms),
     })
@@ -181,6 +282,8 @@ enum Outgoing {
 #[derive(Default)]
 pub struct LinkSession {
     live: Mutex<Option<Sender<Outgoing>>>,
+    /// The pairing waiting for the owner, if any; dropping it ends that wait.
+    pairing: Mutex<Option<Sender<()>>>,
 }
 
 impl LinkSession {
@@ -199,23 +302,52 @@ impl LinkSession {
 }
 
 /// Pairs with the desktop named by a v2 link and pins it. `path` is the endpoint the desktop
-/// serves the link on; the handshake binds it, so it must match byte for byte.
+/// serves the link on; the handshake binds it, so it must match byte for byte. `on_code` gets
+/// the match code once the phone is waiting: the desktop lists this phone under the same code,
+/// which is how its owner tells this phone from one racing it.
 #[tauri::command]
 pub async fn link_pair(
     secrets: State<'_, Secrets>,
     lock: State<'_, PhoneLock>,
+    session: State<'_, LinkSession>,
     link: String,
     label: String,
     path: String,
+    on_code: Channel<String>,
 ) -> Result<Paired, LinkCommandError> {
     let link = PairingLink::parse(&link).map_err(LinkCommandError::BadLink)?;
     let store = secrets.0.as_ref();
     let device = device_key(store, &lock)?;
-    // Returns only once the desktop's ADMIT arrived, so a pair it refused never reaches the pin.
-    let client = SealedClient::pair(&link, &device, &label, &path)
+    let mut client = SealedClient::pair(&link, &device, &label, &path)
         .await
         .map_err(LinkCommandError::Client)?;
     let pin = client.pinned();
+    let code = match_code(client.session().handshake_hash()).map_err(LinkCommandError::Crypto)?;
+    if on_code.send(code).is_err() {
+        // A screen that cannot show the code leaves the owner nothing to check against.
+        let _ = client.close(PHONE_CLOSE_CODE, "").await;
+        return Err(LinkCommandError::Cancelled);
+    }
+    // Sealed in, but enrolled only once the owner allows this phone on the desktop. A newer
+    // pair or `link_pair_cancel` ends the wait: a stale sender is a cancelled wait.
+    let (tx, mut cancelled) = async_runtime::channel::<()>(1);
+    *session.pairing.lock().await = Some(tx);
+    let answer = {
+        let mut wait = std::pin::pin!(client.owner_answer());
+        std::future::poll_fn(|cx| {
+            if cancelled.poll_recv(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            wait.as_mut().poll(cx).map(Some)
+        })
+        .await
+    };
+    let Some(answer) = answer else {
+        // The user walked away from the wait; the desktop drops the request when this closes.
+        let _ = client.close(PHONE_CLOSE_CODE, "").await;
+        return Err(LinkCommandError::Cancelled);
+    };
+    answer.map_err(LinkCommandError::Client)?;
     store
         // The pin holds no secret and `link_status` reads it at every launch, so it never prompts.
         .write(
@@ -224,10 +356,15 @@ pub async fn link_pair(
             AccessPolicy::DeviceUnlocked,
         )
         .map_err(LinkCommandError::Identity)?;
-    // The desktop already enrolled this phone and the pin is written; a failed close ends a
-    // link nothing else uses, and reporting it would call a completed pairing a failure.
-    let _ = client.close(PHONE_CLOSE_CODE, "").await;
     describe(&pin)
+}
+
+/// Ends a `link_pair` still waiting for the owner. Nothing waiting is not an error: the wait may
+/// have ended the same instant.
+#[tauri::command]
+pub async fn link_pair_cancel(session: State<'_, LinkSession>) -> Result<(), LinkCommandError> {
+    session.pairing.lock().await.take();
+    Ok(())
 }
 
 /// RESUMEs against the pinned desktop and streams every received app frame to `channel` as raw
@@ -398,8 +535,10 @@ mod tests {
 
     use hylla_remote_link::handshake::{fingerprint, Mode, PSK_LEN};
     use hylla_remote_link::pacing::KeystrokePolicy;
-    use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
-    use hylla_remote_link::test_responder::InProcessDesktop;
+    use hylla_remote_link::record::{
+        Inbound, LinkBounds, RecordBuckets, RecordError, PAIRING_APPROVED, PAIRING_DECLINED,
+    };
+    use hylla_remote_link::test_responder::{Admitted, InProcessDesktop};
     use serde_json::{json, Value};
     use tauri::async_runtime::block_on;
     use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
@@ -466,22 +605,21 @@ mod tests {
 
     fn pair(webview: &WebviewWindow<MockRuntime>, desktop: &InProcessDesktop) {
         let link = desktop.link(*desktop.public(), PSK).to_link_string();
-        invoke(
-            webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
-        )
-        .expect("link_pair");
+        invoke(webview, "link_pair", pair_body(&link)).expect("link_pair");
     }
 
     #[test]
     fn a_locked_phone_is_refused_before_any_socket_or_key_and_unlocking_opens_the_link() {
         let store = Arc::new(MemoryStore::default());
         let (_app, webview, _frames) = link_app(store.clone(), shipped_lock());
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
-        let locked = json!(LinkCommandError::Locked.to_string());
+        let locked = json!({"kind": "locked", "message": LinkCommandError::Locked.to_string()});
         // Both send paths must meet the gate: a keystroke-sized frame is queued on the pacer, a
         // larger one leaves as bulk.
         let record_body = declared_bounds().keystrokes.record_body();
@@ -540,7 +678,11 @@ mod tests {
     fn a_redial_supersedes_the_live_link_instead_of_being_refused() {
         let store = Arc::new(MemoryStore::default());
         let (_app, webview, _frames) = link_app(store, shipped_lock());
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         pair(&webview, &desktop);
         block_on(desktop.next_admitted());
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
@@ -573,6 +715,167 @@ mod tests {
         );
     }
 
+    /// The webview keeps redialling a desktop it cannot reach and stops for one that answered
+    /// no, so the two must arrive as different kinds, the refusal carrying the desktop's code.
+    #[test]
+    fn a_refused_resume_and_an_unreachable_desktop_fail_with_different_kinds() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, _frames) = link_app(store.clone(), shipped_lock());
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+
+        desktop.state().refuse_admission = true;
+        let refused = refusal(invoke(&webview, "link_open", open_body()));
+        assert_eq!(
+            (&refused["kind"], &refused["code"], &refused["reason"]),
+            (
+                &json!("refused"),
+                &json!(hylla_remote_link::test_responder::REJECT_CODE),
+                &json!(hylla_remote_link::test_responder::REJECT_REASON),
+            ),
+            "{refused}"
+        );
+
+        // Nothing listens on a port just released, so the dial never reaches a desktop.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("a free port");
+        let mut pin = decode_pin(&store.get(PIN_ACCOUNT).expect("pin")).expect("pin decodes");
+        pin.addr = closed;
+        store
+            .write(
+                PIN_ACCOUNT,
+                &encode_pin(&pin).expect("pin encodes"),
+                AccessPolicy::DeviceUnlocked,
+            )
+            .expect("pin rewritten");
+        let unreachable = refusal(invoke(&webview, "link_open", open_body()));
+        assert_eq!(unreachable["kind"], json!("unreachable"), "{unreachable}");
+        assert!(
+            unreachable.get("code").is_none(),
+            "an unreached desktop carried a close code: {unreachable}"
+        );
+    }
+
+    /// `unreachable` is the one kind the webview keeps dialling, so a failure this phone caused
+    /// and a failure nobody can place must not wear it: both would spend the whole declared
+    /// budget and then blame a network the phone may never have touched. `WebSocket` is absent
+    /// only because tungstenite is not a dependency here; a real dial at a dead port covers it in
+    /// `a_refused_resume_and_an_unreachable_desktop_fail_with_different_kinds`.
+    #[test]
+    fn every_client_failure_is_placed_by_the_cause_this_side_can_name() {
+        let cases = [
+            (
+                ClientError::Rejected {
+                    code: 4000,
+                    reason: "rejected".into(),
+                },
+                "refused",
+            ),
+            (
+                ClientError::HandshakeTimeout(Duration::from_millis(1)),
+                "unreachable",
+            ),
+            (ClientError::Disconnected, "unreachable"),
+            (ClientError::BadPath("ws".into()), "phone-fault"),
+            (
+                ClientError::Pacing(PacingError::NoRandomness),
+                "phone-fault",
+            ),
+            (ClientError::Handshake(LinkError::Truncated), "unknown"),
+            (ClientError::Record(RecordError::Dead), "unknown"),
+            // The same record failure reaching here through the pacer instead of around it: the
+            // route it took is not evidence about which side broke.
+            (
+                ClientError::Pacing(PacingError::Record(RecordError::Dead)),
+                "unknown",
+            ),
+            (ClientError::UnexpectedText, "unknown"),
+            (ClientError::UnsealedClose { code: 1006 }, "unknown"),
+        ];
+        for (failure, expected) in cases {
+            let named = failure.to_string();
+            assert_eq!(
+                LinkCommandError::Client(failure).kind(),
+                expected,
+                "{named}"
+            );
+        }
+    }
+
+    /// An endpoint this phone asked for wrongly never reaches a socket, so reporting it as a
+    /// desktop it could not reach would retry what no retry changes.
+    #[test]
+    fn an_endpoint_this_phone_asked_for_wrongly_is_not_reported_as_unreachable() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, _frames) = link_app(store, shipped_lock());
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+
+        let failed = refusal(invoke(
+            &webview,
+            "link_open",
+            InvokeBody::Json(json!({"channel": format!("__CHANNEL__:{CHANNEL_ID}"), "path": "ws"})),
+        ));
+
+        assert_eq!(failed["kind"], json!("phone-fault"), "{failed}");
+        // Control: the same dial on the declared endpoint is admitted.
+        invoke(&webview, "link_open", open_body()).expect("link_open on the declared path");
+        assert_eq!(block_on(desktop.next_admitted()).mode, Mode::Resume);
+    }
+
+    /// A desktop that re-keyed cannot read a hello sealed to the key this phone pinned, so it
+    /// answers with the uniform refusal. The webview stops dialling on `refused` and keeps
+    /// dialling on `unreachable`, so calling this the network would spend the whole declared
+    /// budget against a desktop that can never admit this pin.
+    #[test]
+    fn a_desktop_that_rekeyed_is_refused_rather_than_reported_unreachable() {
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, _frames) = link_app(store.clone(), shipped_lock());
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+        // Control: the pin as written resumes against this desktop.
+        invoke(&webview, "link_open", open_body()).expect("link_open on the pinned key");
+        assert_eq!(block_on(desktop.next_admitted()).mode, Mode::Resume);
+
+        // The address still answers; the key behind it is no longer the one this phone pinned.
+        let rekeyed = StaticKeypair::generate().expect("a second desktop key");
+        let mut pin = decode_pin(&store.get(PIN_ACCOUNT).expect("pin")).expect("pin decodes");
+        pin.public = *rekeyed.public();
+        store
+            .write(
+                PIN_ACCOUNT,
+                &encode_pin(&pin).expect("pin encodes"),
+                AccessPolicy::DeviceUnlocked,
+            )
+            .expect("pin rewritten");
+
+        let failed = refusal(invoke(&webview, "link_open", open_body()));
+        assert_eq!(failed["kind"], json!("refused"), "{failed}");
+        assert!(
+            block_on(desktop.admitted_within(Duration::from_millis(200))).is_none(),
+            "the stale pin was admitted"
+        );
+    }
+
     const PATH: &str = "/ws";
     /// Values no phone would pick on its own: a pass proves they came from the desktop.
     fn declared_bounds() -> LinkBounds {
@@ -585,7 +888,24 @@ mod tests {
         }
     }
     const PSK: [u8; PSK_LEN] = [0x42; PSK_LEN];
+
+    /// A desktop whose owner allows every phone that scans its code.
+    fn owner_allows(desktop: InProcessDesktop) -> InProcessDesktop {
+        desktop.state().pair_answer = Some((PAIRING_APPROVED.0, PAIRING_APPROVED.1.to_owned()));
+        desktop
+    }
     const CHANNEL_ID: u32 = 7;
+    /// Where `link_pair` sends the match code.
+    const CODE_CHANNEL_ID: u32 = 9;
+
+    fn pair_body(link: &str) -> InvokeBody {
+        InvokeBody::Json(json!({
+            "link": link,
+            "label": "test phone",
+            "path": PATH,
+            "onCode": format!("__CHANNEL__:{CODE_CHANNEL_ID}"),
+        }))
+    }
     const WAIT: Duration = Duration::from_secs(5);
     const CLOSE_CODE: u16 = 4100;
     const CLOSE_REASON: &str = "desktop ended the session";
@@ -628,15 +948,15 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         desktop.state().refuse_admission = true;
         let link = desktop.link(*desktop.public(), PSK).to_link_string();
 
-        let refused = invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
-        );
+        let refused = invoke(&webview, "link_pair", pair_body(&link));
 
         assert!(refused.is_err(), "the refused pair reported success");
         assert_eq!(store.get(PIN_ACCOUNT), None, "a refused pair stored a pin");
@@ -645,13 +965,78 @@ mod tests {
 
         // Control: once the desktop admits, the same link pins it.
         desktop.state().refuse_admission = false;
-        invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
-        )
-        .expect("admitted pair");
+        invoke(&webview, "link_pair", pair_body(&link)).expect("admitted pair");
         assert!(store.get(PIN_ACCOUNT).is_some());
+    }
+
+    /// Scanning the code is not pairing: only the owner's Allow on the desktop pins it, and a
+    /// Deny reaches the webview as a refusal carrying the desktop's own code. While it waits, the
+    /// webview is handed the match code the desktop derives from the same handshake.
+    #[test]
+    fn only_the_owners_allow_pins_the_desktop_and_a_deny_says_so() {
+        let store = Arc::new(MemoryStore::default());
+        let (to_webview, codes) = mpsc::channel::<String>();
+        let app = mock_builder()
+            .manage(Secrets(store.clone()))
+            .manage(shipped_lock())
+            .manage(LinkSession::default())
+            .channel_interceptor(move |_, callback, _, body| {
+                if callback.0 != CODE_CHANNEL_ID {
+                    return false;
+                }
+                let code: String = body.clone().deserialize().expect("a code");
+                to_webview.send(code).expect("test alive");
+                true
+            })
+            .invoke_handler(tauri::generate_handler![link_pair])
+            .build(mock_context(noop_assets()))
+            .expect("mock app");
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        desktop.state().pair_answer = Some((PAIRING_DECLINED.0, PAIRING_DECLINED.1.to_owned()));
+        let link = desktop.link(*desktop.public(), PSK).to_link_string();
+        let desktop_code =
+            |admitted: Admitted| match_code(&admitted.handshake_hash).expect("a code");
+
+        let declined = refusal(invoke(&webview, "link_pair", pair_body(&link)));
+        let denied_codes = (
+            codes
+                .recv_timeout(WAIT)
+                .expect("the code reached the webview"),
+            desktop_code(block_on(desktop.next_admitted())),
+        );
+        let pinned_after_deny = store.get(PIN_ACCOUNT).is_some();
+        desktop.state().offer = Some(PSK);
+        desktop.state().pair_answer = Some((PAIRING_APPROVED.0, PAIRING_APPROVED.1.to_owned()));
+        let allowed = invoke(&webview, "link_pair", pair_body(&link)).is_ok();
+        let allowed_code = codes
+            .recv_timeout(WAIT)
+            .expect("the code reached the webview");
+
+        assert_eq!(
+            (
+                (&declined["kind"], &declined["code"], &declined["reason"]),
+                denied_codes.0 == denied_codes.1,
+                denied_codes.0 != allowed_code,
+                pinned_after_deny,
+                allowed,
+                store.get(PIN_ACCOUNT).is_some(),
+            ),
+            (
+                (
+                    &json!("refused"),
+                    &json!(PAIRING_DECLINED.0),
+                    &json!(PAIRING_DECLINED.1)
+                ),
+                true,
+                true,
+                false,
+                true,
+                true,
+            )
+        );
     }
 
     #[test]
@@ -667,23 +1052,26 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         let whole = desktop.link(*desktop.public(), PSK).to_link_string();
         let (without_h, _) = whole.rsplit_once("&h=").expect("the link carries h");
 
-        let refused = invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": without_h, "label": "test phone", "path": PATH})),
-        )
-        .expect_err("a link without h is refused");
+        let refused = invoke(&webview, "link_pair", pair_body(without_h))
+            .expect_err("a link without h is refused");
 
         assert_eq!(
             refused,
-            json!(
-                LinkFormatError::Missing(hylla_remote_link::link::LinkField::HandshakeTimeout)
-                    .to_string()
-            )
+            json!({
+                "kind": "bad-link",
+                "message": LinkFormatError::Missing(
+                    hylla_remote_link::link::LinkField::HandshakeTimeout
+                )
+                .to_string(),
+            })
         );
         assert_eq!(store.get(PIN_ACCOUNT), None);
         assert_eq!(
@@ -692,12 +1080,7 @@ mod tests {
             "the refused link consumed the offer"
         );
         // Control: the whole link pairs.
-        invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": whole, "label": "test phone", "path": PATH})),
-        )
-        .expect("whole link pairs");
+        invoke(&webview, "link_pair", pair_body(&whole)).expect("whole link pairs");
         assert_eq!(block_on(desktop.next_admitted()).mode, Mode::Pair);
     }
 
@@ -732,7 +1115,11 @@ mod tests {
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("webview");
-        let mut desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
         let expected = json!({
             "host": desktop.addr().to_string(),
             "fingerprint": fingerprint(desktop.public()).expect("fingerprint"),
@@ -740,12 +1127,7 @@ mod tests {
 
         // PAIR pins the desktop and reports it by host and fingerprint.
         let link = desktop.link(*desktop.public(), PSK).to_link_string();
-        let paired = invoke(
-            &webview,
-            "link_pair",
-            InvokeBody::Json(json!({"link": link, "label": "test phone", "path": PATH})),
-        )
-        .expect("link_pair");
+        let paired = invoke(&webview, "link_pair", pair_body(&link)).expect("link_pair");
         assert_eq!(json_of(paired), expected);
         let device = link_identity::decode(&store.get(link_identity::ACCOUNT).expect("device key"))
             .expect("device key decodes");
@@ -801,5 +1183,267 @@ mod tests {
             json!({"kind": "close", "code": CLOSE_CODE, "reason": CLOSE_REASON})
         );
         assert!(invoke(&webview, "link_send", InvokeBody::Raw(b"late".to_vec())).is_err());
+    }
+
+    /// Reads the length `serialize_struct` declares and the fields actually emitted. serde_json
+    /// discards the length, so no JSON assertion can see the two disagree.
+    mod counted {
+        use serde::ser::{Impossible, SerializeStruct, Serializer};
+        use serde::Serialize;
+
+        #[derive(Debug)]
+        pub struct Unused;
+
+        impl std::fmt::Display for Unused {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("this serializer only reads structs")
+            }
+        }
+
+        impl std::error::Error for Unused {}
+        impl serde::ser::Error for Unused {
+            fn custom<T: std::fmt::Display>(_: T) -> Self {
+                Self
+            }
+        }
+
+        pub struct Counts {
+            pub declared: usize,
+            pub emitted: usize,
+        }
+
+        pub struct Reader;
+
+        pub struct Fields(Counts);
+
+        impl SerializeStruct for Fields {
+            type Ok = Counts;
+            type Error = Unused;
+
+            fn serialize_field<T: ?Sized + Serialize>(
+                &mut self,
+                _: &'static str,
+                _: &T,
+            ) -> Result<(), Unused> {
+                self.0.emitted += 1;
+                Ok(())
+            }
+
+            fn end(self) -> Result<Counts, Unused> {
+                Ok(self.0)
+            }
+        }
+
+        macro_rules! refuse {
+            ($($m:ident($($a:ty),*);)*) => { $(
+                fn $m(self $(, _: $a)*) -> Result<Counts, Unused> { Err(Unused) }
+            )* };
+        }
+
+        impl Serializer for Reader {
+            type Ok = Counts;
+            type Error = Unused;
+            type SerializeSeq = Impossible<Counts, Unused>;
+            type SerializeTuple = Impossible<Counts, Unused>;
+            type SerializeTupleStruct = Impossible<Counts, Unused>;
+            type SerializeTupleVariant = Impossible<Counts, Unused>;
+            type SerializeMap = Impossible<Counts, Unused>;
+            type SerializeStruct = Fields;
+            type SerializeStructVariant = Impossible<Counts, Unused>;
+
+            fn serialize_struct(self, _: &'static str, len: usize) -> Result<Fields, Unused> {
+                Ok(Fields(Counts {
+                    declared: len,
+                    emitted: 0,
+                }))
+            }
+
+            refuse! {
+                serialize_bool(bool);
+                serialize_i8(i8);
+                serialize_i16(i16);
+                serialize_i32(i32);
+                serialize_i64(i64);
+                serialize_u8(u8);
+                serialize_u16(u16);
+                serialize_u32(u32);
+                serialize_u64(u64);
+                serialize_f32(f32);
+                serialize_f64(f64);
+                serialize_char(char);
+                serialize_str(&str);
+                serialize_bytes(&[u8]);
+                serialize_none();
+                serialize_unit();
+                serialize_unit_struct(&'static str);
+                serialize_unit_variant(&'static str, u32, &'static str);
+            }
+
+            fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<Counts, Unused> {
+                Err(Unused)
+            }
+
+            fn serialize_newtype_struct<T: ?Sized + Serialize>(
+                self,
+                _: &'static str,
+                _: &T,
+            ) -> Result<Counts, Unused> {
+                Err(Unused)
+            }
+
+            fn serialize_newtype_variant<T: ?Sized + Serialize>(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: &T,
+            ) -> Result<Counts, Unused> {
+                Err(Unused)
+            }
+
+            fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, Unused> {
+                Err(Unused)
+            }
+
+            fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, Unused> {
+                Err(Unused)
+            }
+
+            fn serialize_tuple_struct(
+                self,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeTupleStruct, Unused> {
+                Err(Unused)
+            }
+
+            fn serialize_tuple_variant(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeTupleVariant, Unused> {
+                Err(Unused)
+            }
+
+            fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, Unused> {
+                Err(Unused)
+            }
+
+            fn serialize_struct_variant(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeStructVariant, Unused> {
+                Err(Unused)
+            }
+        }
+    }
+
+    fn unreached(addr: &str, kind: std::io::ErrorKind) -> hylla_remote_link::client::Unreached {
+        hylla_remote_link::client::Unreached {
+            addr: addr.parse().expect("socket address"),
+            error: kind.into(),
+        }
+    }
+
+    /// iOS answers a LAN dial it will not allow with "No route to host", the same words a
+    /// wrong Wi-Fi gets. Only a LAN address earns the Local Network hint: a tailnet address
+    /// rides the VPN, which the setting never governs.
+    #[test]
+    fn no_route_to_a_lan_address_carries_the_local_network_hint_and_nothing_else_does() {
+        use std::io::ErrorKind::{ConnectionRefused, HostUnreachable};
+        let hint = |tried: Vec<hylla_remote_link::client::Unreached>| {
+            let e = LinkCommandError::Client(ClientError::Unreachable(tried));
+            let json = serde_json::to_value(&e).expect("serializes");
+            (json["kind"].clone(), json.get("hint").cloned())
+        };
+        let local = Some(json!("local-network"));
+        assert_eq!(
+            [
+                hint(vec![unreached("192.168.1.81:4960", HostUnreachable)]),
+                hint(vec![
+                    unreached("10.0.0.2:4960", HostUnreachable),
+                    unreached("100.109.253.88:4960", std::io::ErrorKind::TimedOut),
+                ]),
+                hint(vec![unreached("169.254.3.4:4960", HostUnreachable)]),
+                hint(vec![unreached("[fe80::1]:4960", HostUnreachable)]),
+                hint(vec![unreached("192.168.1.81:4960", ConnectionRefused)]),
+                hint(vec![unreached("100.109.253.88:4960", HostUnreachable)]),
+                hint(vec![unreached("[fd7a:115c:a1e0::1]:4960", HostUnreachable)]),
+            ],
+            [
+                (json!("unreachable"), local.clone()),
+                (json!("unreachable"), local.clone()),
+                (json!("unreachable"), local.clone()),
+                (json!("unreachable"), local),
+                (json!("unreachable"), None),
+                (json!("unreachable"), None),
+                (json!("unreachable"), None),
+            ]
+        );
+    }
+
+    /// Every address the link listed survives the Keychain, and a pin written before further
+    /// addresses existed still reads.
+    #[test]
+    fn a_pin_keeps_every_address_and_a_single_address_pin_still_reads() {
+        let pin = PinnedDesktop {
+            addr: "192.168.1.81:4960".parse().expect("addr"),
+            also: vec![
+                "100.109.253.88:4960".parse().expect("addr"),
+                "[fd7a:115c:a1e0::1]:4960".parse().expect("addr"),
+            ],
+            public: [7; KEY_LEN],
+            handshake_timeout: Duration::from_millis(5000),
+        };
+        let mut single = [7u8; KEY_LEN].to_vec();
+        single.extend_from_slice(&5000u64.to_be_bytes());
+        single.extend_from_slice(b"192.168.1.81:4960");
+
+        assert_eq!(
+            (
+                decode_pin(&encode_pin(&pin).expect("encodes")).expect("decodes"),
+                decode_pin(&single).expect("decodes").also,
+            ),
+            (pin, Vec::new())
+        );
+    }
+
+    #[test]
+    fn every_error_declares_the_field_count_it_emits() {
+        let cases = [
+            LinkCommandError::Client(ClientError::Unreachable(vec![unreached(
+                "192.168.1.81:4960",
+                std::io::ErrorKind::HostUnreachable,
+            )])),
+            LinkCommandError::NotPaired,
+            LinkCommandError::Locked,
+            LinkCommandError::NotOpen,
+            LinkCommandError::RawBodyRequired,
+            LinkCommandError::CorruptPin { len: 3 },
+            LinkCommandError::UnstorableTimeout(Duration::from_secs(1)),
+            LinkCommandError::Client(ClientError::Rejected {
+                code: 4000,
+                reason: "rejected".into(),
+            }),
+            LinkCommandError::Client(ClientError::Handshake(LinkError::Truncated)),
+            LinkCommandError::Crypto(LinkError::Mac1Mismatch),
+        ];
+        for e in cases {
+            let counts = serde::Serialize::serialize(&e, counted::Reader)
+                .expect("the error serializes as a struct");
+            assert_eq!(
+                counts.declared,
+                counts.emitted,
+                "{} declared {} fields and emitted {}",
+                e.kind(),
+                counts.declared,
+                counts.emitted
+            );
+        }
     }
 }

@@ -28,12 +28,12 @@ use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
     NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
-    TrustDecision, TrustKind, model_setting_key, provider_setting_key, strip_model_setting_prefix,
-    strip_provider_setting_prefix,
+    TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
+    provider_setting_key, strip_model_setting_prefix, strip_provider_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
-use hylla_workflow::{ValidationError, WorkflowDefinition, WorkflowPersistError};
+use hylla_workflow::{CompositeError, ValidationError, WorkflowDefinition, WorkflowPersistError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -180,9 +180,18 @@ pub fn router(state: RouterState) -> Router {
         .route("/graph_head", get(graph_head))
         .route("/enrichment_coverage", get(enrichment_coverage))
         .route("/ingest", post(ingest_start))
+        .route("/ingest_choices", get(ingest_choices))
+        .route("/ingest_type_default", post(ingest_type_default_set))
         .route("/trust_check", post(trust_check))
         .route("/trust_set", post(trust_set))
         .route("/trust_list", get(trust_list))
+        .route("/trust_revoke", post(trust_revoke))
+        .route(
+            "/trust_requests",
+            get(trust_requests_pending)
+                .post(trust_request_record)
+                .delete(trust_request_clear),
+        )
         .route(
             "/harness",
             get(harness_list)
@@ -208,9 +217,17 @@ pub fn router(state: RouterState) -> Router {
                 .delete(provider_settings_delete),
         )
         .route(
+            "/ui_layout",
+            get(ui_layout_get)
+                .post(ui_layout_set)
+                .delete(ui_layout_reset),
+        )
+        .route(
             "/routes",
             get(routes_list).post(routes_set).delete(routes_delete),
         )
+        .route("/shipped_differences", get(shipped_differences))
+        .route("/shipped_reset", post(shipped_reset))
         .route("/workflow", get(workflow_list).post(workflow_upsert))
         .route("/workflow_def", get(workflow_get))
         .route("/workflow_events", get(workflow_events))
@@ -401,7 +418,7 @@ async fn kanban_board_route(
 }
 
 /// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
-/// that card's gate. Held open until the resumed run stops. A host that runs no workflows says so
+/// that card's gate when the card has one. Held open until the resumed run stops. A host that runs no workflows says so
 /// with a 501 rather than accepting an answer nothing will act on.
 async fn card_answer_route(
     State(state): State<RouterState>,
@@ -449,6 +466,25 @@ async fn ingest_start(
     // cannot open a second `BEGIN IMMEDIATE` on the shared corpus conn.
     let _write = state.write_lock.lock().await;
     Ok(Json(state.api.ingest_start(req).await?))
+}
+
+/// `GET /ingest_choices`: every artifact type and prompt set an ingest may
+/// declare, with the user's saved prompt set per type.
+async fn ingest_choices(
+    State(state): State<RouterState>,
+) -> Result<Json<crate::dto::IngestChoices>, FeError> {
+    Ok(Json(state.api.ingest_choices().await?))
+}
+
+/// `POST /ingest_type_default`: saves or clears the user's prompt set for one
+/// type.
+async fn ingest_type_default_set(
+    State(state): State<RouterState>,
+    Json(req): Json<crate::dto::IngestTypeDefaultRequest>,
+) -> Result<StatusCode, FeError> {
+    let _write = state.write_lock.lock().await;
+    state.api.ingest_type_default_set(req).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------
@@ -515,9 +551,9 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::QuestionNotOnCard { .. } => {
                 SettingsHttpError::NotFound(e.to_string())
             }
-            CardAnswerError::GateNotWaiting { .. } | CardAnswerError::GateExpired { .. } => {
-                SettingsHttpError::Conflict(e.to_string())
-            }
+            CardAnswerError::AlreadyAnswered { .. }
+            | CardAnswerError::GateNotWaiting { .. }
+            | CardAnswerError::GateExpired { .. } => SettingsHttpError::Conflict(e.to_string()),
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
             CardAnswerError::Settings(_)
             | CardAnswerError::Board(_)
@@ -542,8 +578,12 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 DeclaredRunError::UnknownDefinition { .. } => {
                     SettingsHttpError::NotFound(e.to_string())
                 }
+                // The same declaration refuses with the same status on the run path as on
+                // `GET /workflow_def`: one classification, never two that drift.
+                DeclaredRunError::Definition(ref def) if is_author_error(def) => {
+                    SettingsHttpError::Bad(e.to_string())
+                }
                 DeclaredRunError::Definition(_)
-                | DeclaredRunError::Composites(_)
                 | DeclaredRunError::Config(_)
                 | DeclaredRunError::BoundOverflow { .. }
                 | DeclaredRunError::Work(_)
@@ -600,9 +640,31 @@ impl IntoResponse for SettingsHttpError {
                     // variant and its ConfigError source render the column, the
                     // position and the rule only — the rejected element may BE
                     // the pasted secret, so `e.to_string()` cannot echo it.
-                    | SettingsError::InvalidRouteEnvName { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidRouteEnvName { .. }
+                    // The same refusal for a profile's passed variable NAMES.
+                    | SettingsError::InvalidProfileEnvName { .. }
+                    // A blank or whitespace effort: the caller's level to fix.
+                    | SettingsError::InvalidRouteEffort { .. }
+                    // The caller declared a node type with a blank half, which
+                    // only the caller can correct. The variant carries the raw
+                    // kind the caller itself sent and a `&'static str` naming
+                    // which half, so `e.to_string()` echoes nothing else.
+                    | SettingsError::BlankNodeTypeDeclaration { .. }
+                    // The caller sent a body that instructs nothing, or one
+                    // whose fence does not enclose its content slot — both the
+                    // caller's to correct. Each variant carries the key the
+                    // caller itself sent and never the rejected body.
+                    | SettingsError::BlankPromptTemplate { .. }
+                    | SettingsError::UnservablePromptTemplate { .. }
+                    // A lagom ceiling or deny set the caller declared breaks the
+                    // write rule, or a route the caller declared names one that
+                    // does not exist: both the caller's to fix. The variants
+                    // name the variable of a refused env entry, never its value.
+                    | SettingsError::InvalidLagomAsset { .. }
+                    | SettingsError::UnknownLagomAsset { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
-                    | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
+                    | SettingsError::LspNotRegistered { .. }
+                    | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
                     // resource state refuses — distinct from a malformed 400 or
                     // an absent-row 404. RFC 9110 15.5.10 says a conflict MIGHT
@@ -628,7 +690,10 @@ impl IntoResponse for SettingsHttpError {
                     // resubmits the same request.
                     // The variant carries the referencing keys only, so
                     // `e.to_string()` echoes no other declared column.
-                    | SettingsError::ProfileInUse { .. } => StatusCode::CONFLICT,
+                    | SettingsError::ProfileInUse { .. }
+                    // The same shape for a custom lagom ceiling or deny set a
+                    // route still names.
+                    | SettingsError::LagomAssetInUse { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     | SettingsError::Backend(_)
@@ -857,6 +922,79 @@ async fn trust_list(
     Ok(Json(rows))
 }
 
+/// `POST /trust_revoke { path }`: removes the decision stored for exactly
+/// `path`, the owner's undo. Answers `true` when one existed — the Tauri leg's
+/// shape.
+async fn trust_revoke(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TrustCheckReq>,
+) -> Result<Json<bool>, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    let removed = state.settings.trust_revoke(req.path.as_str()).await?;
+    Ok(Json(removed))
+}
+
+/// One pending `GET /trust_requests` row — the Tauri leg's shape.
+#[derive(Serialize)]
+struct TrustRequestRow {
+    path: String,
+    kind: String,
+}
+
+/// `GET /trust_requests`: the paths a GDD leg refused that no decision covers
+/// yet — what the app asks the owner about. Fully drained.
+async fn trust_requests_pending(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<TrustRequestRow>>, SettingsHttpError> {
+    let rows = state
+        .settings
+        .trust_requests_pending()
+        .await?
+        .into_iter()
+        .map(|r| TrustRequestRow {
+            path: r.path.into_string(),
+            kind: trust_kind_str(r.kind).into(),
+        })
+        .collect();
+    Ok(Json(rows))
+}
+
+/// `{ "path", "kind": "dir|repo" }` for `POST /trust_requests`.
+#[derive(Deserialize)]
+struct TrustRequestReq {
+    path: String,
+    kind: String,
+}
+
+/// `POST /trust_requests`: records a pending request, as a refusing GDD leg
+/// does. It grants nothing; only `/trust_set` decides.
+async fn trust_request_record(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TrustRequestReq>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let kind = parse_trust_kind(&req.kind)?;
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .trust_request_record(req.path.as_str(), kind)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /trust_requests?path=<p>`: the owner answered, so the request is
+/// dropped. Answers `true` when one was pending — the Tauri leg's shape.
+async fn trust_request_clear(
+    State(state): State<RouterState>,
+    Query(req): Query<TrustCheckReq>,
+) -> Result<Json<bool>, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    let cleared = state
+        .settings
+        .trust_request_clear(req.path.as_str())
+        .await?;
+    Ok(Json(cleared))
+}
+
 /// The full harness tuple on the wire (schema v11). Enum fields
 /// are lowercase string tokens; `updated_at` (Unix seconds) is OUTPUT-only —
 /// `harness_upsert` restamps it, so an inbound value is ignored.
@@ -871,6 +1009,10 @@ struct HarnessWire {
     argv: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// Variable NAMES the spawn passes from its environment. Required: the
+    /// write replaces the row, so an omitted field would silently clear the
+    /// pass-through and break the next spawn far from the edit.
+    env_names: Vec<String>,
     #[serde(default)]
     cwd: Option<String>,
     config_dir: String,
@@ -894,6 +1036,7 @@ impl HarnessWire {
             name: p.name,
             argv: p.argv,
             env: p.env,
+            env_names: p.env_names,
             cwd: p.cwd.map(|c| c.into_string()),
             config_dir: p.config_dir.into_string(),
             mcp_seed: p.mcp_seed,
@@ -914,6 +1057,7 @@ impl HarnessWire {
             name: self.name,
             argv: self.argv,
             env: self.env,
+            env_names: self.env_names,
             cwd: self.cwd.map(Utf8PathBuf::from),
             config_dir: Utf8PathBuf::from(self.config_dir),
             mcp_seed: self.mcp_seed,
@@ -975,6 +1119,55 @@ async fn harness_delete(
             q.name
         )))
     }
+}
+
+/// A seeding failure behind a review or reset: a settings refusal keeps its own status, and a
+/// malformed shipped asset is a build defect the caller cannot correct.
+impl From<hylla_workflow::SeedError> for SettingsHttpError {
+    fn from(e: hylla_workflow::SeedError) -> Self {
+        match e {
+            hylla_workflow::SeedError::Settings(e) => SettingsHttpError::Settings(e),
+            other => SettingsHttpError::Internal(other.to_string()),
+        }
+    }
+}
+
+/// A refused reset: a settings refusal keeps its own status, [`SettingsError::NotShipped`] a 404.
+impl From<hylla_workflow::ResetError> for SettingsHttpError {
+    fn from(e: hylla_workflow::ResetError) -> Self {
+        match e {
+            hylla_workflow::ResetError::Settings(e) => SettingsHttpError::Settings(e),
+            hylla_workflow::ResetError::Shipped(e) => e.into(),
+        }
+    }
+}
+
+/// `GET /shipped_differences`: every seeded row holding something other than what this
+/// release ships, with both sides.
+async fn shipped_differences(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<hylla_settings::ShippedDifference>>, SettingsHttpError> {
+    Ok(Json(
+        hylla_workflow::shipped_differences(&state.settings).await?,
+    ))
+}
+
+/// Body of `POST /shipped_reset`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShippedResetBody {
+    id: String,
+}
+
+/// `POST /shipped_reset {"id": "<set>/<key>"}`: 204 once the row holds the shipped default,
+/// 404 when nothing ships under `id`.
+async fn shipped_reset(
+    State(state): State<RouterState>,
+    WireJson(body): WireJson<ShippedResetBody>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    hylla_workflow::reset_to_shipped(&state.settings, &body.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `?agent_type=<k>` for `DELETE /routes`. The key is the `agent_routes`
@@ -1513,6 +1706,44 @@ async fn provider_settings_delete(
 }
 
 // ---------------------------------------------------------------------------
+// The desktop layout row, mirroring the Tauri `hylla_ui_layout_*` commands so
+// Playwright drives the same store the app does.
+// ---------------------------------------------------------------------------
+
+/// `GET /ui_layout`: the saved layout, or `null` when none is saved. A row that
+/// is not a valid layout is a loud 500, never read as absent.
+async fn ui_layout_get(
+    State(state): State<RouterState>,
+) -> Result<Json<Option<WorkbenchLayout>>, SettingsHttpError> {
+    Ok(Json(state.settings.workbench().await?))
+}
+
+/// `POST /ui_layout`: saves the layout whole. Invalid = 400 with nothing written.
+async fn ui_layout_set(
+    State(state): State<RouterState>,
+    WireJson(layout): WireJson<WorkbenchLayout>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .workbench_set(&layout)
+        .await
+        .map_err(|e| match e {
+            WorkbenchError::Invalid(_) => SettingsHttpError::Bad(e.to_string()),
+            WorkbenchError::Settings(e) => SettingsHttpError::Settings(e),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /ui_layout`: forgets the saved layout; the body says whether one existed.
+async fn ui_layout_reset(
+    State(state): State<RouterState>,
+) -> Result<Json<bool>, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    Ok(Json(state.settings.workbench_reset().await?))
+}
+
+// ---------------------------------------------------------------------------
 // Declaration doors — workflow definitions + agent routes.
 //
 // Mirrors the Tauri `hylla_workflow_*` / `hylla_routes_*` commands so a browser
@@ -1526,7 +1757,7 @@ async fn provider_settings_delete(
 ///
 /// The DAG body is absent by design — a list screen renders names, and shipping
 /// bodies here would hand out definitions that never passed
-/// [`WorkflowDefinition::load`]'s read gates. `GET /workflow_def` is the gated
+/// [`WorkflowDefinition::load_stored`]'s read gates. `GET /workflow_def` is the gated
 /// door to a body.
 #[derive(Serialize)]
 struct WorkflowDefSummary {
@@ -1566,15 +1797,43 @@ fn workflow_http_error(err: WorkflowPersistError) -> SettingsHttpError {
         WorkflowPersistError::Invalid(violations) => {
             SettingsHttpError::Bad(render_violations(&violations))
         }
-        // A composite the declaration named but no library declares is the
-        // AUTHOR's error, exactly like a validation violation — a 400 naming the
-        // composite, never a 500 blaming storage.
-        e @ (WorkflowPersistError::SchemaVersionMismatch { .. }
-        | WorkflowPersistError::Composite(_)) => SettingsHttpError::Bad(e.to_string()),
-        WorkflowPersistError::Settings(e) => SettingsHttpError::Settings(e),
-        e @ (WorkflowPersistError::Json(_) | WorkflowPersistError::EnvelopeMismatch { .. }) => {
-            SettingsHttpError::Settings(SettingsError::CorruptRow(e.to_string()))
+        e if is_author_error(&e) => SettingsHttpError::Bad(e.to_string()),
+        WorkflowPersistError::Settings(e)
+        | WorkflowPersistError::Composite(CompositeError::Settings(e)) => {
+            SettingsHttpError::Settings(e)
         }
+        e => SettingsHttpError::Settings(SettingsError::CorruptRow(e.to_string())),
+    }
+}
+
+/// True when the AUTHOR of a declaration or a stored composite can fix the
+/// refusal: a 400 on every surface that reads a definition.
+///
+/// A composite a declaration named but no stored row declares, and a stored
+/// composite row nothing admits, are the author's error exactly like a
+/// validation violation. A `settings.db` read failure underneath is NOT: it is
+/// storage, and a 400 would tell the client to fix a declaration that is fine.
+/// Exhaustive with no wildcard, so a new variant must be classified to compile.
+fn is_author_error(err: &WorkflowPersistError) -> bool {
+    match err {
+        WorkflowPersistError::Invalid(_) | WorkflowPersistError::SchemaVersionMismatch { .. } => {
+            true
+        }
+        WorkflowPersistError::Composite(c) => match c {
+            CompositeError::Settings(_) => false,
+            CompositeError::UnknownComposite { .. }
+            | CompositeError::UnboundParameter { .. }
+            | CompositeError::Malformed { .. }
+            | CompositeError::SchemaVersionMismatch { .. }
+            | CompositeError::Json(_)
+            | CompositeError::NameMismatch { .. }
+            | CompositeError::StoredRow { .. } => true,
+        },
+        // A stored row no write path could have produced is corruption: 500.
+        WorkflowPersistError::Settings(_)
+        | WorkflowPersistError::Json(_)
+        | WorkflowPersistError::EnvelopeMismatch { .. }
+        | WorkflowPersistError::CorruptDefinition { .. } => false,
     }
 }
 
@@ -1631,14 +1890,16 @@ struct WorkflowIdParam {
 /// `GET /workflow_def?id=<id>`: one definition, or JSON `null` on a miss —
 /// never a substituted default.
 ///
-/// Reads through [`WorkflowDefinition::load`], so a stored body that no longer
-/// parses, agrees with its envelope, or validates is surfaced loud instead of
-/// handed back.
+/// Reads through [`WorkflowDefinition::load_stored`] — the same call a run
+/// resolves with — so a declaration naming `judge`, `fusion` or a composite the
+/// user stored reads back as the graph that WOULD run, and a stored body that no
+/// longer parses, resolves, agrees with its envelope, or validates is surfaced
+/// loud instead of handed back. The body served is the RESOLVED definition.
 async fn workflow_get(
     State(state): State<RouterState>,
     Query(q): Query<WorkflowIdParam>,
 ) -> Result<Json<Option<serde_json::Value>>, SettingsHttpError> {
-    let loaded = WorkflowDefinition::load(&state.settings, &q.id)
+    let loaded = WorkflowDefinition::load_stored(&state.settings, &q.id)
         .await
         .map_err(workflow_http_error)?;
     let Some(def) = loaded else {
@@ -1670,10 +1931,19 @@ struct AgentRouteWire {
     model: String,
     base_policy_ref: String,
     upstream_command: String,
-    #[serde(default)]
+    /// Required, as every declared column below: the write replaces the row, so
+    /// a default would silently strip what is stored.
     upstream_args: Vec<String>,
-    #[serde(default)]
     upstream_env_names: Vec<String>,
+    /// Required key, nullable value: `null` is no declaration, `""` names the
+    /// empty-named asset, and an omitted key is refused rather than read as
+    /// either.
+    #[serde(deserialize_with = "Option::deserialize")]
+    deny_set_ref: Option<String>,
+    /// Required key, nullable value: `null` declares no effort; an omitted key is refused so a
+    /// write cannot silently drop a stored one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    effort: Option<String>,
     #[serde(default)]
     updated_at: i64,
 }
@@ -1690,6 +1960,8 @@ impl AgentRouteWire {
             upstream_command: r.upstream_command,
             upstream_args: r.upstream_args,
             upstream_env_names: r.upstream_env_names,
+            deny_set_ref: r.deny_set_ref,
+            effort: r.effort,
             updated_at: r.updated_at.unix_timestamp(),
         }
     }
@@ -1708,9 +1980,8 @@ impl AgentRouteWire {
             upstream_args: self.upstream_args,
             upstream_env_names: self.upstream_env_names,
             updated_at: donor.updated_at,
-            // The wire carries no deny-set field yet, so there is nothing to
-            // declare here and ABSENT is the only honest value.
-            deny_set_ref: None,
+            deny_set_ref: self.deny_set_ref,
+            effort: self.effort,
         }
     }
 }
@@ -1798,6 +2069,76 @@ mod tests {
         let board: KanbanBoard = serde_json::from_slice(&bytes).expect("board json");
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"triage"), "{names:?}");
+    }
+
+    /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
+    /// with a 400 that leaves the saved one standing, and reset forgets it.
+    #[tokio::test]
+    async fn ui_layout_route_saves_refuses_and_resets_the_row() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let send = |method: &str, body: Option<serde_json::Value>| {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri("/ui_layout")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+                .expect("request");
+            oneshot(app.clone(), request)
+        };
+        let read = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        };
+        let layout = serde_json::json!({
+            "version": 1,
+            "primarySide": "right",
+            "regions": { "primary": ["explorer"], "secondary": ["board"], "main": ["terminal", "board"] },
+            "active": { "primary": "explorer", "secondary": null },
+            "minimized": [],
+            "sizes": { "primary": 300.0 }
+        });
+
+        let (status, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!((status, body), (StatusCode::OK, serde_json::Value::Null));
+
+        let saved = send("POST", Some(layout.clone())).await.expect("post");
+        assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+        let (status, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!((status, body), (StatusCode::OK, layout.clone()));
+
+        let mut bad = layout.clone();
+        bad["minimized"] = serde_json::json!(["graph"]);
+        let (status, body) = read(send("POST", Some(bad)).await.expect("post")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.to_string().contains("graph"), "{body}");
+        let (_, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!(body, layout, "a refused write leaves the saved layout");
+
+        let (status, body) = read(send("DELETE", None).await.expect("delete")).await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, serde_json::Value::Bool(true))
+        );
+        let (_, body) = read(send("GET", None).await.expect("get")).await;
+        assert_eq!(body, serde_json::Value::Null);
     }
 
     /// `POST /card_answer` on a host with no runner is a typed 501 naming why, never a 200 for an
@@ -1907,6 +2248,13 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (
+                "board question already answered",
+                CardAnswerError::AlreadyAnswered {
+                    question_id: "q".into(),
+                },
+                StatusCode::CONFLICT,
+            ),
+            (
                 "answered",
                 CardAnswerError::GateNotWaiting {
                     run_id: "r".into(),
@@ -1944,8 +2292,8 @@ mod tests {
             ),
             (
                 "config",
-                CardAnswerError::Config(Arc::new(hylla_config::ConfigError::MissingPolicyRoot {
-                    key: "lagom.policy_root".into(),
+                CardAnswerError::Config(Arc::new(hylla_config::ConfigError::EmptyPathValue {
+                    key: "data_dir".into(),
                 })),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
@@ -2246,12 +2594,13 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: profile.to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: stamp,
             deny_set_ref: None,
+            effort: None,
         };
         db.routes_set(&route("claude")).await.expect("route");
 
@@ -2282,12 +2631,7 @@ mod tests {
             .expect("body");
         let text = String::from_utf8(body.to_vec()).expect("utf8 body");
         assert!(text.contains("enricher"), "no referencing key: {text}");
-        for leaked in [
-            "--ARGV-SENTINEL",
-            "ENV_NAME_SENTINEL",
-            "packaging/lagom",
-            "opus",
-        ] {
+        for leaked in ["--ARGV-SENTINEL", "ENV_NAME_SENTINEL", "researcher", "opus"] {
             assert!(
                 !text.contains(leaked),
                 "409 body leaked a non-key column {leaked:?}: {text}"
@@ -2333,12 +2677,13 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: "claude".to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: donor.updated_at,
             deny_set_ref: None,
+            effort: None,
         })
         .await
         .expect("route");
@@ -2435,12 +2780,13 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: donor.name.clone(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned(), placeholder.to_owned()],
             updated_at: donor.updated_at,
             deny_set_ref: None,
+            effort: None,
         };
 
         let err = db.routes_set(&route).await.expect_err("must refuse");
@@ -2468,6 +2814,225 @@ mod tests {
         );
     }
 
+    /// A blank or whitespace effort is the caller's to fix: a 400 naming the column, and the
+    /// stored row keeps its declared effort.
+    #[tokio::test]
+    async fn route_blank_effort_is_a_400_and_keeps_the_row() {
+        for bad in ["", "lo w"] {
+            let (app, db) = harness_app().await;
+            let stored = seeded_route(&db).await;
+            let mut body =
+                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("json");
+            body["effort"] = serde_json::Value::from(bad);
+            let response = oneshot(app, route_post(&body)).await.expect("infallible");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad:?}");
+            let text = String::from_utf8(
+                axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body")
+                    .to_vec(),
+            )
+            .expect("utf8");
+            assert!(text.contains("agent_routes.effort"), "{bad:?}: {text}");
+            let after = db
+                .routes_get(&stored.agent_type)
+                .await
+                .expect("get")
+                .expect("row");
+            assert_eq!(after.effort, stored.effort, "{bad:?}");
+        }
+    }
+
+    /// A router over a seeded settings db, plus a handle to read that db back.
+    async fn harness_app() -> (Router, Arc<SettingsDb>) {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let state = RouterState::new(api, settings, empty_work().await)
+            .await
+            .expect("state");
+        let db = Arc::clone(&state.settings);
+        (router(state), db)
+    }
+
+    /// `POST /harness` with `body` as JSON.
+    fn harness_post(body: &serde_json::Value) -> Request {
+        axum::http::Request::post("/harness")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    /// A seeded profile rendered as the wire body a client would send.
+    async fn seeded_wire(db: &SettingsDb, name: &str) -> serde_json::Value {
+        let row = db
+            .harness_get(name)
+            .await
+            .expect("get")
+            .expect("seeded row");
+        serde_json::to_value(HarnessWire::from_profile(row)).expect("wire json")
+    }
+
+    /// A profile declaring a non-NAME `env_names` element is a 400 through the
+    /// REAL handler, locating the element without echoing it (it may be a
+    /// pasted secret), and the stored row is untouched.
+    #[tokio::test]
+    async fn harness_env_name_refusal_is_a_400_locating_the_element_without_echoing_it() {
+        let placeholder = "QZSYNTHETICPLACEHOLDERVALUE9X4TVB8";
+        let (app, db) = harness_app().await;
+        let before = db.harness_get("claude").await.expect("get").expect("row");
+        let mut body = seeded_wire(&db, "claude").await;
+        body["env_names"] = serde_json::json!(["PATH", placeholder]);
+
+        let response = oneshot(app, harness_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(text.contains("env_names"), "no column: {text}");
+        assert!(text.contains("element 1"), "no position: {text}");
+        assert!(!text.contains(placeholder), "echoed the element: {text}");
+        let after = db.harness_get("claude").await.expect("get").expect("row");
+        assert_eq!(after.env_names, before.env_names);
+    }
+
+    /// An update that omits `env_names` is refused, not read as "none": the
+    /// write replaces the row, so a default would silently strip the declared
+    /// pass-through and fail the next spawn far from this edit.
+    #[tokio::test]
+    async fn harness_post_without_env_names_is_refused_and_keeps_the_row() {
+        let (app, db) = harness_app().await;
+        let before = db.harness_get("claude").await.expect("get").expect("row");
+        assert!(
+            !before.env_names.is_empty(),
+            "precondition: the seeded row declares names"
+        );
+        let mut body = seeded_wire(&db, "claude").await;
+        body.as_object_mut()
+            .expect("object")
+            .remove("env_names")
+            .expect("wire carries env_names");
+
+        let response = oneshot(app, harness_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+        assert!(
+            text.contains("env_names"),
+            "refusal does not name it: {text}"
+        );
+        let after = db.harness_get("claude").await.expect("get").expect("row");
+        assert_eq!(after.env_names, before.env_names);
+    }
+
+    /// A stored route whose every declared column is non-default, so a write
+    /// that dropped any one of them is visible in the read-back.
+    async fn seeded_route(db: &SettingsDb) -> AgentRouteRow {
+        let donor = db.harness_get("claude").await.expect("get").expect("row");
+        let stored = AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: donor.name.clone(),
+            model: "opus".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            updated_at: donor.updated_at,
+            deny_set_ref: Some("claude-default".to_owned()),
+            effort: Some("low".to_owned()),
+        };
+        db.routes_set(&stored).await.expect("seed route");
+        db.routes_get("enricher").await.expect("get").expect("row")
+    }
+
+    fn route_post(body: &serde_json::Value) -> axum::http::Request<Body> {
+        axum::http::Request::post("/routes")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    /// Posting back exactly what was listed leaves every declared column as
+    /// stored: an edit that re-sends the row must never wipe a column the
+    /// wire failed to carry.
+    #[tokio::test]
+    async fn route_post_of_the_listed_row_keeps_every_declared_column() {
+        let (app, db) = harness_app().await;
+        let stored = seeded_route(&db).await;
+        let body = serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+
+        let response = oneshot(app, route_post(&body)).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.upstream_args, stored.upstream_args);
+        assert_eq!(after.upstream_env_names, stored.upstream_env_names);
+        assert_eq!(after.deny_set_ref, stored.deny_set_ref);
+        assert_eq!(after.effort, stored.effort);
+    }
+
+    /// A route update omitting any declared column is refused, not read as
+    /// "none": the write replaces the row, so a default would silently strip
+    /// what is stored. `deny_set_ref: null` stays a valid explicit absence.
+    #[tokio::test]
+    async fn route_post_omitting_a_declared_column_is_refused_and_keeps_the_row() {
+        for field in [
+            "upstream_args",
+            "upstream_env_names",
+            "deny_set_ref",
+            "effort",
+        ] {
+            let (app, db) = harness_app().await;
+            let stored = seeded_route(&db).await;
+            let mut body =
+                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+            body.as_object_mut()
+                .expect("object")
+                .remove(field)
+                .unwrap_or_else(|| panic!("wire carries {field}"));
+
+            let response = oneshot(app, route_post(&body)).await.expect("infallible");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            let text = String::from_utf8(bytes.to_vec()).expect("utf8 body");
+            assert!(
+                text.contains(field),
+                "refusal does not name {field}: {text}"
+            );
+            let after = db.routes_get("enricher").await.expect("get").expect("row");
+            assert_eq!(after.upstream_args, stored.upstream_args, "{field}");
+            assert_eq!(
+                after.upstream_env_names, stored.upstream_env_names,
+                "{field}"
+            );
+            assert_eq!(after.deny_set_ref, stored.deny_set_ref, "{field}");
+            assert_eq!(after.effort, stored.effort, "{field}");
+        }
+
+        let (app, db) = harness_app().await;
+        let stored = seeded_route(&db).await;
+        let mut body = serde_json::to_value(AgentRouteWire::from_row(stored)).expect("wire");
+        body["deny_set_ref"] = serde_json::Value::Null;
+        let response = oneshot(app, route_post(&body)).await.expect("infallible");
+        assert_eq!(
+            response.status(),
+            StatusCode::NO_CONTENT,
+            "null is a declaration"
+        );
+        let after = db.routes_get("enricher").await.expect("get").expect("row");
+        assert_eq!(after.deny_set_ref, None);
+    }
+
     /// A minimal valid model-setting payload (model id only).
     fn model_setting(model: &str) -> AlgoModelSetting {
         AlgoModelSetting {
@@ -2475,7 +3040,10 @@ mod tests {
             reasoning_effort: None,
             max_input_tokens: None,
             max_batch_tokens: None,
+            max_batch_items: None,
+            max_batch_bytes: None,
             embedding_dim: None,
+            request_dimensions: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -2490,6 +3058,8 @@ mod tests {
             key_env_var: Some("OPENROUTER_API_KEY".into()),
             timeout_ms: 30_000,
             connect_timeout_ms: 5_000,
+            response_format: None,
+            request_extra: None,
         }
     }
 
@@ -2628,6 +3198,82 @@ mod tests {
         assert_eq!(rows[0]["setting"], declared["setting"]);
     }
 
+    /// Through `router()`: a kept edit is listed with both sides, a reset takes the shipped
+    /// row back and empties the list, and a row nothing ships is a 404.
+    #[tokio::test]
+    async fn router_reviews_and_resets_a_kept_edit_over_http() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        settings
+            .lsp_set(&hylla_settings::LspServer {
+                language: "rust".into(),
+                command: "rust-analyzer".into(),
+                args: vec![],
+                root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+                install_hint: None,
+            })
+            .await
+            .expect("edit");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let list = || {
+            axum::http::Request::get("/shipped_differences")
+                .body(Body::empty())
+                .expect("request")
+        };
+        let reset = |id: &str| {
+            axum::http::Request::post("/shipped_reset")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({ "id": id }).to_string()))
+                .expect("request")
+        };
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+                .await
+                .expect("body");
+            serde_json::from_slice::<serde_json::Value>(&bytes).expect("json")
+        };
+
+        let response = oneshot(app.clone(), list()).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK);
+        let listed = body(response).await;
+        assert_eq!(listed[0]["id"], "lsp_servers/rust", "{listed}");
+        assert_eq!(
+            listed[0]["yours"]["root_markers"],
+            serde_json::json!(["Cargo.toml", "Cargo.lock"])
+        );
+
+        let response = oneshot(app.clone(), reset("lsp_servers/rust"))
+            .await
+            .expect("infallible");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let listed = body(oneshot(app.clone(), list()).await.expect("infallible")).await;
+        assert_eq!(listed, serde_json::json!([]));
+
+        let response = oneshot(app, reset("lsp_servers/zig"))
+            .await
+            .expect("infallible");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body(response).await["error"],
+            "`lsp_servers/zig` has no shipped default to reset to; \
+             `hylla settings review` lists settings you can reset"
+        );
+    }
+
     /// `store_model_setting` + `fetch_model_settings` against a REAL in-memory
     /// `SettingsDb` (no mocks): valid upsert round-trips; an invalid payload
     /// 400s BEFORE the write so nothing leaks; the list prefix-strip recovers
@@ -2636,7 +3282,7 @@ mod tests {
     async fn model_settings_crud_validation_and_no_leak() {
         let db = SettingsDb::open_in_memory().await.expect("open");
 
-        let mut s = model_setting("openai/gpt-x");
+        let mut s = model_setting("openrouter/z-ai/glm-5.3-flash");
         s.max_input_tokens = Some(8000);
         store_model_setting(
             &db,
@@ -2653,7 +3299,7 @@ mod tests {
         let listed = fetch_model_settings(&db).await.expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].algo_id, "summary");
-        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.model, "openrouter/z-ai/glm-5.3-flash");
         assert_eq!(listed[0].setting.max_input_tokens, Some(8000));
         assert!(listed[0].updated_at > 0);
 
@@ -2738,7 +3384,7 @@ mod tests {
             &db,
             &ModelSettingWire {
                 algo_id: "summary".into(),
-                setting: model_setting("openai/gpt-x"),
+                setting: model_setting("openrouter/z-ai/glm-5.3-flash"),
                 updated_at: 0,
             },
             false,
@@ -3039,11 +3685,13 @@ mod tests {
             kind: "claude-code".to_owned(),
             profile_name: profile_name.to_owned(),
             model: "opus".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
             // "b c" holds an embedded space: a join/split round trip would tear it.
             upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            deny_set_ref: Some("claude-default".to_owned()),
+            effort: None,
             updated_at: 0,
         }
     }
@@ -3129,6 +3777,80 @@ mod tests {
             keys,
             vec!["enricher"],
             "a refused declaration must leave no row"
+        );
+    }
+
+    fn unknown_composite() -> WorkflowPersistError {
+        WorkflowPersistError::Composite(CompositeError::UnknownComposite {
+            reference: "review".into(),
+            composite: "judge".into(),
+            declared: vec![],
+        })
+    }
+
+    fn composite_read_failure() -> WorkflowPersistError {
+        WorkflowPersistError::Composite(CompositeError::Settings(SettingsError::CorruptRow(
+            "workflow_composites unreadable".into(),
+        )))
+    }
+
+    /// A `settings.db` failure UNDER composite resolution is storage, never the author's: 500.
+    /// The unknown-composite control shares the arm's neighbours, so a map that made every
+    /// composite error one status fails here.
+    #[test]
+    fn workflow_def_maps_a_composite_read_failure_to_500() {
+        let status = |e| workflow_http_error(e).into_response().status();
+        assert_eq!(
+            status(composite_read_failure()),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(status(unknown_composite()), StatusCode::BAD_REQUEST);
+    }
+
+    /// A broken stored composite row is the author's to fix: 400. A workflow row
+    /// that no longer decodes is corruption: 500.
+    #[test]
+    fn a_broken_composite_row_is_400_and_a_corrupt_workflow_row_is_500() {
+        let status = |e| workflow_http_error(e).into_response().status();
+        let decode = serde_json::from_str::<u8>("null").expect_err("a decode error");
+        let broken = WorkflowPersistError::Composite(CompositeError::StoredRow {
+            name: "judge".into(),
+            path: "/body/nodes/0/kind".into(),
+            source: Box::new(CompositeError::Json(decode)),
+        });
+        assert_eq!(status(broken), StatusCode::BAD_REQUEST);
+
+        let decode = serde_json::from_str::<u8>("null").expect_err("a decode error");
+        let corrupt = WorkflowPersistError::CorruptDefinition {
+            id: "wf".into(),
+            path: "/graph/nodes/0/kind".into(),
+            source: decode,
+        };
+        assert_eq!(status(corrupt), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    /// `POST /workflow_run` classifies a definition refusal exactly as `GET /workflow_def` does:
+    /// the author's error is 400, a storage failure 500.
+    #[test]
+    fn workflow_run_maps_definition_errors_like_workflow_def() {
+        let status = |e: WorkflowPersistError| {
+            let run = WorkflowStartError::Run(Box::new(DeclaredRunError::from(e)));
+            SettingsHttpError::from(run).into_response().status()
+        };
+        assert_eq!(status(unknown_composite()), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            status(WorkflowPersistError::Invalid(vec![])),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(composite_read_failure()),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            status(WorkflowPersistError::Settings(SettingsError::CorruptRow(
+                "workflow_defs unreadable".into()
+            ))),
+            StatusCode::INTERNAL_SERVER_ERROR
         );
     }
 }

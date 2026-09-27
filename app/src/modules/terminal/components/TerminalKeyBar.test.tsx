@@ -73,6 +73,7 @@ vi.mock("../lib/rendererPool", () => {
     isLeafAltScreen: () => false,
     parkLeafSlot: noop,
     refreshLeafSlot: noop,
+    setLeafOwnsSize: noop,
     setSlotFocused: noop,
     focusSlot: noop,
     poolSize: () => 0,

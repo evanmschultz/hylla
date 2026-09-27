@@ -13,7 +13,9 @@ use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
-use crate::dto::{KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanQuestion, KanbanRun};
+use crate::dto::{
+    KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanRun,
+};
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
 /// keeps it private; a mismatch reads as an empty board, which the named test
@@ -126,10 +128,13 @@ async fn card_thread(
                 for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
                     answers.push(entry(work.node(&answer).await?));
                 }
+                let caused_by = followed_up(work, &node.id).await?;
                 thread.questions.push(KanbanQuestion {
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
+                    title: node.title,
                     body: node.body,
+                    caused_by,
                     answers,
                 });
             }
@@ -138,6 +143,30 @@ async fn card_thread(
         }
     }
     Ok(thread)
+}
+
+/// The question `question` follows up. `caused_by` admits any target, so only
+/// a question target makes a follow-up; two would leave the viewer unable to
+/// say which one it replies to.
+async fn followed_up(
+    work: &WorkGraph,
+    question: &NodeId,
+) -> Result<Option<String>, KanbanBoardError> {
+    let mut prior = None;
+    for edge in work.edges_from(question).await? {
+        if edge.kind != WorkEdgeKind::CausedBy
+            || work.node(&edge.to).await?.kind != WorkNodeKind::Question
+        {
+            continue;
+        }
+        if prior.replace(edge.to.as_str().to_owned()).is_some() {
+            return Err(corrupt(
+                question,
+                "question follows up more than one question",
+            ));
+        }
+    }
+    Ok(prior)
 }
 
 /// Sources of `kind` edges into `to`, in id order so a card reads the same on every poll.
@@ -181,6 +210,7 @@ fn step_of_card(card: &NodeId, key: &str, run_key: &str) -> Result<String, Kanba
 ///
 /// # Errors
 /// A card with no run, a key the projection did not write, or storage failure.
+#[cfg(feature = "card-answer")]
 pub(crate) async fn card_run_step(
     work: &WorkGraph,
     card: &NodeId,
@@ -211,8 +241,9 @@ pub(crate) async fn card_run_step(
 /// HEAD. Fully drained; nothing is capped.
 ///
 /// # Errors
-/// A settings or storage failure, or a card with no run, a key the projection
-/// did not write, or a run key disagreeing with its card's key.
+/// A settings or storage failure, or a card with neither a run nor a column of
+/// its own, a key the projection did not write, or a run key disagreeing with
+/// its card's key.
 pub async fn kanban_board(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -244,16 +275,53 @@ pub async fn kanban_board(
     }
 
     let mut cards = Vec::new();
+    let mut free_cards = Vec::new();
     for row in head_rows(work, &scope, WorkNodeKind::Card).await? {
         let id = row.core.id.clone();
-        let column = work.node(&id).await?.body;
-        let run_node = work
+        let card = work.node(&id).await?;
+        let step_of = work
             .edges_from(&id)
             .await?
             .into_iter()
             .find(|e| e.kind == WorkEdgeKind::StepOf)
-            .map(|e| e.to)
-            .ok_or_else(|| corrupt(&id, "card carries no step_of edge"))?;
+            .map(|e| e.to);
+        // A run's card keeps its column in its body; a card tied to no run
+        // carries a column field, and one with neither has no place on the board.
+        let run_node = match (step_of, card.column) {
+            (Some(run_node), None) => run_node,
+            // Archived means off the board; the card and its thread stay stored.
+            (None, Some(_)) if card.archived => continue,
+            (None, Some(column)) => {
+                let title = card
+                    .title
+                    .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
+                let thread = card_thread(work, &scope, &id).await?;
+                free_cards.push(KanbanFreeCard {
+                    id: id.as_str().to_owned(),
+                    title,
+                    column,
+                    branch: card.branch,
+                    body: card.body,
+                    comments: thread.comments,
+                    questions: thread.questions,
+                    outcomes: thread.outcomes,
+                });
+                continue;
+            }
+            (Some(_), Some(_)) => {
+                return Err(corrupt(
+                    &id,
+                    "card is a run step and carries its own column",
+                ));
+            }
+            (None, None) => {
+                return Err(corrupt(
+                    &id,
+                    "card carries neither a step_of edge nor a column of its own",
+                ));
+            }
+        };
+        let column = card.body;
         let (run_key, run) = runs
             .get(&run_node)
             .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
@@ -273,10 +341,12 @@ pub async fn kanban_board(
 
     let mut runs: Vec<KanbanRun> = runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
+    free_cards.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(KanbanBoard {
         columns,
         runs,
         cards,
+        free_cards,
     })
 }
 
@@ -407,7 +477,9 @@ mod tests {
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
             id: id.as_str().to_owned(),
             author: "board-test".into(),
+            title: None,
             body: body.into(),
+            caused_by: None,
             answers,
         };
         let alpha_card = &board.cards[0];
@@ -461,6 +533,177 @@ mod tests {
         assert!(
             matches!(&err, KanbanBoardError::Corrupt { id, .. } if id == card.id.as_str()),
             "{err:?}"
+        );
+    }
+
+    /// A card tied to no run reads beside run cards, with its own column,
+    /// title, branch and thread; it never fails the board.
+    #[tokio::test]
+    async fn free_standing_card_is_listed_beside_run_cards() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let run = work
+            .create(node(WorkNodeKind::Run, "r", "wf"), &[])
+            .await
+            .unwrap();
+        work.create(
+            node(WorkNodeKind::Card, "r:s", "intake"),
+            &[(WorkEdgeKind::StepOf, run.id.clone())],
+        )
+        .await
+        .unwrap();
+        let cols = hylla_work::DeclaredColumns::new(["todo", "doing"]).unwrap();
+        let author = || Author::new("orch").unwrap();
+        let free = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "ka".into(),
+                    author: author(),
+                    title: "K-a".into(),
+                    column: "todo".into(),
+                    body: "free text".into(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let free = work
+            .move_card(&free, author(), "doing", &cols)
+            .await
+            .unwrap();
+        work.link_branch(&free, author(), "work/ka").await.unwrap();
+        let q = work
+            .create(
+                node(WorkNodeKind::Question, "q", "which?"),
+                &[(WorkEdgeKind::On, free.id.clone())],
+            )
+            .await
+            .unwrap();
+        let a = work.answer(&q, author(), "this").await.unwrap();
+
+        let board = kanban_board(&work, &settings).await.expect("board");
+
+        assert_eq!(board.cards.len(), 1);
+        assert_eq!(board.cards[0].column, "intake");
+        assert_eq!(
+            board.free_cards,
+            [KanbanFreeCard {
+                id: free.id.as_str().to_owned(),
+                title: "K-a".into(),
+                column: "doing".into(),
+                branch: Some("work/ka".into()),
+                body: "free text".into(),
+                comments: Vec::new(),
+                questions: vec![KanbanQuestion {
+                    id: q.id.as_str().to_owned(),
+                    author: "board-test".into(),
+                    title: None,
+                    body: "which?".into(),
+                    caused_by: None,
+                    answers: vec![KanbanEntry {
+                        id: a.id.as_str().to_owned(),
+                        author: "orch".into(),
+                        body: "this".into(),
+                    }],
+                }],
+                outcomes: Vec::new(),
+            }]
+        );
+    }
+
+    /// An archived card leaves the desktop board; unarchived, it returns.
+    #[tokio::test]
+    async fn an_archived_card_is_off_the_board_until_unarchived() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let author = || Author::new("orch").unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "old".into(),
+                    author: author(),
+                    title: "Old".into(),
+                    column: "todo".into(),
+                    body: "done with".into(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let archived = work.archive_card(&card, author()).await.unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        assert!(board.free_cards.is_empty(), "{:?}", board.free_cards);
+
+        work.unarchive_card(&archived, author()).await.unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        assert_eq!(board.free_cards.len(), 1);
+    }
+
+    /// A follow-up names the question it replies to; a `caused_by` edge to
+    /// anything but a question makes no follow-up.
+    #[tokio::test]
+    async fn follow_up_question_names_the_question_it_follows() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "k".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: "K".into(),
+                    column: "todo".into(),
+                    body: String::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let on = (WorkEdgeKind::On, card.id.clone());
+        let first = work
+            .create(
+                node(WorkNodeKind::Question, "q1", "which?"),
+                std::slice::from_ref(&on),
+            )
+            .await
+            .unwrap();
+        let note = work
+            .create(
+                node(WorkNodeKind::Comment, "c", "fyi"),
+                std::slice::from_ref(&on),
+            )
+            .await
+            .unwrap();
+        let follow = work
+            .create(
+                node(WorkNodeKind::Question, "q2", "and then?"),
+                &[on.clone(), (WorkEdgeKind::CausedBy, first.id.clone())],
+            )
+            .await
+            .unwrap();
+        let prompted = work
+            .create(
+                node(WorkNodeKind::Question, "q3", "prompted by a comment"),
+                &[on, (WorkEdgeKind::CausedBy, note.id.clone())],
+            )
+            .await
+            .unwrap();
+
+        let board = kanban_board(&work, &settings).await.expect("board");
+
+        let links: Vec<(&str, Option<&str>)> = board.free_cards[0]
+            .questions
+            .iter()
+            .map(|q| (q.id.as_str(), q.caused_by.as_deref()))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (first.id.as_str(), None),
+                (follow.id.as_str(), Some(first.id.as_str())),
+                (prompted.id.as_str(), None),
+            ]
         );
     }
 

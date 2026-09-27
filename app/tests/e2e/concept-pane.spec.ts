@@ -148,9 +148,21 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
   });
 
   test("covers no other surface, collapsed or expanded", async ({ page }) => {
-    for (const phase of ["collapsed", "expanded"] as const) {
+    // The HUD's height moves: "laying out…" adds a row while a layout runs,
+    // and below `md` its disclosure opens in flow. The running-layout row is
+    // timing-bound; the open disclosure is the deterministic worst case.
+    for (const phase of [
+      "collapsed",
+      "expanded",
+      "hud-disclosure-open",
+    ] as const) {
       if (phase === "expanded") {
         await page.getByTestId("concept-row").first().click();
+      }
+      if (phase === "hud-disclosure-open") {
+        const why = page.getByTestId("graph-not-drawn-detail");
+        await why.locator("summary").click();
+        await expect(why).toHaveAttribute("open", "");
       }
       const pane = await boxOf(page.getByTestId("concept-pane"));
       expect(pane, "the concept pane has a box").not.toBeNull();

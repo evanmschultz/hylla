@@ -82,8 +82,32 @@ pub(crate) async fn list_drained<T, F>(
 where
     F: FnMut(&libsql::Row) -> Result<T, SettingsError>,
 {
-    list_drained_with_retry_observer(conn, base_sql, limit, row_to, |_| std::future::ready(()))
-        .await
+    list_drained_params(conn, base_sql, Vec::new(), limit, row_to).await
+}
+
+/// [`list_drained`] over a `WHERE`-bearing statement.
+///
+/// `params` bind `?1..?n` in order and the appended `LIMIT` takes `?n+1`, so a
+/// narrowing predicate stays a BOUND parameter — the alternative is formatting a
+/// value into the statement, and a reader cannot tell a constant embedded that
+/// way from caller input.
+///
+/// # Errors
+/// As [`list_drained`].
+pub(crate) async fn list_drained_params<T, F>(
+    conn: &Connection,
+    base_sql: &str,
+    params: Vec<Value>,
+    limit: Option<usize>,
+    row_to: F,
+) -> Result<Listing<T>, SettingsError>
+where
+    F: FnMut(&libsql::Row) -> Result<T, SettingsError>,
+{
+    list_drained_with_retry_observer(conn, base_sql, params, limit, row_to, |_| {
+        std::future::ready(())
+    })
+    .await
 }
 
 /// [`list_drained`] with the executor's retry decisions made observable.
@@ -96,6 +120,7 @@ where
 async fn list_drained_with_retry_observer<T, F, OnRetry, RetryFuture>(
     conn: &Connection,
     base_sql: &str,
+    params: Vec<Value>,
     limit: Option<usize>,
     mut row_to: F,
     on_retry: OnRetry,
@@ -111,12 +136,11 @@ where
         // probe so `items.len() == limit`.
         Some(n) => {
             let probe = n.saturating_add(1);
-            let sql = format!("{base_sql} LIMIT ?1");
-            let (mut rows, first) = query_cursor_with_lock_retry(
-                || conn.query(&sql, [Value::Integer(probe as i64)]),
-                on_retry,
-            )
-            .await?;
+            let sql = format!("{base_sql} LIMIT ?{}", params.len() + 1);
+            let mut bound = params;
+            bound.push(Value::Integer(probe as i64));
+            let (mut rows, first) =
+                query_cursor_with_lock_retry(|| conn.query(&sql, bound.clone()), on_retry).await?;
             // Clamp only the PREALLOCATION hint (never the LIMIT / result
             // count): reserving `n` elements unclamped lets a
             // caller-supplied `limit` of `usize::MAX` request a
@@ -139,7 +163,8 @@ where
         // No limit: drain the whole cursor; truncation is impossible.
         None => {
             let (mut rows, first) =
-                query_cursor_with_lock_retry(|| conn.query(base_sql, ()), on_retry).await?;
+                query_cursor_with_lock_retry(|| conn.query(base_sql, params.clone()), on_retry)
+                    .await?;
             let mut items = Vec::new();
             let mut next = first;
             while let Some(row) = next {
@@ -179,6 +204,8 @@ mod tests {
             .seed_default_harness_profiles()
             .await
             .expect("seed the default profiles")
+            .inserted
+            .len()
     }
 
     /// A rival's EXCLUSIVE lock outlasting the budget must reach a list caller
@@ -255,6 +282,7 @@ mod tests {
                     // The shape `harness_list` issues, narrowed to the one column
                     // this test reads back.
                     "SELECT name FROM harness_profiles ORDER BY name",
+                    Vec::new(),
                     limit,
                     |row| Ok(row.get::<String>(0)?),
                     |attempt| {

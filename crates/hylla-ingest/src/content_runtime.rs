@@ -13,22 +13,17 @@ use std::time::Duration;
 
 use hylla_config::{
     Cascade, ConfigError, ModelEntry, Provenance, Resolved, resolve_max_batch_tokens,
-    resolve_provider_model, resolve_secret_from_env,
+    resolve_provider_model, resolve_secret_from_env, resolve_split_max_chars,
 };
-use hylla_llm::{BatchLimits, GuardConfig, LlmError, OpenAiCompat, TokenCounter};
+use hylla_llm::{BatchLimits, DeclaredWidth, GuardConfig, LlmError, OpenAiCompat, TokenCounter};
 use thiserror::Error;
 
-use crate::embedding::{ContentEmbeddingRuntime, EmbeddingRuntimeError};
+use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, EmbeddingRuntimeError};
+use crate::split::SplitSizeError;
 
-/// The ONE algo key every surface resolves `models.embed_content.*` under.
-///
-/// WHY A CONST HERE: this literal was copy-pasted into three surfaces
-/// (`hylla-cli/src/cmd/common.rs`, `hylla-fe-api/src/bin/devserver.rs`,
-/// `app/src-tauri/src/hylla.rs`), which drift independently — a rename or typo
-/// in one silently changes which declaration that surface reads, and DL-161
-/// requires IDENTICAL resolution everywhere. Single definition ⇒ divergence is
-/// a compile error, not a runtime vector-less publish.
-pub const EMBED_CONTENT_ALGO: &str = "embed_content";
+/// The ONE algo key every surface resolves `models.embed_content.*` under;
+/// defined in `hylla-config` so a run binding its servers reads it too.
+pub const EMBED_CONTENT_ALGO: &str = hylla_config::EMBED_CONTENT_ALGO;
 
 /// Fail-loud reasons a content-embedding runtime could not be resolved.
 ///
@@ -83,7 +78,7 @@ pub enum ContentRuntimeError {
     #[error("resolve models.embed_content provider route")]
     ProviderRouteUnresolved(#[from] ConfigError),
     /// The DECLARATION was fine but the local HTTP stack could not be built
-    /// (`OpenAiCompat::bounded` → reqwest TLS backend / system resolver init),
+    /// (`OpenAiCompat::new` → reqwest TLS backend / system resolver init),
     /// so no `BoundedEmbedder` exists to embed with. Kept distinct from every
     /// config variant so an operator is not sent to edit a correct cascade.
     #[error("build the timeout-bounded embedding client for models.embed_content")]
@@ -133,6 +128,17 @@ pub enum ContentRuntimeError {
     /// model id, content-illegal `resummarize`).
     #[error("construct the content embedding runtime")]
     RuntimeInvalid(#[from] EmbeddingRuntimeError),
+    /// Fallback `split` needs a size to split at, and none resolved or it was
+    /// not positive. The typed source names the key.
+    #[error("resolve ingest.split.max_chars, the size fallback `split` splits content at")]
+    SplitSizeUnresolved {
+        /// Underlying keyed config reason.
+        #[source]
+        source: ConfigError,
+    },
+    /// The declared split size is one no piece could ever be embedded at.
+    #[error("ingest.split.max_chars does not fit models.embed_content")]
+    SplitSizeAboveModelCap(#[from] SplitSizeError),
 }
 
 /// Every keypath that may supply the aggregate token budget. Both are named
@@ -299,8 +305,12 @@ pub fn resolve_embedding_guard_deps(
 /// adapter was constructed with. A `provider/…`-prefixed value = `ModelMismatch`.
 ///
 /// TIMEOUTS CONVERTED, NEVER DEFAULTED: both bounds are REQUIRED
-/// `Resolved<NonZeroU64>` on the provider, converted here; `bounded` is the only
-/// ctor minting the `BoundedEmbedder` the runtime demands (HYLLA §8).
+/// `Resolved<NonZeroU64>` on the provider, converted here; only a client built
+/// with both bounds can become the `BoundedEmbedder` the runtime demands.
+///
+/// DECLARED WIDTH ON THE CLIENT: every response is checked against
+/// `embedding_dim`, and `request_dimensions` decides whether the request asks
+/// the model for it.
 ///
 /// # Errors
 /// [`ContentRuntimeError::ProviderRouteUnresolved`] when `models.embed_content`
@@ -343,23 +353,44 @@ pub fn resolve_content_embedding_runtime(
         None => None,
     };
     let wire = resolved.route.wire_model.as_str();
-    let embedder = OpenAiCompat::bounded(
+    let embedder = OpenAiCompat::new(
         resolved.provider.base_url.value.as_str(),
         wire,
         api_key,
         Duration::from_millis(resolved.provider.timeout_ms.value.get()),
         Duration::from_millis(resolved.provider.connect_timeout_ms.value.get()),
     )
-    .map_err(|source| ContentRuntimeError::EmbedderBuildFailed { source })?;
+    .map_err(|source| ContentRuntimeError::EmbedderBuildFailed { source })?
+    .into_bounded(DeclaredWidth {
+        width: entry_dim.value,
+        request: entry.request_dimensions.as_ref().is_some_and(|r| r.value),
+    });
     let (guard, counter, fallback) = resolve_embedding_guard_deps(cascade, entry)?;
-    Ok(ContentEmbeddingRuntime::new(
-        embedder,
-        guard,
-        counter,
-        wire,
-        corpus_dim.value,
-        fallback,
-    )?)
+    let runtime =
+        ContentEmbeddingRuntime::new(embedder, guard, counter, wire, corpus_dim.value, fallback)?;
+    bind_declared_split_size(cascade, runtime)
+}
+
+/// Under `split`, binds the declared split size so an over-size unit becomes
+/// `_N` nodes rather than aborting the ingest. Under `reject` the user asked
+/// for refusal, so nothing is bound and the guard refuses loudly.
+///
+/// # Errors
+/// [`ContentRuntimeError::SplitSizeUnresolved`] when `split` is declared and
+/// no positive size resolves; [`ContentRuntimeError::SplitSizeAboveModelCap`]
+/// when the size cannot fit the model's cap.
+fn bind_declared_split_size(
+    cascade: &Cascade,
+    runtime: ContentEmbeddingRuntime,
+) -> Result<ContentEmbeddingRuntime, ContentRuntimeError> {
+    match runtime.fallback() {
+        ContentFallback::Reject => Ok(runtime),
+        ContentFallback::Split => {
+            let size = resolve_split_max_chars(cascade)
+                .map_err(|source| ContentRuntimeError::SplitSizeUnresolved { source })?;
+            Ok(runtime.with_split_size(size.value)?)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -367,9 +398,12 @@ mod tests {
     use std::error::Error as _;
 
     use camino::Utf8PathBuf;
-    use hylla_config::{Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, resolve_provider_model};
+    use hylla_config::{
+        Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, SPLIT_DEFAULTS_TOML, resolve_provider_model,
+    };
 
     use super::*;
+    use crate::split::SplitSize;
 
     const CAP: &str = "max_input_tokens = 8192";
     const TOK: &str = r#"tokenizer = "cl100k_base""#;
@@ -418,8 +452,77 @@ mod tests {
         assert_hermetic_env_unset();
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).expect("valid definition toml"));
+        cascade.push(Layer::defaults(SPLIT_DEFAULTS_TOML).expect("valid definition toml"));
         cascade.push(Layer::defaults(body).expect("valid fixture toml"));
         cascade
+    }
+
+    fn route(fallback: &str, extra: &str) -> String {
+        format!(
+            "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\n{CAP}\n{TOK}\nfallback_policy = \"{fallback}\"\n\n{OLLAMA}\n{extra}"
+        )
+    }
+
+    fn resolve(cascade: &Cascade) -> Result<ContentEmbeddingRuntime, ContentRuntimeError> {
+        resolve_content_embedding_runtime(cascade, &corpus_width(8, Provenance::Default))
+    }
+
+    /// `split` binds the DECLARED size — the operator's number over the
+    /// shipped one — so every ingest host that resolves a runtime splits.
+    #[test]
+    fn split_binds_the_declared_size_over_the_shipped_definition() {
+        let shipped = resolve(&cascade(&route("split", ""))).expect("shipped size resolves");
+        assert_eq!(shipped.split_size().map(SplitSize::chars), Some(4000));
+        let declared = resolve(&cascade(&route(
+            "split",
+            "[ingest.split]\nmax_chars = 120\n",
+        )))
+        .expect("declared size resolves");
+        assert_eq!(declared.split_size().map(SplitSize::chars), Some(120));
+    }
+
+    /// `reject` is the user asking for refusal; a split there would override it.
+    #[test]
+    fn reject_binds_no_split_size() {
+        let runtime = resolve(&cascade(&route("reject", ""))).expect("reject resolves");
+        assert_eq!(runtime.split_size(), None);
+    }
+
+    /// No layer declaring a size under `split` is loud, never an unlimited unit.
+    #[test]
+    fn split_with_no_declared_size_is_refused_naming_the_key() {
+        assert_hermetic_env_unset();
+        let mut bare = Cascade::new();
+        bare.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).expect("valid definition toml"));
+        bare.push(Layer::defaults(&route("split", "")).expect("valid fixture toml"));
+        let err = resolve(&bare).expect_err("split needs a size");
+        assert!(
+            matches!(&err, ContentRuntimeError::SplitSizeUnresolved { source }
+                if matches!(source, ConfigError::MissingKey(key) if key == "ingest.split.max_chars")),
+            "{err:?}"
+        );
+    }
+
+    /// A size the model cannot take fails at resolution, before any ingest.
+    #[test]
+    fn a_split_size_above_the_model_cap_is_refused_at_resolution() {
+        let err = resolve(&cascade(&route(
+            "split",
+            "[ingest.split]\nmax_chars = 9000\n",
+        )))
+        .expect_err("9000 chars cannot fit an 8192-token cap");
+        assert!(
+            matches!(
+                err,
+                ContentRuntimeError::SplitSizeAboveModelCap(SplitSizeError::AboveModelCap {
+                    chars: 9000,
+                    cap_tokens: 8192
+                })
+            ),
+            "{err:?}"
+        );
+        let chain = format!("{err}: {}", err.source().expect("typed source kept"));
+        assert!(chain.contains("9000") && chain.contains("8192"), "{chain}");
     }
 
     /// The already-opened corpus width the caller passes in, with the provenance
@@ -443,6 +546,128 @@ mod tests {
         assert_eq!(runtime.model(), "nomic-embed-text");
         assert_eq!(runtime.embedder().model_id(), "nomic-embed-text");
         assert_eq!(runtime.dimension().get(), 8);
+    }
+
+    /// A route whose provider is a loopback fixture, so the runtime's own
+    /// client is what reaches the wire.
+    fn fixture_route(base_url: &str, extras: &str) -> Cascade {
+        cascade(&format!(
+            "[models.embed_content]\nmodel = \"fx/emb\"\nembedding_dim = 3\n{CAP}\n{TOK}\n{FB}\n{extras}\n\n[providers.fx]\nbase_url = \"{base_url}\"\nauth_mode = \"none\"\ntimeout_ms = 10000\nconnect_timeout_ms = 10000\n"
+        ))
+    }
+
+    const THREE_WIDE: &[u8] = br#"{"object":"list","data":[{"embedding":[0.1,0.2,0.3]}]}"#;
+
+    /// The declared width reaches the request the runtime sends, not only the
+    /// client type: `request_dimensions` is read off the route.
+    #[tokio::test]
+    async fn runtime_request_carries_the_declared_width_when_asked() {
+        let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
+            200,
+            THREE_WIDE.to_vec(),
+        );
+        let cascade = fixture_route(&base_url, "request_dimensions = true");
+        let runtime =
+            resolve_content_embedding_runtime(&cascade, &corpus_width(3, Provenance::Default))
+                .expect("route resolves");
+
+        runtime.embedder().embed(&["a"]).await.expect("embed");
+
+        // The server logs before it replies, so a returned `embed` means the
+        // entry exists.
+        let body = seen.lock().expect("fixture log")[0].json();
+        assert_eq!(body["dimensions"], 3, "body: {body}");
+    }
+
+    /// A model that cannot shorten vectors rejects a `dimensions` field, so an
+    /// undeclared or `false` choice must leave it off the wire.
+    #[tokio::test]
+    async fn runtime_request_omits_the_width_unless_asked() {
+        for extras in ["", "request_dimensions = false"] {
+            let (base_url, seen) =
+                hylla_test_support::fixture_server::spawn_recording_fixture_server(
+                    200,
+                    THREE_WIDE.to_vec(),
+                );
+            let cascade = fixture_route(&base_url, extras);
+            let runtime =
+                resolve_content_embedding_runtime(&cascade, &corpus_width(3, Provenance::Default))
+                    .expect("route resolves");
+
+            runtime.embedder().embed(&["a"]).await.expect("embed");
+
+            let body = seen.lock().expect("fixture log")[0].json();
+            assert!(
+                body.get("dimensions").is_none(),
+                "{extras:?} must not ask for a width: {body}"
+            );
+        }
+    }
+
+    /// A provider answering at a width other than the declared one is refused
+    /// by the runtime's client before anything reaches storage.
+    #[tokio::test]
+    async fn runtime_refuses_a_returned_width_other_than_declared() {
+        let base_url = hylla_test_support::fixture_server::spawn_fixture_server(
+            200,
+            br#"{"object":"list","data":[{"embedding":[0.1,0.2]}]}"#.to_vec(),
+        );
+        let cascade = fixture_route(&base_url, "");
+        let runtime =
+            resolve_content_embedding_runtime(&cascade, &corpus_width(3, Provenance::Default))
+                .expect("route resolves");
+
+        let err = runtime
+            .embedder()
+            .embed(&["a"])
+            .await
+            .expect_err("a two-wide vector under a three-wide declaration");
+
+        assert!(
+            matches!(
+                err,
+                LlmError::WidthMismatch {
+                    declared: 3,
+                    returned: 2,
+                    index: 0
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A settings.db model row is a declaration layer above the TOML: its batch
+    /// bounds are the ones the guard splits on.
+    #[test]
+    fn settings_row_batch_bounds_reach_the_guard() {
+        let row = hylla_config::AlgoModelSetting {
+            model: "ollama/nomic-embed-text".to_owned(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            max_batch_tokens: None,
+            max_batch_items: Some(2),
+            max_batch_bytes: Some(17),
+            embedding_dim: None,
+            request_dimensions: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        };
+        row.validate(EMBED_CONTENT_ALGO).expect("valid row");
+        let (mut cascade, _) = entry(&format!("{CAP}\n{TOK}\n{FB}"));
+        cascade.push(Layer::from_typed_pairs(
+            row.to_layer_pairs(EMBED_CONTENT_ALGO)
+                .expect("row projects")
+                .into_iter(),
+        ));
+        let entry = resolve_provider_model(&cascade, EMBED_CONTENT_ALGO)
+            .expect("route resolves")
+            .model;
+
+        let (guard, _, _) = resolve_embedding_guard_deps(&cascade, &entry).expect("guard deps");
+
+        assert_eq!(guard.batch.max_batch_items.map(NonZeroUsize::get), Some(2));
+        assert_eq!(guard.batch.max_batch_bytes.map(NonZeroUsize::get), Some(17));
     }
 
     /// Both provenances must RENDER, not just both integers: the operator has to

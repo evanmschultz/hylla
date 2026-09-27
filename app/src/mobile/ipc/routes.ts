@@ -33,6 +33,7 @@ const LOCAL_COMMANDS = new Set([
   "plugin:opener|open_url",
   // The phone's own sealed link: routed to the desktop, `link_send` would ride itself.
   "link_pair",
+  "link_pair_cancel",
   "link_open",
   "link_send",
   "link_close",
@@ -42,6 +43,8 @@ const LOCAL_COMMANDS = new Set([
   // The phone's own lock: sent to the desktop, an unlock would answer for the wrong device.
   "phone_unlock",
   "phone_lock_state",
+  // The link iOS opened THIS app with; the desktop never saw it.
+  "question_link_take",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [
@@ -54,6 +57,7 @@ const LOCAL_PREFIXES = [
 const PHONE_EMITTED_EVENTS: ReadonlySet<string> = new Set([
   "store://change",
   "terax://prefs-changed",
+  "hylla://question-link",
 ]);
 const LISTEN_COMMANDS = new Set([
   "plugin:event|listen",
@@ -91,9 +95,12 @@ export class PhoneRefused extends Error {
   }
 }
 
-// The desktop entry's boot reap: from the phone it would end every desktop terminal.
+// The desktop page's own reload lifecycle: from the phone each would cut or end
+// the desktop's terminals.
 const NEVER_SENT = new Map([
-  ["pty_close_all", "it closes every terminal on the desktop"],
+  ["pty_detach_all", "it cuts every desktop terminal off its window"],
+  ["pty_reap_unclaimed", "it closes desktop terminals"],
+  ["pty_reattach", "it takes a desktop terminal from its window"],
 ]);
 // Hylla's AI runs as harness agents; the API chat's keys and streams never cross the phone link.
 const NEVER_SENT_PREFIXES = [

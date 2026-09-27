@@ -1,6 +1,9 @@
+pub mod app_store;
 pub mod desktop_settings;
 pub mod hylla;
 pub mod modules;
+pub mod pair_approval;
+pub mod phone_link;
 pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
@@ -122,26 +125,105 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 struct RemoteHost<R: tauri::Runtime = tauri::Wry> {
     /// What the server's remote calls run against.
     app: tauri::AppHandle<R>,
-    cascade: hylla_config::Cascade,
-    /// Named when the server is off, so the operator knows where to declare.
-    settings_file: camino::Utf8PathBuf,
+    /// Where the phone link is declared; `None` for a host handed a cascade.
+    settings: Option<Declared>,
     server: tokio::sync::Mutex<Slot>,
-    /// `None` without a bind.
-    recheck: Option<std::time::Duration>,
+    /// Wakes the watcher on every apply, so a new declaration is served at
+    /// once rather than at the old recheck.
+    changed: tokio::sync::Notify,
+    /// The fault last seen, for a window that opens after it was announced:
+    /// the launch's own fault fires before any window listens.
+    fault: std::sync::Mutex<Option<String>>,
 }
 
-#[derive(Default)]
+/// What the watcher last read from the phone-link row.
+#[derive(Debug, PartialEq)]
+enum Applied {
+    /// `None` is no row: the link off.
+    Row(Option<Box<hylla_settings::PhoneLink>>),
+    /// The row could not be read; carries what the user is shown.
+    Unreadable(String),
+}
+
+/// The settings.db the phone-link row lives in, and the data directory the
+/// link keeps its key and paired phones under.
+struct Declared {
+    db: hylla_settings::SettingsDb,
+    data_root: camino::Utf8PathBuf,
+}
+
 struct Slot {
     server: Option<remote::RemoteServer>,
     /// A rotation that did not land: until one does, the stored key and
     /// enrolled phones are the rotated-out ones and must never be served again.
     unrotated: bool,
+    cascade: hylla_config::Cascade,
+    /// `None` without a bind.
+    recheck: Option<std::time::Duration>,
+    /// What the row last read as, so the watcher applies an edit made
+    /// elsewhere (MCP) exactly once. `None` until the first read.
+    applied: Option<Applied>,
+    /// Why the applied declaration serves nothing, kept so every later look
+    /// shows it rather than reading as simply off.
+    refused: Option<String>,
+    /// How often the watcher reconciles while nothing is served: the row's
+    /// own expiry recheck.
+    poll: Option<std::time::Duration>,
+    /// How often the watcher re-reads the row, so an edit made outside this
+    /// app (MCP) takes effect promptly whether or not anything is served.
+    settings_poll: Option<std::time::Duration>,
+    /// A listener came up for the row now applied, so one that is gone has
+    /// stopped rather than never started.
+    listened: bool,
+    /// Bumped on every row applied or taken down, so the watcher can tell
+    /// every window of a change whether or not a fault came with it.
+    applied_count: u64,
+}
+
+impl Slot {
+    fn serving(cascade: hylla_config::Cascade, recheck: Option<std::time::Duration>) -> Self {
+        Self {
+            server: None,
+            unrotated: false,
+            cascade,
+            recheck,
+            applied: None,
+            refused: None,
+            poll: None,
+            settings_poll: None,
+            listened: false,
+            applied_count: 0,
+        }
+    }
+
+    /// A server whose serve task has ended holds its slot but answers nobody.
+    fn listening(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(remote::RemoteServer::is_listening)
+    }
+}
+
+/// The shipped row's re-read interval. Used only where the user's own cannot
+/// be used — no row, one that does not parse, or a raw 0 — since without any
+/// re-read a row created or repaired outside the app would never be seen.
+fn shipped_settings_poll() -> Option<std::time::Duration> {
+    match hylla_settings::shipped_phone_link() {
+        Ok(link) => Some(std::time::Duration::from_millis(
+            link.tuning.settings_recheck_ms,
+        )),
+        Err(e) => {
+            log::error!("remote terminal: the shipped phone link does not parse: {e}");
+            None
+        }
+    }
 }
 
 /// Every remote-terminal fault the watcher sees, or `null` once it clears.
 const REMOTE_FAULT_EVENT: &str = "hylla:remote-terminal-fault";
 /// The whole live connection list, on every join and every leave.
 const REMOTE_CONNECTIONS_EVENT: &str = "hylla:remote-connections";
+const REMOTE_PAIR_REQUESTS_EVENT: &str = "hylla:remote-pair-requests";
 /// Every hold that lands, so the indicator in one window is never showing the
 /// opposite of what another window just did. `REMOTE_PAUSED_EVENT` in
 /// `src/lib/remote/phoneLink.ts` is the twin.
@@ -159,17 +241,43 @@ enum HostError {
     Pairing(Box<remote::PairingError>),
     Unrotated(Box<remote::LinkStoreError>),
     Remote(Box<remote::RemoteError>),
+    /// The phone-link row refused at the point of use.
+    Declaration(Vec<hylla_settings::InvalidPhoneLink>),
+    /// settings.db could not be read.
+    Settings(Box<hylla_settings::SettingsError>),
+    /// The declaration last applied was refused; nothing is served until a
+    /// new one is saved. Carries that refusal's text.
+    Unserved(String),
 }
 
 impl std::fmt::Display for HostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Config(e) => write!(f, "remote terminal declaration unreadable: {e}"),
+            Self::Declaration(refused) => {
+                let lines: Vec<String> = refused.iter().map(ToString::to_string).collect();
+                write!(f, "Pairing settings refused: {}", lines.join("; "))
+            }
+            // Only a corrupt row is the user's to fix; a lock or disk fault
+            // clears on its own, and saving would not help.
+            Self::Settings(e) => match e.as_ref() {
+                hylla_settings::SettingsError::CorruptRow(_) => write!(
+                    f,
+                    "Pairing is off: settings row `{}` cannot be read. Fix: save it again in Settings > Pairing. ({e})",
+                    hylla_settings::PHONE_LINK_KEY
+                ),
+                _ => write!(
+                    f,
+                    "Pairing is off: settings could not be read (busy or disk error). It retries on its own."
+                ),
+            },
+            Self::Unserved(refused) => write!(f, "{refused}"),
+            Self::Config(e) => write!(f, "Pairing settings unreadable: {e}"),
             Self::Link(e) => write!(f, "{e}"),
             Self::Pairing(e) => write!(f, "{e}"),
             Self::Unrotated(e) => write!(
                 f,
-                "key rotation did not land, so the remote terminal stays off until it does: {e}"
+                // First line for the panel; the rest names the file and cause.
+                "The new key did not save. Pairing is off until it does.\n{e}"
             ),
             Self::Remote(e) => write!(f, "{e}"),
         }
@@ -183,23 +291,43 @@ impl std::error::Error for HostError {
             Self::Link(e) | Self::Unrotated(e) => Some(e.as_ref()),
             Self::Pairing(e) => Some(e.as_ref()),
             Self::Remote(e) => Some(e.as_ref()),
+            Self::Settings(e) => Some(e.as_ref()),
+            Self::Declaration(_) | Self::Unserved(_) => None,
         }
     }
 }
 
 impl HostError {
-    /// Disk or socket state the operator can fix from inside the app, unlike
-    /// a declaration, which only a relaunch changes.
+    /// Disk or socket state, as against a declaration that is wrong.
     fn is_state(&self) -> bool {
         match self {
-            Self::Config(_) => false,
+            Self::Config(_) | Self::Declaration(_) | Self::Unserved(_) => false,
             Self::Link(e) => e.is_state(),
             Self::Pairing(e) => e.is_state(),
-            Self::Unrotated(_) => true,
+            Self::Unrotated(_) | Self::Settings(_) => true,
             Self::Remote(e) => e.is_state(),
         }
     }
+
+    /// Another listener still holds the address — the one this host just
+    /// dropped, whose task has not yet been cancelled.
+    fn is_address_in_use(&self) -> bool {
+        matches!(
+            self,
+            Self::Remote(e) if matches!(
+                e.as_ref(),
+                remote::RemoteError::Bind { source, .. }
+                    if source.kind() == std::io::ErrorKind::AddrInUse
+            )
+        )
+    }
 }
+
+/// How long a restart waits for the listener it dropped to let go of the
+/// address. A dropped server's task is cancelled asynchronously, so an
+/// immediate rebind of the same address can meet it.
+const REBIND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const REBIND_RETRY: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// When the watcher must next look: the earliest offer or device expiry.
 struct Serving {
@@ -207,25 +335,232 @@ struct Serving {
 }
 
 impl<R: tauri::Runtime> RemoteHost<R> {
-    fn new(
-        cascade: hylla_config::Cascade,
-        settings_file: camino::Utf8PathBuf,
-        app: tauri::AppHandle<R>,
-    ) -> Result<Self, HostError> {
+    /// A host over a cascade handed in whole, for driving the server directly.
+    #[cfg(test)]
+    fn new(cascade: hylla_config::Cascade, app: tauri::AppHandle<R>) -> Result<Self, HostError> {
         let recheck = remote::declared_expiry_recheck(&cascade)
             .map_err(|e| HostError::Remote(Box::new(e)))?;
         Ok(Self {
             app,
-            cascade,
-            settings_file,
-            server: tokio::sync::Mutex::new(Slot::default()),
-            recheck,
+            settings: None,
+            server: tokio::sync::Mutex::new(Slot::serving(cascade, recheck)),
+            changed: tokio::sync::Notify::new(),
+            fault: std::sync::Mutex::new(None),
         })
     }
 
-    /// A declaration error refuses the launch; a state error leaves the server
-    /// off with its fault shown, so key rotation stays reachable to repair it.
+    /// Off until [`RemoteHost::load`] reads the row.
+    fn declared(
+        db: hylla_settings::SettingsDb,
+        data_root: camino::Utf8PathBuf,
+        app: tauri::AppHandle<R>,
+    ) -> Self {
+        Self {
+            app,
+            settings: Some(Declared { db, data_root }),
+            server: tokio::sync::Mutex::new(Slot::serving(hylla_config::Cascade::new(), None)),
+            changed: tokio::sync::Notify::new(),
+            fault: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn note_fault(&self, fault: Option<String>) {
+        *self
+            .fault
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fault;
+    }
+
+    fn fault(&self) -> Option<String> {
+        self.fault
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn read_row(declared: &Declared) -> Applied {
+        match declared.db.phone_link().await {
+            Ok(link) => Applied::Row(link.map(Box::new)),
+            Err(e) => {
+                // The shown text names the kind of fault; the detail is for
+                // whoever reads the log.
+                log::warn!("remote terminal: reading settings row `phone_link`: {e}");
+                Applied::Unreadable(HostError::Settings(Box::new(e)).to_string())
+            }
+        }
+    }
+
+    /// Whether the row now reads differently from what was last applied.
+    async fn row_changed(&self) -> bool {
+        let Some(declared) = &self.settings else {
+            return false;
+        };
+        let read = Self::read_row(declared).await;
+        self.server.lock().await.applied.as_ref() != Some(&read)
+    }
+
+    /// Reads the row and applies it when it differs from what is served. An
+    /// absent row is the link off; an unreadable one takes the link down.
+    async fn load(&self) -> Result<(), HostError> {
+        let Some(declared) = &self.settings else {
+            return Ok(());
+        };
+        let read = Self::read_row(declared).await;
+        if self.server.lock().await.applied.as_ref() == Some(&read) {
+            return Ok(());
+        }
+        match read {
+            Applied::Row(link) => self.apply(link.as_deref()).await,
+            Applied::Unreadable(why) => self.take_down(why).await,
+        }
+    }
+
+    /// Fails closed on a row that cannot be read: serving the last good row
+    /// would keep a phone attached under settings nobody can see or check.
+    async fn take_down(&self, why: String) -> Result<(), HostError> {
+        if let Some(bounds) = self.app.try_state::<phone_link::FanoutBounds>() {
+            bounds.follow(None);
+        }
+        {
+            let mut slot = self.server.lock().await;
+            slot.applied = Some(Applied::Unreadable(why.clone()));
+            slot.server = None;
+            slot.recheck = None;
+            slot.poll = None;
+            slot.cascade = hylla_config::Cascade::new();
+            slot.refused = Some(why.clone());
+            slot.listened = false;
+            slot.applied_count = slot.applied_count.wrapping_add(1);
+            if slot.settings_poll.is_none() {
+                slot.settings_poll = shipped_settings_poll();
+            }
+        }
+        let outcome = Err(HostError::Unserved(why));
+        self.record(&outcome);
+        self.changed.notify_waiters();
+        outcome
+    }
+
+    /// Serves `link` now: the running server stops and, when the link is on,
+    /// a new one starts over the same key and paired phones. Nothing
+    /// relaunches. `None` is no row: the link off.
+    async fn apply(&self, link: Option<&hylla_settings::PhoneLink>) -> Result<(), HostError> {
+        let outcome = self.apply_inner(link).await;
+        self.record(&outcome);
+        self.changed.notify_waiters();
+        outcome
+    }
+
+    async fn apply_inner(&self, link: Option<&hylla_settings::PhoneLink>) -> Result<(), HostError> {
+        let Some(declared) = &self.settings else {
+            return Ok(());
+        };
+        // A host with no terminal state (a test's mock app) has no spawns to feed.
+        if let Some(bounds) = self.app.try_state::<phone_link::FanoutBounds>() {
+            bounds.follow(link);
+        }
+        let mut slot = self.server.lock().await;
+        slot.applied = Some(Applied::Row(link.cloned().map(Box::new)));
+        slot.server = None;
+        slot.recheck = None;
+        slot.refused = None;
+        slot.listened = false;
+        slot.applied_count = slot.applied_count.wrapping_add(1);
+        slot.cascade = hylla_config::Cascade::new();
+        let Some(link) = link else {
+            slot.poll = None;
+            slot.settings_poll = shipped_settings_poll();
+            return Ok(());
+        };
+        slot.poll = (link.tuning.expiry_recheck_secs > 0)
+            .then(|| std::time::Duration::from_secs(link.tuning.expiry_recheck_secs));
+        // A raw 0 slips past the save's refusal; the row must still be re-read,
+        // or no repair made outside the app would ever be seen.
+        slot.settings_poll = (link.tuning.settings_recheck_ms > 0)
+            .then(|| std::time::Duration::from_millis(link.tuning.settings_recheck_ms))
+            .or_else(shipped_settings_poll);
+        let outcome = self
+            .serve_locked(&mut slot, link, &declared.data_root)
+            .await;
+        if let Err(e) = &outcome {
+            if !e.is_state() {
+                slot.server = None;
+                slot.refused = Some(e.to_string());
+            }
+        }
+        outcome
+    }
+
+    async fn serve_locked(
+        &self,
+        slot: &mut Slot,
+        link: &hylla_settings::PhoneLink,
+        data_root: &camino::Utf8Path,
+    ) -> Result<(), HostError> {
+        let mut cascade = phone_link::cascade(link, data_root).map_err(HostError::Declaration)?;
+        let listen = link.listen.as_deref().and_then(|l| l.trim().parse().ok());
+        if let (true, Some(listen)) = (link.enabled, listen) {
+            phone_link::with_also_bind(&mut cascade, &self.further_addresses(listen).await);
+        }
+        slot.recheck = remote::declared_expiry_recheck(&cascade)
+            .map_err(|e| HostError::Remote(Box::new(e)))?;
+        slot.cascade = cascade;
+        let deadline = tokio::time::Instant::now() + REBIND_WAIT;
+        loop {
+            match self.reconcile_locked(slot).await {
+                Err(e) if e.is_address_in_use() && tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(REBIND_RETRY).await;
+                }
+                other => return other.map(drop),
+            }
+        }
+    }
+
+    /// This machine's other networks to serve beside `listen`. Best effort: a
+    /// lookup that fails serves `listen` alone, which is what was declared, and
+    /// says so in the log. Loopback and public addresses skip the lookup.
+    async fn further_addresses(&self, listen: std::net::SocketAddr) -> Vec<std::net::SocketAddr> {
+        let std::net::IpAddr::V4(ip) = listen.ip() else {
+            return Vec::new();
+        };
+        if phone_link::address_kind(ip, &[]).is_none() {
+            return Vec::new();
+        }
+        let order = match self.address_order().await {
+            Ok(order) => order,
+            Err(e) => {
+                log::warn!("remote terminal: serving {listen} only: {e}");
+                return Vec::new();
+            }
+        };
+        let declared = order.clone();
+        match tauri::async_runtime::spawn_blocking(move || phone_link::address_choices(&declared))
+            .await
+        {
+            Ok(Ok(choices)) => phone_link::also_listen(listen, &choices, &order),
+            Ok(Err(e)) => {
+                log::warn!("remote terminal: serving {listen} only: {e}");
+                Vec::new()
+            }
+            Err(e) => {
+                log::warn!(
+                    "remote terminal: serving {listen} only: the address lookup failed: {e}"
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// A state error leaves the server off with its fault shown, so key
+    /// rotation stays reachable to repair it. With settings.db behind it
+    /// nothing here refuses the launch: a bad or unreadable row leaves the
+    /// link off with its fault shown, and the rest of the app runs.
     async fn start(&self) -> Result<(), HostError> {
+        if self.settings.is_some() {
+            let loaded = self.load().await;
+            self.note_fault(loaded.err().map(|e| e.to_string()));
+            return Ok(());
+        }
         match self.reconcile().await {
             Ok(_) => Ok(()),
             Err(e) if e.is_state() => Ok(()),
@@ -244,7 +579,10 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     }
 
     async fn reconcile_locked(&self, slot: &mut Slot) -> Result<Option<Serving>, HostError> {
-        let bind = self
+        if let Some(refused) = &slot.refused {
+            return Err(HostError::Unserved(refused.clone()));
+        }
+        let bind = slot
             .cascade
             .resolve_optional::<String>(remote::BIND_KEY)
             .map_err(|e| HostError::Config(Box::new(e)))?;
@@ -254,16 +592,17 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         }
         if slot.server.is_none() {
             let link = if slot.unrotated {
-                remote::LinkStore::replace(&self.cascade)
+                remote::LinkStore::replace(&slot.cascade)
                     .map_err(|e| HostError::Unrotated(Box::new(e)))?
             } else {
-                remote::LinkStore::load_or_create(&self.cascade)
+                remote::LinkStore::load_or_create(&slot.cascade)
                     .map_err(|e| HostError::Link(Box::new(e)))?
             };
             slot.unrotated = false;
-            slot.server = remote::start_if_declared(&self.cascade, link, &self.app)
+            slot.server = remote::start_if_declared(&slot.cascade, link, &self.app)
                 .await
                 .map_err(|e| HostError::Remote(Box::new(e)))?;
+            slot.listened |= slot.server.is_some();
         }
         let Some(server) = slot.server.as_ref() else {
             return Ok(None);
@@ -287,16 +626,16 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         let outcome = self.reconcile_locked(&mut slot).await;
         self.record(&outcome);
         if outcome.map_err(|e| e.to_string())?.is_none() {
-            return Ok(PairingView::Off {
-                settings_file: self.settings_file.to_string(),
-                key: remote::BIND_KEY,
-                env_var: desktop_settings::env_var(remote::BIND_KEY),
-            });
+            return Ok(PairingView::Off);
+        }
+        // A code nobody can dial is worse than none.
+        if !slot.listening() {
+            return Err(self.fault().unwrap_or_else(|| STOPPED_FIX.to_owned()));
         }
         let server = slot
             .server
             .as_ref()
-            .ok_or("remote terminal is declared but not running")?;
+            .ok_or("Pairing is on but not running")?;
         let pairing = server
             .pairing(std::time::SystemTime::now())
             .map_err(|e| HostError::Pairing(Box::new(e)));
@@ -317,6 +656,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 .iter()
                 .map(AutoRevokedView::of)
                 .collect(),
+            requests: remote::pair_requests(),
         })
     }
 
@@ -328,7 +668,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         let server = slot
             .server
             .as_ref()
-            .ok_or("remote terminal is not running, so there is no link to hold")?;
+            .ok_or("Pairing is off, so there are no phones to hold off")?;
         server.set_paused(paused);
         Ok(server.paused())
     }
@@ -347,9 +687,10 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     async fn revoke_device(&self, id: &str) -> Result<PairingView, String> {
         {
             let slot = self.server.lock().await;
-            let server = slot.server.as_ref().ok_or_else(|| {
-                format!("remote terminal is not running, so device {id} cannot be revoked")
-            })?;
+            let server = slot
+                .server
+                .as_ref()
+                .ok_or_else(|| format!("Pairing is off, so device {id} cannot be revoked"))?;
             let outcome = server.revoke(id).map_err(|e| HostError::Link(Box::new(e)));
             self.record(&outcome);
             outcome.map_err(|e| e.to_string())?;
@@ -390,33 +731,88 @@ impl<R: tauri::Runtime> RemoteHost<R> {
 /// Prunes at each expiry and retries after any failure, handing every change
 /// of fault to `report`; with a bind declared it never returns, so a fault can
 /// never silently end expiry enforcement.
+///
+/// With settings.db behind it, it also re-reads the phone-link row every
+/// `settings_recheck_ms`, so an edit made elsewhere is served without a
+/// relaunch, and it never returns: turning the link on later needs no restart
+/// of the watcher either.
 async fn watch_expiry<R: tauri::Runtime>(
     host: &RemoteHost<R>,
     mut report: impl FnMut(Option<String>),
 ) {
-    let Some(recheck) = host.recheck else {
-        return;
+    // What every window was last told: the fault, and which row with what
+    // listener. A change to either is announced, since a save from another
+    // window or MCP can flip the switch with no fault at all.
+    // Starts fault-free: a fault present at launch is announced once more.
+    let mut shown: (Option<String>, u64, bool) = {
+        let slot = host.server.lock().await;
+        (None, slot.applied_count, slot.listening())
     };
-    let mut shown: Option<String> = None;
     loop {
-        let outcome = host.reconcile().await;
+        // Registered before the read, so an apply landing between the read
+        // and the wait still wakes this loop.
+        let changed = host.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let loaded = host.load().await;
+        let outcome = match loaded {
+            Ok(()) => host.reconcile().await,
+            Err(e) => Err(e),
+        };
         let fault = outcome.as_ref().err().map(ToString::to_string);
-        if fault != shown {
+        host.note_fault(fault.clone());
+        let (recheck, poll, settings_poll, now) = {
+            let slot = host.server.lock().await;
+            (
+                slot.recheck,
+                slot.poll,
+                slot.settings_poll,
+                (fault.clone(), slot.applied_count, slot.listening()),
+            )
+        };
+        if now != shown {
             report(fault.clone());
-            shown = fault;
+            shown = now;
+        }
+        let every = recheck.or(poll);
+        if every.is_none() && host.settings.is_none() {
+            return;
         }
         // tokio parks a deadline past its clock at its far future, so a long
         // declared lifetime cannot overflow the timer.
-        let wait = match outcome {
+        let wait = every.map(|every| match outcome {
             Ok(Some(Serving {
                 next_expiry: Some(at),
             })) => at
                 .duration_since(std::time::SystemTime::now())
                 .unwrap_or_default()
-                .min(recheck),
-            Ok(_) | Err(_) => recheck,
-        };
-        tokio::time::sleep(wait).await;
+                .min(every),
+            Ok(_) | Err(_) => every,
+        });
+        let due = sleep_or_never(wait);
+        tokio::pin!(due);
+        // The row is re-read on its own, shorter clock and the full pass runs
+        // only when it changed, so a standing fault is not re-logged each tick.
+        loop {
+            tokio::select! {
+                () = &mut due => break,
+                () = &mut changed => break,
+                () = sleep_or_never(settings_poll) => {
+                    // A listener that died says nothing on its own.
+                    let lost = host.server.lock().await.listening() != shown.2;
+                    if lost || host.row_changed().await {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn sleep_or_never(wait: Option<std::time::Duration>) {
+    match wait {
+        Some(wait) => tokio::time::sleep(wait).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -437,13 +833,11 @@ enum PairingView {
         devices: Vec<DeviceView>,
         /// Phones this desktop unpaired by itself. Empty is the ordinary case.
         auto_revoked: Vec<AutoRevokedView>,
+        /// Phones that scanned the code and wait for Allow or Deny.
+        requests: Vec<remote::PairRequest>,
     },
-    /// Nothing declares a bind: a state to explain, not a fault.
-    Off {
-        settings_file: String,
-        key: &'static str,
-        env_var: String,
-    },
+    /// The link is off in settings: a state, not a fault.
+    Off,
 }
 
 /// One enrolled phone; both instants are unix seconds.
@@ -455,6 +849,26 @@ struct DeviceView {
     enrolled_at: u64,
     expires_at: u64,
     fingerprint: String,
+    /// Why this phone's last attempt did not land; absent once it connects.
+    last_fault: Option<FaultView>,
+}
+
+/// The kind travels as a name, never as prose: the wording a user reads is the
+/// panel's, where it can be written for the screen it appears on.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FaultView {
+    kind: &'static str,
+    at_unix: u64,
+}
+
+impl FaultView {
+    fn of(fault: remote::DeviceFault) -> Result<Self, String> {
+        Ok(Self {
+            kind: fault.kind.name(),
+            at_unix: unix_secs(fault.at)?,
+        })
+    }
 }
 
 /// One phone the desktop unpaired on its own, so the panel can say so rather
@@ -485,6 +899,7 @@ impl DeviceView {
             enrolled_at: unix_secs(device.enrolled_at)?,
             expires_at: unix_secs(device.expires_at)?,
             fingerprint: device.fingerprint.clone(),
+            last_fault: device.last_fault.map(FaultView::of).transpose()?,
         })
     }
 }
@@ -511,6 +926,233 @@ async fn remote_device_revoke(
 #[tauri::command]
 async fn remote_link_rotate(host: State<'_, RemoteHost>) -> Result<PairingView, String> {
     host.rotate().await
+}
+
+/// The owner's Allow or Deny for a phone that scanned the code. Never on the
+/// phone's allowlist: a phone may not let another phone in.
+#[tauri::command]
+async fn remote_pairing_decide(
+    host: State<'_, RemoteHost>,
+    id: String,
+    allow: bool,
+) -> Result<PairingView, String> {
+    use remote::PairDecided;
+    match remote::decide_pair_request(&id, allow)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        PairDecided::Paired | PairDecided::Denied => host.view().await,
+        PairDecided::NotPaired => Err("That code no longer works. Scan the new one.".to_owned()),
+        PairDecided::PhoneLeft => {
+            Err("Your phone left before it was allowed. Scan the code again.".to_owned())
+        }
+        PairDecided::DeniedCodeStillWorks => Err(
+            "Denied, but the code could not be replaced and still works. Turn Pairing off and on."
+                .to_owned(),
+        ),
+    }
+}
+
+/// Phones waiting for Allow or Deny, for the main window's cue. Reads only:
+/// no code is minted, unlike `remote_pairing_show`.
+#[tauri::command]
+fn remote_pair_requests() -> Vec<remote::PairRequest> {
+    remote::pair_requests()
+}
+
+/// The calling window's pairing panel mounted or unmounted: while it is on screen, a scan is
+/// answered there and the main window stays quiet.
+#[tauri::command]
+fn remote_pairing_panel(
+    window: tauri::WebviewWindow,
+    panels: State<'_, pair_approval::PairingPanels>,
+    shown: bool,
+) {
+    panels.set(window.label(), shown);
+}
+
+/// Whether a window on screen answers a scan in its place, for the main window's dialog.
+#[tauri::command]
+fn remote_pair_answered_in(
+    app: tauri::AppHandle,
+    panels: State<'_, pair_approval::PairingPanels>,
+) -> pair_approval::AnsweredIn {
+    // A state that cannot be read counts as off screen: the main window then asks, so the owner
+    // is never left with no prompt at all.
+    panels.answered_in(|label| {
+        app.get_webview_window(label).map(|w| pair_approval::Seen {
+            visible: w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true),
+            focused: w.is_focused().unwrap_or(false),
+        })
+    })
+}
+
+/// The phone link as settings.db holds it, and the choices the panel offers.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneLinkSettingsView {
+    /// `None` when no row exists, or it cannot be read: the link is off until
+    /// one is saved.
+    settings: Option<hylla_settings::PhoneLink>,
+    /// Why the stored row cannot be read. The panel then starts from
+    /// `shipped`, so a save replaces the bad row rather than the panel being
+    /// locked out by it.
+    unreadable: Option<String>,
+    /// A listener is up now. `settings.enabled` says only what was asked for;
+    /// the switch shows this, so it never reads on while nothing listens.
+    listening: bool,
+    /// A listener came up for this row and is gone: it stopped, rather than
+    /// never started.
+    stopped: bool,
+    /// Why a link that is on is not listening, in words for the switch's line.
+    problem: Option<String>,
+    /// What the shipped row holds, for a panel with no row to start from.
+    shipped: hylla_settings::PhoneLink,
+    /// Every command the desktop app itself uses: one choice, never applied
+    /// unless picked.
+    full_app_commands: Vec<String>,
+    /// The port an address choice carries when none is typed yet.
+    suggested_port: u16,
+    /// What a paired phone may do whatever `commands` holds.
+    always_allowed: Vec<&'static str>,
+}
+
+/// Under the switch when a listener that was up is gone with no fault named.
+const STOPPED_FIX: &str = "Turn Pairing off and on again to restart it.";
+/// Under the switch while a link that is on has not come up yet.
+const NOT_YET: &str = "Pairing is on but not listening yet.";
+
+/// Why a save was refused: one line per problem, nothing written.
+#[derive(Debug, serde::Serialize)]
+struct SaveRefused {
+    errors: Vec<String>,
+}
+
+impl SaveRefused {
+    fn one(message: impl std::fmt::Display) -> Self {
+        Self {
+            errors: vec![message.to_string()],
+        }
+    }
+}
+
+impl<R: tauri::Runtime> RemoteHost<R> {
+    fn declared_db(&self) -> Result<&Declared, SaveRefused> {
+        self.settings
+            .as_ref()
+            .ok_or_else(|| SaveRefused::one("Pairing settings are not backed by settings.db"))
+    }
+
+    /// The declared address order. A missing row is a fault, never the
+    /// shipped order: the row is what the user edits.
+    async fn address_order(&self) -> Result<hylla_settings::AddressOrder, String> {
+        self.declared_db()
+            .map_err(|e| e.errors.join("\n"))?
+            .db
+            .address_order()
+            .await
+            .map_err(|e| format!("The address order setting can't be read.\n{e}"))?
+            .ok_or_else(|| {
+                format!(
+                    "The address order setting is missing.\nsettings `{}`",
+                    hylla_settings::PHONE_LINK_ADDRESS_ORDER_KEY
+                )
+            })
+    }
+
+    async fn settings_view(&self) -> Result<PhoneLinkSettingsView, SaveRefused> {
+        let declared = self.declared_db()?;
+        let (settings, unreadable) = match declared.db.phone_link().await {
+            Ok(settings) => (settings, None),
+            Err(e @ hylla_settings::SettingsError::CorruptRow(_)) => {
+                (None, Some(HostError::Settings(Box::new(e)).to_string()))
+            }
+            Err(e) => return Err(SaveRefused::one(e)),
+        };
+        let (listening, listened) = {
+            let slot = self.server.lock().await;
+            (slot.listening(), slot.listened)
+        };
+        let asked = settings.as_ref().is_some_and(|s| s.enabled);
+        let stopped = asked && listened && !listening;
+        let problem = (asked && !listening).then(|| {
+            self.fault()
+                .unwrap_or_else(|| if stopped { STOPPED_FIX } else { NOT_YET }.to_owned())
+        });
+        Ok(PhoneLinkSettingsView {
+            settings,
+            unreadable,
+            listening,
+            stopped,
+            problem,
+            shipped: hylla_settings::shipped_phone_link().map_err(SaveRefused::one)?,
+            full_app_commands: hylla_settings::shipped_full_app_commands()
+                .map_err(SaveRefused::one)?,
+            suggested_port: hylla_settings::shipped_suggested_port().map_err(SaveRefused::one)?,
+            always_allowed: phone_link::VIEW_AND_TYPE.to_vec(),
+        })
+    }
+
+    /// Writes the row, then serves it at once. A refused row writes nothing;
+    /// a saved row the link cannot serve stays saved, and the answer carries
+    /// `listening: false` with the reason.
+    async fn save_settings(
+        &self,
+        link: hylla_settings::PhoneLink,
+    ) -> Result<PhoneLinkSettingsView, SaveRefused> {
+        let declared = self.declared_db()?;
+        declared
+            .db
+            .phone_link_set(&link)
+            .await
+            .map_err(|e| match e {
+                hylla_settings::PhoneLinkError::Invalid(refused) => SaveRefused {
+                    errors: refused.iter().map(ToString::to_string).collect(),
+                },
+                other @ hylla_settings::PhoneLinkError::Settings(_) => SaveRefused::one(other),
+            })?;
+        let served = self.apply(Some(&link)).await;
+        self.note_fault(served.err().map(|e| e.to_string()));
+        self.settings_view().await
+    }
+}
+
+#[tauri::command]
+async fn remote_link_settings_show<R: tauri::Runtime>(
+    _app: tauri::AppHandle<R>,
+    host: State<'_, RemoteHost<R>>,
+) -> Result<PhoneLinkSettingsView, SaveRefused> {
+    host.settings_view().await
+}
+
+#[tauri::command]
+async fn remote_link_settings_save<R: tauri::Runtime>(
+    _app: tauri::AppHandle<R>,
+    host: State<'_, RemoteHost<R>>,
+    settings: hylla_settings::PhoneLink,
+) -> Result<PhoneLinkSettingsView, SaveRefused> {
+    host.save_settings(settings).await
+}
+
+/// Addresses the Pairing panel offers as one-click choices, in the order
+/// settings.db declares. Blocking only for a routing-table lookup, so it stays
+/// off the async runtime's worker.
+#[tauri::command]
+async fn remote_link_addresses(
+    host: State<'_, RemoteHost>,
+) -> Result<Vec<phone_link::AddressChoice>, String> {
+    let order = host.address_order().await?;
+    tauri::async_runtime::spawn_blocking(move || phone_link::address_choices(&order))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("The Tailscale lookup settings are broken: {e}"))
+}
+
+/// Why the phone link is not working right now, or `null`. The launch's own
+/// fault is announced before any window listens, so a window reads it here.
+#[tauri::command]
+fn remote_link_fault(host: State<'_, RemoteHost>) -> Option<String> {
+    host.fault()
 }
 
 /// Who is on the link right now. Enrolment says who MAY connect and never who
@@ -693,12 +1335,26 @@ fn deliver_refusal(rendered: &str, data_root: &Path, file: &str) -> std::io::Res
     Ok(path)
 }
 
+/// Names each row the startup seed kept as the user's edit, at WARN. Called once the log plugin
+/// is up, since the seed runs before it.
+fn log_kept_edits(rows: &[String]) {
+    for row in rows {
+        log::warn!("hylla: {}", hylla_settings::kept_edit_warning(row));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
     {
         let args: Vec<String> = std::env::args().collect();
-        if args.get(1).map(String::as_str) == Some("__terax_notify") {
+        // An older build's hook may still invoke this exe under the old argument
+        // until startup rewrites it; treating that as a launch would open a window
+        // per agent event.
+        if args
+            .get(1)
+            .is_some_and(|a| a == agent::NOTIFY_ARG || a == agent::LEGACY_NOTIFY_ARG)
+        {
             if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
                 agent::emit_conout_marker(agent, event);
             }
@@ -740,7 +1396,12 @@ pub fn run() {
         Ok(state) => state,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
-    let remote_desktop = desktop.clone();
+    let remote_settings = hylla_state.settings().clone();
+    let kept_edits = hylla_state.kept_edits().to_vec();
+    let remote_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
+        Ok(dirs) => dirs.root.path,
+        Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
+    };
 
     let builder = tauri::Builder::default();
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
@@ -772,9 +1433,19 @@ pub fn run() {
                 .level_for("tungstenite", tauri_plugin_log::log::LevelFilter::Debug)
                 .build(),
         )
+        // After the log plugin, so what it moved is logged.
+        .plugin(app_store::plugin(remote_settings.clone()))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            // Here, not in the seed: the seed runs before the log plugin exists.
+            log_kept_edits(&kept_edits);
+            // Not a refusal: the hooks live in the agents' own config files, and
+            // one that stays unconverted shows as off in the notifications panel,
+            // where enabling it again rewrites it.
+            for failure in agent::migrate_legacy_hooks() {
+                log::error!("agent notifications: {failure}");
+            }
             // productName is the one source: the dev overlay renames the build, a
             // compiled title would not follow it.
             if let Some(main) = _app.get_webview_window("main") {
@@ -796,26 +1467,22 @@ pub fn run() {
                     }
                 });
             }
-            // An undeclared bind leaves the server off with no socket. A setup
-            // `Err` becomes Tauri's own panic, so a refusal returns `Ok`
+            // A link turned off, or a phone-link row that cannot be read, leaves
+            // the server off with no socket and the rest of the app running. A
+            // setup `Err` becomes Tauri's own panic, so a refusal returns `Ok`
             // having scheduled the exit.
-            let host = match RemoteHost::new(
-                remote_desktop.cascade(hylla_config::Layer::from_env()),
-                remote_desktop.path().to_owned(),
+            let host = RemoteHost::declared(
+                remote_settings.clone(),
+                remote_root.clone(),
                 _app.handle().clone(),
-            ) {
-                Ok(host) => host,
-                Err(e) => {
-                    refuse_running(_app, &format!("Hylla could not start: {e}"));
-                    return Ok(());
-                }
-            };
+            );
             if let Err(e) = tauri::async_runtime::block_on(host.start()) {
                 refuse_running(_app, &format!("Hylla could not start: {e}"));
                 return Ok(());
             }
             _app.manage(host);
             announce_connections(_app.handle().clone());
+            announce_pair_requests(_app.handle().clone());
             announce_terminal_owner(_app.handle().clone());
             let handle = _app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -830,6 +1497,8 @@ pub fn run() {
             Ok(())
         })
         .manage(pty::PtyState::default())
+        .manage(phone_link::FanoutBounds::default())
+        .manage(pair_approval::PairingPanels::default())
         .manage(shell::ShellState::default())
         .manage(secrets::SecretsState::default())
         .manage(fs::watch::FsWatchState::default())
@@ -868,6 +1537,8 @@ pub fn run() {
                     if let Some(state) = app.try_state::<lsp::LspState>() {
                         state.kill_all();
                     }
+                    // A reload keeps shells alive; only a quit ends them.
+                    pty::close_every_session();
                     if LAUNCH_REFUSED.load(Ordering::SeqCst) {
                         exit_refused(app);
                     }
@@ -884,6 +1555,16 @@ fn announce_connections<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
     remote::on_connections_change(Box::new(move |live| {
         if let Err(e) = emitter.emit(REMOTE_CONNECTIONS_EVENT, live.to_vec()) {
             log::error!("remote terminal: the pairing panel was not told who is on: {e}");
+        }
+    }));
+}
+
+/// Points pairing requests at this app's windows, so the panel asks the moment
+/// a phone waits. Named for the same reason `announce_connections` is.
+fn announce_pair_requests<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
+    remote::on_pair_requests_change(Box::new(move |waiting| {
+        if let Err(e) = emitter.emit(REMOTE_PAIR_REQUESTS_EVENT, waiting.to_vec()) {
+            log::error!("remote terminal: the pairing panel was not told a phone waits: {e}");
         }
     }));
 }
@@ -910,7 +1591,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_write,
         pty::pty_resize,
         pty::pty_close,
-        pty::pty_close_all,
+        pty::pty_detach_all,
+        pty::pty_reattach,
+        pty::pty_reap_unclaimed,
+        pty::pty_idle,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
         pty::pty_shell_name,
@@ -978,6 +1662,14 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_pairing_show,
         remote_device_revoke,
         remote_link_rotate,
+        remote_pairing_decide,
+        remote_pair_requests,
+        remote_pairing_panel,
+        remote_pair_answered_in,
+        remote_link_settings_show,
+        remote_link_settings_save,
+        remote_link_addresses,
+        remote_link_fault,
         remote_connections,
         terminal_owner,
         terminal_take,
@@ -1003,12 +1695,17 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         hylla::hylla_graph_stats,
         hylla::hylla_graph_head,
         hylla::hylla_ingest_start,
+        hylla::hylla_ingest_choices,
+        hylla::hylla_ingest_type_default_set,
         hylla::hylla_enrichment_coverage,
         hylla::hylla_card_answer,
         hylla::hylla_workflow_run,
         trust::hylla_trust_check,
         trust::hylla_trust_set,
         trust::hylla_trust_list,
+        trust::hylla_trust_revoke,
+        trust::hylla_trust_requests,
+        trust::hylla_trust_request_clear,
         settings_cmds::hylla_harness_list,
         settings_cmds::hylla_harness_upsert,
         settings_cmds::hylla_harness_delete,
@@ -1026,6 +1723,13 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_provider_settings_list,
         settings_cmds::hylla_provider_settings_upsert,
         settings_cmds::hylla_provider_settings_delete,
+        app_store::hylla_app_store_entries,
+        app_store::hylla_app_store_get,
+        app_store::hylla_app_store_set,
+        app_store::hylla_app_store_delete,
+        settings_cmds::hylla_ui_layout_get,
+        settings_cmds::hylla_ui_layout_set,
+        settings_cmds::hylla_ui_layout_reset,
         settings_cmds::hylla_workflow_events,
         settings_cmds::hylla_kanban_board,
         settings_cmds::hylla_workflow_upsert,
@@ -1033,6 +1737,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_workflow_get,
         settings_cmds::hylla_routes_set,
         settings_cmds::hylla_routes_list,
+        settings_cmds::hylla_shipped_differences,
+        settings_cmds::hylla_shipped_reset,
+        settings_cmds::hylla_enrichment_claim_policy_get,
+        settings_cmds::hylla_enrichment_claim_policy_set,
     ]
 }
 
@@ -1093,17 +1801,11 @@ mod remote_host_tests {
         cascade
     }
 
-    fn settings_file(dir: &Path) -> camino::Utf8PathBuf {
-        camino::Utf8PathBuf::from_path_buf(dir.join("desktop-settings.toml"))
-            .expect("a utf-8 temp dir")
-    }
-
     type Host = RemoteHost<tauri::test::MockRuntime>;
 
     fn host(dir: &Path, ttl_secs: &str) -> Host {
         Host::new(
             declaration(dir, ttl_secs, Some("1")),
-            settings_file(dir),
             remote::mock_app_handle(),
         )
         .expect("a valid declaration")
@@ -1483,12 +2185,12 @@ mod remote_host_tests {
     #[test]
     fn the_expiry_recheck_is_declared_and_an_invalid_one_refuses_the_launch() {
         let dir = tempfile::tempdir().expect("a temp dir");
+        let recheck_of = |host: Host| host.server.try_lock().expect("uncontended").recheck;
         let refusal = |recheck: Option<&str>| match Host::new(
             declaration(dir.path(), "3600", recheck),
-            settings_file(dir.path()),
             remote::mock_app_handle(),
         ) {
-            Ok(host) => format!("accepted {:?}", host.recheck),
+            Ok(host) => format!("accepted {:?}", recheck_of(host)),
             Err(e) => e.to_string(),
         };
         let mut undeclared_bind = hylla_config::Cascade::new();
@@ -1503,18 +2205,13 @@ mod remote_host_tests {
                 names_key(&garbage),
                 Host::new(
                     declaration(dir.path(), "3600", Some("7")),
-                    settings_file(dir.path()),
                     remote::mock_app_handle(),
                 )
-                .map(|h| h.recheck)
+                .map(recheck_of)
                 .ok(),
-                Host::new(
-                    undeclared_bind,
-                    settings_file(dir.path()),
-                    remote::mock_app_handle()
-                )
-                .map(|h| h.recheck)
-                .ok(),
+                Host::new(undeclared_bind, remote::mock_app_handle())
+                    .map(recheck_of)
+                    .ok(),
             ),
             (
                 true,
@@ -1525,6 +2222,28 @@ mod remote_host_tests {
             ),
             "{missing}\n{zero}\n{garbage}"
         );
+    }
+
+    /// Every kept edit reaches the log at WARN with the command that takes the default.
+    #[test]
+    fn each_kept_edit_is_logged_at_warn() {
+        remote::log_capture::install();
+        let _ = remote::log_capture::take();
+        let rows = [
+            "lsp_servers/rust".to_owned(),
+            "workflow_composites/judge".to_owned(),
+        ];
+        log_kept_edits(&rows);
+        let logged = remote::log_capture::take();
+        for row in &rows {
+            let line = hylla_settings::kept_edit_warning(row);
+            assert!(
+                logged
+                    .iter()
+                    .any(|l| l.starts_with("WARN") && l.contains(&line)),
+                "{row} not logged: {logged:?}"
+            );
+        }
     }
 
     /// Current-thread, so the watcher's log lines land on this test's thread
@@ -1860,52 +2579,16 @@ mod remote_host_tests {
 mod desktop_settings_tests {
     use std::path::Path;
 
-    use hylla_config::{Cascade, Layer, Provenance};
+    use hylla_config::{Cascade, Layer};
 
     use super::desktop_settings::{DesktopSettings, DesktopSettingsError};
-    use super::*;
 
-    const DECLARED: &str = r#"
-[remote_terminal]
-bind = "127.0.0.1:0"
-origins = "tauri://localhost"
-pairing_ttl_secs = 3600
-device_ttl_secs = 86400
-expiry_recheck_secs = 60
-replay_ring_bytes = 65536
-broadcast_chunks = 64
-osc_selectors = "0,2,8"
-osc_max_bytes = 4096
-reply_hold_max = 64
-typing_hold_ms = 400
-typing_wait_limit_ms = 10000
-typing_queue_max = 256
-commands = ["pty_list_shells"]
-outbound_frames = 256
-concurrent_calls = 8
-pending_handshakes = 8
-handshakes_per_source = 64
-handshake_window_secs = 60
-failed_auths_before_revoke = 3
-record_buckets = [64, 256, 1024, 4096, 16384, 65519]
-keystroke_tick_ms = 20
-keystroke_chaff_min_ms = 1024
-keystroke_chaff_max_ms = 3072
-keystroke_record_bytes = 256
-"#;
-
-    const BIND_ENV: &str = "HYLLA_REMOTE_TERMINAL__BIND";
-
-    /// Explicit pairs, never the process environment: `HYLLA_DATA_DIR` only
-    /// locates the data dir, and anything else is what the test declares.
-    fn env(dir: &Path, extra: &[(&str, &str)]) -> Layer {
+    fn env(dir: &Path) -> Layer {
         let data_dir = dir.to_str().expect("a utf-8 temp dir");
-        Layer::from_pairs(
-            [("HYLLA_DATA_DIR", data_dir)]
-                .iter()
-                .chain(extra)
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
-        )
+        Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            data_dir.to_owned(),
+        )))
     }
 
     fn file(dir: &Path) -> std::path::PathBuf {
@@ -1914,80 +2597,8 @@ keystroke_record_bytes = 256
 
     fn load(dir: &Path) -> Result<DesktopSettings, DesktopSettingsError> {
         let mut locate = Cascade::new();
-        locate.push(env(dir, &[]));
+        locate.push(env(dir));
         DesktopSettings::load(&locate)
-    }
-
-    async fn started(desktop: &DesktopSettings, env: Layer) -> Result<PairingView, String> {
-        let host = RemoteHost::new(
-            desktop.cascade(env),
-            desktop.path().to_owned(),
-            remote::mock_app_handle(),
-        )
-        .map_err(|e| e.to_string())?;
-        host.start().await.map_err(|e| e.to_string())?;
-        host.view().await
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_bind_declared_only_in_the_data_dir_file_starts_the_server_with_no_env() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        std::fs::write(file(dir.path()), DECLARED).expect("the declaration");
-        let desktop = load(dir.path()).expect("a valid file loads");
-
-        let view = started(&desktop, env(dir.path(), &[]))
-            .await
-            .expect("the file's declaration starts the server");
-        let wire = serde_json::to_value(&view).expect("the view serializes");
-
-        assert_eq!(
-            (
-                wire["state"].as_str(),
-                wire["link"]
-                    .as_str()
-                    .is_some_and(|l| l.starts_with("http://127.0.0.1:") && l.contains("#v=2&k=")),
-                wire["expiresAtUnix"].is_u64(),
-            ),
-            (Some("on"), true, true),
-            "{wire}"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_env_value_overrides_the_file() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        std::fs::write(
-            file(dir.path()),
-            DECLARED.replace("\"127.0.0.1:0\"", "\"not an address\""),
-        )
-        .expect("the declaration");
-        let desktop = load(dir.path()).expect("a valid file loads");
-        let overriding = || env(dir.path(), &[(BIND_ENV, "127.0.0.1:0")]);
-
-        let file_alone = started(&desktop, env(dir.path(), &[])).await;
-        let bind = desktop
-            .cascade(overriding())
-            .resolve::<String>(remote::BIND_KEY)
-            .expect("the bind resolves");
-        let overridden = started(&desktop, overriding()).await;
-
-        assert_eq!(
-            (
-                file_alone
-                    .as_ref()
-                    .is_err_and(|e| e.contains("\"not an address\"")),
-                bind.value.as_str(),
-                bind.provenance,
-                matches!(overridden, Ok(PairingView::On { .. })),
-            ),
-            (
-                true,
-                "127.0.0.1:0",
-                Provenance::Env(BIND_ENV.to_owned()),
-                true
-            ),
-            "file alone {file_alone:?}; overridden {overridden:?}"
-        );
     }
 
     #[test]
@@ -2005,7 +2616,7 @@ keystroke_record_bytes = 256
             (text.contains(path.to_str().expect("utf-8")), text)
         };
 
-        let (malformed_named, malformed) = refusal(Some("[remote_terminal\nbind = "));
+        let (malformed_named, malformed) = refusal(Some("[editor\nfont = "));
         let (unreadable_named, unreadable) = refusal(None);
         let (locating_named, locating) = refusal(Some("data_dir = \"/elsewhere\"\n"));
 
@@ -2023,145 +2634,12 @@ keystroke_record_bytes = 256
         );
     }
 
-    /// The shipped declaration missing a key the server requires is the refusal
-    /// a fresh install would meet the first time it turns the link on.
-    ///
-    /// `bind` is excluded by design: it is the switch, and the shipped state is
-    /// the server OFF.
-    #[test]
-    fn the_shipped_declaration_declares_every_remote_terminal_key_but_bind() {
-        let example = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/desktop-settings.toml");
-        let mut declared = Cascade::new();
-        declared.push(Layer::from_file(&example).expect("the example parses"));
-        let bind_declared = declared.resolve_raw(remote::BIND_KEY).is_ok();
-        declared.push(Layer::from_pairs(std::iter::once((
-            BIND_ENV.to_owned(),
-            "127.0.0.1:0".to_owned(),
-        ))));
-        let missing: Vec<&str> = [
-            remote::ORIGINS_KEY,
-            remote::EXPIRY_RECHECK_KEY,
-            "remote_terminal.pairing_ttl_secs",
-            remote::DEVICE_TTL_KEY,
-            "remote_terminal.replay_ring_bytes",
-            "remote_terminal.broadcast_chunks",
-            "remote_terminal.osc_selectors",
-            "remote_terminal.osc_max_bytes",
-            "remote_terminal.reply_hold_max",
-            remote::TYPING_HOLD_KEY,
-            remote::TYPING_WAIT_LIMIT_KEY,
-            remote::TYPING_QUEUE_MAX_KEY,
-            remote::COMMANDS_KEY,
-            remote::OUTBOUND_FRAMES_KEY,
-            remote::CONCURRENT_CALLS_KEY,
-            remote::PENDING_HANDSHAKES_KEY,
-            remote::HANDSHAKES_PER_SOURCE_KEY,
-            remote::HANDSHAKE_WINDOW_SECS_KEY,
-            remote::FAILED_AUTHS_KEY,
-            remote::RECORD_BUCKETS_KEY,
-            remote::KEYSTROKE_TICK_KEY,
-            remote::KEYSTROKE_CHAFF_MIN_KEY,
-            remote::KEYSTROKE_CHAFF_MAX_KEY,
-            remote::KEYSTROKE_RECORD_KEY,
-        ]
-        .into_iter()
-        .filter(|key| declared.resolve_raw(key).is_err())
-        .collect();
-
-        assert_eq!(
-            (
-                missing,
-                bind_declared,
-                RemoteHost::new(declared, example, remote::mock_app_handle())
-                    .map(|h| h.recheck.is_some())
-                    .ok()
-            ),
-            (Vec::<&str>::new(), false, Some(true))
-        );
-    }
-
-    /// The seeded file leaves `bind` commented out, so a fresh install binds no
-    /// socket and says where to turn the link on.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_seeded_data_dir_with_no_env_leaves_the_server_off_naming_the_file_and_key() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let desktop = load(dir.path()).expect("a fresh dir is seeded and loads");
-
-        let view = started(&desktop, env(dir.path(), &[]))
-            .await
-            .expect("an undeclared bind is not a fault");
-
-        assert_eq!(
-            serde_json::to_value(&view).expect("the view serializes"),
-            serde_json::json!({
-                "state": "off",
-                "settingsFile": file(dir.path()).to_str().expect("utf-8"),
-                "key": "remote_terminal.bind",
-                "envVar": BIND_ENV,
-            }),
-        );
-    }
-
-    /// What a download gets: nothing on disk, then a launch, then ONE line to
-    /// edit. Ranges over whatever the server requires rather than listing keys
-    /// — a key added later with no shipped value fails this.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_fresh_data_dir_is_seeded_and_one_bind_line_is_the_whole_job() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        assert!(!file(dir.path()).exists(), "the dir must start empty");
-
-        let desktop = load(dir.path()).expect("a fresh dir is seeded and loads");
-        let on_disk = std::fs::read_to_string(file(dir.path())).expect("the seeded file");
-        let view = started(&desktop, env(dir.path(), &[(BIND_ENV, "127.0.0.1:0")]))
-            .await
-            .expect("the seeded declaration plus a bind starts the server");
-
-        assert_eq!(
-            (
-                on_disk == desktop_settings::SHIPPED,
-                matches!(view, PairingView::On { .. }),
-            ),
-            (true, true),
-            "{view:?}"
-        );
-    }
-
-    /// The behaviour the seed must not soften: a key the operator removes is
-    /// UNDECLARED, and Hylla refuses rather than supplying a value of its own.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_key_deleted_from_the_seeded_file_still_refuses_and_names_the_line() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        load(dir.path()).expect("a fresh dir is seeded");
-        let seeded = std::fs::read_to_string(file(dir.path())).expect("the seeded file");
-        let line = "failed_auths_before_revoke = 3";
-        assert!(
-            seeded.contains(line),
-            "the fixture needs the line to delete"
-        );
-        std::fs::write(file(dir.path()), seeded.replace(line, "")).expect("the edited file");
-
-        let desktop = load(dir.path()).expect("an edited file still parses");
-        let refusal = started(&desktop, env(dir.path(), &[(BIND_ENV, "127.0.0.1:0")]))
-            .await
-            .expect_err("a deleted key is undeclared, not defaulted");
-
-        assert_eq!(
-            (
-                refusal.contains(remote::FAILED_AUTHS_KEY),
-                refusal.contains(line),
-            ),
-            (true, true),
-            "{refusal}"
-        );
-    }
-
     /// The seed runs once. An operator's file is never rewritten, so an edit
     /// cannot be undone by relaunching.
     #[test]
     fn an_existing_file_is_never_rewritten_by_the_seed() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let mine = "[remote_terminal]\ntyping_hold_ms = 999\n";
+        let mine = "[editor]\nfont_size = 999\n";
         std::fs::write(file(dir.path()), mine).expect("the operator's file");
 
         load(dir.path()).expect("the file loads");
@@ -2169,6 +2647,806 @@ keystroke_record_bytes = 256
         assert_eq!(
             std::fs::read_to_string(file(dir.path())).expect("the file"),
             mine
+        );
+    }
+}
+
+#[cfg(test)]
+mod phone_link_host_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use hylla_settings::{PhoneLink, SettingsDb, PHONE_LINK_KEY};
+
+    use super::*;
+
+    type Host = RemoteHost<tauri::test::MockRuntime>;
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("a free port")
+            .port()
+    }
+
+    fn link(enabled: bool, port: u16, recheck_secs: u64) -> PhoneLink {
+        let mut link = hylla_settings::shipped_phone_link().expect("the seed parses");
+        link.enabled = enabled;
+        link.listen = Some(format!("127.0.0.1:{port}"));
+        link.tuning.expiry_recheck_secs = recheck_secs;
+        link
+    }
+
+    /// Re-reads the row every `ms`, with an expiry recheck far longer than
+    /// any bound below, so only the row re-read can meet those bounds.
+    fn polled(enabled: bool, port: u16, ms: u64) -> PhoneLink {
+        let mut link = link(enabled, port, 3600);
+        link.tuning.settings_recheck_ms = ms;
+        link
+    }
+
+    fn utf8(dir: &Path) -> camino::Utf8PathBuf {
+        camino::Utf8PathBuf::from_path_buf(dir.to_owned()).expect("utf-8")
+    }
+
+    async fn host_on(db: SettingsDb, dir: &Path) -> Arc<Host> {
+        let host = Host::declared(db, utf8(dir), remote::mock_app_handle());
+        host.start().await.expect("the host starts");
+        Arc::new(host)
+    }
+
+    async fn host(dir: &Path, row: Option<&PhoneLink>) -> (Arc<Host>, SettingsDb) {
+        let db = SettingsDb::open_in_memory().await.expect("settings.db");
+        if let Some(row) = row {
+            db.phone_link_set(row).await.expect("a valid row");
+        }
+        (host_on(db.clone(), dir).await, db)
+    }
+
+    /// A phone paired from the panel's link and admitted: SESSIONS is the
+    /// first frame an admitted link carries.
+    async fn paired_phone(host: &Host) -> remote::testing::Phone {
+        let Ok(PairingView::On { link, .. }) = host.view().await else {
+            panic!("the link is not on");
+        };
+        let link = hylla_remote_link::link::PairingLink::parse(&link).expect("a v2 link");
+        let key = hylla_remote_link::handshake::StaticKeypair::generate().expect("a phone key");
+        let mut phone = remote::testing::Phone::try_pair(&link, key, "/ws")
+            .await
+            .expect("the pairing admits");
+        let first = tokio::time::timeout(Duration::from_secs(10), phone.recv())
+            .await
+            .expect("a first frame within 10 s")
+            .expect("an open link");
+        assert_eq!(first.first(), Some(&0x03), "SESSIONS first");
+        phone
+    }
+
+    /// How the phone's link ended within `bound`, skipping frames; `None` if
+    /// it was still open.
+    async fn closed_within(
+        phone: &mut remote::testing::Phone,
+        bound: Duration,
+    ) -> Option<remote::testing::Ended> {
+        let deadline = tokio::time::Instant::now() + bound;
+        loop {
+            match tokio::time::timeout_at(deadline, phone.recv()).await {
+                Ok(Ok(_frame)) => {}
+                Ok(Err(ended)) => return Some(ended),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn rejected() -> Option<remote::testing::Ended> {
+        Some((4000, "rejected".to_owned()))
+    }
+
+    /// Well-formed JSON no save could have written: every bound is missing.
+    async fn write_unreadable_row(db: &SettingsDb) {
+        db.setting_set(PHONE_LINK_KEY, &serde_json::json!({ "enabled": true }))
+            .await
+            .expect("the raw row is written");
+    }
+
+    const CLOSE_BOUND: Duration = Duration::from_secs(3);
+
+    /// How long a change made outside the app may take when the row falls back
+    /// to the shipped re-read (1000 ms), with room for a loaded host.
+    const SHIPPED_REREAD_BOUND: Duration = Duration::from_secs(5);
+
+    /// The shipped `storage.write.*` budget: 8 attempts, 10 ms doubling to a
+    /// 500 ms cap — about 1.1 s of backoff.
+    fn shipped_lock_budget() -> hylla_settings::OpenLockBudget {
+        hylla_settings::OpenLockBudget::new(
+            std::num::NonZeroU32::new(8).expect("nonzero"),
+            Duration::from_millis(10),
+            Duration::from_millis(500),
+        )
+    }
+
+    /// A host over an on-disk settings.db opened as the app opens it, and the
+    /// file's path for a second, outside handle.
+    async fn disk_host(dir: &Path, row: Option<&PhoneLink>) -> (Arc<Host>, camino::Utf8PathBuf) {
+        let path = utf8(&dir.join("settings.db"));
+        let db = SettingsDb::open_with_lock_budget(&path, shipped_lock_budget())
+            .await
+            .expect("settings.db");
+        if let Some(row) = row {
+            db.phone_link_set(row).await.expect("a valid row");
+        }
+        (host_on(db, dir).await, path)
+    }
+
+    fn watching(host: &Arc<Host>) -> tokio::task::JoinHandle<()> {
+        let host = host.clone();
+        tokio::spawn(async move { watch_expiry(&host, |_| {}).await })
+    }
+
+    /// Holds SQLite's EXCLUSIVE lock on `path` for `held`, as another writer
+    /// would; readers are refused for the whole span.
+    async fn hold_exclusive(path: &camino::Utf8Path, held: Duration) {
+        let conn = libsql::Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("raw open")
+            .connect()
+            .expect("connect");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while let Err(e) = conn.execute_batch("BEGIN EXCLUSIVE").await {
+            assert!(tokio::time::Instant::now() < deadline, "no lock: {e}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(held).await;
+        conn.execute_batch("COMMIT").await.expect("release");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_brief_lock_on_settings_leaves_a_connected_phone_attached() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 50))).await;
+        let watcher = watching(&host);
+        let mut phone = paired_phone(&host).await;
+
+        hold_exclusive(&path, Duration::from_millis(300)).await;
+        let ended = closed_within(&mut phone, Duration::from_millis(1500)).await;
+        let fault = host.fault();
+        watcher.abort();
+
+        assert_eq!((ended, fault, listening(port).await), (None, None, true));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lock_past_the_budget_takes_the_link_down_and_says_it_retries() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 50))).await;
+        let watcher = watching(&host);
+        let mut phone = paired_phone(&host).await;
+
+        let holder = tokio::spawn(async move {
+            hold_exclusive(&path, Duration::from_secs(8)).await;
+        });
+        let ended = closed_within(&mut phone, Duration::from_secs(6)).await;
+        let fault = host.fault().unwrap_or_default();
+        holder.abort();
+        watcher.abort();
+
+        assert_eq!(
+            (
+                ended,
+                fault.contains("busy or disk error") && fault.contains("retries on its own"),
+                fault.contains("save it again"),
+            ),
+            (rejected(), true, false),
+            "{fault}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_raw_zero_re_read_still_sees_a_repair_made_outside_the_app() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let path = utf8(&dir.path().join("settings.db"));
+        let db = SettingsDb::open(&path).await.expect("settings.db");
+        let zero = polled(false, port, 0);
+        db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(&zero).expect("json"))
+            .await
+            .expect("a raw zero row");
+        let host = host_on(db, dir.path()).await;
+        let watcher = watching(&host);
+
+        let outside = SettingsDb::open(&path).await.expect("a second handle");
+        outside
+            .phone_link_set(&polled(true, port, 100))
+            .await
+            .expect("the repair");
+        let on = becomes_within(port, true, SHIPPED_REREAD_BOUND).await;
+        watcher.abort();
+
+        assert!(on, "the repair was not picked up");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_row_repaired_outside_the_app_brings_the_link_back() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 100))).await;
+        let watcher = watching(&host);
+        let outside = SettingsDb::open(&path).await.expect("a second handle");
+
+        write_unreadable_row(&outside).await;
+        let down = becomes_within(port, false, CLOSE_BOUND).await;
+        outside
+            .phone_link_set(&polled(true, port, 100))
+            .await
+            .expect("the repair");
+        let back = becomes_within(port, true, SHIPPED_REREAD_BOUND).await;
+        watcher.abort();
+
+        assert_eq!((down, back), (true, true));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn with_no_row_a_link_turned_on_outside_the_app_is_served() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, path) = disk_host(dir.path(), None).await;
+        let watcher = watching(&host);
+
+        SettingsDb::open(&path)
+            .await
+            .expect("a second handle")
+            .phone_link_set(&polled(true, port, 100))
+            .await
+            .expect("on");
+        let on = becomes_within(port, true, SHIPPED_REREAD_BOUND).await;
+        watcher.abort();
+
+        assert!(on, "a link turned on with no prior row was not served");
+    }
+
+    /// MCP writes from another process, so the write here comes through a
+    /// second handle on the same file, never the host's own path.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn off_written_outside_the_app_closes_a_connected_phone_within_the_row_re_read() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = utf8(&dir.path().join("settings.db"));
+        let port = free_port();
+        let db = SettingsDb::open(&path).await.expect("settings.db");
+        db.phone_link_set(&polled(true, port, 100))
+            .await
+            .expect("on");
+        let host = host_on(db, dir.path()).await;
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move { watch_expiry(&host, |_| {}).await })
+        };
+        let mut phone = paired_phone(&host).await;
+
+        let outside = SettingsDb::open(&path).await.expect("a second handle");
+        outside
+            .phone_link_set(&polled(false, port, 100))
+            .await
+            .expect("off");
+        let ended = closed_within(&mut phone, CLOSE_BOUND).await;
+        let released = becomes(port, false).await;
+        watcher.abort();
+
+        assert_eq!((ended, released), (rejected(), true));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saving_off_in_the_app_closes_a_connected_phone() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
+        let mut phone = paired_phone(&host).await;
+
+        host.save_settings(link(false, port, 3600))
+            .await
+            .expect("saved");
+        let ended = closed_within(&mut phone, CLOSE_BOUND).await;
+
+        assert_eq!(
+            (ended, state(&host.view().await)),
+            (rejected(), "off".to_owned())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_row_takes_the_running_link_down_and_names_the_row() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, db) = host(dir.path(), Some(&polled(true, port, 100))).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                watch_expiry(&host, move |fault| {
+                    tx.send(fault).expect("the test still listens");
+                })
+                .await
+            })
+        };
+        let mut phone = paired_phone(&host).await;
+
+        write_unreadable_row(&db).await;
+        let ended = closed_within(&mut phone, CLOSE_BOUND).await;
+        let released = becomes(port, false).await;
+        let reported = tokio::time::timeout(CLOSE_BOUND, rx.recv()).await;
+        let viewed = state(&host.view().await);
+        let held = host.fault();
+        watcher.abort();
+
+        let names = |text: &str| {
+            text.contains(&format!("`{PHONE_LINK_KEY}`")) && text.contains("Settings > Pairing")
+        };
+        assert_eq!(
+            (
+                ended,
+                released,
+                matches!(&reported, Ok(Some(Some(f))) if names(f)),
+                names(&viewed),
+                held.as_deref().is_some_and(names),
+            ),
+            (rejected(), true, true, true, true),
+            "reported {reported:?}\nview {viewed}\nheld {held:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_row_unreadable_at_launch_starts_off_with_its_fault_shown_and_a_save_repairs_it() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let db = SettingsDb::open_in_memory().await.expect("settings.db");
+        write_unreadable_row(&db).await;
+
+        let host = Host::declared(db.clone(), utf8(dir.path()), remote::mock_app_handle());
+        let launched = host.start().await.map_err(|e| e.to_string());
+        let fault = host.fault().unwrap_or_default();
+        let viewed = state(&host.view().await);
+        let panel = host.settings_view().await.map_err(|r| r.errors);
+        let panel = panel
+            .as_ref()
+            .map(|v| (v.settings.is_none(), v.unreadable.clone()));
+
+        host.save_settings(link(true, port, 3600))
+            .await
+            .expect("the panel's save replaces the bad row");
+        let repaired = state(&host.view().await);
+
+        assert_eq!(
+            (
+                launched,
+                fault.contains(PHONE_LINK_KEY),
+                viewed.contains(PHONE_LINK_KEY),
+                panel,
+                repaired,
+            ),
+            (
+                Ok(()),
+                true,
+                true,
+                Ok((true, Some(fault.clone()))),
+                "on".to_owned()
+            ),
+            "fault {fault}\nview {viewed}"
+        );
+    }
+
+    async fn listening(port: u16) -> bool {
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+    }
+
+    /// Polls, because a dropped server lets go of its socket asynchronously
+    /// and a watcher applies an edit on its own clock.
+    async fn becomes(port: u16, want: bool) -> bool {
+        becomes_within(port, want, Duration::from_secs(15)).await
+    }
+
+    async fn becomes_within(port: u16, want: bool, bound: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + bound;
+        while tokio::time::Instant::now() < deadline {
+            if listening(port).await == want {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    fn state(view: &Result<PairingView, String>) -> String {
+        match view {
+            Ok(view) => serde_json::to_value(view).expect("json")["state"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saving_on_and_off_in_settings_binds_and_unbinds_with_no_relaunch() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), Some(&link(false, port, 60))).await;
+        let before = (state(&host.view().await), listening(port).await);
+
+        host.save_settings(link(true, port, 60))
+            .await
+            .expect("saved");
+        let on = host.view().await;
+        let key = match &on {
+            Ok(PairingView::On {
+                link, fingerprint, ..
+            }) => {
+                assert!(
+                    link.starts_with(&format!("http://127.0.0.1:{port}/")),
+                    "{link}"
+                );
+                fingerprint.clone()
+            }
+            other => panic!("not on: {other:?}"),
+        };
+        let bound = becomes(port, true).await;
+
+        host.save_settings(link(false, port, 60))
+            .await
+            .expect("saved");
+        let released = becomes(port, false).await;
+        let off = state(&host.view().await);
+
+        host.save_settings(link(true, port, 60))
+            .await
+            .expect("saved");
+        let again = match host.view().await {
+            Ok(PairingView::On { fingerprint, .. }) => fingerprint == key,
+            other => panic!("not on again: {other:?}"),
+        };
+
+        assert_eq!(
+            (before, bound, released, off, again),
+            (
+                ("off".to_owned(), false),
+                true,
+                true,
+                "off".to_owned(),
+                true
+            )
+        );
+    }
+
+    /// The switch reads `settings.enabled` from what the save answers, so the
+    /// answer itself must say on, and a reopened panel must read it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_saves_own_answer_and_a_fresh_read_both_say_on() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), None).await;
+
+        let on = |v: PhoneLinkSettingsView| (v.settings.map(|s| s.enabled), v.listening, v.problem);
+        let answered = host.save_settings(link(true, port, 60)).await.map(on);
+        let reopened = host.settings_view().await.map(on);
+        let bound = becomes(port, true).await;
+
+        assert_eq!(
+            (
+                answered.map_err(|r| r.errors),
+                reopened.map_err(|r| r.errors),
+                bound
+            ),
+            (
+                Ok((Some(true), true, None)),
+                Ok((Some(true), true, None)),
+                true
+            )
+        );
+    }
+
+    /// A mistyped or stale address saves, but nothing listens: the answer must
+    /// say so in words under the switch, never read as on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_address_this_machine_lacks_answers_not_listening_with_the_reason() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), None).await;
+        let mut on = link(true, port, 60);
+        // TEST-NET-1: documentation-only, never assigned to a real interface.
+        on.listen = Some(format!("192.0.2.1:{port}"));
+
+        let answered = host
+            .save_settings(on)
+            .await
+            .map_err(|r| r.errors)
+            .expect("saved");
+        let reopened = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+
+        let want = format!(
+            "Can't listen on 192.0.2.1:{port}. This computer doesn't have that address. Choose Change address."
+        );
+        assert_eq!(
+            (
+                answered.settings.map(|s| s.enabled),
+                answered.listening,
+                answered.problem,
+                reopened.listening,
+                reopened.problem,
+            ),
+            (Some(true), false, Some(want.clone()), false, Some(want))
+        );
+    }
+
+    /// The panel's order is the row's, edits included; a removed row is a
+    /// fault named by its key, never a quiet fall back to the shipped order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_address_order_is_read_from_settings_db_and_a_missing_row_says_so() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (host, db) = host(dir.path(), None).await;
+        let missing = host.address_order().await;
+        db.seed_default_address_order().await.expect("seed");
+        let shipped = host.address_order().await;
+        db.setting_set(
+            hylla_settings::PHONE_LINK_ADDRESS_ORDER_KEY,
+            &serde_json::json!(["lan"]),
+        )
+        .await
+        .expect("edit");
+        let edited = host.address_order().await;
+
+        use hylla_settings::AddressPreference::{Lan, Tailscale};
+        assert_eq!(
+            (
+                missing.map_err(|e| e.contains(hylla_settings::PHONE_LINK_ADDRESS_ORDER_KEY)),
+                shipped,
+                edited
+            ),
+            (Err(true), Ok(vec![Tailscale, Lan]), Ok(vec![Lan]))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn on_with_no_address_is_refused_with_one_line_and_nothing_written() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, db) = host(dir.path(), None).await;
+
+        let mut bare = link(true, port, 60);
+        bare.listen = None;
+        let refused = host
+            .save_settings(bare)
+            .await
+            .map(drop)
+            .map_err(|r| r.errors);
+
+        assert_eq!(
+            (refused, db.phone_link().await.expect("read")),
+            (
+                Err(vec![
+                    "listen: set an address before turning the link on".to_owned()
+                ]),
+                None
+            )
+        );
+    }
+
+    /// Another window or MCP turning Pairing off raises no fault, yet every
+    /// open panel must hear of it, or its switch and Save still say on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_turn_off_is_announced_though_no_fault_comes_with_it() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, db) = host(dir.path(), Some(&polled(true, port, 100))).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                watch_expiry(&host, move |fault| {
+                    tx.send(fault).expect("the test still listens");
+                })
+                .await
+            })
+        };
+
+        db.phone_link_set(&polled(false, port, 100))
+            .await
+            .expect("the outside write");
+        let reported = tokio::time::timeout(SHIPPED_REREAD_BOUND, rx.recv()).await;
+        let view = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+        watcher.abort();
+
+        assert_eq!(
+            (
+                reported.ok(),
+                view.settings.map(|s| s.enabled),
+                view.listening
+            ),
+            (Some(Some(None)), Some(false), false)
+        );
+    }
+
+    /// A listener that dies changes no row and raises nothing, so the watcher
+    /// must notice it on its own clock, or open panels keep saying on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_that_dies_is_announced_with_no_row_change() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), Some(&polled(true, port, 100))).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                watch_expiry(&host, move |fault| {
+                    tx.send(fault).expect("the test still listens");
+                })
+                .await
+            })
+        };
+        // Several re-reads pass with nothing to announce.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let quiet = rx.try_recv().is_err();
+
+        host.server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .expect("serving")
+            .kill_listener();
+        let reported = tokio::time::timeout(SHIPPED_REREAD_BOUND, rx.recv()).await;
+        watcher.abort();
+
+        assert_eq!((quiet, reported.is_ok_and(|r| r.is_some())), (true, true));
+    }
+
+    /// A server value whose serve task ended answers nobody: the view must
+    /// say it stopped, and no pairing code is handed out for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_whose_task_ended_reads_stopped_not_listening() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
+        let before = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+
+        host.server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .expect("serving")
+            .kill_listener();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while host.server.lock().await.listening() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let after = host
+            .settings_view()
+            .await
+            .map_err(|r| r.errors)
+            .expect("read");
+        let code = host.view().await.map(|_| "a code");
+
+        assert_eq!(
+            (
+                (before.listening, before.stopped, before.problem),
+                (after.listening, after.stopped, after.problem),
+                code,
+            ),
+            (
+                (true, false, None),
+                (false, true, Some(STOPPED_FIX.to_owned())),
+                Err(STOPPED_FIX.to_owned()),
+            )
+        );
+    }
+
+    /// Binding a real interface address raises the macOS firewall prompt on
+    /// every rebuild, so it runs only when asked for.
+    const REAL_ADDRESSES_OPT_IN: &str = "HYLLA_TEST_REAL_ADDRESSES";
+
+    /// Machine-dependent, opt-in: an address this machine offers can be served
+    /// on. The default suite proves classification and binding on loopback.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_offered_address_is_one_this_machine_can_serve_on() {
+        if std::env::var_os(REAL_ADDRESSES_OPT_IN).as_deref() != Some("1".as_ref()) {
+            eprintln!("OPTED OUT: real-address bind not tested (set {REAL_ADDRESSES_OPT_IN}=1)");
+            return;
+        }
+        let order = hylla_settings::shipped_address_order().expect("the seed parses");
+        let choice = phone_link::address_choices(&order)
+            .expect("the seed parses")
+            .into_iter()
+            .next()
+            .expect("opted in, so this machine must offer a private or tailnet address");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), None).await;
+        let mut on = link(true, port, 60);
+        on.listen = Some(format!("{}:{port}", choice.ip));
+
+        host.save_settings(on)
+            .await
+            .map_err(|r| r.errors)
+            .expect("saved");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut bound = false;
+        while !bound && tokio::time::Instant::now() < deadline {
+            bound = tokio::net::TcpStream::connect((choice.ip, port))
+                .await
+                .is_ok();
+            if !bound {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        assert!(bound, "{choice:?} was offered but not served");
+    }
+
+    /// MCP writes the row from another process; the running app must pick it
+    /// up on its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edit_written_elsewhere_is_served_by_the_watcher_with_no_relaunch() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, db) = host(dir.path(), Some(&link(false, port, 1))).await;
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move { watch_expiry(&host, |_| {}).await })
+        };
+
+        db.phone_link_set(&link(true, port, 1)).await.expect("on");
+        let on = becomes(port, true).await;
+        db.phone_link_set(&link(false, port, 1)).await.expect("off");
+        let off = becomes(port, false).await;
+        watcher.abort();
+
+        assert_eq!((on, off), (true, true));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_every_network_address_is_refused_by_the_save_and_again_at_the_point_of_use() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, db) = host(dir.path(), Some(&link(false, port, 60))).await;
+
+        let mut every = link(true, port, 60);
+        every.listen = Some(format!("0.0.0.0:{port}"));
+        let saved = host.save_settings(every.clone()).await;
+        let row_after_save = db.phone_link().await.expect("read");
+
+        // Written around the validation, as an outside editor of settings.db could.
+        db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(&every).expect("json"))
+            .await
+            .expect("raw write");
+        let loaded = host.load().await.map_err(|e| e.to_string());
+        let view = state(&host.view().await);
+
+        assert_eq!(
+            (
+                saved
+                    .map(drop)
+                    .map_err(|r| r.errors.join("\n").contains("every network")),
+                row_after_save,
+                loaded.is_err_and(|e| e.contains("every network")),
+                view.contains("every network"),
+                listening(port).await,
+            ),
+            (Err(true), Some(link(false, port, 60)), true, true, false)
         );
     }
 }

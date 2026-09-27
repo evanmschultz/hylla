@@ -6,7 +6,7 @@
 //! bage-vs-markdown-vs-doc fork [`crate::router::route`] already decided.
 
 use bage::parser::Lang;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
 use hylla_model::{ArtifactRef, Edge, HashHex, Node, Snapshot};
 use hylla_storage::BlobStore;
@@ -17,9 +17,10 @@ use crate::builder::doc::{DocBuildError, DocBuilder};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::registry::NodeLookup;
 use crate::parser::{FileParser, ParseFileError};
-use crate::report::{SkipReason, SkippedFile};
+use crate::plan::MintedKinds;
 use crate::router::Route;
 use crate::source::SourceTree;
+use crate::split::SplitSize;
 use crate::walker::WalkedFile;
 
 /// Errors running one walked file through its route's builder. Generic over
@@ -49,6 +50,13 @@ where
     /// [`DocLoadBuilder::build_file`] (PDF/EPUB) failed.
     #[error(transparent)]
     DocLoad(#[from] DocLoadBuildError<LE>),
+    /// A paged document reached the build with no reader bound. The pipeline
+    /// refuses such a walk before any write; a direct caller meets this.
+    #[error("{path} needs a reader and none is set: set `{setting}`, or leave the file out", setting = crate::unparseable::PDF_READER_SETTING)]
+    NoReader {
+        /// The document with no reader.
+        path: Utf8PathBuf,
+    },
 }
 
 /// Errors building one `Route::Bage` file (code decl-tree or markdown
@@ -113,15 +121,12 @@ pub struct FileBuildOutput {
     pub file_raw_hash: Option<HashHex>,
 }
 
-/// One walked file's outcome: built into graph content, or explicitly
-/// skipped with a reported reason — never silently dropped (SPEC §1.1.22 NO
-/// SILENT CAPS).
+/// One walked file's outcome. A file that cannot be built is an error, never
+/// a skip (SPEC INV-218).
 #[derive(Debug)]
 pub enum FileOutcome {
     /// The file was built into graph content.
     Built(FileBuildOutput),
-    /// The file was skipped — see [`SkippedFile::reason`].
-    Skipped(SkippedFile),
 }
 
 /// Routes and builds one walked file.
@@ -131,14 +136,13 @@ pub enum FileOutcome {
 /// builder — see `crate::builder::doc`'s module doc for why (bage's outline
 /// is empty for markdown). Every other `Route::Bage` language goes through
 /// [`FileParser`] + [`CodeBuilder`]. `Route::Doc` goes through
-/// [`DocLoadBuilder`] when `doc_loader` is configured, or is reported as
-/// [`FileOutcome::Skipped`] with [`SkipReason::NoDocLoaderConfigured`] when
-/// it is not — so ingesting a code-only repo never needs the native pdfium
-/// library bound.
+/// [`DocLoadBuilder`] when `doc_loader` is configured, and is
+/// [`RunFileError::NoReader`] when it is not.
 ///
 /// The file's bytes come from `source` (the declared branch's blob, or the
 /// disk file for a non-git root) and are keyed on root-relative
-/// `walked.path`.
+/// `walked.path`. `split` is the declared size a paged document's text is
+/// chunked at; `None` keeps each page one chunk.
 ///
 /// # Errors
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
@@ -153,19 +157,19 @@ pub async fn run_file<R, L, B>(
     version: Snapshot,
     source: &SourceTree,
     walked: &WalkedFile,
+    split: Option<SplitSize>,
 ) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
 where
     R: NodeLookup,
     L: DocLoader,
     B: BlobStore,
 {
-    match walked.route {
-        Route::Doc => {
+    match builder_for(walked.route) {
+        FileBuilder::Page => {
             let Some(loader) = doc_loader else {
-                return Ok(FileOutcome::Skipped(SkippedFile {
+                return Err(RunFileError::NoReader {
                     path: walked.path.clone(),
-                    reason: SkipReason::NoDocLoaderConfigured,
-                }));
+                });
             };
             let bytes = source
                 .read(&walked.path)
@@ -174,6 +178,7 @@ where
                     source,
                 })?;
             let out = DocLoadBuilder::new(loader)
+                .with_split_size(split)
                 .build_bytes(artifact, version, &walked.path, bytes, blobs)
                 .await?;
             let blobs_stored = u64::from(out.raw.is_some()) + out.pages.len() as u64;
@@ -185,9 +190,68 @@ where
                 file_raw_hash: None,
             }))
         }
-        Route::Bage(_) => Ok(FileOutcome::Built(
+        FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
             run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
         )),
+    }
+}
+
+/// The builder a route's files go to. The one place that decides it, so the
+/// build and the pre-write plan cannot send a file to two different builders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileBuilder {
+    /// Markdown's section chain: bage's outline is empty for markdown.
+    Section,
+    /// Parsed declarations under the language's unit rules.
+    Code,
+    /// A paged document read through the configured `DocLoader`.
+    Page,
+}
+
+pub(crate) fn builder_for(route: Route) -> FileBuilder {
+    match route {
+        Route::Bage(Lang::Markdown) => FileBuilder::Section,
+        Route::Bage(_) => FileBuilder::Code,
+        Route::Doc => FileBuilder::Page,
+    }
+}
+
+/// Every kind building `walked` would store, read by the same parse the build
+/// runs and with nothing written. The error is the one the build raises for
+/// the same file.
+pub(crate) fn minted_kinds<RE>(
+    parser: &FileParser,
+    read: &dyn Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
+    walked: &WalkedFile,
+) -> Result<MintedKinds, BageBuildError<RE>>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    match builder_for(walked.route) {
+        FileBuilder::Section => {
+            let src = read(&walked.path).map_err(|source| DocBuildError::Read {
+                path: walked.path.clone(),
+                source,
+            })?;
+            Ok(crate::builder::doc::minted_kinds(&walked.path, &src)?)
+        }
+        FileBuilder::Code => {
+            let parse_failed = |source| BageBuildError::Parse {
+                path: walked.path.clone(),
+                source,
+            };
+            let src = read(&walked.path).map_err(|source| {
+                parse_failed(ParseFileError::Read {
+                    path: walked.path.clone(),
+                    source,
+                })
+            })?;
+            let parsed = parser
+                .parse_bytes(&walked.path, &src)
+                .map_err(parse_failed)?;
+            Ok(crate::builder::code::minted_kinds(&parsed))
+        }
+        FileBuilder::Page => Ok(crate::builder::docload::planned_kinds()),
     }
 }
 
@@ -218,8 +282,8 @@ pub async fn run_bage_file<R>(
 where
     R: NodeLookup,
 {
-    match walked.route {
-        Route::Bage(Lang::Markdown) => {
+    match builder_for(walked.route) {
+        FileBuilder::Section => {
             let src = source
                 .read(&walked.path)
                 .map_err(|source| DocBuildError::Read {
@@ -237,7 +301,7 @@ where
                 file_raw_hash: None,
             })
         }
-        Route::Bage(_) => {
+        FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
                 path: walked.path.clone(),
                 source,
@@ -264,7 +328,7 @@ where
                 file_raw_hash,
             })
         }
-        Route::Doc => unreachable!(
+        FileBuilder::Page => unreachable!(
             "run_bage_file only handles Route::Bage; Route::Doc is routed to run_file's serial path"
         ),
     }
@@ -350,7 +414,7 @@ mod tests {
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
             path: path.clone(),
-            route: router::route(&path),
+            route: router::route(&path).expect("a parseable fixture"),
         };
 
         let outcome = run_file::<_, UnusedDocLoader, _>(
@@ -362,13 +426,12 @@ mod tests {
             Snapshot::new(1),
             &SourceTree::dir(root.clone()),
             &walked,
+            None,
         )
         .await
         .expect("run_file succeeds for a bage code route");
 
-        let FileOutcome::Built(out) = outcome else {
-            panic!("expected FileOutcome::Built for a code file");
-        };
+        let FileOutcome::Built(out) = outcome;
         assert!(
             out.nodes
                 .iter()
@@ -390,7 +453,7 @@ mod tests {
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
             path: path.clone(),
-            route: router::route(&path),
+            route: router::route(&path).expect("a parseable fixture"),
         };
 
         let outcome = run_file::<_, UnusedDocLoader, _>(
@@ -402,13 +465,12 @@ mod tests {
             Snapshot::new(1),
             &SourceTree::dir(root.clone()),
             &walked,
+            None,
         )
         .await
         .expect("run_file succeeds for a markdown route");
 
-        let FileOutcome::Built(out) = outcome else {
-            panic!("expected FileOutcome::Built for a markdown file");
-        };
+        let FileOutcome::Built(out) = outcome;
         assert!(
             out.nodes
                 .iter()
@@ -420,7 +482,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doc_route_without_a_configured_loader_is_skipped_not_errored() {
+    async fn doc_route_without_a_configured_loader_is_a_typed_error_not_a_skip() {
         let (dir, root) = root();
         std::fs::write(dir.path().join("paper.pdf"), b"%PDF-1.4\n%%EOF").unwrap();
         let path = camino::Utf8PathBuf::from("paper.pdf");
@@ -430,11 +492,11 @@ mod tests {
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
             path: path.clone(),
-            route: router::route(&path),
+            route: router::route(&path).expect("a parseable fixture"),
         };
         assert_eq!(walked.route, Route::Doc);
 
-        let outcome = run_file::<_, UnusedDocLoader, _>(
+        let error = run_file::<_, UnusedDocLoader, _>(
             &parser,
             &reader,
             None,
@@ -443,14 +505,15 @@ mod tests {
             Snapshot::new(1),
             &SourceTree::dir(root.clone()),
             &walked,
+            None,
         )
         .await
-        .expect("a missing DocLoader is a reported skip, not an error");
+        .expect_err("a document with no reader cannot be built");
 
-        let FileOutcome::Skipped(skip) = outcome else {
-            panic!("expected FileOutcome::Skipped when no DocLoader is configured");
+        let RunFileError::NoReader { path: named } = &error else {
+            panic!("expected RunFileError::NoReader, got {error:?}");
         };
-        assert_eq!(skip.path, path);
-        assert_eq!(skip.reason, SkipReason::NoDocLoaderConfigured);
+        assert_eq!(named, &path);
+        assert!(error.to_string().contains("doc.pdfium_lib_path"), "{error}");
     }
 }

@@ -13,6 +13,13 @@ authors.workspace = true
 [dependencies]
 hylla-config = { path = "../hylla-config" }
 hylla-model = { path = "../hylla-model" }
+# The fence rule a prompt body is judged by. Taken directly so the store refuses
+# exactly what the resolver refuses; a second spelling of the rule here is how a
+# row gets accepted that nothing can then serve.
+hylla-llm = { path = "../hylla-llm" }
+# The lagom ceilings routes name live here as rows, parsed and checked by lagom's own document
+# reader at every write, so the store refuses exactly what a spawn would.
+lagom-core = { workspace = true }
 libsql = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -27,4 +34,3 @@ focaccia = "=2.0.0"
 # The unit-rule oracle parses real samples with the grammar ingest uses.
 bage = { workspace = true }
 tempfile = { workspace = true }
-pretty_assertions = { workspace = true }

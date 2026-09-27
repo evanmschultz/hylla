@@ -263,8 +263,9 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// this view would write by hand, and an override would only restate it. It
 /// splits two ways. FAIL-LOUD: the side stores `record_external_facts`,
 /// `list_external_facts`, `record_doi_binding` and `doi_bindings`
-/// ([`StorageError::ExternalFactsUnsupported`]) plus `record_activation` and
-/// `activations` ([`StorageError::ActivationUnsupported`]); the working-band
+/// ([`StorageError::ExternalFactsUnsupported`]) plus `record_activation`,
+/// `activations` and `total_retrievals`
+/// ([`StorageError::ActivationUnsupported`]); the working-band
 /// writes `advance_working`, `advance_working_set`, `promote_working` and
 /// `abandon_working_band`, and the working-band READ `max_working_seq_in_band`
 /// ([`StorageError::WorkingAdvanceUnsupported`]). PINNED BY PROJECTION:
@@ -823,8 +824,8 @@ pub struct SkillListOutput {
 
 /// Wire params for `hylla_skill_run`.
 ///
-/// Carries the SAME mandatory authority triple every other read tool does
-/// (`artifact_id` + `branch` + `version_pin`, optional `version_range`): the
+/// Carries the SAME authority every other read tool does (`artifact_id` +
+/// `branch`, optional `version_pin` and `version_range`): the
 /// traversal is artifact/branch/snapshot-pinned through the shared
 /// [`HyllaServer::resolve_authority`] funnel BEFORE any storage touch, so a
 /// bound spawn structurally cannot walk another branch or a later snapshot
@@ -844,8 +845,10 @@ pub struct SkillRunParams {
     /// The snapshot pin this traversal is fixed at, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`) —
     /// resolved to a concrete committed snapshot BEFORE storage, then threaded
-    /// into every edge read so the walk cannot cross it.
-    pub version_pin: String,
+    /// into every edge read so the walk cannot cross it. Omit it to walk the
+    /// latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>` in `version_pin`
     /// spellings); its resolved upper may never exceed the pin.
     #[serde(default)]
@@ -993,7 +996,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -1215,7 +1218,7 @@ mod tests {
                 skill_name: "trace-imports".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
                 seeds: vec![a.core.id.to_string()],
             })
@@ -1249,7 +1252,7 @@ mod tests {
                 skill_name: "does-not-exist".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
                 seeds: Vec::new(),
             })
@@ -1286,7 +1289,7 @@ mod tests {
             skill_name: "trace-imports".into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
             seeds,
         }
@@ -1335,6 +1338,18 @@ mod tests {
             .await
             .expect("skill at HEAD");
         assert_eq!(head.group.nodes.len(), 3, "@LATEST (band 2) reaches c too");
+
+        let unpinned = server
+            .run_skill_run(SkillRunParams {
+                version_pin: None,
+                ..run_params(&artifact, &pin, vec![a.core.id.to_string()])
+            })
+            .await
+            .expect("skill unpinned");
+        assert_eq!(
+            unpinned.group.nodes, head.group.nodes,
+            "no pin walks the latest (DL-257)"
+        );
     }
 
     /// AC: a main-bound skill never traverses a dev-branch edge/endpoint.
@@ -2030,17 +2045,6 @@ mod tests {
         }
     }
 
-    /// The `hylla-storage` bytes that DEFINE the trait, bound at COMPILE time.
-    ///
-    /// WHY A SOURCE SCAN IS THE INSTRUMENT: Rust exposes no reflection over a
-    /// trait's item set — a `dyn Storage` vtable is not introspectable, and no
-    /// macro in THIS crate can enumerate a FOREIGN crate's trait items. The
-    /// defining bytes are the only thing holding the whole set, and
-    /// `include_str!` makes them a BUILD input, so a method added over there
-    /// rebuilds this file and re-runs the guard rather than waiting for a reader
-    /// to notice a count went stale.
-    const STORAGE_TRAIT_SRC: &str = include_str!("../../../hylla-storage/src/traits.rs");
-
     /// This file's own bytes: the override set is SCANNED from the impl block
     /// rather than hand-listed, so a DELETED override also reddens the guard.
     const VIEW_IMPL_SRC: &str = include_str!("skill.rs");
@@ -2089,6 +2093,10 @@ mod tests {
             Inherited::Refuses("activation-unsupported"),
         ),
         ("activations", Inherited::Refuses("activation-unsupported")),
+        (
+            "total_retrievals",
+            Inherited::Refuses("activation-unsupported"),
+        ),
         // GDD working band: scaled working snapshots live OFF the committed
         // ordinal the view pins, and `promote_working` is a PUBLICATION that
         // re-stamps committed history. A view whose authority is one committed
@@ -2131,40 +2139,6 @@ mod tests {
         ("node_ids", Inherited::PinnedByProjection),
     ];
 
-    /// Names declared at the TOP level of the block whose header line starts
-    /// with `header`. Indentation is the block test: a trait item and an impl
-    /// item both sit one level in, anything deeper belongs to a default body,
-    /// and a column-0 `}` closes the block. A header that matches nothing
-    /// returns the empty set, which the guard's set equality then fails on.
-    fn method_names_in_block(src: &str, header: &str) -> std::collections::BTreeSet<String> {
-        let mut names = std::collections::BTreeSet::new();
-        let mut inside = false;
-        for line in src.lines() {
-            if !inside {
-                inside = line.starts_with(header);
-                continue;
-            }
-            if line == "}" {
-                break;
-            }
-            let Some(item) = line.strip_prefix("    ") else {
-                continue;
-            };
-            let item = item.strip_prefix("async ").unwrap_or(item);
-            let Some(sig) = item.strip_prefix("fn ") else {
-                continue;
-            };
-            let name: String = sig
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if !name.is_empty() {
-                names.insert(name);
-            }
-        }
-        names
-    }
-
     /// GUARD: every [`Storage`] method [`CommittedOnlyReads`] does NOT override
     /// is CLASSIFIED, and does through the view exactly what its classification
     /// says — refuse with the variant its own default names, or answer at the
@@ -2188,9 +2162,11 @@ mod tests {
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
         let view = CommittedOnlyReads(&storage, pin);
 
-        let trait_methods = method_names_in_block(STORAGE_TRAIT_SRC, "pub trait Storage");
-        let overridden =
-            method_names_in_block(VIEW_IMPL_SRC, "impl Storage for CommittedOnlyReads");
+        let trait_methods = crate::testing::storage_trait_methods();
+        let overridden = crate::testing::method_names_in_block(
+            VIEW_IMPL_SRC,
+            "impl Storage for CommittedOnlyReads",
+        );
         assert!(
             overridden.is_subset(&trait_methods),
             "the view overrides a name the trait does not declare, so one scan is wrong: {:?}",
@@ -2241,6 +2217,10 @@ mod tests {
             ),
             (
                 door("activations", view.activations(&[]).await),
+                "activation-unsupported",
+            ),
+            (
+                door("total_retrievals", view.total_retrievals().await),
                 "activation-unsupported",
             ),
             (
@@ -3265,7 +3245,7 @@ mod tests {
                 skill_name: "trace-imports".into(),
                 artifact_id: String::new(),
                 branch: "main".into(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
                 seeds: Vec::new(),
             })
@@ -3507,7 +3487,7 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin,
+                version_pin: Some(pin),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -3566,7 +3546,10 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: format!("snapshot:{}", Snapshot::committed(1).unwrap().value()),
+                version_pin: Some(format!(
+                    "snapshot:{}",
+                    Snapshot::committed(1).unwrap().value()
+                )),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -3656,10 +3639,10 @@ mod tests {
                         skill_name: "audit-resource-pairing".into(),
                         artifact_id: artifact.artifact_id.to_string(),
                         branch: artifact.branch.to_string(),
-                        version_pin: format!(
+                        version_pin: Some(format!(
                             "snapshot:{}",
                             Snapshot::committed(band).unwrap().value()
-                        ),
+                        )),
                         version_range: None,
                         seeds: vec![seed],
                     })
@@ -3790,7 +3773,7 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin.to_string(),
+                version_pin: Some(pin.to_string()),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -3811,7 +3794,7 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin.to_string(),
+                version_pin: Some(pin.to_string()),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -3918,7 +3901,10 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: format!("snapshot:{}", Snapshot::committed(1).unwrap().value()),
+                version_pin: Some(format!(
+                    "snapshot:{}",
+                    Snapshot::committed(1).unwrap().value()
+                )),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -4129,7 +4115,7 @@ mod tests {
                 skill_name: "trace-dependencies".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin,
+                version_pin: Some(pin),
                 version_range: None,
                 seeds: vec![seed.to_string()],
             })
@@ -4351,7 +4337,7 @@ version = "1.0.0"
                 skill_name: "trace-dependencies".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin,
+                version_pin: Some(pin),
                 version_range: None,
                 seeds: vec![seed.to_string()],
             })
@@ -4391,7 +4377,7 @@ version = "1.0.0"
                 skill_name: "trace-dependencies".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
                 seeds: vec![dep_package_id(&artifact, "cargo", "root", "1.0.0").to_string()],
             })

@@ -1,4 +1,5 @@
 import { isMarkdownPath } from "@/lib/utils";
+import { VIEW_NAME } from "@/lib/viewNames";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   findLeafCwd,
@@ -9,6 +10,7 @@ import {
   removeLeaf,
   type SplitDir,
   setLeafCwd as setLeafCwdInTree,
+  setLeafLaunch,
   siblingLeafOf,
   splitLeaf,
 } from "@/modules/terminal/lib/panes";
@@ -42,9 +44,8 @@ export type TerminalTab = TabBase & {
 };
 
 /**
- * The first screen. Not a {@link FeatureKind}: those open as their own desktop
- * window via `${kind}.html`, and a welcome surface belongs in the workspace the
- * person is already looking at.
+ * The first screen. Not a {@link FeatureKind}: those are pages with their own
+ * data feeds that also run standalone, and a welcome surface has neither.
  */
 export type HomeTab = TabBase & {
   id: number;
@@ -52,7 +53,7 @@ export type HomeTab = TabBase & {
   title: string;
 };
 
-/** In-app graph and kanban: the phone cannot show a second window. */
+/** Graph and kanban, in the one app window on every build. */
 export type FeatureKind = "graph" | "kanban";
 
 export type FeatureTab = TabBase & {
@@ -147,10 +148,7 @@ export type Tab =
   | FeatureTab
   | HomeTab;
 
-const FEATURE_TITLE: Record<FeatureKind, string> = {
-  graph: "Graph",
-  kanban: "Kanban",
-};
+const FEATURE_TITLE: Record<FeatureKind, string> = VIEW_NAME;
 
 export type TabPatch = Partial<{
   title: string;
@@ -1085,6 +1083,24 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     });
   }, []);
 
+  /** Sets the launch command of the tab's focused terminal; undefined clears it. */
+  const setTabLaunch = useCallback(
+    (tabId: number, launch: string | undefined) => {
+      setTabs((curr) => {
+        let changed = false;
+        const next = curr.map((t) => {
+          if (t.id !== tabId || t.kind !== "terminal" || t.remote) return t;
+          const paneTree = setLeafLaunch(t.paneTree, t.activeLeafId, launch);
+          if (paneTree === t.paneTree) return t;
+          changed = true;
+          return { ...t, paneTree };
+        });
+        return changed ? next : curr;
+      });
+    },
+    [],
+  );
+
   const focusPane = useCallback((tabId: number, leafId: number) => {
     setTabs((curr) =>
       curr.map((t) => {
@@ -1266,6 +1282,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     updateTab,
     selectByIndex,
     setLeafCwd,
+    setTabLaunch,
     focusPane,
     focusNextPaneInTab,
     splitActivePane,

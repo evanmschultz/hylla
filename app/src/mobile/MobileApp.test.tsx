@@ -20,6 +20,9 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Transforms the graph `freshMobileApp` re-imports while collecting, where no
+// test timeout runs; cold, it costs seconds under load inside the first spec.
+import "./MobileApp";
 
 // Every invoke any source module attempts, before the phone's routing decides
 // where it goes: a refusal further down must not hide an attempt.
@@ -92,11 +95,35 @@ function mockPhone(
         for (const k of Object.keys(disk)) delete disk[k];
         Object.assign(disk, structuredClone(memory));
         return null;
+      case "plugin:app|name":
+        return "Hylla Dev";
       default:
         throw new Error(`unanswered IPC command: ${cmd}`);
     }
   });
   return calls;
+}
+
+/**
+ * Leaves the named commands unanswered on top of the installed mock: a native
+ * round trip that is still running is a state the screen owes something for,
+ * and a mock that answers within a tick can never reach it.
+ */
+function hang(cmds: string[]): string[] {
+  const held: string[] = [];
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => unknown };
+    }
+  ).__TAURI_INTERNALS__;
+  const answered = internals.invoke.bind(internals);
+  internals.invoke = (...args: unknown[]) => {
+    const cmd = args[0] as string;
+    if (!cmds.includes(cmd)) return answered(...args);
+    held.push(cmd);
+    return new Promise(() => {});
+  };
+  return held;
 }
 
 // The store singleton lives at module scope, so a relaunch needs a fresh module.
@@ -105,11 +132,14 @@ async function freshMobileApp() {
   return (await import("./MobileApp")).MobileApp;
 }
 
+/** Pastes under More, as a phone with no camera does. */
 async function pairWith(value: string, label?: string): Promise<void> {
+  const more = (await screen.findByText("More")).closest("details");
+  if (more && !more.open) more.open = true;
   const input = await screen.findByRole("textbox", { name: /pairing link/i });
   fireEvent.change(input, { target: { value } });
   if (label !== undefined) {
-    fireEvent.change(screen.getByRole("textbox", { name: /phone.s name/i }), {
+    fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
       target: { value: label },
     });
   }
@@ -141,6 +171,12 @@ afterEach(() => {
   clearMocks();
   vi.resetModules();
   vi.doUnmock("@tauri-apps/plugin-os");
+  // A own property shadows jsdom's prototype getter, so a spec that leaves one
+  // behind decides what every later spec thinks the app is doing — including
+  // one that failed before its own cleanup line.
+  const doc = document as { visibilityState?: unknown; hidden?: unknown };
+  delete doc.visibilityState;
+  delete doc.hidden;
 });
 
 describe("mobile entry", () => {
@@ -171,14 +207,11 @@ describe("mobile entry", () => {
     render(<MobileApp />);
     await pairWith(`  ${LINK}  `, "Evan's iPhone");
 
-    // The pinned desktop is shown so the user can compare it with the desktop's panel.
-    expect(await screen.findByText(PINNED.fingerprint)).toBeTruthy();
-    expect(screen.getByText(PINNED.host)).toBeTruthy();
+    // The computer's owner allowing it is the check: the app opens at once.
+    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
     expect(link.pairs).toEqual([
       { link: LINK, label: "Evan's iPhone", path: "/rpc" },
     ]);
-    fireEvent.click(screen.getByRole("button", { name: /it matches/i }));
-    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
 
     const held = stored(calls, disk);
     expect(held).not.toContain(SECRET);
@@ -212,22 +245,84 @@ describe("mobile entry", () => {
     expect(screen.getByRole("textbox", { name: /pairing link/i })).toBeTruthy();
   });
 
-  it("shows the native side's refusal of a link verbatim and pins nothing", async () => {
+  it("says in one line why a pairing did not land, and pins nothing", async () => {
+    const cases: [string | object, RegExp][] = [
+      [
+        { kind: "bad-link", message: "pairing link has no # fragment" },
+        /isn't a Hylla pairing code/,
+      ],
+      [
+        {
+          kind: "refused",
+          message: "x",
+          code: 4009,
+          reason: "pairing_declined",
+        },
+        /^Declined on the computer\.$/,
+      ],
+      [
+        { kind: "refused", message: "x", code: 4000, reason: "rejected" },
+        /no longer works/,
+      ],
+      [{ kind: "unreachable", message: "x" }, /Can't reach your computer/],
+      // iOS says "No route to host" for a LAN dial its Local Network setting
+      // blocks: the line names the fix and this app as Settings lists it.
+      [
+        {
+          kind: "unreachable",
+          message: "no desktop address answered: 192.168.1.81:4960: x",
+          hint: "local-network",
+        },
+        /^Can't reach your computer\. Turn on Local Network for Hylla Dev in iPhone Settings, then scan again\.$/,
+      ],
+    ];
+    const said: boolean[] = [];
+    for (const [refusal, want] of cases) {
+      cleanup();
+      clearMocks();
+      const link = new FakeNativeLink();
+      link.refusePair = refusal as typeof link.refusePair;
+      mockPhone({}, link);
+      const MobileApp = await freshMobileApp();
+      render(<MobileApp />);
+      await pairWith(LINK);
+      said.push(
+        want.test((await screen.findByRole("alert")).textContent ?? "") &&
+          link.paired === null,
+      );
+    }
+
+    expect(said).toEqual([true, true, true, true, true]);
+  });
+
+  it("waits on 'Approve on your computer' with the native side's match code, and Cancel returns to the first screen with no error", async () => {
     const link = new FakeNativeLink();
-    link.refusePair = "pairing link has no # fragment";
+    link.holdPair = true;
+    link.matchCode = "305 118";
     mockPhone({}, link);
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    await pairWith("HYL-1234-ABCD");
+    await pairWith(LINK);
+    const code = (await screen.findByTestId("pair-match-code")).textContent;
+    const waiting = screen.getByRole("status");
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
 
-    expect((await screen.findByRole("alert")).textContent).toMatch(
-      /no # fragment/,
-    );
-    expect(link.paired).toBe(null);
+    expect([waiting.textContent, code]).toEqual([
+      "Approve on your computer",
+      "305 118",
+    ]);
+    expect(
+      await screen.findByRole("button", { name: /scan qr code/i }),
+    ).toBeTruthy();
+    expect([link.calls.includes("link_pair_cancel"), link.paired]).toEqual([
+      true,
+      null,
+    ]);
+    expect(screen.queryByRole("alert")).toBe(null);
   });
 
-  it("a scanned QR reaches link_pair byte-for-byte and a cancelled or denied scan leaves paste available with the error shown", async () => {
+  it("a scanned QR reaches link_pair byte-for-byte; a cancelled scan is silent and a failed one says so, leaving paste", async () => {
     // The camera answers through the plugin's own binding, so the default scanner is what runs.
     let camera: () => unknown = () => ({ content: LINK, format: "QR_CODE" });
     const disk: Record<string, unknown> = {};
@@ -237,13 +332,14 @@ describe("mobile entry", () => {
     const MobileApp = await freshMobileApp();
 
     render(<MobileApp />);
-    fireEvent.change(
-      await screen.findByRole("textbox", { name: /phone.s name/i }),
-      { target: { value: "Evan's iPhone" } },
-    );
+    const more = (await screen.findByText("More")).closest("details");
+    if (more) more.open = true;
+    fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
+      target: { value: "Evan's iPhone" },
+    });
     fireEvent.click(screen.getByRole("button", { name: /scan qr code/i }));
 
-    expect(await screen.findByText(PINNED.fingerprint)).toBeTruthy();
+    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
     expect(link.pairs).toEqual([
       { link: LINK, label: "Evan's iPhone", path: "/rpc" },
     ]);
@@ -254,7 +350,8 @@ describe("mobile entry", () => {
     ]);
     expect(stored(calls, disk)).not.toContain(SECRET);
 
-    for (const refusal of ["cancelled", "Permission denied"]) {
+    const shown: (string | null)[] = [];
+    for (const refusal of ["cancelled", "Camera failed"]) {
       cleanup();
       clearMocks();
       camera = () => {
@@ -268,18 +365,20 @@ describe("mobile entry", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: /scan qr code/i }),
       );
+      await new Promise((r) => setTimeout(r, 50));
+      shown.push(screen.queryByRole("alert")?.textContent ?? null);
 
-      expect((await screen.findByRole("alert")).textContent).toContain(refusal);
       expect(refused.pairs).toEqual([]);
-      const paste = screen.getByRole("textbox", { name: /pairing link/i });
-      expect((paste as HTMLInputElement).disabled).toBe(false);
-      expect((paste as HTMLInputElement).value).toBe("");
       await pairWith(LINK);
-      await screen.findByRole("button", { name: /it matches/i });
+      await screen.findByText(/connecting to desktop/i);
       expect(refused.pairs).toEqual([
         { link: LINK, label: expect.any(String), path: "/rpc" },
       ]);
     }
+    expect(shown).toEqual([
+      null,
+      "Couldn't scan. Try again, or paste the link under More.",
+    ]);
   });
 
   it("the device name defaults from the platform and is sent as the label", async () => {
@@ -295,7 +394,7 @@ describe("mobile entry", () => {
       render(<MobileApp />);
       await pairWith(LINK);
 
-      await screen.findByRole("button", { name: /it matches/i });
+      await screen.findByText(/connecting to desktop/i);
       expect(link.pairs).toEqual([
         { link: LINK, label: "iPhone", path: "/rpc" },
       ]);
@@ -303,26 +402,6 @@ describe("mobile entry", () => {
       // The own property shadows jsdom's prototype getter; removing it restores that.
       delete (navigator as { platform?: string }).platform;
     }
-  });
-
-  it("'Pair with a different desktop' calls link_forget and returns to the pair screen", async () => {
-    const link = new FakeNativeLink();
-    const calls = mockPhone({}, link);
-    const MobileApp = await freshMobileApp();
-
-    render(<MobileApp />);
-    await pairWith(LINK);
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: /pair with a different desktop/i,
-      }),
-    );
-
-    expect(
-      await screen.findByRole("textbox", { name: /pairing link/i }),
-    ).toBeTruthy();
-    expect(calls.map((c) => c.cmd)).toContain("link_forget");
-    expect(link.paired).toBe(null);
   });
 
   it("a pinned desktop skips the pair screen and shows its fingerprint as the secure indicator", async () => {
@@ -415,6 +494,133 @@ describe("mobile entry", () => {
     ]);
   });
 
+  // Nothing else reads the fragment, so a v1 link the shape test misses reaches
+  // the native parser, which can only answer "pair again" — the one message
+  // that does not tell the user their DESKTOP is what needs updating.
+  it("a v1 link whose token carries no value is refused the same way", async () => {
+    const link = new FakeNativeLink();
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+    await pairWith(`http://192.168.1.20:4953/#v=2&k=${KEY}&t`);
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /update hylla on the desktop/i,
+    );
+    expect(link.pairs).toEqual([]);
+  });
+
+  // The fingerprint is the user's only check that the link reached their own
+  // desktop. A pin missing one would be shown as `undefined` on the screen that
+  // asks them to compare it, which reads as "nothing to check" rather than "do
+  // not trust this".
+  it("a pinned desktop with no fingerprint is unreadable, not a desktop to confirm", async () => {
+    const link = new FakeNativeLink();
+    link.paired = { host: "192.168.1.20:4953" } as typeof link.paired;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /can't read this phone's pairing/i,
+    );
+  });
+
+  // Any lock-state failure reads as locked. A half-answer that slips through
+  // instead reports `enabled: undefined`, which is the lock silently deciding
+  // it is off.
+  it("a lock state missing a field is refused rather than half-believed", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.lock = { locked: true } as typeof link.lock;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /answered no lock state/i,
+    );
+    expect(screen.getByRole("button", { name: /^unlock$/i })).toBeTruthy();
+  });
+
+  // autoSave is off, so every launch would otherwise write the store to clear a
+  // key that has not been there since the build that wrote it.
+  it("a store with no legacy pairing is read and not rewritten", async () => {
+    const calls = mockPhone({ "link.retry_attempts": 3 });
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+
+    await screen.findByRole("textbox", { name: /pairing link/i });
+    expect(calls.map((c) => c.cmd)).not.toContain("plugin:store|save");
+  });
+
+  // The app switcher snapshots the phone on its way out, so a launch that is
+  // already in the background must paint the cover first, not on the way back.
+  // `hidden` alone is not enough to put the terminal out of reach: the frame
+  // carries its own `display`, so `inert` is what stops a touch or a screen
+  // reader landing on the desktop behind the cover.
+  it("a phone launched in the background covers the terminal and puts it out of reach", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    setVisibility("hidden");
+
+    render(<MobileApp />);
+
+    expect(await screen.findByTestId("privacy-cover")).toBeTruthy();
+    const frame = await screen.findByLabelText("Encrypted link");
+    expect(frame.closest("[inert]")).not.toBe(null);
+
+    act(() => setVisibility("visible"));
+    expect(screen.queryByTestId("privacy-cover")).toBe(null);
+    expect(frame.closest("[inert]")).toBe(null);
+  });
+
+  // Reading the lock takes a native round trip. Rendering nothing meanwhile is
+  // a blank screen a person cannot tell from a hung app.
+  it("says it is checking the lock rather than painting nothing", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    hang(["phone_lock_state"]);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+
+    expect(
+      await screen.findByRole("status", { name: /checking lock/i }),
+    ).toBeTruthy();
+  });
+
+  // The only act that clears an unreadable pairing is slow and native. A second
+  // tap on a button that looks untouched sends a second forget, and the screen
+  // never says the first was heard.
+  it("the way out of an unreadable pairing says it is running and takes one tap", async () => {
+    const link = new FakeNativeLink();
+    link.refuseStatus = "stored desktop pin is unreadable; forget the link";
+    mockPhone({}, link);
+    const forgets = hang(["link_forget"]);
+    const MobileApp = await freshMobileApp();
+
+    render(<MobileApp />);
+    const out = await screen.findByRole("button", {
+      name: /forget link and pair again/i,
+    });
+    fireEvent.click(out);
+
+    const busy = await screen.findByRole("button", { name: /forgetting/i });
+    fireEvent.click(busy);
+    expect([busy.hasAttribute("disabled"), forgets]).toEqual([
+      true,
+      ["link_forget"],
+    ]);
+  });
+
   it("does not enable custom window chrome on ios", async () => {
     vi.doMock("@tauri-apps/plugin-os", () => ({ platform: () => "ios" }));
     const p = await import("@/lib/platform");
@@ -492,7 +698,7 @@ class NativeDesktop {
         return {
           kind: "ERR",
           id,
-          message: `"${call.cmd}" is not declared in remote_terminal.commands`,
+          message: `"${call.cmd}" is not declared in Settings > Pairing > What the phone may start`,
         };
     }
   }
@@ -562,9 +768,25 @@ function mockPhoneLocal(disk: Record<string, unknown>): void {
   mockWindows("main");
 }
 
+/** The declarations the phone shell seeds into an empty store at launch. */
+function shippedPhoneStore(): Record<string, unknown> {
+  return JSON.parse(
+    readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../mobile/src-tauri/defaults/phone-link.json",
+      ),
+      "utf8",
+    ),
+  );
+}
+
+/** A redial waits out the shipped first backoff step before it dials. */
+const REDIAL = { timeout: 10_000 };
+
 async function bootPaired() {
   desktop.link.paired = PINNED;
-  mockPhoneLocal({});
+  mockPhoneLocal(shippedPhoneStore());
   const MobileApp = await freshMobileApp();
   render(<MobileApp />);
   // The status bar is App's own: nothing in the phone shell draws a footer.
@@ -628,7 +850,7 @@ describe("phone boot", () => {
     delete doc.hidden;
   });
 
-  it("a paired boot mounts App; its first remote calls include get_launch_dir and never pty_close_all", async () => {
+  it("a paired boot mounts App; its first remote calls include get_launch_dir and never the desktop's reload lifecycle", async () => {
     const socket = await bootPaired();
 
     expect(socket.link.opened).toEqual(["/rpc"]);
@@ -638,8 +860,14 @@ describe("phone boot", () => {
     );
     const remote = socket.calls.map((c) => c.cmd);
     expect(remote[0]).toBe("get_launch_dir");
-    expect(remote).not.toContain("pty_close_all");
-    expect(attempted).not.toContain("pty_close_all");
+    for (const cmd of [
+      "pty_detach_all",
+      "pty_reap_unclaimed",
+      "pty_reattach",
+    ]) {
+      expect(remote, cmd).not.toContain(cmd);
+      expect(attempted, cmd).not.toContain(cmd);
+    }
     expect(screen.queryByText(/insecure: plaintext/i)).toBe(null);
   }, 90_000);
 
@@ -785,7 +1013,11 @@ describe("phone boot", () => {
     fireEvent.click(screen.getByRole("button", { name: /^connected$/i }));
 
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
-    await waitFor(() => expect(link()).toContain("Disconnected"));
+    await waitFor(
+      () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
+      REDIAL,
+    );
+    await waitFor(() => expect(link()).toContain("Connected"));
   }, 90_000);
 
   // The indicator's own controls: hold the link now, and let it back.
@@ -806,20 +1038,28 @@ describe("phone boot", () => {
     await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
   }, 90_000);
 
-  it("a dropped link shows a reconnect banner and Reconnect dials the desktop again", async () => {
+  it("a desktop that stays away is retried, then named with a Try again that dials it", async () => {
     const socket = await bootPaired();
+    socket.link.unreachable = true;
     act(() => socket.link.end({ kind: "error", message: "desktop went away" }));
 
-    const again = await screen.findByRole("button", { name: /reconnect/i });
-    expect(screen.getByText(/desktop went away/)).toBeTruthy();
+    // The shipped bounds run to their end before the phone asks for a tap.
+    const again = await screen.findByRole(
+      "button",
+      { name: /try again/i },
+      { timeout: 60_000 },
+    );
+    expect(screen.getByText(/can't reach the desktop/i)).toBeTruthy();
+    // The tabs stay: a drop never unmounts the desktop's App.
     expect(screen.getByRole("contentinfo")).toBeTruthy();
+    socket.link.unreachable = false;
     fireEvent.click(again);
 
     await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /reconnect/i })).toBe(null),
+      expect(screen.queryByRole("button", { name: /try again/i })).toBe(null),
     );
-  }, 90_000);
+  }, 120_000);
 
   // iOS freezes the process, so the native side reports the socket it lost
   // while suspended only once the app is already back in front. Opening the app
@@ -831,10 +1071,16 @@ describe("phone boot", () => {
     act(() => setVisibility("visible"));
     act(() => socket.link.end({ kind: "error", message: "the phone slept" }));
 
-    await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /reconnect/i })).toBe(null),
+    await waitFor(
+      () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
+      REDIAL,
     );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Encrypted link").textContent).toContain(
+        "Connected",
+      ),
+    );
+    expect(screen.queryByRole("button", { name: /try again/i })).toBe(null);
   }, 90_000);
 
   /** Every attach the phone made, oldest first. */
@@ -862,9 +1108,9 @@ describe("phone boot", () => {
     expect(await screen.findByText(/desktop 11/)).toBeTruthy();
   }, 90_000);
 
-  // The lock/unlock round trip through a REAL RpcClient: its close is what
-  // marks the link lost, and only that lets the attached session reattach.
-  it("reattaches the mirrored session after the link drops and comes back", async () => {
+  // A drop and its redial through a REAL RpcClient: its close is what marks
+  // the link lost, and only that lets the attached session reattach.
+  it("reattaches the mirrored session after the link drops, with no tap anywhere", async () => {
     desktop = new NativeDesktop();
     desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 200 }];
     const socket = await bootPaired();
@@ -872,11 +1118,12 @@ describe("phone boot", () => {
       timeout: 20_000,
     });
 
-    act(() => socket.link.end({ kind: "error", message: "phone locked" }));
-    fireEvent.click(await screen.findByRole("button", { name: /reconnect/i }));
+    act(() => socket.link.end({ kind: "error", message: "wifi dropped" }));
 
-    await waitFor(() => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]));
-    // Nothing the user does drives this one: the link coming back is enough.
+    await waitFor(
+      () => expect(socket.link.opened).toEqual(["/rpc", "/rpc"]),
+      REDIAL,
+    );
     await waitFor(() => expect(attached(socket)).toEqual([5, 5]), {
       timeout: 20_000,
     });

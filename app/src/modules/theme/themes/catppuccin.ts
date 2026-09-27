@@ -25,6 +25,7 @@ export const catppuccin: Theme = {
         accent: "#313244",
         accentForeground: "#cdd6f4",
         destructive: "#f38ba8",
+        destructiveForeground: "#1e1e2e",
         border: "rgba(205,214,244,0.10)",
         input: "rgba(205,214,244,0.14)",
         ring: "#cba6f7",
@@ -74,10 +75,13 @@ export const catppuccin: Theme = {
         secondary: "#e6e9ef",
         secondaryForeground: "#4c4f69",
         muted: "#e6e9ef",
-        mutedForeground: "#6c6f85",
+        // Subtext1, not Subtext0: Subtext0 on Mantle is 4.06:1, under AA for
+        // body text; Subtext1 clears Mantle, Base and Crust (5.14, 5.53, 4.73).
+        mutedForeground: "#5c5f77",
         accent: "#e6e9ef",
         accentForeground: "#4c4f69",
         destructive: "#d20f39",
+        destructiveForeground: "#eff1f5",
         border: "rgba(76,79,105,0.12)",
         input: "rgba(76,79,105,0.16)",
         ring: "#8839ef",

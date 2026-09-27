@@ -18,12 +18,34 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    COVERAGE_FLOOR, act, case_guard, env_guard, exact_pins, foundation, prepush,
-    test_doubles_guard, workflow_drift,
+    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, env_guard,
+    exact_pins, fmt_gate, foundation, prepush, test_doubles_guard, workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 pub const COVERAGE_WORKFLOW: &str = ".github/workflows/coverage.yml";
+pub const SECURITY_WORKFLOW: &str = ".github/workflows/security.yml";
+/// The one workflow that publishes rather than checks: it owes no `ci-job` entry point, and it is
+/// the only one whose token may hold a write scope.
+pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+
+/// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
+/// so `every_shipped_lockfile_is_scanned` fails when a tracked one is absent.
+pub const SCANNED_LOCKFILES: &[&str] = &[
+    "Cargo.lock",
+    "app/src-tauri/Cargo.lock",
+    "mobile/src-tauri/Cargo.lock",
+    "app/pnpm-lock.yaml",
+    "mobile/pnpm-lock.yaml",
+];
+/// The Cargo graphs behind the Cargo lockfiles above, for cargo-deny.
+pub const DENY_MANIFESTS: &[&str] = &[
+    "Cargo.toml",
+    "app/src-tauri/Cargo.toml",
+    "mobile/src-tauri/Cargo.toml",
+];
+/// The vitest projects `frontend-unit` runs.
+pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
 /// The workflow job that evaluates path filters for a PR. A meta job, not a check.
 pub const SELECTOR_JOB: &str = "changes";
 
@@ -106,6 +128,22 @@ const NEXTEST: Tool = Tool {
     hint: "cargo install --locked cargo-nextest",
 };
 
+/// Reports, not Runs: the shim exits 0 with empty stdout when the binary behind it dies on load,
+/// so only a printed version distinguishes present from unrunnable.
+const CLIPPY: Tool = Tool {
+    what: "clippy",
+    probe: Probe::Reports("cargo", &["clippy", "--version"], "clippy "),
+    hint: "rustup component add clippy, and put rustup's bin dir ahead of any Homebrew rust \
+           on PATH",
+};
+
+const CARGO_DENY: Tool = Tool {
+    what: "cargo-deny",
+    probe: Probe::Runs("cargo", &["deny", "--version"]),
+    hint: "install cargo-deny 0.20.2 (the version the workflows pin): \
+           cargo install --locked cargo-deny@0.20.2",
+};
+
 /// What cannot reach the Tauri suites. Each entry is prose or process state that no build
 /// compiles and no test reads — `out_of_tree_reads_are_never_on_the_unaffected_list` scans every
 /// crate those suites build for manifest-relative and `include*!` reads and fails if one lands
@@ -129,9 +167,13 @@ pub const TAURI_UNAFFECTED: &[Unaffected] = &[
     // The nightly workflow; ci.yml itself stays selected.
     Unaffected::File(".github/workflows/coverage.yml"),
 ];
-/// The crates the Tauri suites build; their path-dependency closure is what the read scan covers.
-#[cfg(test)]
-pub const TAURI_MANIFESTS: &[&str] = &["app/src-tauri/Cargo.toml", "mobile/src-tauri/Cargo.toml"];
+/// The crates the Tauri suites build, each with the `CARGO_TARGET_DIR` suffix that keeps it off
+/// the workspace's artifacts. Both are excluded from the workspace, so every `--workspace` tool
+/// is blind to them and whatever reaches them has to name them here.
+pub const TAURI_MANIFESTS: &[(&str, &str)] = &[
+    ("mobile/src-tauri/Cargo.toml", "-mobile"),
+    ("app/src-tauri/Cargo.toml", "-tauri"),
+];
 
 pub const JOBS: &[Job] = &[
     Job {
@@ -141,16 +183,16 @@ pub const JOBS: &[Job] = &[
         per_push: true,
         filter: Filter::Always,
         tools: &[
+            // Reports, not Runs: the shim exits 0 with empty stdout when the binary behind it
+            // dies on load, so only a printed version distinguishes present from unrunnable.
             Tool {
                 what: "rustfmt",
-                probe: Probe::Runs("cargo", &["fmt", "--version"]),
-                hint: "rustup component add rustfmt",
+                probe: Probe::Reports("cargo", &["fmt", "--version"], "rustfmt "),
+                hint: "rustup component add rustfmt, and put rustup's bin dir ahead of any \
+                       Homebrew rust on PATH",
             },
-            Tool {
-                what: "clippy",
-                probe: Probe::Runs("cargo", &["clippy", "--version"]),
-                hint: "rustup component add clippy",
-            },
+            CLIPPY,
+            CARGO_DENY,
             Tool {
                 what: "python3",
                 probe: Probe::OnPath(&["python3"]),
@@ -194,6 +236,49 @@ pub const JOBS: &[Job] = &[
         ],
     },
     Job {
+        name: "frontend-unit",
+        workflow: CI_WORKFLOW,
+        host: Host::Any,
+        per_push: true,
+        filter: Filter::Always,
+        tools: &[
+            Tool {
+                what: "node",
+                probe: Probe::OnPath(&["node"]),
+                hint: "install the Node version app/package.json's engines declare",
+            },
+            Tool {
+                what: "app/node_modules/.bin/vitest",
+                probe: Probe::File("app/node_modules/.bin/vitest"),
+                hint: "cd app && pnpm install --frozen-lockfile",
+            },
+            Tool {
+                what: "mobile/node_modules/.bin/vitest",
+                probe: Probe::File("mobile/node_modules/.bin/vitest"),
+                hint: "cd mobile && pnpm install --frozen-lockfile",
+            },
+        ],
+    },
+    // `per_push: true` blocks a push while an advisory is open, which is the tier working. An open
+    // advisory is answered by the dependency bump, never by demoting the tier that found it.
+    Job {
+        name: "deps-security",
+        workflow: SECURITY_WORKFLOW,
+        host: Host::Any,
+        per_push: true,
+        filter: Filter::Always,
+        tools: &[
+            Tool {
+                what: "osv-scanner",
+                probe: Probe::Runs("osv-scanner", &["--version"]),
+                hint: "install osv-scanner 2.6.0 (the version .github/workflows/security.yml \
+                       pins): brew install osv-scanner, or \
+                       https://github.com/google/osv-scanner/releases",
+            },
+            CARGO_DENY,
+        ],
+    },
+    Job {
         name: "test",
         workflow: CI_WORKFLOW,
         host: Host::Any,
@@ -232,7 +317,7 @@ pub const JOBS: &[Job] = &[
         host: Host::MacOs,
         per_push: true,
         filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
-        tools: &[NEXTEST],
+        tools: &[CLIPPY, NEXTEST],
     },
     Job {
         name: "coverage",
@@ -268,6 +353,9 @@ enum Action {
 struct Step {
     label: String,
     action: Action,
+    /// Whether the steps after it still run when it fails. A step that only reports on state
+    /// another step cannot change hides the rest of the job by stopping it.
+    independent: bool,
 }
 
 fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
@@ -280,6 +368,7 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
             cwd: root.to_path_buf(),
             target_dir: None,
         },
+        independent: false,
     }
 }
 
@@ -287,7 +376,13 @@ fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
     Step {
         label: label.to_owned(),
         action: Action::Task(f),
+        independent: false,
     }
+}
+
+fn independent(mut step: Step) -> Step {
+    step.independent = true;
+    step
 }
 
 fn in_dir(mut step: Step, cwd: PathBuf) -> Step {
@@ -315,41 +410,80 @@ fn foundation_locked(root: &Path) -> Result<()> {
     foundation::check(root, &["--locked".to_owned()])
 }
 
+fn bans_files(root: &Path) -> Result<()> {
+    dep_hygiene::bans_files_check(root)
+}
+
+/// The lint steps that format, build or run suites, after the manifest-only guards.
+fn lint_build_steps(root: &Path) -> Vec<Step> {
+    vec![
+        // A Task, not a `cargo fmt` command: exit status alone cannot tell a clean tree from a
+        // rustfmt that never ran, and both are exit 0 (fmt_gate).
+        task("cargo fmt --all -- --check", fmt_gate::check),
+        cmd(
+            root,
+            "cargo",
+            &[
+                "clippy",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
+        // The sweep deletes scratch without asking, so its guards need a test nothing skips.
+        cmd(root, "python3", &["-B", ".claude/tools/reap_test.py"]),
+        cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
+        // land.py commits and merges; its refusals are what stop a bad merge.
+        cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
+        // targetgc.py must stay report-only; its suite locks the absence of a delete path.
+        cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
+        // The device sweep deletes simulators and containers; its refusals need the same lock.
+        cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
+        // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
+        // a refusal that has quietly stopped firing.
+        cmd(
+            root,
+            "python3",
+            &["-B", ".claude/hooks/cargo_target_guard_test.py"],
+        ),
+    ]
+}
+
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
     match job.name {
-        "lint" => vec![
-            task("workflow drift", workflow_drift::check),
-            task("case collisions", case_guard::check),
-            task("env-guard", env_guard::check),
-            task("test-doubles-guard", test_doubles_guard::check),
-            // Here rather than only in `cargo xtask ci`: this job's filter is
-            // Always, so it is the one tier that sees a package.json-only
-            // change, and the FE half of the rule is unguarded anywhere else.
-            task("exact-pins", exact_pins::check),
-            cmd(root, "cargo", &["fmt", "--all", "--", "--check"]),
-            cmd(
-                root,
-                "cargo",
-                &[
-                    "clippy",
-                    "--all-targets",
-                    "--all-features",
-                    "--workspace",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
-            ),
-            // The sweep deletes scratch without asking, so its guards need a test nothing skips.
-            cmd(root, "python3", &["-B", ".claude/tools/reap_test.py"]),
-            cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
-            // land.py commits and merges; its refusals are what stop a bad merge.
-            cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
-            // targetgc.py must stay report-only; its suite locks the absence of a delete path.
-            cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
-            // The device sweep deletes simulators and containers; its refusals need the same lock.
-            cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
-        ],
+        "lint" => {
+            let mut out = vec![
+                task("workflow drift", workflow_drift::check),
+                task("action pins", action_pins::check),
+                // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
+                // ignore no date governs is the one nobody re-reads.
+                task("advisory ignores", advisory_ignores::check),
+                task("case collisions", case_guard::check),
+                task("env-guard", env_guard::check),
+                task("test-doubles-guard", test_doubles_guard::check),
+                // Here rather than only in `cargo xtask ci`: this job's filter is
+                // Always, so it is the one tier that sees a package.json-only
+                // change, and the FE half of the rule is unguarded anywhere else.
+                task("exact-pins", exact_pins::check),
+            ];
+            // Duplicate dependencies and silenced unused ones (DL-401), every graph. Independent:
+            // each reads the manifests alone, so a red one must not hide the others or the build
+            // checks after it. cargo-shear itself is absent until approved (DL-382).
+            out.push(independent(task("bans files", bans_files)));
+            out.push(independent(task(
+                "unused-dep ignore reasons",
+                dep_hygiene::ignore_reasons_check,
+            )));
+            for args in dep_hygiene::duplicate_args() {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                out.push(independent(cmd(root, "cargo", &args)));
+            }
+            out.extend(lint_build_steps(root));
+            out
+        }
         // Binaries run from node_modules/.bin, never through a pnpm script: the script
         // indirection has masked an exit status. Absolute, because a relative program path is
         // resolved against xtask's cwd or the child's depending on the platform.
@@ -380,6 +514,66 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 in_dir(cmd(root, bin.join("biome"), &["lint", "."]), app.clone()),
                 in_dir(cmd(root, bin.join("biome"), &["format", "."]), app),
             ]
+        }
+        // `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run
+        // from each project dir so vitest finds that project's config. `--allowOnly=false`
+        // because vitest's default is `!process.env.CI`: unset locally, a stray `.only` narrows the
+        // suite to itself and the local verdict disagrees with the hosted one. Independent, so a red
+        // project cannot hide another's verdict.
+        "frontend-unit" => std::iter::once(task("vitest projects", vitest_projects_check))
+            .chain(VITEST_PROJECTS.iter().map(|p| {
+                let dir = root.join(p);
+                in_dir(
+                    cmd(
+                        root,
+                        dir.join("node_modules/.bin/vitest"),
+                        &["run", "--allowOnly=false"],
+                    ),
+                    dir,
+                )
+            }))
+            .map(independent)
+            .collect(),
+        // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
+        // entry included, is red until fixed or ignored with a dated reason in osv-scanner.toml.
+        // An explicit `--config` applies that one file to every lockfile; without it osv-scanner
+        // reads a config only from each lockfile's own directory.
+        "deps-security" => {
+            let mut osv = vec![
+                "scan",
+                "source",
+                "--config",
+                "osv-scanner.toml",
+                "--all-vulns",
+            ];
+            for l in SCANNED_LOCKFILES {
+                osv.extend_from_slice(&["--lockfile", l]);
+            }
+            let mut out = vec![cmd(root, "osv-scanner", &osv)];
+            // `--config` and `--manifest-path` are cargo-deny's own options, so both precede
+            // `check`; after it they parse as the WHICH positional and the run dies on usage.
+            // Bans are named out: duplicates are judged per graph by `lint` (dep_hygiene), and
+            // deny.toml carries no `[bans]`, whose defaults would warn on every duplicate here.
+            for m in DENY_MANIFESTS {
+                out.push(cmd(
+                    root,
+                    "cargo",
+                    &[
+                        "deny",
+                        "--manifest-path",
+                        m,
+                        "--config",
+                        "deny.toml",
+                        "check",
+                        "advisories",
+                        "licenses",
+                        "sources",
+                    ],
+                ));
+            }
+            // Each scanner judges the same lockfiles on a different axis, and one open advisory
+            // would otherwise hide the licence, bans and sources verdicts behind it.
+            out.into_iter().map(independent).collect()
         }
         // Build and run are separate steps so a log localizes a build-phase death from a hang.
         "test" => vec![
@@ -412,12 +606,23 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
             task("foundation known-red ratchet", foundation_locked),
         ],
+        // Clippy here and nowhere else: the lint job's clippy is `--workspace`, which cannot see a
+        // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
+        // `run()` and a green suite. It rides this job because this job already builds both trees.
         "tauri-suites" => {
             let mut out = Vec::new();
-            for (manifest, suffix) in [
-                ("mobile/src-tauri/Cargo.toml", "-mobile"),
-                ("app/src-tauri/Cargo.toml", "-tauri"),
-            ] {
+            for (manifest, suffix) in TAURI_MANIFESTS {
+                let lint = &[
+                    "clippy",
+                    "--locked",
+                    "--manifest-path",
+                    manifest,
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ][..];
+                out.push(with_sibling_target(cmd(root, "cargo", lint), suffix));
                 for tail in [&["--no-run"][..], &["--no-fail-fast"][..]] {
                     let mut args = vec!["nextest", "run", "--locked", "--manifest-path", manifest];
                     args.extend_from_slice(tail);
@@ -611,32 +816,47 @@ fn run_jobs(
 }
 
 fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
+    let mut failed: Vec<&str> = Vec::new();
     for step in steps {
         println!("\n\x1b[1m▶ {}\x1b[0m", step.label);
-        match &step.action {
-            Action::Task(f) => f(root).with_context(|| format!("step failed: {}", step.label))?,
-            Action::Cmd {
-                program,
-                args,
-                cwd,
-                target_dir,
-            } => {
-                let mut c = Command::new(program);
-                c.args(args).current_dir(cwd);
-                if let Some(dir) = target_dir {
-                    println!("  CARGO_TARGET_DIR={}", dir.display());
-                    c.env("CARGO_TARGET_DIR", dir);
-                }
-                let status = c
-                    .status()
-                    .with_context(|| format!("failed to spawn `{}`", step.label))?;
-                if !status.success() {
-                    bail!("step failed: `{}` exited with {status}", step.label);
-                }
+        if let Err(e) = run_step(root, step) {
+            eprintln!("\x1b[31m{e:#}\x1b[0m");
+            failed.push(&step.label);
+            if !step.independent {
+                break;
             }
         }
     }
-    Ok(())
+    match failed.len() {
+        0 => Ok(()),
+        n => bail!("{n} step(s) failed: {}", failed.join("; ")),
+    }
+}
+
+fn run_step(root: &Path, step: &Step) -> Result<()> {
+    match &step.action {
+        Action::Task(f) => f(root).with_context(|| format!("step failed: {}", step.label)),
+        Action::Cmd {
+            program,
+            args,
+            cwd,
+            target_dir,
+        } => {
+            let mut c = Command::new(program);
+            c.args(args).current_dir(cwd);
+            if let Some(dir) = target_dir {
+                println!("  CARGO_TARGET_DIR={}", dir.display());
+                c.env("CARGO_TARGET_DIR", dir);
+            }
+            let status = c
+                .status()
+                .with_context(|| format!("failed to spawn `{}`", step.label))?;
+            if !status.success() {
+                bail!("step failed: `{}` exited with {status}", step.label);
+            }
+            Ok(())
+        }
+    }
 }
 
 fn probe(root: &Path, p: &Probe) -> bool {
@@ -775,6 +995,73 @@ fn collect_dep_tables<'a>(t: &'a toml::Table, out: &mut Vec<&'a toml::Table>) {
             out.push(d);
         }
     }
+}
+
+/// The directories holding a vitest project, read from the tracked `files`.
+///
+/// A project is a dir with a `vitest.config.*` or `vitest.workspace.*`, or a `package.json` or
+/// `vite.config.*` naming vitest at all: `mobile/` has no config file and runs on vitest's defaults.
+/// The text test over-reads on purpose — a dir wrongly read as a project is a loud refusal, a dir
+/// missed is a suite no gate runs. `docs/` and `fixtures/` are frozen captures, never run.
+fn vitest_projects_in(
+    files: &[&str],
+    read: &dyn Fn(&str) -> Result<String>,
+) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for f in files {
+        if f.starts_with("docs/") || f.starts_with("fixtures/") {
+            continue;
+        }
+        let (dir, name) = f.rsplit_once('/').unwrap_or((".", f));
+        let project = if name.starts_with("vitest.config.") || name.starts_with("vitest.workspace.")
+        {
+            true
+        } else if name == "package.json" || name.starts_with("vite.config.") {
+            read(f)?.contains("vitest")
+        } else {
+            false
+        };
+        if project {
+            out.insert(dir.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// `VITEST_PROJECTS` against the projects the tree holds, both ways.
+fn vitest_projects_problems(found: &BTreeSet<String>) -> Vec<String> {
+    let listed: BTreeSet<String> = VITEST_PROJECTS.iter().map(|p| (*p).to_owned()).collect();
+    let mut out: Vec<String> = found
+        .difference(&listed)
+        .map(|d| {
+            format!(
+                "{d}/ holds a vitest project that VITEST_PROJECTS in xtask/src/ci_job.rs does not \
+                 name, so no gate runs its suite"
+            )
+        })
+        .collect();
+    out.extend(listed.difference(found).map(|d| {
+        format!("VITEST_PROJECTS names {d}/, which holds no vitest project in the tracked tree")
+    }));
+    out
+}
+
+fn vitest_projects_check(root: &Path) -> Result<()> {
+    let tracked = git(root, &["ls-files"])?
+        .context("`git ls-files` failed, so the vitest projects in the tree cannot be listed")?;
+    let files: Vec<&str> = tracked.lines().collect();
+    let found = vitest_projects_in(&files, &|f| {
+        std::fs::read_to_string(root.join(f)).with_context(|| format!("reading {f}"))
+    })?;
+    let problems = vitest_projects_problems(&found);
+    if problems.is_empty() {
+        println!("vitest projects: {}", VITEST_PROJECTS.join(", "));
+        return Ok(());
+    }
+    for p in &problems {
+        eprintln!("  {p}");
+    }
+    bail!("{} vitest project problem(s), listed above", problems.len())
 }
 
 #[cfg(test)]
@@ -1050,7 +1337,7 @@ mod tests {
     use super::*;
 
     fn root() -> PathBuf {
-        crate::workspace_root()
+        crate::workspace_root().expect("the test binary runs inside the workspace")
     }
 
     fn names(_root: &Path, files: &[&str]) -> Vec<&'static str> {
@@ -1104,7 +1391,13 @@ mod tests {
     fn a_docs_only_change_selects_every_job_but_tauri_suites() {
         assert_eq!(
             names(&root(), &["docs/HANDOFF.md"]),
-            ["lint", "frontend-static", "test"]
+            [
+                "lint",
+                "frontend-static",
+                "frontend-unit",
+                "deps-security",
+                "test"
+            ]
         );
     }
 
@@ -1112,8 +1405,290 @@ mod tests {
     fn a_remote_link_change_selects_tauri_suites() {
         assert_eq!(
             names(&root(), &["crates/hylla-remote-link/src/lib.rs"]),
-            ["lint", "frontend-static", "test", "tauri-suites"]
+            [
+                "lint",
+                "frontend-static",
+                "frontend-unit",
+                "deps-security",
+                "test",
+                "tauri-suites"
+            ]
         );
+    }
+
+    fn labels(job: &str) -> Vec<String> {
+        steps(self::job(job).unwrap(), &root())
+            .into_iter()
+            .map(|s| s.label)
+            .collect()
+    }
+
+    /// A Python suite dropped from `lint` is a set of refusals no gate runs.
+    #[test]
+    fn lint_runs_every_guard_suite() {
+        let l = labels("lint");
+        for suite in [
+            ".claude/tools/reap_test.py",
+            ".claude/tools/worktrees_test.py",
+            ".claude/tools/land_test.py",
+            ".claude/tools/targetgc_test.py",
+            ".claude/tools/devices_test.py",
+            ".claude/hooks/cargo_target_guard_test.py",
+        ] {
+            let want = format!("python3 -B {suite}");
+            assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
+        }
+    }
+
+    /// Watch mode never exits, and a project missing from the list is a suite no gate runs.
+    #[test]
+    fn frontend_unit_runs_every_vitest_project_once_and_exits() {
+        let l = labels("frontend-unit");
+        for p in ["app", "mobile"] {
+            let want = format!("{p}/node_modules/.bin/vitest run --allowOnly=false");
+            assert_eq!(
+                l.iter().filter(|s| s.ends_with(&want)).count(),
+                1,
+                "{want}: {l:?}"
+            );
+        }
+        // Every vitest invocation, not the two named above.
+        let runs: Vec<&String> = l.iter().filter(|s| s.contains("/vitest ")).collect();
+        assert_eq!(runs.len(), VITEST_PROJECTS.len(), "{l:?}");
+        assert!(
+            runs.iter().all(|s| s.contains("--allowOnly=false")),
+            "{l:?}"
+        );
+    }
+
+    /// A red app suite must not hide mobile's verdict: the same reasoning `deps-security` uses.
+    #[test]
+    fn every_frontend_unit_step_runs_whatever_a_sibling_reports() {
+        let s = steps(job("frontend-unit").unwrap(), &root());
+        assert_eq!(s.len(), 1 + VITEST_PROJECTS.len());
+        assert!(s.iter().all(|x| x.independent));
+    }
+
+    #[test]
+    fn the_real_tree_holds_exactly_the_listed_vitest_projects() {
+        vitest_projects_check(&root()).unwrap();
+    }
+
+    /// Each marker shape alone makes a project, and the list is held to the tree both ways.
+    #[test]
+    fn a_vitest_project_the_list_does_not_name_is_red() {
+        let text = |f: &str| -> Result<String> {
+            Ok(match f {
+                "app/vite.config.ts" => "import { configDefaults } from \"vitest/config\";",
+                "mobile/package.json" | "web/package.json" => {
+                    "{\"devDependencies\":{\"vitest\":\"4.1.11\"}}"
+                }
+                "docs/evidence/x/package.json" => "{\"devDependencies\":{\"vitest\":\"1.0.0\"}}",
+                _ => "{}",
+            }
+            .to_owned())
+        };
+        let found = |files: &[&str]| vitest_projects_in(files, &text).unwrap();
+        let real = [
+            "app/vite.config.ts",
+            "mobile/package.json",
+            "docs/evidence/x/package.json",
+        ];
+        assert!(vitest_projects_problems(&found(&real)).is_empty());
+        for extra in [
+            "web/package.json",
+            "site/vitest.config.mts",
+            "lib/vitest.workspace.ts",
+        ] {
+            let mut files = real.to_vec();
+            files.push(extra);
+            let p = vitest_projects_problems(&found(&files));
+            let dir = extra.split('/').next().unwrap();
+            assert!(
+                p.iter()
+                    .any(|m| m.starts_with(&format!("{dir}/ holds a vitest project"))),
+                "{extra}: {p:?}"
+            );
+        }
+        // A package.json that never names vitest is no project.
+        let mut files = real.to_vec();
+        files.push("other/package.json");
+        assert!(vitest_projects_problems(&found(&files)).is_empty());
+        // A listed project the tree no longer holds is red too.
+        let p = vitest_projects_problems(&found(&["app/vite.config.ts"]));
+        assert!(p.iter().any(|m| m.contains("names mobile/")), "{p:?}");
+    }
+
+    /// Root `Cargo.toml`'s `workspace.exclude`, as manifest paths.
+    fn workspace_excluded() -> Vec<String> {
+        read_toml(&root().join("Cargo.toml")).unwrap()["workspace"]["exclude"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| format!("{}/Cargo.toml", v.as_str().unwrap()))
+            .collect()
+    }
+
+    /// Which of `manifests` no label in `l` lints with warnings denied.
+    fn unlinted(l: &[String], manifests: &[String]) -> Vec<String> {
+        manifests
+            .iter()
+            .filter(|m| {
+                !l.iter().any(|s| {
+                    s.starts_with("cargo clippy ")
+                        && s.contains(&format!("--manifest-path {m} "))
+                        && s.ends_with("-- -D warnings")
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// `--workspace` cannot reach a workspace-excluded manifest, so a Tauri crate reduced to a
+    /// dead `run()` lints clean everywhere else and its suite stays green.
+    #[test]
+    fn every_workspace_excluded_manifest_is_linted_by_name() {
+        let excluded = workspace_excluded();
+        assert!(!excluded.is_empty());
+        for m in &excluded {
+            assert!(
+                TAURI_MANIFESTS.iter().any(|(t, _)| t == m),
+                "{m} is excluded from the workspace and named by no job: {TAURI_MANIFESTS:?}"
+            );
+        }
+        let l = labels("tauri-suites");
+        assert_eq!(unlinted(&l, &excluded), Vec::<String>::new(), "{l:?}");
+    }
+
+    /// The control on the check above: it reads its input, so dropping one manifest's step names
+    /// that manifest rather than passing.
+    #[test]
+    fn the_lint_scan_catches_a_job_that_skips_one_manifest() {
+        let excluded = workspace_excluded();
+        let dropped = &excluded[0];
+        let kept: Vec<String> = labels("tauri-suites")
+            .into_iter()
+            .filter(|s| !(s.starts_with("cargo clippy ") && s.contains(dropped)))
+            .collect();
+        assert_eq!(unlinted(&kept, &excluded), vec![dropped.clone()]);
+    }
+
+    #[test]
+    fn deps_security_scans_every_lockfile_and_every_cargo_graph() {
+        let l = labels("deps-security");
+        let osv = l.iter().find(|s| s.starts_with("osv-scanner ")).unwrap();
+        assert!(osv.contains("--all-vulns"), "{osv}");
+        assert!(osv.contains("--config osv-scanner.toml"), "{osv}");
+        for lock in SCANNED_LOCKFILES {
+            assert!(osv.contains(&format!("--lockfile {lock}")), "{lock}: {osv}");
+        }
+        // Order, not just presence: cargo-deny reads `--config` only before the subcommand, and
+        // after it the run dies on usage rather than on a finding.
+        for m in DENY_MANIFESTS {
+            assert!(
+                l.iter().any(|s| s.contains(&format!(
+                    "deny --manifest-path {m} --config deny.toml check advisories licenses sources"
+                ))),
+                "{m}: {l:?}"
+            );
+        }
+    }
+
+    /// DL-401: a dropped graph is a set of duplicated crates no gate sees. The checks read
+    /// manifests only, so they run before the build steps and do not stop them. cargo-shear is
+    /// a new tool awaiting approval (DL-382): until then no lint step or required tool names it,
+    /// and this test is the line to flip when it is approved.
+    #[test]
+    fn lint_checks_duplicate_deps_and_ignore_reasons_in_every_graph() {
+        let s = steps(job("lint").unwrap(), &root());
+        let l: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
+        let fmt = l.iter().position(|x| x.starts_with("cargo fmt")).unwrap();
+        for m in DENY_MANIFESTS {
+            let deny = format!(
+                "cargo deny --manifest-path {m} --config {} check bans",
+                dep_hygiene::bans_file(m)
+            );
+            let at = l.iter().position(|x| x.starts_with(&deny));
+            assert!(at.is_some_and(|i| i < fmt), "{deny}: {l:?}");
+            assert!(s[at.unwrap()].independent, "{deny}");
+        }
+        for label in ["bans files", "unused-dep ignore reasons"] {
+            let at = l.iter().position(|x| *x == label);
+            assert!(at.is_some_and(|i| i < fmt), "{label}: {l:?}");
+            assert!(s[at.unwrap()].independent, "{label}");
+        }
+        assert!(!l.iter().any(|x| x.contains("shear")), "{l:?}");
+        let tools: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
+        assert!(tools.contains(&"cargo-deny"), "{tools:?}");
+        assert!(!tools.contains(&"cargo-shear"), "{tools:?}");
+    }
+
+    /// osv-scanner judges vulnerabilities; cargo-deny judges yanked crates, licences and sources.
+    /// One open advisory must not decide whether the licence allowlist is ever applied.
+    #[test]
+    fn every_deps_security_scanner_runs_whatever_a_sibling_reports() {
+        let s = steps(job("deps-security").unwrap(), &root());
+        assert_eq!(
+            s.len(),
+            1 + DENY_MANIFESTS.len(),
+            "{:?}",
+            labels("deps-security")
+        );
+        assert!(s.iter().all(|x| x.independent));
+        // Build then run: a second nextest over a tree that did not compile is pure cost.
+        assert!(
+            steps(job("test").unwrap(), &root())
+                .iter()
+                .all(|x| !x.independent)
+        );
+    }
+
+    #[test]
+    fn a_failing_independent_step_does_not_hide_the_steps_after_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static RAN: AtomicUsize = AtomicUsize::new(0);
+        fn red(_: &Path) -> Result<()> {
+            bail!("red")
+        }
+        fn counted(_: &Path) -> Result<()> {
+            RAN.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        RAN.store(0, Ordering::SeqCst);
+        run_steps(&root(), &[task("a", red), task("b", counted)]).unwrap_err();
+        assert_eq!(RAN.load(Ordering::SeqCst), 0);
+
+        RAN.store(0, Ordering::SeqCst);
+        let e = run_steps(&root(), &[independent(task("a", red)), task("b", counted)]).unwrap_err();
+        assert_eq!(RAN.load(Ordering::SeqCst), 1);
+        assert!(format!("{e:#}").contains("1 step(s) failed: a"), "{e:#}");
+    }
+
+    /// A lockfile nobody listed is a dependency tree nobody scans. Evidence and test fixtures are
+    /// frozen captures, never shipped.
+    #[test]
+    fn every_shipped_lockfile_is_scanned() {
+        let tracked = git(&root(), &["ls-files"]).unwrap().unwrap();
+        let shipped: Vec<&str> = tracked
+            .lines()
+            .filter(|f| f.ends_with("Cargo.lock") || f.ends_with("pnpm-lock.yaml"))
+            .filter(|f| !f.starts_with("docs/") && !f.starts_with("fixtures/"))
+            .collect();
+        assert!(!shipped.is_empty(), "git ls-files found no lockfile");
+        for f in &shipped {
+            assert!(
+                SCANNED_LOCKFILES.contains(f),
+                "{f} is shipped but never scanned"
+            );
+        }
+        for f in SCANNED_LOCKFILES {
+            assert!(shipped.contains(f), "{f} is scanned but not tracked");
+        }
+        for m in DENY_MANIFESTS {
+            let lock = m.replace("Cargo.toml", "Cargo.lock");
+            assert!(SCANNED_LOCKFILES.contains(&lock.as_str()), "{m}");
+        }
     }
 
     #[test]
@@ -1288,8 +1863,12 @@ mod tests {
         out
     }
 
+    fn tauri_manifests() -> Vec<&'static str> {
+        TAURI_MANIFESTS.iter().map(|(m, _)| *m).collect()
+    }
+
     fn reads_skipped_by(unaffected: &[Unaffected]) -> Vec<String> {
-        let dirs = path_dep_closure(&root(), TAURI_MANIFESTS).unwrap();
+        let dirs = path_dep_closure(&root(), &tauri_manifests()).unwrap();
         out_of_tree_reads(&root(), &dirs)
             .into_iter()
             .filter(|r| unaffected.iter().any(|u| u.matches(&r.target)))
@@ -1299,7 +1878,7 @@ mod tests {
 
     #[test]
     fn out_of_tree_reads_are_never_on_the_unaffected_list() {
-        let dirs = path_dep_closure(&root(), TAURI_MANIFESTS).unwrap();
+        let dirs = path_dep_closure(&root(), &tauri_manifests()).unwrap();
         let reads = out_of_tree_reads(&root(), &dirs);
         // Positive controls: the scan sees the manifest-relative config read and the include.
         for want in [
@@ -1344,7 +1923,7 @@ mod tests {
 
     #[test]
     fn closure_reaches_the_link_crate_and_its_shared_deps() {
-        let closure = path_dep_closure(&root(), TAURI_MANIFESTS).unwrap();
+        let closure = path_dep_closure(&root(), &tauri_manifests()).unwrap();
         for d in [
             "app/src-tauri/",
             "mobile/src-tauri/",

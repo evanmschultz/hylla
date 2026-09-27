@@ -1,0 +1,387 @@
+"""A lane's test runtime: its data dir, the processes it launched, and its simulators.
+
+    <root>/hylla-lanetest-<job>/          minted here, marker `.hylla-lanetest` naming <job>
+        data/                             the lane binary's HYLLA_DATA_DIR
+        pids.json                         every process launched for the lane: pid + identity
+
+WHY PID + IDENTITY, NEVER A NAME MATCH: `pkill -f` kills other sessions. A pid alone is reused by the
+OS, so each record also carries the process start time and executable `ps` reported at launch, and a
+kill happens only when both still match. A mismatch keeps: a wrong keep costs a stray process, a
+wrong kill costs someone's work.
+
+WHY A KEEPER PROCESS FOR SIMULATORS: `devices.py` reaps `cas-sim-<job>-<pid>` once <pid> is gone. The
+command that creates a simulator exits at once, so naming the device after it makes the device
+reapable before anyone uses it. A detached `sleep <ttl>` owns the device instead: the TTL is how long
+the device may outlive everything, and releasing the lane kills the keeper first.
+
+`release` is the one teardown land.py and `reap.py sweep` both call. It refuses a dir it did not
+mint (no marker, wrong job in the marker, a symlink, not a direct child of the root, a protected
+name), keeps a dir some process still holds, and touches simulators only for a dir it minted —
+and even then keeps any device whose owner pid still lives.
+
+    python3 -B lanetest.py release <job>
+"""
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import reap  # noqa: E402
+
+TESTDIR_PREFIX = reap.TESTDIR_PREFIX
+MARKER = ".hylla-lanetest"
+IDENTIFIERS = "identifiers.json"
+# macOS keys an app's own state by bundle identifier, outside HYLLA_DATA_DIR: WebKit storage,
+# caches, logs, preferences, plugin stores. Measured: one 15 s run of a lane app wrote five of
+# these. Deleted only for an identifier this lane RECORDED, and only under a test prefix, so
+# stable (`app.hylla`) and dev (`app.hylla.dev`) state is out of reach by construction.
+LIBRARY = os.path.expanduser("~/Library")
+LIBRARY_DIRS = ("Application Support", "Caches", "Logs", "WebKit", "HTTPStorages")
+TEST_ID = re.compile(r"^(app\.hylla\.test|io\.hylla\.mobile\.test)\.[a-z0-9-]+$")
+# The simctl runner `release` hands devices.py; None is the real one. Test suites set a recorder.
+SIM_RUNNER = None
+PIDS = "pids.json"
+DATA = "data"
+# SIGTERM, then this long before SIGKILL: a Tauri app flushes its stores on TERM.
+TERM_GRACE_S = 10.0
+
+
+class LaneTestError(RuntimeError):
+    pass
+
+
+# The job becomes the tail of a bundle identifier, and release deletes OS state by identifier, so
+# the mapping must be ONE-TO-ONE: `a.b`, `a_b` and `A-B` would all slug to `a-b`, and one lane's
+# release would delete another live lane's state. Only names the identifier carries verbatim pass.
+LANE_JOB = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+LANE_JOB_MAX = 60
+
+
+def valid_job(job):
+    return (isinstance(job, str) and len(job) <= LANE_JOB_MAX and bool(LANE_JOB.fullmatch(job))
+            and not job.endswith(reap.TAURI))
+
+
+def check_job(job):
+    if not valid_job(job):
+        raise LaneTestError(f"job {job!r} must be lowercase [a-z0-9] words joined by single dashes "
+                            f"(at most {LANE_JOB_MAX} chars, not ending -tauri): a test app's "
+                            "identifier must carry it verbatim")
+    reap._check_id("lane", job)
+    return job
+
+
+def testdir(job, root):
+    check_job(job)
+    return os.path.join(root, TESTDIR_PREFIX + job)
+
+
+def ensure(job, root=None):
+    """The job's test dir, minted with its marker when absent. Returns (dir, data dir)."""
+    root = reap._root(root)
+    path = testdir(job, root)
+    if os.path.lexists(path):
+        why = refusal(path, job, root)
+        if why:
+            raise LaneTestError(f"{path}: {why}; refusing")
+    else:
+        reap._confine(path)
+        os.mkdir(path)
+        with open(os.path.join(path, MARKER), "x", encoding="utf-8") as fh:
+            fh.write(job + "\n")
+    data = os.path.join(path, DATA)
+    os.makedirs(data, exist_ok=True)
+    return path, data
+
+
+def refusal(path, job, root):
+    """Why `path` is not `job`'s test dir this module minted, or None."""
+    protected = reap.protected_refusal(path)
+    if protected:
+        return protected
+    if os.path.islink(path):
+        return "symlink: never followed"
+    if os.path.realpath(os.path.dirname(path)) != os.path.realpath(root):
+        return f"not a direct child of {root}"
+    if os.path.basename(path) != TESTDIR_PREFIX + job:
+        return f"name is not {TESTDIR_PREFIX}{job}"
+    marker = os.path.join(path, MARKER)
+    if not os.path.isdir(path) or os.path.islink(marker) or not os.path.isfile(marker):
+        return f"no {MARKER} marker: not minted by lanetest"
+    try:
+        with open(marker, encoding="utf-8") as fh:
+            named = fh.read().strip()
+    except OSError as e:
+        return f"{MARKER} unreadable ({e})"
+    if named != job:
+        return f"{MARKER} names {named!r}, not {job!r}"
+    return None
+
+
+def identity(pid):
+    """(start, executable) `ps` reports for `pid`, or None when no such process or a zombie."""
+    start = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    comm = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True)
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    if start.returncode or comm.returncode or not start.stdout.strip():
+        return None
+    if stat.stdout.strip().startswith("Z"):
+        return None
+    return (start.stdout.strip(), comm.stdout.strip())
+
+
+def records(path):
+    try:
+        with open(os.path.join(path, PIDS), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        raise LaneTestError(f"{path}/{PIDS} unreadable ({e}): cannot say which processes are ours")
+    if not isinstance(data, list):
+        raise LaneTestError(f"{path}/{PIDS} is not a list")
+    return data
+
+
+def record(job, pid, role, root=None):
+    """Record `pid` as launched for `job`. Its identity is read NOW, while it is certainly ours."""
+    # 0 signals the caller's own process group, 1 is launchd, a negative pid a whole group.
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        raise LaneTestError(f"pid {pid!r} ({role}) is not a single process; refusing to record it")
+    root = reap._root(root)
+    path, _ = ensure(job, root)
+    ident = identity(pid)
+    if ident is None:
+        raise LaneTestError(f"pid {pid} ({role}) exited before it could be recorded")
+    recs = records(path) + [{"pid": pid, "start": ident[0], "comm": ident[1], "role": role}]
+    tmp = os.path.join(path, PIDS + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(recs, fh, indent=1)
+    os.replace(tmp, os.path.join(path, PIDS))
+
+
+def record_identifier(job, ident, root=None):
+    """Record a bundle identifier the lane's app runs as, so release can clear its OS state."""
+    if not TEST_ID.fullmatch(ident):
+        raise LaneTestError(f"{ident!r} is not a lane test identifier; refusing to record it")
+    root = reap._root(root)
+    path, _ = ensure(job, root)
+    ids = sorted(set(identifiers(path)) | {ident})
+    with open(os.path.join(path, IDENTIFIERS), "w", encoding="utf-8") as fh:
+        json.dump(ids, fh)
+
+
+def identifiers(path):
+    try:
+        with open(os.path.join(path, IDENTIFIERS), encoding="utf-8") as fh:
+            ids = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        raise LaneTestError(f"{path}/{IDENTIFIERS} unreadable ({e})") from None
+    if not isinstance(ids, list):
+        raise LaneTestError(f"{path}/{IDENTIFIERS} is not a list")
+    return ids
+
+
+def _release_library(path, report, dry_run):
+    for ident in identifiers(path):
+        if not isinstance(ident, str) or not TEST_ID.fullmatch(ident):
+            report["kept"].append((f"identifier {ident!r}", "not a lane test identifier"))
+            continue
+        for target in [os.path.join(LIBRARY, d, ident) for d in LIBRARY_DIRS] + [
+                os.path.join(LIBRARY, "Preferences", ident + ".plist"),
+                os.path.join(LIBRARY, "Saved Application State", ident + ".savedState")]:
+            if not os.path.lexists(target):
+                continue
+            if os.path.islink(target):
+                report["kept"].append((target, "symlink: never followed"))
+                continue
+            if not dry_run:
+                # Under a test confinement, a suite that forgot to point LIBRARY away fails loud here.
+                reap._confine(target)
+                if os.path.isdir(target):
+                    shutil.rmtree(target)
+                else:
+                    os.unlink(target)
+            report["deleted"].append(target)
+
+
+def spawn(job, argv, role, root=None, env=None, log=None, cwd=None):
+    """Launch `argv` detached, in its own session, and record it. Returns the pid."""
+    root = reap._root(root)
+    path, _ = ensure(job, root)
+    out = open(log or os.path.join(path, f"{role}.log"), "ab")
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                start_new_session=True, env=env, cwd=cwd)
+    finally:
+        out.close()
+    record(job, proc.pid, role, root)
+    return proc.pid
+
+
+def spawn_keeper(job, ttl_s, root=None):
+    """A detached `sleep` whose pid owns the job's simulators for at most `ttl_s` seconds."""
+    if not ttl_s or ttl_s <= 0:
+        raise LaneTestError("a keeper needs a positive TTL: an unbounded one is a simulator that "
+                            "never becomes reapable")
+    return spawn(job, ["/bin/sleep", str(int(ttl_s))], "keeper", root)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _stop(rec, report, dry_run):
+    pid = rec.get("pid")
+    label = f"pid {pid} ({rec.get('role', '?')})"
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        report["kept"].append((label, "recorded pid is not a usable pid"))
+        return
+    now = identity(pid)
+    if now is None:
+        report["gone"].append(label)
+        return
+    if now != (rec.get("start"), rec.get("comm")):
+        report["kept"].append((label, f"pid reused: now {now}, recorded "
+                                      f"{(rec.get('start'), rec.get('comm'))}"))
+        return
+    if dry_run:
+        report["killed"].append(label)
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + TERM_GRACE_S
+        while _alive(pid) and identity(pid) == now and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if identity(pid) == now:
+            os.kill(pid, signal.SIGKILL)
+            deadline = time.monotonic() + TERM_GRACE_S
+            while identity(pid) == now and time.monotonic() < deadline:
+                time.sleep(0.1)
+    except ProcessLookupError:
+        pass
+    except PermissionError as e:
+        report["failed"].append((label, str(e)))
+        return
+    if identity(pid) == now:
+        report["failed"].append((label, "still running after SIGKILL"))
+    else:
+        report["killed"].append(label)
+
+
+def _release_sims(job, report, dry_run, sim_runner):
+    try:
+        import devices
+        devices.check_job(job)
+    except ImportError as e:
+        report["notes"].append(f"simulators not checked: {e}")
+        return
+    except devices.DeviceError as e:
+        report["notes"].append(f"simulators not checked: {e}")
+        return
+    try:
+        sims = devices.sim_sweep(dry_run=dry_run, runner=sim_runner or SIM_RUNNER, only_job=job)
+    except devices.DeviceError as e:
+        report["failed"].append((f"simulators of {job}", str(e)))
+        return
+    report["sims"] += [label for label, _ in sims["deleted"]]
+    report["failed"] += sims["failed"]
+
+
+def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None):
+    """Kill the job's recorded processes, delete its simulators, then delete its test dir.
+
+    Returns {"killed", "gone", "sims", "deleted", "kept", "failed", "notes"}. Every refusal keeps.
+    """
+    root = reap._root(root)
+    path = testdir(job, root)
+    report = {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
+              "notes": []}
+    minted = False
+    if os.path.lexists(path):
+        why = refusal(path, job, root)
+        if why:
+            report["kept"].append((path, why))
+        else:
+            minted = True
+            try:
+                for rec in records(path):
+                    _stop(rec, report, dry_run)
+            except LaneTestError as e:
+                report["kept"].append((path, str(e)))
+                minted = False
+    # Simulators only for a dir this module minted for this job: an absent, foreign or unreadable
+    # dir says nothing about whose `cas-sim-<job>-*` devices exist, and a job name can be reused.
+    if sims and minted:
+        _release_sims(job, report, dry_run, sim_runner)
+    elif sims:
+        report["notes"].append(f"simulators of {job} not touched: no test dir minted for it")
+    if not minted or report["failed"] or any(p == path for p, _ in report["kept"]):
+        return report
+    if any(label for label, why in report["kept"] if label.startswith("pid ")):
+        report["kept"].append((path, "a recorded process could not be proven ours; dir kept"))
+        return report
+    root_real = os.path.realpath(root)
+    held = reap.held_refusal(path, root_real, reap._held_paths((lsof or reap.lsof_snapshot)(),
+                                                                root_real))
+    if held:
+        report["kept"].append((path, held))
+        return report
+    try:
+        _release_library(path, report, dry_run)
+    except (LaneTestError, OSError) as e:
+        report["failed"].append((path, f"app state outside the data dir: {e}"))
+        return report
+    if not dry_run:
+        why = refusal(path, job, root)
+        if why:
+            report["kept"].append((path, why))
+            return report
+        reap._confine(path)
+        shutil.rmtree(path)
+    report["deleted"].append(path)
+    return report
+
+
+def format_release(report, dry_run=False):
+    verb = "would" if dry_run else ""
+    lines = [f"{verb or 'ok'} kill {x}" for x in report["killed"]]
+    lines += [f"gone {x}" for x in report["gone"]]
+    lines += [f"{verb or 'ok'} delete simulator {x}" for x in report["sims"]]
+    lines += [f"{verb or 'ok'} delete {x}" for x in report["deleted"]]
+    lines += [f"kept {p}: {why}" for p, why in report["kept"]]
+    lines += [f"FAILED {p}: {why}" for p, why in report["failed"]]
+    lines += [f"NOTE {n}" for n in report["notes"]]
+    return "\n".join(lines)
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[0] == "release":
+        dry = "--dry-run" in argv[2:]
+        report = release(argv[1], dry_run=dry)
+        print(format_release(report, dry) or f"nothing recorded for {argv[1]}")
+        return 1 if report["failed"] else 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (reap.ReapError, LaneTestError) as e:
+        print(f"lanetest: {e}", file=sys.stderr)
+        sys.exit(1)

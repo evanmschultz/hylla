@@ -1,0 +1,113 @@
+import { Button } from "@/components/ui/button";
+import {
+  requestQuestion,
+  settleQuestion,
+  useLinkedQuestion,
+} from "@/lib/questionLink";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import * as React from "react";
+
+/** `EVENT` in `mobile/src-tauri/src/question_link.rs`. */
+export const QUESTION_LINK_EVENT = "hylla://question-link";
+
+/** `OpenedLink` in `mobile/src-tauri/src/question_link.rs`. */
+type OpenedLink = { kind: "question"; id: string } | { kind: "unknown" };
+
+function isOpenedLink(v: unknown): v is OpenedLink {
+  const l = v as { kind?: unknown; id?: unknown } | null;
+  if (typeof l !== "object" || l === null) return false;
+  return (
+    l.kind === "unknown" || (l.kind === "question" && typeof l.id === "string")
+  );
+}
+
+export const UNKNOWN_LINK = "That link doesn't open anything in Hylla.";
+export const OPENING = "Opening the question when your computer connects.";
+
+/**
+ * Takes the links iOS opened the app with and hands a question to the board.
+ * The native side holds a link until it is taken, so a cold start's link is
+ * read on mount and a warm one on its event; both take through one command, so
+ * neither is handled twice.
+ */
+export function QuestionLinks(): React.ReactElement | null {
+  const [unknown, setUnknown] = React.useState(false);
+  const linked = useLinkedQuestion();
+
+  React.useEffect(() => {
+    let live = true;
+    const take = () => {
+      invoke<unknown>("question_link_take").then(
+        (link) => {
+          if (!live || link === null) return;
+          if (!isOpenedLink(link) || link.kind === "unknown") {
+            setUnknown(true);
+            return;
+          }
+          setUnknown(false);
+          requestQuestion(link.id);
+        },
+        (e: unknown) => {
+          console.error("hylla: reading an opened link failed:", e);
+          if (live) setUnknown(true);
+        },
+      );
+    };
+    take();
+    const unlisten = listen(QUESTION_LINK_EVENT, take);
+    return () => {
+      live = false;
+      void unlisten.then((stop) => stop());
+    };
+  }, []);
+
+  if (unknown) {
+    return (
+      <Band
+        role="alert"
+        tone="error"
+        text={UNKNOWN_LINK}
+        onDismiss={() => setUnknown(false)}
+      />
+    );
+  }
+  if (linked !== null) {
+    return (
+      <Band
+        role="status"
+        text={OPENING}
+        onDismiss={() => settleQuestion(linked)}
+      />
+    );
+  }
+  return null;
+}
+
+function Band({
+  role,
+  tone,
+  text,
+  onDismiss,
+}: {
+  role: "alert" | "status";
+  tone?: "error";
+  text: string;
+  onDismiss: () => void;
+}): React.ReactElement {
+  return (
+    <div
+      role={role}
+      data-tone={tone}
+      data-testid="question-link-band"
+      className={`flex shrink-0 items-center gap-2 px-3 py-1 text-xs ${
+        tone === "error" ? "bg-destructive/15" : "bg-muted"
+      }`}
+    >
+      <span className="min-w-0 flex-1">{text}</span>
+      <Button size="xs" variant="outline" onClick={onDismiss}>
+        Dismiss
+      </Button>
+    </div>
+  );
+}

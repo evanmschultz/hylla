@@ -5,6 +5,7 @@ import {
   onPreferencesChange,
   type Preferences,
 } from "./store";
+import { withoutFault } from "./updates";
 
 type State = Preferences & {
   hydrated: boolean;
@@ -57,6 +58,13 @@ export const usePreferencesStore = create<State>((set) => ({
         mirrorBgFastPath(prefs.backgroundKind, prefs.backgroundImageId);
         void onPreferencesChange((key, value) => {
           set({ [key]: value } as Partial<State>);
+          // Only a declared value is ever written, so a write ends its fault.
+          const faults = usePreferencesStore.getState().updateFaults;
+          const cleared = withoutFault(faults, key);
+          if (cleared !== faults) set({ updateFaults: cleared });
+          if (key === "terminalReplayRingBytes") {
+            set({ terminalReplayRingFault: null });
+          }
           if (key === "backgroundKind" || key === "backgroundImageId") {
             const s = usePreferencesStore.getState();
             mirrorBgFastPath(s.backgroundKind, s.backgroundImageId);

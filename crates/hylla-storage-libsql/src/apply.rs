@@ -2343,6 +2343,10 @@ async fn evict_paths(
 ///   authored FROM the file node.
 /// - `("depends_on","references")` — cross-file reference edges (builder `code.rs`),
 ///   authored FROM the decl node.
+/// - `("depends_on", "calls"|"implements"|"re-exports")` — language-server edges
+///   (hylla-ingest `lsp/`), authored FROM a unit, type or re-exporting node every
+///   ingest re-states and re-asked every ingest: an answer that no longer comes is
+///   a drop.
 /// - `("depends_on","depends_on")` — within-corpus lockfile dep edges (hylla-deps
 ///   `nav.rs` `DEPENDS_ON_KIND`, folded via `surfaces/lockfile` into the SAME
 ///   evicting `apply`), authored FROM the STABLE `deps.Package` node. A cargo-update
@@ -2385,6 +2389,9 @@ const INGEST_OWNED_OUTBOUND_KINDS: &[(&str, &str)] = &[
     ("contains", ""),
     ("depends_on", "imports"),
     ("depends_on", "references"),
+    ("depends_on", "calls"),
+    ("depends_on", "implements"),
+    ("depends_on", "re-exports"),
     ("depends_on", "depends_on"),
 ];
 

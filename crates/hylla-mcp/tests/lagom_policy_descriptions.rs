@@ -1,59 +1,86 @@
 //! Tool docs are GENERATED from the registry and never hand-maintained
-//! (HYLLA.md §1). The shipped lagom projections carry a hand-written
-//! `description` per kept tool, so nothing but this lock stops the declaration
-//! a spawned agent actually reads from drifting away from the registry it is
+//! (HYLLA.md §1). The shipped lagom ceilings carry a hand-written description
+//! override per kept tool, so nothing but this lock stops the declaration a
+//! spawned agent actually reads from drifting away from the registry it is
 //! supposed to mirror.
-
-use std::path::{Path, PathBuf};
 
 use hylla_mcp::registry;
 
-fn policy_path(file: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packaging/lagom")
-        .join(file)
+#[test]
+fn enrichment_policy_descriptions_equal_their_registry_summaries() {
+    assert_descriptions_mirror_the_registry("enrichment");
 }
 
 #[test]
-fn enrichment_policy_descriptions_equal_their_registry_summaries() {
-    let path = policy_path("enrichment.toml");
-    let text = std::fs::read_to_string(&path).expect("enrichment policy is shipped");
-    let doc: toml::Table = text.parse().expect("enrichment policy parses");
+fn summary_policy_descriptions_equal_their_registry_summaries() {
+    assert_descriptions_mirror_the_registry("summary");
+}
 
-    let tools = doc
-        .get("tools")
-        .and_then(toml::Value::as_table)
-        .expect("enrichment policy declares a [tools] table");
+#[test]
+fn concept_policy_descriptions_equal_their_registry_summaries() {
+    assert_descriptions_mirror_the_registry("concept");
+}
+
+/// No shipped ceiling keeps an orchestrator-only settings tool: every ceiling
+/// drops what it does not name, so a spawned agent can reach none of them.
+#[test]
+fn no_shipped_ceiling_keeps_an_orchestrator_only_tool() {
+    let ceilings = hylla_settings::shipped_lagom_policies().expect("the shipped ceilings parse");
+    assert!(!ceilings.is_empty(), "no ceilings read");
+    for ceiling in ceilings {
+        let doc = serde_json::to_value(&ceiling.policy).expect("a policy serializes");
+        assert_eq!(doc["default_presence"], "drop", "{}", ceiling.name);
+        for (wire_name, entry) in doc["tools"].as_object().expect("tools") {
+            if entry["presence"] != "keep" {
+                continue;
+            }
+            let spec = registry::find(wire_name)
+                .unwrap_or_else(|| panic!("`{}` keeps unknown `{wire_name}`", ceiling.name));
+            let settings_admin = spec.authority == hylla_mcp::AuthorityClass::Sm
+                && wire_name.starts_with("hylla_settings");
+            assert!(
+                !settings_admin,
+                "`{}` keeps the settings tool `{wire_name}`",
+                ceiling.name
+            );
+        }
+    }
+}
+
+/// The shipped ceiling `name` as its stored document, read through the same
+/// accessor a spawn resolves it by.
+fn shipped_document(name: &str) -> serde_json::Value {
+    let entry = hylla_settings::shipped_lagom_policies()
+        .expect("the shipped ceilings parse")
+        .into_iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("the `{name}` ceiling ships"));
+    serde_json::to_value(&entry.policy).expect("a policy serializes")
+}
+
+fn assert_descriptions_mirror_the_registry(name: &str) {
+    let doc = shipped_document(name);
+    let tools = doc["tools"]
+        .as_object()
+        .unwrap_or_else(|| panic!("`{name}` declares no tools object"));
 
     // A vacuous pass would read identically to a real one.
     assert!(
         !tools.is_empty(),
-        "{} declares no tools — the lock would assert nothing",
-        path.display()
+        "`{name}` declares no tools — the lock would assert nothing"
     );
 
     let mut checked = 0usize;
     for (wire_name, entry) in tools {
         let spec = registry::find(wire_name).unwrap_or_else(|| {
-            panic!(
-                "{} keeps `{wire_name}`, which is not a registry wire name",
-                path.display()
-            )
+            panic!("`{name}` keeps `{wire_name}`, which is not a registry wire name")
         });
-        let declared = entry
-            .get("description")
-            .and_then(toml::Value::as_str)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{} gives `{wire_name}` no string description",
-                    path.display()
-                )
-            });
+        let declared = entry["description"]["override"]
+            .as_str()
+            .unwrap_or_else(|| panic!("`{name}` gives `{wire_name}` no description override"));
         assert_eq!(
-            declared,
-            spec.summary,
-            "{} description for `{wire_name}` has drifted from registry::REGISTRY",
-            path.display()
+            declared, spec.summary,
+            "`{name}` description for `{wire_name}` has drifted from registry::REGISTRY"
         );
         checked += 1;
     }

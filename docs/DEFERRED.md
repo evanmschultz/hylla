@@ -11,7 +11,15 @@
 ## Product roadmap (deliberately post-MVP — dev-ruled 2026-07-12)
 
 ```toon
-roadmap[22]{id,what,why_deferred,unblocked_by}:
+roadmap[30]{id,what,why_deferred,unblocked_by}:
+  RM43,"RELEASE ARTICLES (dev-ruled 2026-09-26): several articles on Hylla, one on bage and one on lagom. The lagom article and some Hylla articles MUST say plainly that lagom SHOULD NOT NEED TO EXIST: it is a stopgap and a message to harness and MCP builders to make agents and tools limitable by design (docs/OPEN_LETTER_HARNESS_GAPS.md item 6). The remaining legitimate use is limiting third-party MCP servers that lack that flexibility, and that shrinks as MCP designs change (e.g. stateless servers). Paper posture: only what we measured.","written at release, not before","release, on the developer's word"
+  RM44,"IS LAGOM STILL NEEDED? — a recurring research check (dev-ruled 2026-09-26). Periodically, and before every release, a read-only research pass checks whether Claude Code (and later other harnesses) and the MCP spec now allow per-agent tool and argument limits natively. If lagom is no longer needed for a case, raise it with the developer before changing anything.","lagom is by design temporary; its need must be re-proven, never assumed","before each release, and whenever a harness or MCP spec release notes mention tool permissions"
+  RM45,"CONCEPT INDEX DATABASES ACROSS SHARDS (dev-ruled 2026-09-26): concept mapping that spans several databases, e.g. 'concept' dbs that act as indexes, holding edges between nodes in different dbs. Concept agents stay scoped to one artifact or db at MVP (DL-383 item 11).","depends on sharding (RM10) and on single-db concept mapping being proven first","RM10 sharding design + concept mapping proven"
+  RM46,"UNKNOWN FORMATS — OPEN QUESTION, COMMUNITY INPUT WANTED (dev-ruled 2026-09-25, narrowed by DL-386). How should Hylla handle a format it has not built a parser for (Julia, an unusual doc format)? By default Hylla refuses the whole ingest and asks for an issue (SPEC INV-218). MVP adds ONE declared, opt-in, loudly warned way out for text files: the generic plain-text splitter (DL-386). Richer answers — per-format readers, user-declared parse rules, a better default splitter — come from real usage and the community (RM48, RM49).","the right answer should come from real usage and the community, backed by reproducible data","MVP shipped; community discussion first, then a DL ruling before any new route exists"
+  RM48,"THE PLAIN-TEXT SPLITTER IS A FIRST DRAFT — REFINE IT ON PROVEN EVIDENCE (dev-ruled 2026-09-26, DL-386). MVP splits generic text by line breaks and the declared size, with ZERO overlap: nodes never share bytes (content stored once, DL-348 item 7), and measured studies found stored overlap gave no gain (Chroma chunking evaluation; arXiv 2601.14123). Much standard tooling DOES overlap, as a hedge against uncertain breaks; we chose not to, and this choice is expected to change as we learn. Options to evaluate: overlap only in the embedding input; neighbour context at retrieval time by graph edges; an optional overlapping mode; adopting a maintained splitter dependency. The graph already carries some neighbour context: a concept agent prompted with graph context sees the summaries of a node's immediate neighbours when it builds concept edges. Changes need reproducible real data, benchmarks, papers or proven projects (CONTRIBUTING.md).","first build the simple version and measure it; changing it on intuition would repeat the uncertainty overlap exists to hedge","retrieval benchmarks (DL-348 item 9) on real corpora, plus community evidence"
+  RM49,"DECLARED EXTERNAL READERS FOR FORMATS HYLLA DOES NOT PARSE (dev-ruled 2026-09-26, DL-386; the name is open — NOT 'plugin', which Anthropic uses, and NOT 'mod'). A reader is a declared command, shaped like a language-server declaration: argv, the files it matches, a protocol version, total and no-progress timeouts, a maximum output size. It runs in its own temp dir with the file on stdin and prints JSON nodes carrying BYTE RANGES ONLY, never text, so it cannot invent content. Hylla checks the ranges before any write — in bounds, sorted, on UTF-8 boundaries, leaves not overlapping, every byte covered, every kind declared with a prompt body — and any failure refuses the whole ingest. Hylla's own plain-text splitter is the first reader, so the contract is proven on a real route. Ideas from Pandoc JSON filters, Tika /rmeta, the Docling schema version and LSP position encodings; the contract itself is ours.","MVP ships the built-in splitter only; the contract should be proven on it before outside readers exist","plain-text splitter shipped through the contract + a name the developer picks"
+  RM50,"MAKE HYLLA ADAPTABLE WITHOUT A RECOMPILE, AS FAR AS SAFETY ALLOWS (dev-intent 2026-09-26). The developer's picture, as understood: much of Hylla should be something a user can plug in and use — the way some harnesses treat almost everything as an add-on — while the storage and ingest cores stay declared-but-fixed, because their data guarantees cannot be handed to arbitrary code. Candidates: declared readers (RM49); a TypeScript layer that can change the app's views, layout and feel; shipped definitions users replace (workflows, prompts, taxonomies already follow this). Open: the NAME (not 'plugin', not 'mod'), where the line sits between declared data and user code, and how user code is sandboxed. Talk it through with the developer before any design.","the idea is bigger than MVP and the line between safe declaration and user code needs a design","MVP shipped; a design conversation with the developer first"
+  RM47,"PROJECT TEMPLATES — start a new project in any language with the user's chosen setup (dev-ruled 2026-09-25). Much broader than an agent config: agent settings and hooks, git setup, CI, lockfile and pinning habits, and whatever else the user wants a fresh project to start with. The user builds templates and can cherry-pick from existing projects. Global Claude settings stay essentially empty; each project carries its own. Look at the INTENT of the developer's earlier `ta` and `tillsyn` projects (copy settings to get projects started) and discuss it with him; take the intent, not their code.","not MVP; talking about it now derails MVP work","MVP shipped — scheduled soon after, starting with a discussion with the developer"
   RM26,"robots.txt policy for web ingest (dev-ruled 2026-08-31: NOT MVP, but MUST be decided post-MVP). MVP web ingest fetches a SINGLE user-supplied URL and does NOT request or honour robots.txt. The reasoning: a fetch of a URL the user typed is a user agent acting for the user, and robots.txt governs automated crawling — which DL-251 already forbids Hylla from doing. THE DEVELOPER'S OWN CAVEAT IS THE REASON THIS ROW EXISTS: someone can automate single-URL ingest in a loop, and at that point it IS a crawler in everything but name, so the MVP reasoning stops holding. THIS IS AN OPEN-SOURCE APP AND THE RULING IS EXPLICITLY NOT TO BUILD PREVENTION IN — the leaning is toward WARNINGS and README/docs guidance about responsible use rather than a hard block. Decide post-MVP: honour-and-refuse, honour-and-warn, or document-only; and whether rate limiting or a loop-detection warning belongs alongside it","MVP scope is one URL per invocation with no crawl; honouring robots.txt would add a pre-request fetch+parse on crates/hylla-web/src/client.rs — the file WI-W2/W3/W4 own and WI-S1 through WI-S3 consume — plus a new droplet, a new dependency survey and ordering edges across seven nodes, for a case MVP does not create","MVP web ingest shipped; revisit BEFORE any batch/automation surface lands, since that is the trigger that invalidates the MVP reasoning"
   RM9,"drill-down ingestion (code deps N layers; paper refs N layers)","needs dedicated design phase (layer semantics, budget, vuln-join surface) before any build; drill-down repos = UNTRUSTED, static-read ONLY (no code-executing git ops), behind the RM20 trust gate","MVP complete + design unit w/ dev review + RM20 trust gate"
   RM19,"code-execution SANDBOX + RED-TEAM capability (dev 2026-07-13, emphatic roadmap): eventually Hylla gains a sandboxed environment to RUN/red-team code — but this is EXPLICITLY roadmap. MVP ingest does run language servers, which execute code, under a TRUSTED-INPUT ASSUMPTION with a point-of-use warning (DL-250); this row is the sandbox that lets Hylla deliberately run or red-team code, trusted or not","MVP relies on the trusted-input assumption rather than containment; safe code-execution needs a real isolation/sandbox design + threat model","post-MVP dedicated security design track; pairs w/ RM18 adversarial sandbox"
@@ -175,7 +183,7 @@ pending) · human-in-the-loop curation surface.
 ```toon
 w9g14_residuals[10]{id,what,why_deferred,unblocked_by}:
   WG1,"CLOSED: eviction closes incident edge windows (apply.rs close_incident_edges on the evict path). Re-open only for an independently demonstrated residual case","read-side endpoint-existence defenses (read_node_at/node_exists_at) remain in place","a demonstrated residual"
-  WG2,"lagom cannot pin-to-absent an optional arg (ArgPolicy::Pin injects values) — version_range not structurally pinnable","we OWN lagom: needs ArgPolicy::Forbid/OmitOptional upstream, never a hylla-side wrapper (typed CapabilityGap surfaced at mint)","lagom-side unit; runtime authority_gate upper<=pin enforces meanwhile"
+  WG2,"CLOSED: lagom's ArgPolicy::Forbid refuses a call carrying an argument by name; the authority compiler forbids version_pin and version_range on every pair-shaped tool, and verify_authority_pins checks the forbids. A full-triple tool's version_range stays the ceiling's to declare, bounded server-side by authority_gate (upper <= pin)","—","re-open only for a demonstrated residual"
   WG3,"codex mcp_tool_call parses to Raw; omp text mode emits no tool events — audit tool-call counts undercount for those harnesses","H5 parser-normalization unit, out of W9 scope; claude stream-json path is complete","parser unit any wave; audit agent reads full stream regardless"
   WG4,"fusion spawn_agent transports authority but discards returned audit_run_id (no AgentPromotedToAudit for fusion sub-agents)","emission needs EventEmitter threading through naive.rs/bage.rs callers (out of W9-C allowlist)","small workflow unit"
   WG5,"resume-cache key (run_id,step_key,input_hash) omits authority — same run_id reused across artifacts would replay stale steps","pre-existing; run_id documented as unique-run namespace so contract holds","fold into workflow_defs/W1b persistence review"
@@ -899,11 +907,10 @@ unconditionally and says nothing about the failure mode. The agent has no way to
 that APPENDS rather than replaces, or one that preserves `restrictions` independently of the summary.
 That is a lagom contract change, and lagom is a sibling repo with its own cascade.
 
-**Also relevant, and why this is not urgent:** `packaging/lagom/*.toml` has **zero production loader
-today**. `crates/hylla-harness/src/gate.rs` explicitly disclaims loading them, and
-`crates/hylla-runtime/src/lib.rs` `pub mod admission {}` is empty braces. No agent reads these
-descriptions yet. The defect is latent, and it becomes live the moment the runtime admission leg
-lands — which makes recording it now the point.
+**Status:** the shipped ceilings live in `settings.db` (`lagom.policy.<name>`, shipped definitions
+in `crates/hylla-settings/seed/lagom_policies.json`) and every route's spawn resolves one, so these
+descriptions DO reach agents. The defect is live wherever a kept tool's override omits a refusal
+condition.
 
 **Falsifiable:** a spawned agent under an overriding profile receiving a tool description that omits a
 refusal condition the tool actually enforces.
@@ -1171,6 +1178,89 @@ scope" means POSTPONED WITH AN OWNER OWED rather than dropped.
 production caller without this row being closed; or a cascade claiming the definitions-directory
 path authority without reconciling against cascade 18's path union.
 
+## AF60 — the settings refusal names a field the operator cannot see
+
+`app/src/settings/sections/EmbeddingRoutePanel.tsx:453`. When a concurrent writer moves only a
+timeout, the refusal says the value was *"Replaced on screen"* and names `Request timeout` — but both
+timeouts live inside the collapsed `<details>` at `:717`, which the refusal branch (`:445-455`) does
+not open. The visible form is byte-identical to before, so the sentence points at a control that is
+not there. The panel's own `loadedFields` docstring (`:114-124`) already forbids exactly this shape
+for the load note; the refusal was not held to it. **Fix:** open the section when a named field lives
+inside it, or word the refusal so it does not claim visibility. Measured by the round-5 reviewer with
+an executed probe (removed, tree restored). Ranked low only because it needs a concurrent writer to
+appear at all; it is a Rule Zero defect — a surface saying something untrue.
+
+## AF61 — the effort-domain prose guard is a total, so a listed file can contribute nothing
+
+`crates/hylla-config/tests/effort_domain_is_one_domain.rs:168-173`. The anti-vacuity check asserts
+`checked >= PROSE.len()` ACROSS the set rather than per file, so a file in `PROSE` that holds no tier
+tokens is silently out of scope while the total is met by another file's lines. Today that file is
+`crates/hylla-config/src/lib.rs` (`:33` in the list; `rg -w 'low|medium|high|xhigh|max'` over it exits
+1), and `models.rs` alone supplies enough lines to keep the test green. The docstring claims the
+opposite — *"a scope that found nothing agrees with every list there is"*. **Fix:** assert at least one
+enumerating line PER file, or drop `lib.rs` from the list now that its refusal interpolates
+`ReasoningEffort::domain()`. This is the enumeration-instead-of-range failure the repository has hit
+before, in the guard written to prevent it.
+
+## AF59 — `reasoning_effort` rides Hylla's own chat requests; the spawned-agent half is the developer's fork
+
+**WHAT IS CLOSED — THE ADAPTER AND ONE CALLER, WHICH IS NARROWER THAN "THE HTTP HALF"
+(dev-ruled 2026-09-24: wire the HTTP half now, rule on the harness half separately).** An effort
+token handed to `OpenAiCompat::with_reasoning_effort` reaches the chat body as the top-level
+`reasoning_effort` — the field the API it already speaks defines, so Hylla chose no policy naming it
+(Context7 `/websites/developers_openai_api`, "Body Parameters > reasoning_effort" on
+`POST /v1/chat/completions`: optional, accepted tokens vary BY MODEL). The adapter sends the token
+VERBATIM and never filters it, because the domain is the endpoint's. ONE production caller supplies
+it: `declared_client` inside `hylla_link_corpus`'s judge leg
+(`crates/hylla-mcp/src/tools/concepts.rs`), resolving `models.<judge_algo_id>` out of the cascade it
+builds — and that cascade holds exactly ONE layer, the `models_toml` STRING the calling agent passes
+on the tool call. `response_format` reaches the wire by the identical single route.
+
+**WHAT IS STILL OPEN #1 — EVERY OPERATOR-FACING DECLARATION ROUTE IS UNWIRED, and the tool argument
+is the only one that is not.** `hylla.toml`, `settings.db`, `hylla_settings_model_set` and the
+desktop Models panel all record the token and NOTHING reads it into a chat request. The settings
+projection exists and works — `settings_model_layer` (`crates/hylla-cli/src/cmd/common.rs`,
+`app/src-tauri/src/hylla.rs`) puts the row on the cascade, `to_layer_pairs` emits the
+`reasoning_effort` leaf, and `resolve_algo_model` would resolve it — but the ONLY client built from
+that cascade is the EMBEDDING route, and `/v1/embeddings` takes neither key. So an operator who sets
+a tier in the app and expects a request to carry it is wrong today, which is why every declaring
+surface now SAYS the row goes no further rather than implying reach it does not have. Closing this
+is a design question, not a wiring chore: `hylla_link_corpus` is deliberately per-call-config with
+NO server state (its `thresholds_toml` sibling documents the pattern), so making it read settings.db
+changes that tool's contract and is the developer's to rule.
+
+**WHAT IS STILL OPEN #2 — THE SPAWNED-HARNESS HALF, a SCOPE fork only the developer rules
+(HYLLA §5).** How a declared tier reaches a SPAWNED CLI harness — `claude`, `codex` — is undecided.
+`AgentSpawnRequest` (`crates/hylla-workflow/src/engine.rs`) and `HarnessProfile`
+(`crates/hylla-harness/src/profile.rs`) carry no effort field, and no API names one: an argv
+placeholder is the OPERATOR's to declare, and §1 forbids Hylla picking a flag spelling for a harness
+that may rename it next release.
+
+**THE REGISTRY, unchanged and still owed.** `ReasoningEffort` is a COMPILED set of five, which §1
+already makes a defect, and the same Context7 page measures the cost: the API documents `none`,
+`minimal`, `low`, `medium`, `high`, `xhigh` and `max`, so two tokens an operator may legally send are
+refused by the declaration layer even though the adapter would carry them. The shape it owes is
+DL-312's open registry — names seeded by a shipped default definition, an undeclared name refused
+loudly — exactly as hook kinds and the audit failure taxonomy were opened. Widening the compiled enum
+is the move this row exists to stop repeating, and it is a move already made here: `max` was added to
+the set rather than the set being opened, which is why the falsifier below counts ANY further token
+and not a particular arity.
+
+**Every OPERATOR-FACING surface that states the boundary, so closing this row leaves no stale claim
+behind.** Each copy exists only because an operator meets it at the point of use; the claim itself is
+STATE and belongs HERE (HYLLA §8), which is why the Rust and TS DTO docstrings state the SHAPE only
+and assert no reach. Sweep both when open #1 closes: `README.md` (the note under the config-key
+table, covering `reasoning_effort` and `response_format` together) ·
+`app/src/settings/sections/AlgoModelsPanel.tsx` (the effort field's `hint`, asserted verbatim by
+`app/tests/e2e/settings-algo-models.spec.ts`, which is what makes that one go red when the reach
+changes and the copy does not).
+
+**Falsifiable:** a token handed to the adapter and absent from the posted chat body, or present when
+none was handed over; a surface claiming a stored row reaches a request while `declared_client`'s
+cascade still holds only `models_toml`; an argv spelling compiled in ahead of the ruling; ANY token
+added to the compiled enum instead of opening the registry; a surface in the list above still
+stating the boundary once open #1 closes.
+
 ## AF58 — the kanban board talks to running agents, and MCP is one-shot stdio
 
 **Owner: DL-295 (dev-ruled 2026-09-06). MVP-REQUIRED, DOGFOOD-DEFERRED — the ruling is the authority
@@ -1197,6 +1287,61 @@ expensive rather than merely later.
 **Falsifiable:** an MVP plan omitting board-to-agent communication; a dogfood droplet baking one-shot
 request/response into a persisted contract or a `pub` type; this row being cited to pull kanban work
 into the dogfood scope.
+
+## AF60 — the embedding-route save guards the PROVIDER row against a concurrent write, and not the MODEL row
+
+**What ships.** `EmbeddingRoutePanel.save` re-reads both halves at the irreversible step and REFUSES
+when the provider row it is about to write has moved since the form opened — absent then, or present
+then and rewritten since (`connectionMoved`). Proven by two e2e tests in
+`app/tests/e2e/settings-embedding-route.spec.ts`, each red when the refusal branch is narrowed back.
+
+**What is NOT guarded.** The `models.embed_content` half takes the same shape and has no such
+comparison: the save spreads `fresh.model?.setting` for the leaves this form has no field for, then
+writes `model`, `embedding_dim`, `max_input_tokens`, `tokenizer` and `fallback_policy` from a draft
+built when the form opened. A vector size or token limit written meanwhile — by another window, by
+`hylla_settings_model_set`, or by the algo-models panel, which edits this very row — is put back with
+no refusal and nothing said. The same failure, one row over.
+
+**Why it is not simply the same fix again.** The provider comparison works because the five fields
+are a slice of a row the form loads WHOLE when the route repoints. The model row has no such reload
+path, so the honest comparison and the honest next screen both need deciding: an operator who
+retyped only the model should probably not be stopped by a `margin` they never saw.
+
+**The stronger shape, and it is a BACKEND contract change rather than a panel one.**
+`crates/hylla-fe-api/src/router.rs` already exposes `create_only` on the settings upserts. A
+compare-and-set carrying the row the client last read would move this guard off every client — the
+Tauri command and the MCP tool are unguarded today and each would have to re-derive the refusal.
+Doing it in the panel is where it is cheap; doing it in storage is where it is complete.
+
+**Falsifiable:** a concurrent write to `models.embed_content` reverted by this panel with no refusal;
+a second client (Tauri, MCP) relied on for a guard that lives only in the FE.
+
+## AF61 — no surface serves the reasoning-effort domain, so the FE compiles its own copy
+
+**What ships.** The Rust side is one list: a `macro_rules!` in `crates/hylla-config/src/models.rs`
+emits the variants, `ReasoningEffort::ALL`, `as_str` and `from_normalized` together, and the typed
+refusal interpolates `ReasoningEffort::domain()` rather than spelling the tiers out. So no second
+copy exists in Rust to drift.
+`crates/hylla-config/tests/effort_domain_is_one_domain.rs` covers what Rust cannot reach: it reads
+`app/src/settings/sections/AlgoModelsPanel.tsx` and `app/tests/e2e/settings-algo-models.spec.ts` as
+bytes and fails when either list disagrees token for token and in order, and it fails any line in
+`README.md`, `models.rs`, `lib.rs`, `crates/hylla-mcp/src/tools/settings.rs` or
+`app/src/lib/hylla/types.ts` that enumerates the tiers and omits one. Measured in both directions: a
+tier added to the enum reddens the panel list, the spec range and the prose; a prose line one tier
+short reddens on its own.
+
+**What is owed.** A ratchet keeps copies honest; it does not make them one. The domain reaches the
+browser through NO wire surface — `hylla-fe-api` serves settings rows and never the domains that
+validate them — so every operator-facing list of a closed backend domain is hand-kept:
+`reasoning_effort` and `fallback_policy` in the algo-models panel, `auth_mode` and `fallback_policy`
+in the embedding-route panel. A served domain would also let a panel say WHY a tier is offered and
+disabled rather than restating the reason in copy.
+
+**Why it was not built here:** it is a new backend contract, and the unit that found the drift was
+closing a review round on three FE defects. Scope, not difficulty.
+
+**Falsifiable:** a fourth hand-kept copy of a closed backend domain appearing in the FE; this row
+cited as a reason to widen a compiled domain rather than to serve it.
 
 ## RM35 · DECLARED INGEST SCOPE, PER PROJECT AND PER ARTIFACT TYPE (dev-ruled 2026-09-07)
 
@@ -1418,3 +1563,26 @@ there. **A research pass compares upstream's current tree against our fork and r
 what it fixes and whether it collides with a Hylla override** — branding, data-dir resolution, the
 Hylla graph and kanban surfaces, capability wiring. **Adoption is SELECTIVE and per-change; a blanket
 merge would silently revert our own work**, which is the entire risk this entry exists to name.
+
+## RM42 · THE TRUST-WEIGHTED CONNECTION ALGORITHM (dev-ruled 2026-09-22, DL-360 item 4)
+
+**Roadmap because it is unsolved — and it may NOT be forgotten.** Concept agents find connections
+generously, including the obvious ones, then weight them down and up, over and over, by LLMs and by
+people. **A connection that was ever found is never weighted to zero.**
+
+What the algorithm must answer:
+- **Disputed as data.** A built-in field such as "disputed", carrying a weight derived from the trust
+  of whoever disputed it.
+- **Trust of a reviewer.** How to score an accredited user, the public, a paper's reviewer from forty
+  years ago, and an LLM — by which model and which speciality — in proportion to each other.
+- **Accreditation.** How users and papers become accredited, and by whom.
+- **Reinforcement and use.** "Repeated paths need weights (like neurons)"; weight should go "down with
+  use, reevaulation, and more so with accredited humans", and up as well. Which signals raise or lower
+  weight, and on which axis, is part of the algorithm.
+- **Its axis.** Separate from `veracity` (external DOI-keyed fact only, SPEC INV-117/118) and from
+  `activation`; how it enters the rerank blend is open.
+
+Prior art to read first: Swanson's ABC model (1986); Swanson & Smalheiser 1996; Preiss & Stevenson
+2017; Calude & Longo 2017 (agent-identified as the diminishing-returns paper, not yet confirmed by the
+developer). Related entries: RM28, RM29, EG1. MVP starts the mechanism configurable and never hardcoded
+(DL-360).

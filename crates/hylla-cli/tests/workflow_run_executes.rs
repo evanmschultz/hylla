@@ -13,8 +13,8 @@
 //! the normal cargo suite — no browser, no port, no devserver (the executed
 //! precedent is `serve_audit_wired.rs`).
 //!
-//! HERMETIC BY PIN. Every run gets a `--config` file pinning `data_dir` and the
-//! lagom policy root into a tempdir, and `HYLLA_DATA_DIR` is asserted UNSET rather
+//! HERMETIC BY PIN. Every run gets a `--config` file pinning `data_dir` into a
+//! tempdir, and `HYLLA_DATA_DIR` is asserted UNSET rather
 //! than forced: a spawned `hylla` without that pin opens the developer's REAL
 //! settings db, which has already migrated real state once in this repo.
 
@@ -85,11 +85,7 @@ impl Sandbox {
         let config = dir.path().join("hylla.toml");
         std::fs::write(
             &config,
-            format!(
-                "data_dir = {:?}\n[lagom]\npolicy_root = {:?}\n",
-                state.to_str().expect("utf8 tempdir"),
-                dir.path().join("policies").to_str().expect("utf8 tempdir"),
-            ),
+            format!("data_dir = {:?}\n", state.to_str().expect("utf8 tempdir")),
         )
         .expect("write the pinned config");
         Self {
@@ -181,6 +177,7 @@ fn step(id: &str, agent_type: &str, node_type: &str) -> Node {
         prompt: prompt(node_type),
         inputs: Inputs::new(),
         gate: None,
+        for_each: None,
     }
 }
 
@@ -213,7 +210,7 @@ async fn declare_stub_route(sandbox: &Sandbox, settings: &SettingsDb) -> PathBuf
     std::fs::create_dir_all(&record_dir).expect("create the record dir");
     let harness = stub_harness(sandbox.dir.path(), &record_dir);
     let upstream = stub_upstream(sandbox.dir.path());
-    declare_route(sandbox, settings, &harness, &upstream).await;
+    declare_route(settings, &harness, &upstream).await;
     record_dir
 }
 
@@ -293,14 +290,26 @@ fn silent_upstream(dir: &Path) -> PathBuf {
 /// anything — so a test can record that the probe spawned it, and under which
 /// environment.
 fn stub_upstream_with(dir: &Path, name: &str, prelude: &str) -> PathBuf {
+    stub_upstream_script(dir, name, prelude, None)
+}
+
+/// As [`stub_upstream`], also answering every `tools/call` and appending each call line, as
+/// received, to `calls_log` — so a test sees exactly what the gate forwarded.
+fn call_recording_upstream(dir: &Path, calls_log: &Path) -> PathBuf {
+    stub_upstream_script(dir, "call-recording-upstream.sh", "", Some(calls_log))
+}
+
+/// Every answer echoes the request's own id: the gate and the agent each number their requests.
+fn stub_upstream_script(
+    dir: &Path,
+    name: &str,
+    prelude: &str,
+    calls_log: Option<&Path>,
+) -> PathBuf {
     let initialize = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "serverInfo": {"name": "stub-upstream", "version": "0.0.0"}
-        }
+        "protocolVersion": "2025-11-25",
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "stub-upstream", "version": "0.0.0"}
     });
     let tools: Vec<serde_json::Value> = [
         "hylla_enrichment_context",
@@ -326,16 +335,28 @@ fn stub_upstream_with(dir: &Path, name: &str, prelude: &str) -> PathBuf {
         })
     })
     .collect();
-    let listing = serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
+    let listing = serde_json::json!({"tools": tools});
+    let answered = serde_json::json!({"content": [{"type": "text", "text": "stub answer"}]});
+    let call_arm = match calls_log {
+        Some(log) => format!(
+            "*'\"method\":\"tools/call\"'*) printf '%s\\n' \"$line\" >> \"{}\"; \
+             reply '{answered}' ;;\n",
+            log.display()
+        ),
+        None => String::new(),
+    };
     let path = dir.join(name);
     write_script(
         &path,
         &format!(
             "{prelude}\
+             reply() {{ rest=${{line#*\\\"id\\\":}}; id=${{rest%%,*}}; id=${{id%%\\}}*}}; \
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}}\\n' \"$id\" \"$1\"; }}\n\
              while IFS= read -r line; do\n\
              case \"$line\" in\n\
-             *'\"method\":\"initialize\"'*) printf '%s\\n' '{initialize}' ;;\n\
-             *'\"method\":\"tools/list\"'*) printf '%s\\n' '{listing}' ;;\n\
+             *'\"method\":\"initialize\"'*) reply '{initialize}' ;;\n\
+             *'\"method\":\"tools/list\"'*) reply '{listing}' ;;\n\
+             {call_arm}\
              esac\n\
              done\n"
         ),
@@ -343,35 +364,39 @@ fn stub_upstream_with(dir: &Path, name: &str, prelude: &str) -> PathBuf {
     path
 }
 
-/// Declares the harness profile and route the executing arm spawns through, with
-/// the sealed ceiling copied into the sandbox's declared policy root.
-async fn declare_route(sandbox: &Sandbox, settings: &SettingsDb, harness: &Path, upstream: &Path) {
-    declare_route_with(sandbox, settings, harness, upstream, &[]).await;
+/// Declares the harness profile and route the executing arm spawns through, under the shipped
+/// `enrichment` ceiling.
+async fn declare_route(settings: &SettingsDb, harness: &Path, upstream: &Path) {
+    declare_route_with(settings, harness, upstream, &[]).await;
 }
 
 /// As [`declare_route`], the route declaring `upstream_env_names`.
 async fn declare_route_with(
-    sandbox: &Sandbox,
     settings: &SettingsDb,
     harness: &Path,
     upstream: &Path,
     upstream_env_names: &[&str],
 ) {
-    let policies = sandbox.dir.path().join("policies");
-    std::fs::create_dir_all(&policies).expect("create the policy root");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/enrichment.toml"),
-        policies.join("enrichment.toml"),
-    )
-    .expect("copy the sealed ceiling into the policy root");
-    // The route's deny-set asset resolves under the same root. The SHIPPED default is copied so
-    // this fixture cannot drift from the policy the product actually stamps.
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packaging/lagom/deny/claude-default.toml"),
-        policies.join("claude-default.toml"),
-    )
-    .expect("copy the shipped deny set into the policy root");
+    // The route's deny set is the SHIPPED default so this fixture cannot drift from the policy
+    // the product actually stamps, with `argv_allow` pointed at the stub this probe runs instead
+    // of a real `claude`.
+    let shipped = settings
+        .deny_set("claude-default")
+        .await
+        .expect("read the shipped floor")
+        .expect("the claude floor ships")
+        .deny_set;
+    settings
+        .deny_set_set(
+            "claude-default-stub",
+            &hylla_test_support::vouching_the_stub(
+                &serde_json::to_value(&shipped).expect("floor serializes"),
+                harness.to_str().expect("utf8 tempdir"),
+            )
+            .to_string(),
+        )
+        .await
+        .expect("declare the stub floor");
 
     settings
         .seed_default_harness_profiles()
@@ -383,7 +408,10 @@ async fn declare_route_with(
         .expect("read a shipped profile")
         .expect("the claude default ships");
     profile.name = "run-executes-stub".to_owned();
-    profile.argv = vec![harness.to_str().expect("utf8 tempdir").to_owned()];
+    profile.argv = vec![
+        harness.to_str().expect("utf8 tempdir").to_owned(),
+        format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+    ];
     profile.output_mode = DeclaredOutputMode::Text;
     profile.mcp_seed = Some(serde_json::json!({"mcpServers": {}}));
     profile.api_auth_mode = ApiAuthMode::Subscription;
@@ -400,7 +428,7 @@ async fn declare_route_with(
             kind: "claude".to_owned(),
             profile_name: profile.name.clone(),
             model: "declared-run-executes-model".to_owned(),
-            base_policy_ref: "enrichment.toml".to_owned(),
+            base_policy_ref: "enrichment".to_owned(),
             upstream_command: upstream.to_str().expect("utf8 tempdir").to_owned(),
             upstream_args: Vec::new(),
             upstream_env_names: upstream_env_names
@@ -408,7 +436,8 @@ async fn declare_route_with(
                 .map(|name| (*name).to_owned())
                 .collect(),
             updated_at: profile.updated_at,
-            deny_set_ref: Some("claude-default.toml".to_owned()),
+            deny_set_ref: Some("claude-default-stub".to_owned()),
+            effort: None,
         })
         .await
         .expect("declare the route");
@@ -582,7 +611,7 @@ async fn a_declared_route_spawns_the_stub_harness_once_per_step_with_that_steps_
     .await
     .expect("declare the workflow");
     declare_prompts(&settings).await;
-    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    declare_route(&settings, &harness, &upstream).await;
     drop(settings);
     let minted = mint(&sandbox).await;
 
@@ -642,7 +671,7 @@ async fn a_declared_credential_variable_that_is_unset_refuses_naming_it() {
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    declare_route(&settings, &harness, &upstream).await;
     let mut profile = settings
         .harness_get("run-executes-stub")
         .await
@@ -712,7 +741,7 @@ async fn a_step_whose_prompt_key_is_undeclared_refuses_naming_step_and_key() {
     .await
     .expect("declare the workflow");
     declare_prompts(&settings).await;
-    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    declare_route(&settings, &harness, &upstream).await;
     drop(settings);
     let minted = mint(&sandbox).await;
 
@@ -759,6 +788,224 @@ async fn a_step_whose_prompt_key_is_undeclared_refuses_naming_step_and_key() {
     let json = report(&sandbox.run_workflow(&minted.token));
     assert_eq!(json["status"], "completed", "control run: {json}");
     assert!(marker.exists(), "the control run never probed the upstream");
+}
+
+/// GUARD. A run needs no `lagom` installed. With an EMPTY `PATH`, the agent launches the MCP
+/// entry its run dir was seeded with, exactly as `claude` would, and talks through it: the
+/// listing it sees and the calls the upstream receives carry the gate's pins, which only a gate
+/// adds. With no `lagom` reachable, that gate can only be the `hylla` binary the entry names.
+#[tokio::test]
+async fn a_run_completes_with_no_lagom_anywhere_on_path() {
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let agent =
+        hylla_test_support::build_scripted_node_agent(Path::new(env!("CARGO_BIN_EXE_hylla")));
+    let calls_log = sandbox.dir.path().join("upstream-calls.log");
+    let upstream = call_recording_upstream(sandbox.dir.path(), &calls_log);
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    // The agent's instructions: probe the entry, record into `record_dir`, write no node.
+    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
+    settings
+        .group_create(&group)
+        .await
+        .expect("register the prompt group");
+    settings
+        .prompt_upsert(
+            &group,
+            NODE_TYPE_ONE,
+            PROMPT_ACTION,
+            &format!("role: gate-probe\nrecord_dir: {}\n", record_dir.display()),
+        )
+        .await
+        .expect("declare the probe's instructions");
+    declare_route(&settings, &agent, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let empty = sandbox.dir.path().join("empty-path");
+    std::fs::create_dir_all(&empty).expect("create the empty PATH dir");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env("PATH", &empty);
+    let json = report(&sandbox.run_workflow_with(&minted.token, command));
+    assert_eq!(json["status"], "completed", "{json}");
+
+    let records: Vec<serde_json::Value> = std::fs::read_dir(&record_dir)
+        .expect("read the record dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| {
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read a record"))
+                .expect("a record is JSON")
+        })
+        .collect();
+    assert_eq!(records.len(), 1, "one agent, one record: {records:?}");
+    let record = &records[0];
+    assert_eq!(record["role"], "gate-probe", "{record}");
+
+    let tools = record["tools"].as_array().expect("the agent listed tools");
+    assert!(!tools.is_empty(), "the gate offered no tools: {record}");
+    for tool in tools {
+        let properties = &tool["inputSchema"]["properties"];
+        for pinned in ["artifact_id", "branch", "version_pin"] {
+            assert!(
+                properties.get(pinned).is_none(),
+                "the listing still offers pinned `{pinned}`, so no gate projected it: {tool}"
+            );
+        }
+    }
+
+    let calls = std::fs::read_to_string(&calls_log).expect("the upstream received calls");
+    let calls: Vec<&str> = calls.lines().collect();
+    assert!(!calls.is_empty(), "no call reached the upstream");
+    for call in &calls {
+        assert!(
+            call.contains(&format!("\"artifact_id\":\"{ARTIFACT}\""))
+                && call.contains(&format!("\"branch\":\"{BRANCH}\"")),
+            "a call reached the upstream without the gate's pins: {call}"
+        );
+    }
+}
+
+/// GUARD. The shipped `{hylla}` upstream is the `hylla` binary running the command, found by
+/// no lookup: with an EMPTY `PATH`, the agent's tools come from a real `hylla serve` that this
+/// binary started, and that server records its session in the run's own `audit.db`.
+///
+/// The control is the same run over a bare `hylla`: with nothing on `PATH` it refuses, naming the
+/// placeholder as the fix, so the pass cannot have come from a stray install.
+#[tokio::test]
+async fn the_host_placeholder_serves_through_the_running_binary_with_nothing_on_path() {
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let agent =
+        hylla_test_support::build_scripted_node_agent(Path::new(env!("CARGO_BIN_EXE_hylla")));
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
+    settings
+        .group_create(&group)
+        .await
+        .expect("register the prompt group");
+    settings
+        .prompt_upsert(
+            &group,
+            NODE_TYPE_ONE,
+            PROMPT_ACTION,
+            &format!("role: host-probe\nrecord_dir: {}\n", record_dir.display()),
+        )
+        .await
+        .expect("declare the probe's instructions");
+    // The server refuses to start without a declared embedding route; never dialled here.
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
+    // Any program: the upstream is repointed per arm below.
+    declare_route(&settings, &agent, &agent).await;
+    drop(settings);
+
+    let empty = sandbox.dir.path().join("empty-path");
+    std::fs::create_dir_all(&empty).expect("create the empty PATH dir");
+    let run_over = |command: &'static str, run_id: &'static str| {
+        let sandbox = &sandbox;
+        let empty = &empty;
+        async move {
+            let settings = sandbox.settings().await;
+            let mut row = settings
+                .routes_get(ROUTED_AGENT)
+                .await
+                .expect("read the route")
+                .expect("declared above");
+            row.upstream_command = command.to_owned();
+            row.upstream_args = vec!["serve".to_owned()];
+            settings
+                .routes_set(&row)
+                .await
+                .expect("repoint the upstream");
+            drop(settings);
+            let audit = sandbox.audit().await;
+            let token = mint_and_record_root(&audit, run_id, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+                .await
+                .expect("mint the grant the run is admitted under")
+                .token;
+            drop(audit);
+            let mut scrubbed = Command::new(env!("CARGO_BIN_EXE_hylla"));
+            scrubbed.env("PATH", empty);
+            sandbox.run_workflow_with(&token, scrubbed)
+        }
+    };
+
+    // CONTROL: a bare `hylla` finds nothing on the empty PATH.
+    let refused = run_over("hylla", "bare-hylla-run").await;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "the control ran: {stderr}");
+    assert!(
+        stderr.contains(hylla_settings::HYLLA_PLACEHOLDER),
+        "the refusal must name the fix: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&record_dir).expect("records").count(),
+        0,
+        "an agent ran under the control"
+    );
+
+    let json = report(&run_over(hylla_settings::HYLLA_PLACEHOLDER, "host-run").await);
+    assert_eq!(json["status"], "completed", "{json}");
+
+    let records: Vec<serde_json::Value> = std::fs::read_dir(&record_dir)
+        .expect("read the record dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| {
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read a record"))
+                .expect("a record is JSON")
+        })
+        .collect();
+    assert_eq!(records.len(), 1, "one agent, one record: {records:?}");
+    let names: Vec<&str> = records[0]["tools"]
+        .as_array()
+        .expect("the agent listed tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"hylla_enrichment_context"),
+        "the real server's tools never reached the agent: {names:?}"
+    );
+
+    // Only a real `hylla serve` writes its own session row; a stub or a failed start writes none.
+    let audit = sandbox.audit().await;
+    let mut served = 0;
+    for run in audit
+        .runs_by_workflow(WF_ID, None)
+        .await
+        .expect("workflow runs")
+        .items
+    {
+        served += audit
+            .runs_by_agent(&run.agent_id, None)
+            .await
+            .expect("agent runs")
+            .items
+            .iter()
+            .filter(|row| row.run_kind == "mcp-serve")
+            .count();
+    }
+    assert!(
+        served > 0,
+        "no server session was recorded in the run's audit.db"
+    );
 }
 
 /// GUARD. A capability nobody minted is refused, and refused BEFORE anything is
@@ -874,7 +1121,7 @@ async fn a_declared_api_key_is_read_at_spawn_and_reaches_the_agent_but_nothing_i
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    declare_route(&settings, &harness, &upstream).await;
     let mut profile = settings
         .harness_get("run-executes-stub")
         .await
@@ -959,7 +1206,7 @@ async fn the_declared_upstream_probe_bound_fires_on_an_upstream_that_never_answe
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    declare_route(&settings, &harness, &upstream).await;
     drop(settings);
     let minted = mint(&sandbox).await;
 
@@ -1036,7 +1283,7 @@ async fn a_step_whose_kind_has_no_route_is_refused_before_the_run_starts() {
     .await
     .expect("declare the workflow");
     declare_prompts(&settings).await;
-    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    declare_route(&settings, &harness, &upstream).await;
     drop(settings);
     let minted = mint(&sandbox).await;
 
@@ -1065,6 +1312,195 @@ async fn a_step_whose_kind_has_no_route_is_refused_before_the_run_starts() {
     assert!(
         events_for(&sandbox, WF_ID).await.is_empty(),
         "a run was driven despite the refusal"
+    );
+}
+
+/// A run that was driven and FAILED exits non-zero, and the report it still prints carries the
+/// disposition and the reason: a script reading only the exit status must not take it for a
+/// success.
+#[tokio::test]
+async fn a_failed_run_exits_non_zero_and_reports_why() {
+    let sandbox = Sandbox::new();
+    let failing = sandbox.dir.path().join("failing-harness.sh");
+    write_script(&failing, "printf 'agent gave up\\n' >&2\nexit 7\n");
+    let upstream = stub_upstream(sandbox.dir.path());
+    let settings = sandbox.settings().await;
+    declared()
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&settings, &failing, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let output = sandbox.run_workflow(&minted.token);
+    let stdout = String::from_utf8(output.stdout.clone()).expect("stdout is utf8");
+    assert!(
+        !output.status.success(),
+        "a failed run exited zero: {stdout}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|err| panic!("the report still prints ({err}): {stdout:?}"));
+    assert_eq!(json["status"], "failed", "{json}");
+    assert!(
+        json["error"].as_str().is_some_and(|why| !why.is_empty()),
+        "the failure reason is reported: {json}"
+    );
+}
+
+/// A stub harness that copies the MCP config its argv names to `copy_to`, writes its own value
+/// of `var` to `env_to`, then exits 0.
+fn mcp_capturing_harness(dir: &Path, copy_to: &Path, var: &str, env_to: &Path) -> PathBuf {
+    let path = dir.join("mcp-capturing-harness.sh");
+    write_script(
+        &path,
+        &format!(
+            "prev=\nfor arg in \"$@\"; do\n\
+             if [ \"$prev\" = --mcp-config ]; then /bin/cp \"$arg\" \"{}\"; fi\n\
+             prev=\"$arg\"\ndone\n\
+             printf '%s' \"${{{var}}}\" > \"{}\"\n\
+             printf 'stub harness done\\n'\n",
+            copy_to.display(),
+            env_to.display()
+        ),
+    );
+    path
+}
+
+/// A server refuses to start without its embedding provider's key, and every server a run
+/// starts begins from a cleared environment. The run passes the variable its own embedding
+/// declaration names, by that name, to each one: the probe starts the REAL `hylla serve`, which
+/// refuses without the key. The agent's MCP config names the key only as `${KEY}`, which Claude
+/// Code expands from the harness's own environment, and the harness process is the one place the
+/// value goes: no byte of it is written into the config. The route declares no variable at all.
+#[tokio::test]
+async fn the_declared_embedding_key_reaches_every_server_the_run_starts() {
+    const KEY: &str = "RUN_EXECUTES_EMBED_KEY_6B21";
+    const VALUE: &str = "embed-key-value-6b21";
+    let sandbox = Sandbox::new();
+    let captured = sandbox.dir.path().join("agent-mcp.json");
+    let harness_env = sandbox.dir.path().join("harness-key.txt");
+    let harness = mcp_capturing_harness(sandbox.dir.path(), &captured, KEY, &harness_env);
+
+    let settings = sandbox.settings().await;
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let mut row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        if key.starts_with("providers.") {
+            row["auth_mode"] = "api_key".into();
+            row["key_env_var"] = KEY.into();
+        }
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    let hylla = Path::new(env!("CARGO_BIN_EXE_hylla"));
+    declare_route(&settings, &harness, hylla).await;
+    let mut route = settings
+        .routes_get(ROUTED_AGENT)
+        .await
+        .expect("read the route")
+        .expect("declared");
+    route.upstream_args = vec!["--config".into(), sandbox.config.clone(), "serve".into()];
+    settings.routes_set(&route).await.expect("serve upstream");
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env(KEY, VALUE);
+    let json = report(&sandbox.run_workflow_with(&minted.token, command));
+    assert_eq!(
+        json["status"], "completed",
+        "the run did not complete: {json}"
+    );
+
+    let written = std::fs::read_to_string(&captured).expect("the harness captured its MCP config");
+    assert!(
+        !written.contains(VALUE),
+        "the key's value was written to disk: {written}"
+    );
+    let mcp: serde_json::Value = serde_json::from_str(&written).expect("mcp config json");
+    let expected: serde_json::Map<String, serde_json::Value> = [
+        (
+            "HYLLA_DATA_DIR".to_owned(),
+            sandbox.state().to_str().expect("utf8").into(),
+        ),
+        (KEY.to_owned(), format!("${{{KEY}}}").into()),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        mcp["mcpServers"]["hylla"]["env"],
+        serde_json::Value::Object(expected),
+        "the agent's server entry: {mcp}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&harness_env).expect("the harness recorded its environment"),
+        VALUE,
+        "the reference resolves only where the harness process holds the value"
+    );
+}
+
+/// A server that exits before answering the probe is reported with its OWN reason, not as a
+/// silence the ceiling ended: the probe starts the real `hylla serve` with its embedding key
+/// withheld, and the refusal carries what serve printed.
+#[tokio::test]
+async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
+    const KEY: &str = "RUN_EXECUTES_EMBED_KEY_UNSET_6B21";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+
+    let settings = sandbox.settings().await;
+    for (key, row) in hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1") {
+        let mut row: serde_json::Value = serde_json::from_str(&row).expect("fixture row json");
+        if key.starts_with("providers.") {
+            row["auth_mode"] = "api_key".into();
+            row["key_env_var"] = KEY.into();
+        }
+        settings
+            .setting_set(key, &row)
+            .await
+            .expect("declare the embedding route");
+    }
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    // A wrapper that withholds the key from serve, as a route that dropped it would.
+    let upstream = sandbox.dir.path().join("keyless-serve.sh");
+    write_script(
+        &upstream,
+        &format!(
+            "unset {KEY}\nexec \"{}\" --config \"{}\" serve\n",
+            env!("CARGO_BIN_EXE_hylla"),
+            sandbox.config
+        ),
+    );
+    declare_route(&settings, &harness, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env(KEY, "present-for-the-run-6b21");
+    let output = sandbox.run_workflow_with(&minted.token, command);
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
+    assert!(!output.status.success(), "the probe must fail: {stderr}");
+    assert!(
+        stderr.contains("exited before answering") && stderr.contains(KEY),
+        "the refusal must carry serve's own reason, naming the unset key: {stderr}"
+    );
+    assert!(
+        !stderr.contains("no response before the caller's ceiling"),
+        "an exit was reported as silence: {stderr}"
     );
 }
 
@@ -1097,7 +1533,7 @@ async fn the_probe_hands_the_upstream_its_declared_variables_and_only_those() {
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    declare_route_with(&sandbox, &settings, &harness, &upstream, &[DECLARED]).await;
+    declare_route_with(&settings, &harness, &upstream, &[DECLARED]).await;
     drop(settings);
     let minted = mint(&sandbox).await;
 
@@ -1142,7 +1578,7 @@ async fn an_unset_declared_upstream_variable_refuses_naming_it() {
         .await
         .expect("declare the workflow");
     declare_prompts(&settings).await;
-    declare_route_with(&sandbox, &settings, &harness, &upstream, &[DECLARED]).await;
+    declare_route_with(&settings, &harness, &upstream, &[DECLARED]).await;
     drop(settings);
     let minted = mint(&sandbox).await;
 

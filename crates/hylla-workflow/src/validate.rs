@@ -8,7 +8,7 @@
 //! `max_iterations` on loops, nesting depth ≤ [`MAX_NESTING`], and no blank
 //! half in an agent step's prompt key.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -24,10 +24,12 @@ pub const MAX_NESTING: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValidationCode {
-    /// A node id is empty or contains a [`StepKey`](crate::selector::StepKey)
-    /// meta-char (`/` `[` `]` `#`) — such ids collide with the `/`-joined,
-    /// `[i]`, `#n` step-key encoding, so run-cache keys would alias. Rejected
-    /// loudly rather than silently corrupting instance paths.
+    /// A node id is empty, contains a [`StepKey`](crate::selector::StepKey)
+    /// meta-char (`/` `[` `]` `#`), or is padded with whitespace. Meta-chars
+    /// collide with the `/`-joined, `[i]`, `#n` step-key encoding, so run-cache
+    /// keys would alias; padding survives into a composed work-card key, which
+    /// refuses mid-run naming a key the user never wrote. Rejected loudly here,
+    /// where the editor can pin it to the step as spelled.
     InvalidId,
     /// Two nodes share an id (ids are unique across the whole definition).
     DuplicateId,
@@ -81,6 +83,14 @@ pub enum ValidationCode {
     /// a blank coordinate, so the step could only ever fail at render time;
     /// refused here where the editor can pin it to the step.
     PromptKeyBlank,
+    /// An `agent` step's `for_each` leaves a tool or the bound argument blank:
+    /// the fan-out would call, or pin, nothing.
+    ForEachBlank,
+    /// An `agent` step's `for_each.retry` declares more retries than an attempt
+    /// count can hold: the first attempt plus `max_retries` overflows, so the
+    /// declaration could only panic or silently wrap to zero attempts. No lower
+    /// ceiling is compiled in; how many retries is the definition's to say.
+    ForEachRetryOverflow,
     /// A gate declares no (or a blank) `recipient` — nobody could answer it.
     GateRecipientMissing,
     /// A gate declares no `timeout_ms` — an unanswered gate would hold its run
@@ -106,11 +116,20 @@ pub enum ValidationCode {
     SubscriptionTargetInvalid,
 }
 
-/// True iff `id` is unusable as a node id: empty, or containing a
-/// [`StepKey`](crate::selector::StepKey) meta-char. Kept in one place so the
-/// reject predicate and its rationale stay co-located with the codes.
-fn invalid_id(id: &str) -> bool {
-    id.is_empty() || id.contains(['/', '[', ']', '#'])
+/// Why `id` is unusable as a node id, or `None`. Kept in one place so the reject
+/// reasons stay co-located with the code they raise. Padding is refused here
+/// because a step id is composed into a work-card key: refused downstream it
+/// names a key the user never wrote, mid-run.
+fn id_refusal(id: &str) -> Option<&'static str> {
+    if id.is_empty() {
+        Some("is empty")
+    } else if id.contains(['/', '[', ']', '#']) {
+        Some("contains a step-key meta-char (/ [ ] #)")
+    } else if id.trim() != id {
+        Some("has leading or trailing whitespace")
+    } else {
+        None
+    }
 }
 
 /// One validation violation, addressable by `path`.
@@ -187,6 +206,7 @@ pub fn validate(def: &WorkflowDefinition) -> Result<(), Vec<ValidationError>> {
 /// at run start and refuses an undeclared one there.
 fn check_subscriptions(def: &WorkflowDefinition, errs: &mut Vec<ValidationError>) {
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut targets: HashMap<&str, &str> = HashMap::new();
     for (i, sub) in def.subscriptions.iter().enumerate() {
         let path = format!("subscriptions/{i}");
         let mut refuse = |code, message: String| {
@@ -205,6 +225,19 @@ fn check_subscriptions(def: &WorkflowDefinition, errs: &mut Vec<ValidationError>
             refuse(
                 ValidationCode::SubscriptionInvalid,
                 format!("subscription id {:?} is declared twice", sub.id),
+            );
+        }
+        // A handler is one step instance per run, so a second subscription on it
+        // could never run it again: the declaration would promise an activation
+        // the engine cannot deliver. One subscription lists every event instead.
+        if let Some(first) = targets.insert(sub.activate.as_str(), sub.id.as_str()) {
+            refuse(
+                ValidationCode::SubscriptionTargetInvalid,
+                format!(
+                    "subscriptions {first:?} and {:?} both activate {:?}; declare one \
+                     subscription listing every event",
+                    sub.id, sub.activate
+                ),
             );
         }
         if sub.on.is_empty() {
@@ -302,14 +335,11 @@ fn walk<'a>(
 
     // Id validity + global id-uniqueness.
     for n in &g.nodes {
-        if invalid_id(n.id()) {
+        if let Some(reason) = id_refusal(n.id()) {
             errs.push(ValidationError {
                 code: ValidationCode::InvalidId,
                 path: format!("{path}/nodes/{}", n.id()),
-                message: format!(
-                    "node id {:?} is empty or contains a step-key meta-char (/ [ ] #)",
-                    n.id()
-                ),
+                message: format!("node id {:?} {reason}", n.id()),
             });
         }
         if !ids.insert(n.id().to_string()) {
@@ -382,9 +412,41 @@ fn walk<'a>(
             }
         }
         match n {
-            Node::Agent { prompt, gate, .. } => {
+            Node::Agent {
+                prompt,
+                gate,
+                for_each,
+                ..
+            } => {
                 if let Some(gate) = gate {
                     check_gate(n.id(), gate, g, &npath, errs);
+                }
+                if let Some(field) = for_each.as_ref().and_then(|f| f.blank_field()) {
+                    errs.push(ValidationError {
+                        code: ValidationCode::ForEachBlank,
+                        path: format!("{npath}/for_each/{field}"),
+                        message: format!(
+                            "agent step {:?} declares a blank for_each {field}",
+                            n.id()
+                        ),
+                    });
+                }
+                if let Some(retry) = for_each
+                    .as_ref()
+                    .and_then(|f| f.retry)
+                    .filter(|r| r.max_attempts().is_none())
+                {
+                    errs.push(ValidationError {
+                        code: ValidationCode::ForEachRetryOverflow,
+                        path: format!("{npath}/for_each/retry/max_retries"),
+                        message: format!(
+                            "agent step {:?} declares max_retries {}; one attempt plus that many \
+                             retries does not fit the attempt count (at most {})",
+                            n.id(),
+                            retry.max_retries,
+                            u32::MAX - 1
+                        ),
+                    });
                 }
                 for (half, value) in [
                     ("group", &prompt.group),
@@ -738,6 +800,7 @@ mod tests {
             prompt: PromptKey::new("g", "t", "act"),
             inputs: Inputs::new(),
             gate: None,
+            for_each: None,
         }
     }
 
@@ -748,6 +811,7 @@ mod tests {
             prompt: PromptKey::new("g", "t", "act"),
             inputs: Inputs::new(),
             gate: Some(gate),
+            for_each: None,
         }
     }
 
@@ -904,6 +968,7 @@ mod tests {
                     prompt: key,
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 }],
                 edges: vec![],
             });
@@ -912,6 +977,77 @@ mod tests {
             assert_eq!(errs[0].path, format!("graph/nodes/a/prompt/{half}"));
             assert!(errs[0].message.contains("\"a\""), "{}", errs[0].message);
         }
+    }
+
+    /// A blank `for_each` field is refused at the step, per field; the full
+    /// declaration is the control that passes.
+    #[test]
+    fn rejects_a_blank_for_each_field_naming_the_step() {
+        let full = crate::ForEach {
+            feed_tool: "feed".into(),
+            context_tool: "ctx".into(),
+            bind: "item".into(),
+            retry: None,
+        };
+        let with = |for_each: crate::ForEach| {
+            def(Graph {
+                nodes: vec![Node::Agent {
+                    id: "a".into(),
+                    agent_type: "t".into(),
+                    prompt: PromptKey::new("g", "t", "act"),
+                    inputs: Inputs::new(),
+                    gate: None,
+                    for_each: Some(Box::new(for_each)),
+                }],
+                edges: vec![],
+            })
+        };
+        assert_eq!(validate(&with(full.clone())), Ok(()));
+
+        for field in ["feed_tool", "context_tool", "bind"] {
+            let mut blank = full.clone();
+            match field {
+                "feed_tool" => blank.feed_tool = " ".into(),
+                "context_tool" => blank.context_tool = String::new(),
+                _ => blank.bind = "\t".into(),
+            }
+            let errs = validate(&with(blank)).unwrap_err();
+            assert_eq!(codes(&errs), vec![ValidationCode::ForEachBlank], "{field}");
+            assert_eq!(errs[0].path, format!("graph/nodes/a/for_each/{field}"));
+        }
+    }
+
+    /// A retry count whose attempt total overflows is refused at the step; the
+    /// largest count that fits is the control that passes.
+    #[test]
+    fn rejects_a_retry_count_the_attempt_counter_cannot_hold() {
+        let with = |max_retries: u32| {
+            def(Graph {
+                nodes: vec![Node::Agent {
+                    id: "a".into(),
+                    agent_type: "t".into(),
+                    prompt: PromptKey::new("g", "t", "act"),
+                    inputs: Inputs::new(),
+                    gate: None,
+                    for_each: Some(Box::new(crate::ForEach {
+                        feed_tool: "feed".into(),
+                        context_tool: "ctx".into(),
+                        bind: "item".into(),
+                        retry: Some(crate::ItemRetry {
+                            max_retries,
+                            on_exhausted: crate::ItemExhausted::FailStep,
+                        }),
+                    })),
+                }],
+                edges: vec![],
+            })
+        };
+        assert_eq!(validate(&with(u32::MAX - 1)), Ok(()));
+
+        let errs = validate(&with(u32::MAX)).unwrap_err();
+        assert_eq!(codes(&errs), vec![ValidationCode::ForEachRetryOverflow]);
+        assert_eq!(errs[0].path, "graph/nodes/a/for_each/retry/max_retries");
+        assert!(errs[0].message.contains("\"a\""), "{}", errs[0].message);
     }
 
     fn def(graph: Graph) -> WorkflowDefinition {
@@ -1032,6 +1168,7 @@ mod tests {
                     },
                 )]),
                 gate: None,
+                for_each: None,
             }],
             edges: vec![],
         });
@@ -1105,6 +1242,26 @@ mod tests {
         }
     }
 
+    /// A padded id is rejected where the user wrote it, and the message carries
+    /// the step as spelled — the composed work-card key that refuses downstream
+    /// names something the user never typed.
+    #[test]
+    fn rejects_padded_ids() {
+        for bad in [" build ", "build ", " build", "build\t", "\nbuild"] {
+            let d = def(Graph {
+                nodes: vec![agent(bad)],
+                edges: vec![],
+            });
+            let errs = validate(&d).unwrap_err();
+            let spelled = format!("{bad:?}");
+            assert!(
+                errs.iter()
+                    .any(|e| e.code == ValidationCode::InvalidId && e.message.contains(&spelled)),
+                "id {bad:?} should be InvalidId naming the step: {errs:?}"
+            );
+        }
+    }
+
     /// A plain alphanumeric/underscore id is NOT flagged invalid.
     #[test]
     fn accepts_plain_id() {
@@ -1132,6 +1289,7 @@ mod tests {
                     },
                 )]),
                 gate: None,
+                for_each: None,
             }],
             edges: vec![],
         });
@@ -1202,6 +1360,7 @@ mod tests {
                                 },
                             )]),
                             gate: None,
+                            for_each: None,
                         }],
                         edges: vec![],
                     },
@@ -1244,6 +1403,7 @@ mod tests {
                                 },
                             )]),
                             gate: None,
+                            for_each: None,
                         }],
                         edges: vec![],
                     },
@@ -1280,6 +1440,7 @@ mod tests {
                         },
                     )]),
                     gate: None,
+                    for_each: None,
                 },
             ],
             edges: vec![],
@@ -1301,6 +1462,7 @@ mod tests {
                 },
             )]),
             gate: None,
+            for_each: None,
         }
     }
 
@@ -1658,7 +1820,7 @@ mod tests {
     #[test]
     fn rejects_unusable_subscriptions() {
         let mut d = def(Graph {
-            nodes: vec![agent("a"), agent("h")],
+            nodes: vec![agent("a"), agent("h"), agent("h2")],
             edges: vec![],
         });
         d.subscriptions = vec![
@@ -1675,7 +1837,7 @@ mod tests {
             crate::def::Subscription {
                 id: " ".into(),
                 on: vec!["run_started".into()],
-                activate: "h".into(),
+                activate: "h2".into(),
             },
         ];
         let errs = validate(&d).expect_err("must refuse");
@@ -1688,6 +1850,36 @@ mod tests {
                 ValidationCode::SubscriptionInvalid,
             ]
         );
+    }
+
+    /// Two subscriptions activating ONE handler are refused, naming both: the
+    /// handler is one step instance per run and could not run for each.
+    #[test]
+    fn rejects_two_subscriptions_activating_one_handler() {
+        let mut d = def(Graph {
+            nodes: vec![agent("a"), agent("h")],
+            edges: vec![],
+        });
+        let sub = |id: &str, on: &str| crate::def::Subscription {
+            id: id.into(),
+            on: vec![on.into()],
+            activate: "h".into(),
+        };
+        d.subscriptions = vec![
+            sub("on-start", "run_started"),
+            sub("on-answer", "human_gate_resumed"),
+        ];
+        let errs = validate(&d).expect_err("must refuse");
+        assert_eq!(
+            codes(&errs),
+            vec![ValidationCode::SubscriptionTargetInvalid]
+        );
+        let msg = &errs[0].message;
+        assert!(
+            msg.contains("on-start") && msg.contains("on-answer") && msg.contains("\"h\""),
+            "{msg}"
+        );
+        assert_eq!(errs[0].path, "subscriptions/1");
     }
 
     /// A dormant, edge-free, input-free agent target passes.

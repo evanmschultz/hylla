@@ -115,6 +115,10 @@ where
         &mk_fresh_store,
     )
     .await;
+    eviction_reingest_readded_node_drops_language_server_edges_closes_them_through_the_port(
+        &mk_fresh_store,
+    )
+    .await;
     eviction_reingest_deps_package_drops_depends_on_edge_closes_it_through_the_port(
         &mk_fresh_store,
     )
@@ -6592,6 +6596,98 @@ async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_throug
             && survivor.to == cpt.core.id
             && survivor.relation_kind.as_deref() == Some("expresses"),
         "the one surviving open edge must be the concept expresses kept->cpt, got {survivor:?}"
+    );
+}
+
+/// Port invariant: every language-server verb a re-ingest re-asks — `calls`,
+/// `implements`, `re-exports` — is ingest-owned, so an answer that no longer
+/// comes CLOSES the edge from the re-stated node. Left open, a type would keep
+/// waiting on a trait it no longer implements, and a barrel on a name it no
+/// longer forwards. The restated edge of each verb stays open. Both backends.
+async fn eviction_reingest_readded_node_drops_language_server_edges_closes_them_through_the_port<
+    S,
+    F,
+    Fut,
+>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let v2 = Snapshot::committed(2).expect("c2").value();
+    let v3 = Snapshot::committed(3).expect("c3").value();
+    let v5 = Snapshot::committed(5).expect("c5").value();
+
+    let kept = make_file_node(&artifact, "lspkeep", "pub use a::B;\n", v2);
+    let dropped = make_node(&artifact, "lsp-dropped", v2);
+    let restated = make_node(&artifact, "lsp-restated", v2);
+    let edge = |to: &Node, verb: &str, at: i64| Edge {
+        from: kept.core.id.clone(),
+        to: to.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some(verb.into()),
+        scope: scope.clone(),
+        algo_provenance: "lsp.definition@0.1.0".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(Snapshot::new(at)),
+    };
+    const VERBS: [&str; 3] = ["calls", "implements", "re-exports"];
+    let mut seed = make_changeset(
+        scope.clone(),
+        vec![kept.clone(), dropped.clone(), restated.clone()],
+    );
+    for verb in VERBS {
+        seed.edges.push(edge(&dropped, verb, v2));
+        seed.edges.push(edge(&restated, verb, v2));
+    }
+    store.apply(seed).await.expect("seed kept + both targets");
+
+    let mut reingest = make_changeset(
+        scope.clone(),
+        vec![
+            make_file_node(&artifact, "lspkeep", "pub use a::B;\n", v3),
+            make_node(&artifact, "lsp-dropped", v3),
+            make_node(&artifact, "lsp-restated", v3),
+            make_node(&artifact, "lsp-higher", v5),
+        ],
+    );
+    for verb in VERBS {
+        reingest.edges.push(edge(&restated, verb, v3));
+    }
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    let open: std::collections::BTreeSet<(String, String)> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(kept.core.id.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .map(|e| {
+            (
+                e.relation_kind.as_deref().unwrap_or("").to_owned(),
+                e.to.to_string(),
+            )
+        })
+        .collect()
+        .await;
+    let expected: std::collections::BTreeSet<(String, String)> = VERBS
+        .iter()
+        .map(|verb| ((*verb).to_owned(), restated.core.id.to_string()))
+        .collect();
+    assert_eq!(
+        open, expected,
+        "each dropped language-server edge must close and each restated one stay open"
     );
 }
 

@@ -20,6 +20,7 @@ use thiserror::Error;
 
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
 use crate::lsp::session::LspSessions;
+use crate::lsp::symbols::ContainmentDepth;
 use crate::parser::FileFacts;
 use crate::source::SourceTree;
 
@@ -85,6 +86,8 @@ struct Unit {
     id: NodeId,
     start: u64,
     end: u64,
+    /// Containers above it: what [`innermost`] resolves by.
+    depth: u32,
 }
 
 /// One file of the ingested tree: its bytes, its own node, and the declared
@@ -143,6 +146,7 @@ pub async fn build(
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
+    depth: &ContainmentDepth,
 ) -> Result<ImportEdges, ImportEdgeError> {
     let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
 
@@ -187,6 +191,7 @@ pub async fn build(
                     id: node.core.id.clone(),
                     start: locator.start_byte,
                     end: locator.end_byte,
+                    depth: depth.of_node(&node.core.id),
                 });
         }
     }
@@ -260,7 +265,7 @@ pub async fn build(
                 let Some(plan) = plans.get(language) else {
                     return Ok(Vec::new());
                 };
-                definitions(client, &absolute, plan, &texts)
+                definitions(client, &absolute, language, plan, &texts)
             })
             .await
     };
@@ -321,6 +326,7 @@ pub async fn build(
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
+    language: &str,
     plan: &Plan,
     texts: &BTreeMap<Utf8PathBuf, String>,
 ) -> Result<Vec<Definition>, LspError> {
@@ -340,7 +346,10 @@ fn definitions(
         probe_char,
     )?;
     let mut found = Vec::new();
+    let mut progress =
+        crate::lsp::symbols::QueryProgress::new("imports", language, plan.queries.len());
     for query in &plan.queries {
+        progress.tick();
         let absolute = root.join(&query.path);
         let here = text(&query.path);
         for at in client.definition(absolute.as_str(), here, query.line, query.character)? {
@@ -379,12 +388,16 @@ fn read_text(source: &SourceTree, path: &Utf8Path) -> Result<String, ImportEdgeE
     })
 }
 
-/// The narrowest unit whose span holds `byte`.
+/// The DEEPEST unit whose span holds `byte`, by containment.
+///
+/// Width is only the tie-break containment cannot make: a split cuts a unit and
+/// the unit nested inside it independently, so a parent piece can be narrower
+/// than the child it holds and width alone would read the parent as innermost.
 fn innermost(units: &[Unit], byte: u64) -> Option<&Unit> {
     units
         .iter()
         .filter(|u| u.start <= byte && byte < u.end)
-        .min_by_key(|u| u.end - u.start)
+        .min_by_key(|u| (std::cmp::Reverse(u.depth), u.end - u.start))
 }
 
 fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
@@ -408,7 +421,7 @@ fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> E
 mod tests {
     use super::*;
 
-    fn unit(segment: &str, start: u64, end: u64) -> Unit {
+    fn unit(segment: &str, start: u64, end: u64, depth: u32) -> Unit {
         let artifact = ArtifactRef::new("example/imports", "main").expect("artifact");
         Unit {
             id: hylla_model::NodeIdBuilder::new(&artifact)
@@ -416,14 +429,28 @@ mod tests {
                 .build(),
             start,
             end,
+            depth,
         }
     }
 
     #[test]
-    fn innermost_prefers_the_narrowest_holding_span() {
-        let units = [unit("a", 0, 100), unit("b", 10, 40), unit("c", 50, 60)];
+    fn innermost_prefers_the_deeper_holding_span() {
+        let units = [
+            unit("a", 0, 100, 0),
+            unit("b", 10, 40, 1),
+            unit("c", 50, 60, 1),
+        ];
         assert_eq!(innermost(&units, 20).map(|u| u.start), Some(10));
         assert_eq!(innermost(&units, 45).map(|u| u.start), Some(0));
         assert_eq!(innermost(&units, 100).map(|u| u.start), None);
+    }
+
+    /// The split leaves a parent piece able to be narrower than a child it
+    /// holds, so width would read the parent as innermost and put the child's
+    /// imports on it.
+    #[test]
+    fn a_parent_piece_narrower_than_the_child_it_holds_is_not_the_innermost() {
+        let units = [unit("outer_1", 100, 150, 1), unit("inner", 120, 400, 2)];
+        assert_eq!(innermost(&units, 130).map(|u| u.start), Some(120));
     }
 }

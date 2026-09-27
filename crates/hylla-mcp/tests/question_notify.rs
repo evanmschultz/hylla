@@ -1,0 +1,239 @@
+//! The question push, observed on the wire against loopback fixture servers.
+
+use std::time::{Duration, Instant};
+
+use hylla_config::{Cascade, Layer, NotifyConfig, resolve_notify_config};
+use hylla_mcp::notify::{
+    NotifyError, NotifyReceipt, QuestionSummary, notify_question, question_url,
+};
+use hylla_test_support::fixture_server::{spawn_recording_fixture_server, spawn_silent_server};
+
+const TOPIC: &str = "/hylla-q";
+
+fn config(base: &str, extra: &str, timeout_ms: u64) -> NotifyConfig {
+    let toml = format!(
+        "[notify]\nenabled = true\nkind = \"ntfy\"\nurl = \"{base}{TOPIC}\"\n\
+         timeout_ms = {timeout_ms}\nconnect_timeout_ms = {timeout_ms}\n{extra}"
+    );
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(&toml).expect("valid toml"));
+    resolve_notify_config(&cascade).expect("declaration resolves")
+}
+
+fn question() -> QuestionSummary {
+    QuestionSummary::new(
+        "Ship the phone link över Tailscale?",
+        Some("https://board.example/cards/42".parse().unwrap()),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn posts_the_title_as_body_with_ntfy_headers_and_no_token() {
+    let (base, log) = spawn_recording_fixture_server(200, br#"{"id":"x"}"#.to_vec());
+
+    let receipt = notify_question(&config(&base, "", 5_000), &question())
+        .await
+        .expect("sent");
+
+    assert_eq!(receipt, NotifyReceipt::Sent { status: 200 });
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.len(), 1, "exactly one request");
+    let req = &seen[0];
+    assert!(
+        req.request_line.starts_with(&format!("POST {TOPIC} ")),
+        "{}",
+        req.request_line
+    );
+    assert_eq!(
+        String::from_utf8(req.body.clone()).unwrap(),
+        "Ship the phone link över Tailscale?"
+    );
+    assert_eq!(req.header_values("title"), ["Hylla has a question"]);
+    assert_eq!(
+        req.header_values("click"),
+        ["https://board.example/cards/42"]
+    );
+    assert_eq!(
+        req.header_values("content-type"),
+        ["text/plain; charset=utf-8"]
+    );
+    assert!(req.header_values("authorization").is_empty());
+}
+
+#[tokio::test]
+async fn no_link_sends_no_click_header() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let q = QuestionSummary::new("Merge lane i3a?", None).unwrap();
+
+    notify_question(&config(&base, "", 5_000), &q)
+        .await
+        .expect("sent");
+
+    assert!(log.lock().unwrap()[0].header_values("click").is_empty());
+}
+
+#[tokio::test]
+async fn the_bearer_token_is_read_from_the_named_env_var() {
+    const VAR: &str = "NOTIFY_TEST_TOKEN_READ";
+    // SAFETY: nextest runs each test in its own process, and no other test
+    // in this binary names this variable.
+    unsafe { std::env::set_var(VAR, "tk_fixturetoken") };
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+
+    notify_question(
+        &config(&base, &format!("token_env_var = \"{VAR}\"\n"), 5_000),
+        &question(),
+    )
+    .await
+    .expect("sent");
+
+    assert_eq!(
+        log.lock().unwrap()[0].header_values("authorization"),
+        ["Bearer tk_fixturetoken"]
+    );
+}
+
+#[tokio::test]
+async fn an_unset_token_var_is_loud_and_sends_nothing() {
+    const VAR: &str = "NOTIFY_TEST_TOKEN_UNSET";
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(VAR) };
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+
+    let err = notify_question(
+        &config(&base, &format!("token_env_var = \"{VAR}\"\n"), 5_000),
+        &question(),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, NotifyError::Token(_)), "{err}");
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_hung_sink_fires_the_declared_timeout_and_escalates() {
+    let base = spawn_silent_server();
+    let started = Instant::now();
+
+    // The outer bound only proves the call ended by itself; the declared
+    // 300 ms is what must end it.
+    let err = tokio::time::timeout(
+        Duration::from_secs(10),
+        notify_question(&config(&base, "", 300), &question()),
+    )
+    .await
+    .expect("the notifier bounded itself")
+    .unwrap_err();
+
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(
+            err,
+            NotifyError::Timeout {
+                timeout_ms: 300,
+                connect_timeout_ms: 300
+            }
+        ),
+        "{err}"
+    );
+    assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(
+        !err.to_string().contains(&base),
+        "the URL is never rendered"
+    );
+}
+
+#[tokio::test]
+async fn a_non_2xx_answer_is_a_loud_rejection() {
+    let (base, log) = spawn_recording_fixture_server(403, br#"{"error":"forbidden"}"#.to_vec());
+
+    let err = notify_question(&config(&base, "", 5_000), &question())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, NotifyError::Rejected { status: 403 }),
+        "{err}"
+    );
+    assert!(!err.to_string().contains(&base));
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn disabled_makes_no_request() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let mut cascade = Cascade::new();
+    cascade.push(
+        Layer::defaults(&format!(
+            "[notify]\nenabled = false\nkind = \"ntfy\"\nurl = \"{base}{TOPIC}\"\n\
+             timeout_ms = 5000\nconnect_timeout_ms = 5000\n"
+        ))
+        .unwrap(),
+    );
+    let config = resolve_notify_config(&cascade).unwrap();
+
+    let receipt = notify_question(&config, &question()).await.unwrap();
+
+    assert_eq!(receipt, NotifyReceipt::Disabled);
+    assert!(log.lock().unwrap().is_empty());
+}
+
+/// Each build's link reads back to the same question under that build's scheme
+/// only, and reaches the wire as the Click header.
+#[tokio::test]
+async fn each_builds_link_round_trips_and_rides_the_click_header() {
+    use hylla_config::DataFlavor;
+    use hylla_settings::shipped_question_link;
+
+    let id = "hylla-work@main/question/9f1c a&b=c";
+    for (flavor, scheme) in [
+        (DataFlavor::Stable, "hylla"),
+        (DataFlavor::Dev, "hylla-dev"),
+    ] {
+        let url = question_url(&shipped_question_link(flavor), id).unwrap();
+        assert_eq!(url.scheme(), scheme);
+        assert_eq!(url.host_str(), Some("question"));
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs, [("id".to_owned(), id.to_owned())]);
+
+        let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+        let q = QuestionSummary::new("Merge lane i3a?", Some(url.clone())).unwrap();
+        notify_question(&config(&base, "", 5_000), &q)
+            .await
+            .expect("sent");
+        assert_eq!(
+            log.lock().unwrap()[0].header_values("click"),
+            [url.as_str()]
+        );
+    }
+}
+
+#[test]
+fn a_blank_or_multi_line_title_is_refused_before_any_send() {
+    assert!(matches!(
+        QuestionSummary::new("   ", None),
+        Err(NotifyError::EmptyTitle)
+    ));
+    assert!(matches!(
+        QuestionSummary::new("Title\nthe full explanation", None),
+        Err(NotifyError::MultiLineTitle)
+    ));
+}
+
+#[test]
+fn enabled_with_no_url_is_a_config_error() {
+    let mut cascade = Cascade::new();
+    cascade.push(
+        Layer::defaults(
+            "[notify]\nenabled = true\nkind = \"ntfy\"\ntimeout_ms = 1\nconnect_timeout_ms = 1\n",
+        )
+        .unwrap(),
+    );
+    assert!(matches!(
+        resolve_notify_config(&cascade),
+        Err(hylla_config::ConfigError::MissingKey(k)) if k == "notify.url"
+    ));
+}

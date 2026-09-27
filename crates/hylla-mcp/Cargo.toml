@@ -20,6 +20,9 @@ hylla-checks = { path = "../hylla-checks" }
 hylla-deps = { path = "../hylla-deps" }
 hylla-findings = { path = "../hylla-findings" }
 hylla-enrich = { path = "../hylla-enrich" }
+# The ingest profile rule. BELOW this crate because the CLI and the FE launcher
+# start ingests too, and a rule parked in one host is a rule the other two copy.
+hylla-prompt = { path = "../hylla-prompt" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-doc = { path = "../hylla-doc" }
@@ -29,6 +32,9 @@ hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-config = { path = "../hylla-config" }
 hylla-settings = { path = "../hylla-settings" }
+# the declared-provider client builder, a leaf over hylla-config + hylla-llm: no path to
+# hylla-runtime (DL-186 mint guard).
+hylla-chat-client = { path = "../hylla-chat-client" }
 # audit.db read surface: hylla_audit_query_* MCP tools (§14.5)
 hylla-audit = { path = "../hylla-audit" }
 # work.db card surface: hylla_card_* / hylla_board_get.
@@ -36,6 +42,9 @@ hylla-work = { path = "../hylla-work" }
 # GDD commit leg (D5b hylla_gdd_commit): commit_as w/ explicit SignatureRef — never commit()
 gix = { workspace = true, features = ["revision", "status", "sha1", "tree-editor", "index"] }
 rmcp = { workspace = true }
+# The question-notify POST; the workspace pin hylla-llm already builds.
+reqwest = { workspace = true }
+url = { workspace = true }
 schemars = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true }
@@ -60,8 +69,6 @@ hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 # hylla-workflow carries no hylla-mcp edge.
 hylla-workflow = { path = "../hylla-workflow" }
 tempfile = { workspace = true }
-toml = { workspace = true }
-insta = { workspace = true }
 pretty_assertions = { workspace = true }
 
 [lints]

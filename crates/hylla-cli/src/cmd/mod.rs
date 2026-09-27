@@ -23,10 +23,12 @@ pub mod config;
 pub mod data;
 pub mod ingest;
 pub mod lsp;
+pub mod policy;
 pub mod retraction;
 pub mod routes;
 pub mod search;
 pub mod serve;
+pub mod settings;
 pub mod skill;
 pub mod trust;
 pub mod workflow;
@@ -89,6 +91,8 @@ pub enum Commands {
     Lsp(lsp::LspArgs),
     /// Agent-route declarations `workflow run` resolves a spawn through.
     Routes(routes::RoutesArgs),
+    /// Settings rows: notify, board.channel, models, providers.
+    Settings(settings::SettingsArgs),
     /// Keyword search over the corpus; omit a pin for open windows only.
     Search(search::SearchArgs),
     /// Workflow surface: run a DECLARED workflow definition by id.
@@ -103,6 +107,19 @@ pub enum Commands {
         #[command(subcommand)]
         action: CapabilityAction,
     },
+    /// Lagom policy surface: pin a projection for a session you launch yourself.
+    Policy {
+        /// Which policy action to run.
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+}
+
+/// `hylla policy` actions. CLI-only, like [`CapabilityAction`].
+#[derive(Debug, Subcommand)]
+pub enum PolicyAction {
+    /// Mints a pinned lagom record and prints the `mcpServers` entry that serves it.
+    Mint(policy::PolicyMintArgs),
 }
 
 /// `hylla capability` actions.
@@ -143,9 +160,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             Ok(None)
         }
         Commands::Ingest { action } => match action {
-            ingest::IngestAction::Repo(args) => {
-                Ok(Some(Report::Ingest(ingest::run(config_path, args).await?)))
-            }
+            ingest::IngestAction::Repo(args) => Ok(Some(Report::Ingest(Box::new(
+                ingest::run(config_path, args).await?,
+            )))),
             ingest::IngestAction::Retractions(args) => Ok(Some(Report::Retraction(
                 retraction::run(config_path, args).await?,
             ))),
@@ -173,6 +190,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
         Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(config_path, args).await?))),
         Commands::Search(args) => Ok(Some(Report::Search(search::run(config_path, args).await?))),
+        Commands::Settings(args) => Ok(Some(Report::Settings(
+            settings::run(config_path, args).await?,
+        ))),
         Commands::Workflow { action } => match action {
             // The handler drives the run and returns what it did; the report
             // carries the resolved identity plus the run id and disposition, and
@@ -186,6 +206,13 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             // and a `Report` is JSON-serialized, which is the leak.
             CapabilityAction::Mint(args) => {
                 capability::run(config_path, args).await?;
+                Ok(None)
+            }
+        },
+        // Prints its own entry: stdout must hold that JSON alone to be redirectable.
+        Commands::Policy { action } => match action {
+            PolicyAction::Mint(args) => {
+                policy::run(config_path, args).await?;
                 Ok(None)
             }
         },
@@ -226,6 +253,10 @@ mod tests {
             "--allow-dirty",
             "--doi",
             "10.1/x",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
         ]);
         assert!(cli.json);
         match cli.command {

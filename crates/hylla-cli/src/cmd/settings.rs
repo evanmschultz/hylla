@@ -1,0 +1,633 @@
+//! `hylla settings {set,get,list,reset,review}`: the operator door onto `settings.db`
+//! rows, so no host needs a config file (DL-390).
+//!
+//! Every write validates BEFORE it lands, through the resolver that later reads
+//! the row, and a refusal writes nothing. Read verbs never create
+//! `settings.db`: resolving what is declared must not mint state.
+//!
+//! The lagom ceilings (`lagom.policy.<name>`) and deny sets (`deny_set.<name>`)
+//! a route names are whole documents: `set` replaces one, `reset` returns it to
+//! its shipped definition, and a name with no row resolves to that definition.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Context, bail};
+use camino::Utf8Path;
+use hylla_config::{
+    AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
+};
+use hylla_settings::{
+    AssetOrigin, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LagomAsset,
+    MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX, SettingsDb, ShippedDifference,
+    model_setting_key, provider_setting_key,
+};
+use serde::Serialize;
+use serde_json::Value as Json;
+
+use crate::cmd::common;
+
+/// The `settings` subcommand tree.
+#[derive(Debug, clap::Args)]
+pub struct SettingsArgs {
+    /// Which action to run.
+    #[command(subcommand)]
+    pub action: SettingsAction,
+}
+
+/// `hylla settings` actions.
+#[derive(Debug, clap::Subcommand)]
+pub enum SettingsAction {
+    /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate` and
+    /// `ingest.wait` merge the given fields over the stored row;
+    /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` and
+    /// `deny_set.<name>` replace it whole.
+    Set {
+        /// `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
+        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
+        /// `deny_set.<name>`.
+        key: String,
+        /// A JSON object. In a merge, `null` removes a field.
+        value: String,
+    },
+    /// Shows each field's resolved value and where it came from.
+    Get {
+        /// The row key.
+        key: String,
+    },
+    /// Shows every component, model and provider row, and every lagom policy
+    /// and deny set by name, resolved.
+    List,
+    /// Deletes a row, or one field of it. A lagom policy or deny set returns to
+    /// its shipped definition, and so does a `<set>/<key>` row `review` lists.
+    Reset {
+        /// The row key.
+        key: String,
+        /// One field to remove; omit to delete the whole row.
+        field: Option<String>,
+    },
+    /// Lists every row Hylla ships a default for that holds something else:
+    /// your edit, then the new default.
+    Review,
+}
+
+/// One resolved field for `--json`.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct FieldEntry {
+    /// Dotted key.
+    pub key: String,
+    /// Resolved value; `null` when nothing declares it.
+    pub value: Option<Json>,
+    /// `shipped`, `settings:<row>`, `env:<VAR>` or `file:<path>`; `null` when
+    /// nothing declares it.
+    pub source: Option<String>,
+}
+
+/// One row, resolved.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct RowEntry {
+    /// Row key.
+    pub key: String,
+    /// Its fields.
+    pub fields: Vec<FieldEntry>,
+}
+
+/// `hylla settings`'s typed result.
+#[derive(Debug, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum SettingsReport {
+    /// `set`: the row as stored.
+    Set {
+        /// Row key.
+        key: String,
+        /// The stored row.
+        stored: Json,
+    },
+    /// `get`.
+    Get(RowEntry),
+    /// `list`.
+    List {
+        /// Every component, then every model and provider row.
+        rows: Vec<RowEntry>,
+    },
+    /// `reset`.
+    Reset {
+        /// Row key.
+        key: String,
+        /// The field removed, or `null` for the whole row.
+        field: Option<String>,
+        /// Whether anything was there to remove.
+        removed: bool,
+    },
+    /// `reset <set>/<key>`: the row now holds the shipped default.
+    ResetToShipped {
+        /// `<set>/<key>`.
+        id: String,
+    },
+    /// `review`.
+    Review {
+        /// Every row that differs from its shipped default.
+        rows: Vec<ShippedDifference>,
+    },
+}
+
+impl SettingsReport {
+    /// A short human rendering.
+    pub fn human(&self) -> String {
+        let row = |r: &RowEntry| {
+            let mut out = r.key.clone();
+            for f in &r.fields {
+                let value = f
+                    .value
+                    .as_ref()
+                    .map_or_else(|| "unset".to_owned(), Json::to_string);
+                let source = f.source.as_deref().unwrap_or("-");
+                out.push_str(&format!("\n  {} = {value}  ({source})", f.key));
+            }
+            out
+        };
+        match self {
+            Self::Set { key, stored } => format!("saved {key}: {stored}"),
+            Self::Get(r) => row(r),
+            Self::List { rows } => rows.iter().map(row).collect::<Vec<_>>().join("\n"),
+            Self::Reset {
+                key,
+                field,
+                removed,
+            } => {
+                let what = field
+                    .as_ref()
+                    .map_or_else(|| key.clone(), |f| format!("{key}.{f}"));
+                if *removed {
+                    format!("reset {what}")
+                } else {
+                    format!("{what} was not set")
+                }
+            }
+            Self::ResetToShipped { id } => format!("{id} now holds the shipped default"),
+            Self::Review { rows } if rows.is_empty() => {
+                "every setting matches the shipped defaults".to_owned()
+            }
+            Self::Review { rows } => {
+                let mut out = format!("{} setting(s) differ from the new defaults.", rows.len());
+                for d in rows {
+                    out.push_str(&format!("\n\n{}", d.id));
+                    for (field, yours, shipped) in changed_fields(&d.yours, &d.shipped) {
+                        out.push_str(&format!(
+                            "\n  {field}\n    yours:       {yours}\n    new default: {shipped}"
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "\n  take the default: hylla settings reset {}",
+                        d.id
+                    ));
+                }
+                out
+            }
+        }
+    }
+}
+
+/// The top-level fields that differ, each with both values; `--json` carries the whole rows.
+/// A value that is not an object is compared whole under `value`.
+fn changed_fields(yours: &Json, shipped: &Json) -> Vec<(String, String, String)> {
+    let show = |v: Option<&Json>| v.map_or_else(|| "not set".to_owned(), Json::to_string);
+    let (Json::Object(a), Json::Object(b)) = (yours, shipped) else {
+        return vec![("value".to_owned(), show(Some(yours)), show(Some(shipped)))];
+    };
+    a.keys()
+        .chain(b.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|k| a.get(*k) != b.get(*k))
+        .map(|k| (k.clone(), show(a.get(k)), show(b.get(k))))
+        .collect()
+}
+
+/// Which kind of cascade-backed row a key names.
+enum RowKey<'a> {
+    Component(&'static Component),
+    Model(&'a str),
+    Provider(&'a str),
+}
+
+/// The lagom document a key names, if it names one. Checked before [`classify`]: these rows
+/// are whole documents resolved by name, not cascade fields.
+fn lagom_key(key: &str) -> Option<(LagomAsset, &str)> {
+    if let Some(name) = key.strip_prefix(LAGOM_POLICY_PREFIX) {
+        return Some((LagomAsset::Policy, name));
+    }
+    key.strip_prefix(DENY_SET_PREFIX)
+        .map(|name| (LagomAsset::DenySet, name))
+}
+
+fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
+    if let Some(component) = hylla_config::component(key) {
+        return Ok(RowKey::Component(component));
+    }
+    if let Some(algo) = key.strip_prefix(MODEL_SETTING_PREFIX) {
+        return Ok(RowKey::Model(algo));
+    }
+    if let Some(provider) = key.strip_prefix(PROVIDER_SETTING_PREFIX) {
+        return Ok(RowKey::Provider(provider));
+    }
+    let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
+    bail!(
+        "`{key}` is not a settings row; use one of {}, models.<algo>, providers.<id>, \
+         lagom.policy.<name> or deny_set.<name>",
+        components.join(", ")
+    )
+}
+
+/// Runs a `settings` action.
+pub async fn run(
+    config_path: Option<&Utf8Path>,
+    args: SettingsArgs,
+) -> anyhow::Result<SettingsReport> {
+    match args.action {
+        SettingsAction::Set { key, value } => {
+            if let Some((kind, name)) = lagom_key(&key) {
+                // The raw text goes to the document reader, never through a generic JSON
+                // parse first, so what is checked is exactly what the user wrote.
+                let db = common::open_settings_db(config_path).await?;
+                let stored = set_asset(&db, kind, name, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
+            let patch: Json = serde_json::from_str(&value)
+                .with_context(|| format!("`{key}`: the value is not JSON"))?;
+            let db = common::open_settings_db(config_path).await?;
+            let stored = set(&db, &key, &patch)
+                .await
+                .with_context(|| format!("refused `{key}`; nothing was written"))?;
+            Ok(SettingsReport::Set { key, stored })
+        }
+        SettingsAction::Get { key } => {
+            if let Some((kind, name)) = lagom_key(&key) {
+                let db = common::settings_for_read(config_path).await?;
+                return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
+            }
+            let cascade = common::build_cascade_with_settings(config_path).await?;
+            Ok(SettingsReport::Get(get(&cascade, &key)?))
+        }
+        SettingsAction::List => {
+            let cascade = common::build_cascade_with_settings(config_path).await?;
+            let mut rows = list(&cascade)?;
+            let db = common::settings_for_read(config_path).await?;
+            rows.extend(list_assets(&db).await?);
+            Ok(SettingsReport::List { rows })
+        }
+        SettingsAction::Review => {
+            let db = common::settings_for_read(config_path).await?;
+            let rows = hylla_workflow::shipped_differences(&db)
+                .await
+                .context("compare settings.db with the shipped defaults")?;
+            Ok(SettingsReport::Review { rows })
+        }
+        SettingsAction::Reset { key, field } => {
+            // No cascade row, lagom document or model/provider key holds a `/`; every seeded
+            // row's id does.
+            if key.contains('/') {
+                if let Some(field) = field {
+                    bail!("`{key}` is reset whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(config_path).await?;
+                hylla_workflow::reset_to_shipped(&db, &key)
+                    .await
+                    .map_err(|e| match e {
+                        hylla_workflow::ResetError::Settings(e) => common::reset_refusal(e, &key),
+                        e => anyhow::Error::new(e)
+                            .context(format!("refused to reset `{key}`; nothing was written")),
+                    })?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if let Some((kind, name)) = lagom_key(&key) {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(config_path).await?;
+                let removed = match kind {
+                    LagomAsset::Policy => db.lagom_policy_reset(name).await,
+                    LagomAsset::DenySet => db.deny_set_reset(name).await,
+                }
+                .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Reset {
+                    key,
+                    field: None,
+                    removed,
+                });
+            }
+            let db = common::open_settings_db(config_path).await?;
+            let removed = reset(&db, &key, field.as_deref())
+                .await
+                .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+            Ok(SettingsReport::Reset {
+                key,
+                field,
+                removed,
+            })
+        }
+    }
+}
+
+/// Validates `row` for `key` and returns what to store.
+fn checked(key: &str, row: &Json) -> anyhow::Result<Json> {
+    match classify(key)? {
+        RowKey::Component(component) => {
+            let canonical = component.canonical(row)?;
+            let mut cascade = Cascade::new();
+            common::push_shipped_defaults(&mut cascade)?;
+            cascade.push(hylla_config::component_layer([(
+                key.to_owned(),
+                canonical.clone(),
+            )])?);
+            component.validate(&cascade)?;
+            Ok(canonical)
+        }
+        RowKey::Model(algo) => {
+            let setting: AlgoModelSetting = serde_json::from_value(row.clone())
+                .with_context(|| format!("`{key}` is not a model declaration"))?;
+            setting.validate(algo)?;
+            setting.to_layer_pairs(algo)?;
+            Ok(serde_json::to_value(&setting)?)
+        }
+        RowKey::Provider(provider) => {
+            let setting: ProviderSetting = serde_json::from_value(row.clone())
+                .with_context(|| format!("`{key}` is not a provider declaration"))?;
+            setting.validate(provider)?;
+            setting.to_layer_pairs(provider)?;
+            Ok(serde_json::to_value(&setting)?)
+        }
+    }
+}
+
+/// The storage key: the model and provider helpers own their prefixes.
+fn storage_key(key: &str) -> anyhow::Result<String> {
+    Ok(match classify(key)? {
+        RowKey::Component(c) => c.key.to_owned(),
+        RowKey::Model(algo) => model_setting_key(algo),
+        RowKey::Provider(provider) => provider_setting_key(provider),
+    })
+}
+
+async fn stored_row(db: &SettingsDb, key: &str) -> anyhow::Result<Option<Json>> {
+    Ok(db
+        .setting_get(key)
+        .await
+        .with_context(|| format!("read settings row `{key}`"))?
+        .map(|e| e.value))
+}
+
+async fn set(db: &SettingsDb, key: &str, patch: &Json) -> anyhow::Result<Json> {
+    let row = match classify(key)? {
+        RowKey::Component(_) => {
+            let stored = stored_row(db, key).await?;
+            hylla_config::merge_row(key, stored.as_ref(), patch)?
+        }
+        RowKey::Model(_) | RowKey::Provider(_) => patch.clone(),
+    };
+    let row = checked(key, &row)?;
+    db.setting_set(&storage_key(key)?, &row)
+        .await
+        .with_context(|| format!("write settings row `{key}`"))?;
+    Ok(row)
+}
+
+async fn reset(db: &SettingsDb, key: &str, field: Option<&str>) -> anyhow::Result<bool> {
+    let storage = storage_key(key)?;
+    let Some(field) = field else {
+        return Ok(db.setting_delete(&storage).await?);
+    };
+    let fields: &[&str] = match classify(key)? {
+        RowKey::Component(c) => c.fields,
+        RowKey::Model(_) => &hylla_config::models::MODEL_ENTRY_LEAF_FIELDS,
+        RowKey::Provider(_) => &hylla_config::providers::PROVIDER_SETTING_FIELDS,
+    };
+    if !fields.contains(&field) {
+        bail!(
+            "`{field}` is not a field of `{key}`; its fields are {}",
+            fields.join(", ")
+        );
+    }
+    let Some(Json::Object(mut row)) = stored_row(db, &storage).await? else {
+        return Ok(false);
+    };
+    if row.remove(field).is_none() {
+        return Ok(false);
+    }
+    if row.is_empty() {
+        return Ok(db.setting_delete(&storage).await?);
+    }
+    let row = checked(key, &Json::Object(row))?;
+    db.setting_set(&storage, &row).await?;
+    Ok(true)
+}
+
+fn source(provenance: &Provenance) -> String {
+    match provenance {
+        Provenance::Default => "shipped".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn entries(fields: Vec<ResolvedField>) -> Vec<FieldEntry> {
+    fields
+        .into_iter()
+        .map(|f| FieldEntry {
+            key: f.key,
+            value: f.value,
+            source: f.provenance.as_ref().map(source),
+        })
+        .collect()
+}
+
+fn get(cascade: &Cascade, key: &str) -> anyhow::Result<RowEntry> {
+    let fields = match classify(key)? {
+        RowKey::Component(c) => {
+            hylla_config::resolve_keys(cascade, c.fields.iter().map(|f| c.keypath(f)))?
+        }
+        RowKey::Model(_) | RowKey::Provider(_) => {
+            hylla_config::resolve_keys(cascade, cascade.keys_with_prefix(&format!("{key}.")))?
+        }
+    };
+    Ok(RowEntry {
+        key: key.to_owned(),
+        fields: entries(fields),
+    })
+}
+
+fn list(cascade: &Cascade) -> anyhow::Result<Vec<RowEntry>> {
+    let mut rows: Vec<RowEntry> = hylla_config::resolve_components(cascade)?
+        .into_iter()
+        .map(|(key, fields)| RowEntry {
+            key: key.to_owned(),
+            fields: entries(fields),
+        })
+        .collect();
+    let mut declared = BTreeSet::new();
+    for prefix in [MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX] {
+        for dotted in cascade.keys_with_prefix(prefix) {
+            if let Some((row, _)) = dotted[prefix.len()..].split_once('.') {
+                declared.insert(format!("{prefix}{row}"));
+            }
+        }
+    }
+    for key in declared {
+        rows.push(get(cascade, &key)?);
+    }
+    Ok(rows)
+}
+
+/// One resolved lagom document, ready to show. Short first: origin and note, then the
+/// document itself only where one is asked for.
+struct AssetView {
+    key: String,
+    origin: AssetOrigin,
+    note: Option<String>,
+    document: Json,
+}
+
+impl AssetView {
+    fn row(self, with_document: bool) -> RowEntry {
+        let source = match self.origin {
+            AssetOrigin::Default => "shipped".to_owned(),
+            AssetOrigin::Changed | AssetOrigin::Custom => format!("settings:{}", self.key),
+        };
+        let mut fields = vec![FieldEntry {
+            key: format!("{}.origin", self.key),
+            value: Some(Json::from(self.origin.as_str())),
+            source: Some(source.clone()),
+        }];
+        if let Some(note) = self.note {
+            fields.push(FieldEntry {
+                key: format!("{}.note", self.key),
+                value: Some(Json::from(note)),
+                source: Some("shipped".to_owned()),
+            });
+        }
+        if with_document {
+            fields.push(FieldEntry {
+                key: self.key.clone(),
+                value: Some(self.document),
+                source: Some(source),
+            });
+        }
+        RowEntry {
+            key: self.key,
+            fields,
+        }
+    }
+}
+
+fn policy_view(entry: hylla_settings::LagomPolicyEntry) -> AssetView {
+    AssetView {
+        key: LagomAsset::Policy.key(&entry.name),
+        origin: entry.origin,
+        document: entry.document(),
+        note: entry.note,
+    }
+}
+
+fn deny_set_view(entry: hylla_settings::DenySetEntry) -> anyhow::Result<AssetView> {
+    Ok(AssetView {
+        key: LagomAsset::DenySet.key(&entry.name),
+        origin: entry.origin,
+        document: entry.document()?,
+        note: entry.note,
+    })
+}
+
+/// Stores a whole lagom document from the text the user typed and returns it as stored.
+async fn set_asset(
+    db: &SettingsDb,
+    kind: LagomAsset,
+    name: &str,
+    document: &str,
+) -> anyhow::Result<Json> {
+    Ok(match kind {
+        LagomAsset::Policy => db.lagom_policy_set(name, document).await?.document(),
+        LagomAsset::DenySet => db.deny_set_set(name, document).await?.document()?,
+    })
+}
+
+async fn get_asset(db: &SettingsDb, kind: LagomAsset, name: &str) -> anyhow::Result<RowEntry> {
+    let view = match kind {
+        LagomAsset::Policy => db.lagom_policy(name).await?.map(policy_view),
+        LagomAsset::DenySet => db.deny_set(name).await?.map(deny_set_view).transpose()?,
+    };
+    let Some(view) = view else {
+        bail!("no {kind} named `{name}`; `hylla settings list` shows the declared names");
+    };
+    Ok(view.row(true))
+}
+
+/// A stored row that fails the write rule: shown, never hidden, so one bad row cannot take the
+/// rest of the listing with it. Spawns naming it still refuse.
+fn corrupt_row(bad: CorruptAsset) -> RowEntry {
+    let source = Some(format!("settings:{}", bad.key));
+    RowEntry {
+        fields: vec![
+            FieldEntry {
+                key: format!("{}.origin", bad.key),
+                value: Some(Json::from("invalid")),
+                source: source.clone(),
+            },
+            FieldEntry {
+                key: format!("{}.error", bad.key),
+                value: Some(Json::from(format!(
+                    "{}; fix it with `hylla settings set {}` or `hylla settings reset {}`",
+                    bad.reason, bad.key, bad.key
+                ))),
+                source,
+            },
+        ],
+        key: bad.key,
+    }
+}
+
+/// Every lagom policy, then every deny set, by name: origin and note only. A row that fails
+/// the write rule is listed as invalid with its reason.
+async fn list_assets(db: &SettingsDb) -> anyhow::Result<Vec<RowEntry>> {
+    let policies = db.lagom_policies().await?;
+    let mut rows: Vec<RowEntry> = policies
+        .entries
+        .into_iter()
+        .map(|e| policy_view(e).row(false))
+        .collect();
+    rows.extend(policies.corrupt.into_iter().map(corrupt_row));
+    let deny_sets = db.deny_sets().await?;
+    for entry in deny_sets.entries {
+        rows.push(deny_set_view(entry)?.row(false));
+    }
+    rows.extend(deny_sets.corrupt.into_iter().map(corrupt_row));
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The review names only what changed, one field per line, so the reader never scans an
+    /// unchanged declaration for the difference.
+    #[test]
+    fn review_shows_only_the_changed_fields() {
+        let report = SettingsReport::Review {
+            rows: vec![ShippedDifference {
+                id: "agent_routes/enrichment".into(),
+                set: "agent_routes".into(),
+                key: "enrichment".into(),
+                yours: json!({"model": "sonnet", "upstream_command": "hylla"}),
+                shipped: json!({"model": "sonnet", "upstream_command": "{hylla}", "effort": "low"}),
+            }],
+        };
+        assert_eq!(
+            report.human(),
+            "1 setting(s) differ from the new defaults.\n\n\
+             agent_routes/enrichment\n  \
+             effort\n    yours:       not set\n    new default: \"low\"\n  \
+             upstream_command\n    yours:       \"hylla\"\n    new default: \"{hylla}\"\n  \
+             take the default: hylla settings reset agent_routes/enrichment"
+        );
+    }
+}

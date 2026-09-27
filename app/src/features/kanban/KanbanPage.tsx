@@ -1,5 +1,5 @@
 /**
- * Kanban board UI. Mounts from `main.tsx` (kanban.html window). The board is a
+ * Kanban board UI, mounted in the app or by the standalone `main.tsx`. The board is a
  * projection of the work graph ({@link useKanbanBoard}, DL-336) with columns
  * taken from the declaration (DL-312); run lifecycle status comes from the
  * durable event log ({@link useWorkflowEvents}), since the run node carries none.
@@ -14,6 +14,7 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -22,11 +23,24 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
-import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
-import type { RunStatus, RunSummary } from "./board";
+import {
+  createHyllaClient,
+  type HyllaClient,
+  type KanbanBoard,
+} from "@/lib/hylla";
+import { settleQuestion, useLinkedQuestion } from "@/lib/questionLink";
+import { VIEW_NAME } from "@/lib/viewNames";
+import {
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { isBoardCard, type RunStatus, type RunSummary } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
-import { KanbanCardDetail } from "./KanbanCardDetail";
+import { type DetailCard, KanbanCardDetail } from "./KanbanCardDetail";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
@@ -106,17 +120,21 @@ function selectorRuns(
 }
 
 /**
- * The kanban board window. Auto-selects the NEWEST run once runs load; the user
- * picks another via the run selector. StrictMode-safe: the auto-select effect
- * only writes when the current selection is absent/stale (idempotent).
+ * The board. Auto-selects the NEWEST run once runs load; the user picks
+ * another via the run selector. StrictMode-safe: the auto-select effect only
+ * writes when the current selection is absent/stale (idempotent).
  *
  * @param client optional injected FE seam (tests); defaults to the auto-detected
  *   transport (HTTP devserver in a plain browser, Tauri `invoke` in the shell).
+ * @param actions what the app offers for this view (expand, minimize, move),
+ *   beside the heading so the view is named once.
  */
 export default function KanbanPage({
   client,
+  actions,
 }: {
   client?: HyllaClient;
+  actions?: ReactNode;
 } = {}): ReactElement {
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
@@ -127,10 +145,27 @@ export default function KanbanPage({
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
-  const openCard =
+  // The question a tapped push named: its card opens on it.
+  const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
+  const [linkMissed, setLinkMissed] = useState(false);
+  const linked = useLinkedQuestion();
+  // The board on screen when the tap arrived, which may predate the question.
+  const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
+    null,
+  );
+  const openCard: DetailCard | null =
     openCardId === null || board === null
       ? null
-      : (board.cards.find((c) => c.id === openCardId) ?? null);
+      : (board.cards.find((c) => c.id === openCardId) ??
+        board.free_cards.find((c) => c.id === openCardId) ??
+        null);
+  const boardCards = board?.free_cards.length ?? 0;
+  const waiting = (board?.free_cards ?? [])
+    .map((card) => ({
+      card,
+      open: card.questions.filter((q) => q.answers.length === 0).length,
+    }))
+    .filter(({ open }) => open > 0);
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
@@ -154,15 +189,58 @@ export default function KanbanPage({
 
   const selectedRun = sortedRuns.find((r) => r.runId === selectedRunId) ?? null;
 
+  // A board read before the tap may lack the question, so that one is refreshed
+  // and only a read taken after the tap can say the question is gone.
+  useEffect(() => {
+    if (linked === null) return;
+    if (boardAtTap.current?.seq !== linked.seq) {
+      boardAtTap.current = { seq: linked.seq, board };
+      refresh();
+    }
+    if (board === null) return;
+    const holder = [...board.cards, ...board.free_cards].find((c) =>
+      c.questions.some((q) => q.id === linked.id),
+    );
+    if (holder === undefined) {
+      if (board === boardAtTap.current.board) return;
+      settleQuestion(linked);
+      setLinkMissed(true);
+      return;
+    }
+    settleQuestion(linked);
+    setLinkMissed(false);
+    if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
+    opener.current = null;
+    setFocusQuestionId(linked.id);
+    setOpenCardId(holder.id);
+  }, [linked, board, refresh]);
+
   const runCards =
     board === null || selectedRun === null
       ? 0
       : board.cards.filter((c) => c.run_id === selectedRun.runId).length;
 
   return (
-    <main className="flex min-h-dvh flex-col gap-4 overflow-x-hidden p-4 md:p-6">
+    // Container queries, not viewport ones: the board lays out by its own box,
+    // which may be a sidebar in a wide window.
+    <div className="flex min-h-dvh flex-col gap-4 overflow-x-hidden p-4 @min-[48rem]:p-6">
       <header className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">Kanban</h1>
+        {actions ? (
+          // Wraps rather than shrinks: in a narrow place the controls drop
+          // below the heading, and the heading is never squeezed away.
+          <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {VIEW_NAME.kanban}
+            </h1>
+            <div className="ml-auto flex flex-wrap items-center gap-1">
+              {actions}
+            </div>
+          </div>
+        ) : (
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {VIEW_NAME.kanban}
+          </h1>
+        )}
         {sortedRuns.length > 0 && (
           <>
             <Select
@@ -171,7 +249,7 @@ export default function KanbanPage({
             >
               <SelectTrigger
                 aria-label="Select run"
-                className="w-full sm:w-80"
+                className="w-full @min-[40rem]:w-80"
                 data-testid="kanban-run-select"
               >
                 <SelectValue placeholder="Select a run" />
@@ -233,6 +311,26 @@ export default function KanbanPage({
         </Alert>
       )}
 
+      {linkMissed && (
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="kanban-link-missed"
+          className="flex items-center gap-2"
+        >
+          <AlertTitle className="flex-1">
+            That question isn't on the board.
+          </AlertTitle>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setLinkMissed(false)}
+          >
+            Dismiss
+          </Button>
+        </Alert>
+      )}
+
       {feedError !== null && (
         <Alert
           variant="destructive"
@@ -254,29 +352,69 @@ export default function KanbanPage({
         </div>
       )}
 
+      {/* The strip can put a question's column off-screen on a phone, so what
+          waits on the developer is named up top, one action each. */}
+      {waiting.length > 0 && (
+        <section
+          aria-labelledby="kanban-waiting-title"
+          data-testid="kanban-waiting"
+          className="flex flex-col gap-2"
+        >
+          <h2 id="kanban-waiting-title" className="text-base font-medium">
+            Waiting on you
+          </h2>
+          <ul className="flex flex-wrap gap-2">
+            {waiting.map(({ card, open }) => (
+              <li key={card.id}>
+                <Button
+                  variant="outline"
+                  data-waiting-card-id={card.id}
+                  aria-label={`Answer ${card.title}, ${open} open`}
+                  onClick={(e) => {
+                    opener.current = e.currentTarget;
+                    setFocusQuestionId(null);
+                    setOpenCardId(card.id);
+                  }}
+                  className="h-auto max-w-full whitespace-normal text-left"
+                >
+                  <span className="break-words">Answer {card.title}</span>
+                  <Badge variant="secondary">{open} open</Badge>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {board !== null && sortedRuns.length === 0 && (
         <p className="text-muted-foreground" data-testid="kanban-empty">
           No workflow runs yet.
         </p>
       )}
 
-      {board !== null && selectedRun !== null && (
+      {/* Board cards need no run, so the strip shows whenever either exists. */}
+      {board !== null && (selectedRun !== null || boardCards > 0) && (
         <div
           className="flex min-h-0 flex-1 flex-col gap-3"
           data-testid="kanban-board"
         >
           <KanbanBoardView
             board={board}
-            runId={selectedRun.runId}
+            runId={selectedRun?.runId ?? null}
             onOpenCard={(cardId, button) => {
               opener.current = button;
+              setFocusQuestionId(null);
               setOpenCardId(cardId);
             }}
           />
           <KanbanCardDetail
             card={openCard}
             client={seam}
-            onClose={() => setOpenCardId(null)}
+            focusQuestionId={focusQuestionId}
+            onClose={() => {
+              setOpenCardId(null);
+              setFocusQuestionId(null);
+            }}
             onAnswered={refresh}
             onCloseAutoFocus={(e) => {
               // No Radix Trigger opened it, so return focus to the card itself.
@@ -287,7 +425,7 @@ export default function KanbanPage({
             }}
           />
 
-          {runCards === 0 && (
+          {selectedRun !== null && runCards === 0 && (
             <p className="text-muted-foreground" data-testid="kanban-guidance">
               This run has no cards yet — the board fills as its steps are
               projected into the work graph.
@@ -299,10 +437,10 @@ export default function KanbanPage({
             data-testid="kanban-footer"
           >
             events: {events.length} · runs: {sortedRuns.length} · cards:{" "}
-            {runCards}
+            {runCards} · board cards: {boardCards}
           </footer>
         </div>
       )}
-    </main>
+    </div>
   );
 }

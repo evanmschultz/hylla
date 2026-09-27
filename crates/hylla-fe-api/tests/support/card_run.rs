@@ -99,6 +99,7 @@ fn definition(gate_timeout_ms: u64) -> WorkflowDefinition {
         prompt: PromptKey::new(PROMPT_GROUP, NODE_TYPE, ACTION),
         inputs,
         gate,
+        for_each: None,
     };
     let mut after_inputs = Inputs::new();
     after_inputs.insert(
@@ -140,13 +141,6 @@ pub fn cascade(root: &Path) -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
     cascade.push(Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML).expect("shipped definition"));
-    cascade.push(
-        Layer::defaults(&format!(
-            "[lagom]\npolicy_root = {:?}\n",
-            policy_root(root).to_str().expect("utf8")
-        ))
-        .expect("policy root declaration"),
-    );
     cascade.push(Layer::from_pairs(std::iter::once((
         "HYLLA_DATA_DIR".to_owned(),
         data_dir(root).to_str().expect("utf8 tempdir").to_owned(),
@@ -154,14 +148,15 @@ pub fn cascade(root: &Path) -> Cascade {
     cascade
 }
 
+/// The gate every seeded MCP entry names. The stub harness never launches it, so no binary need
+/// exist at the path.
+pub fn gate() -> hylla_fe_api::GateProgram {
+    hylla_fe_api::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute")
+}
+
 /// The declared data dir under a fixture root.
 pub fn data_dir(root: &Path) -> PathBuf {
     root.join("data")
-}
-
-/// The declared lagom policy root under a fixture root.
-pub fn policy_root(root: &Path) -> PathBuf {
-    root.join("policies")
 }
 
 pub struct Fixture {
@@ -194,24 +189,29 @@ impl Fixture {
             .await
             .expect("prompt body");
 
-        let policies = policy_root(tmp.path());
-        std::fs::create_dir_all(&policies).expect("policy root");
-        std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/enrichment.toml"),
-            policies.join("enrichment.toml"),
-        )
-        .expect("copy the sealed ceiling");
-        // The route's deny-set asset resolves under the same root. The SHIPPED default is copied
-        // so this fixture cannot drift from the policy the product actually stamps.
-        std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packaging/lagom/deny/claude-default.toml"),
-            policies.join("claude-default.toml"),
-        )
-        .expect("copy the shipped deny set");
-
         let harness = tmp.path().join("harness.sh");
         write_script(&harness, "printf 'stub harness done\\n'\n");
+        // The route's deny set is the SHIPPED default so this fixture cannot drift from the policy
+        // the product actually stamps, with `argv_allow` pointed at the stub this probe runs
+        // instead of a real `claude`.
+        let shipped = settings
+            .deny_set("claude-default")
+            .await
+            .expect("read the shipped floor")
+            .expect("the claude floor ships")
+            .deny_set;
+        settings
+            .deny_set_set(
+                "claude-default-stub",
+                &hylla_test_support::vouching_the_stub(
+                    &serde_json::to_value(&shipped).expect("floor serializes"),
+                    harness.to_str().expect("utf8"),
+                )
+                .to_string(),
+            )
+            .await
+            .expect("declare the stub floor");
+
         let upstream = stub_upstream(tmp.path());
         settings
             .seed_default_harness_profiles()
@@ -223,7 +223,10 @@ impl Fixture {
             .expect("read shipped profile")
             .expect("the claude default ships");
         profile.name = "card-answer-stub".to_owned();
-        profile.argv = vec![harness.to_str().expect("utf8").to_owned()];
+        profile.argv = vec![
+            harness.to_str().expect("utf8").to_owned(),
+            format!("--model={}", hylla_settings::MODEL_PLACEHOLDER),
+        ];
         profile.output_mode = OutputMode::Text;
         profile.mcp_seed = Some(json!({"mcpServers": {}}));
         profile.api_auth_mode = ApiAuthMode::Subscription;
@@ -240,12 +243,13 @@ impl Fixture {
                 kind: "claude".to_owned(),
                 profile_name: profile.name.clone(),
                 model: "declared-card-answer-model".to_owned(),
-                base_policy_ref: "enrichment.toml".to_owned(),
+                base_policy_ref: "enrichment".to_owned(),
                 upstream_command: upstream.to_str().expect("utf8").to_owned(),
                 upstream_args: Vec::new(),
                 upstream_env_names: Vec::new(),
                 updated_at: profile.updated_at,
-                deny_set_ref: Some("claude-default.toml".to_owned()),
+                deny_set_ref: Some("claude-default-stub".to_owned()),
+                effort: None,
             })
             .await
             .expect("declare the route");
@@ -281,6 +285,7 @@ impl Fixture {
             resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
             cascade,
             Author::new(DEVELOPER).expect("author"),
+            gate(),
         )
         .await
         .expect("the runner opens the host's stores")
@@ -302,6 +307,7 @@ pub async fn suspended_with_question(fixture: &Fixture, run_id: &str) -> (String
         resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
         cascade,
         Author::new("card-answer-runner").expect("author"),
+        gate(),
     );
     let report = run_declared(
         &host,

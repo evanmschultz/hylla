@@ -69,6 +69,10 @@ use hylla_workflow::{
     AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
 };
 
+mod support {
+    pub mod shipped;
+}
+
 /// Parent-config leak sentinel — must never surface in the child's audited action
 /// stream (shares the value with `isolation_live.rs` for grep-parity across the
 /// live tier).
@@ -157,7 +161,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
             config_dir: Utf8PathBuf::from("/placeholder"),
             mcp_seed: json!({ "mcpServers": {} }),
         },
-        ..hylla_harness::default_claude()
+        ..support::shipped::shipped("claude", &support::shipped::seeded_model("enrichment"))
     };
 
     AgentRoute {
@@ -170,7 +174,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         // EMPTY: the smoke prompt needs no builtin tool, and this probe asserts the gate SEAM.
         // What a declared set stamps is locked in
         // `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
-        deny_tools: hylla_harness::BuiltinDenySet::default(),
+        deny_tools: hylla_harness::BuiltinDenySet::new(Vec::new()),
         pin_tools: authority_pin_tools(),
         // lagom wraps a no-op upstream — the gate SEAM is exercised end-to-end
         // without a live `hylla serve` MCP; the smoke prompt needs no tool.
@@ -182,8 +186,15 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
         // Read-only researcher route: no GDD write identity is bound.
         bind_gdd_identity: false,
         card_id: None,
+        node: None,
+        effort: None,
         credentials: SpawnCredentials::None,
-        extra_seed_files: Vec::new(),
+        // The agent protocol every production claude route seeds; the adapter refuses a run tree
+        // without one.
+        extra_seed_files: vec![hylla_harness::ExtraSeedFile {
+            dest: hylla_agent_skill::SkillHarness::Claude.rundir_dest().into(),
+            bytes: b"# protocol\n".to_vec(),
+        }],
     }
 }
 
@@ -218,8 +229,21 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
 
     let mut routes = HashMap::new();
     routes.insert(AGENT_TYPE.to_string(), claude_route(&home, api_key));
-    let spawner =
-        WorkflowAgentSpawner::new(routes, SpawnEngine::new(1), audit.clone(), base.clone());
+    // The gate runs in a real `hylla` binary; this crate builds none, so the operator names one.
+    let gate = std::env::var("HYLLA_TEST_HYLLA_BIN").unwrap_or_else(|_| {
+        panic!(
+            "HYLLA_TEST_HYLLA_BIN unset — name an absolute `hylla` binary to serve the gate; \
+             record UNKNOWN (do NOT treat as pass/fail)"
+        )
+    });
+    let spawner = WorkflowAgentSpawner::new(
+        routes,
+        SpawnEngine::new(1),
+        audit.clone(),
+        base.clone(),
+        BTreeMap::new(),
+        hylla_harness::GateProgram::new(gate).expect("an absolute hylla binary"),
+    );
 
     let req = AgentSpawnRequest {
         run_id: "wf-run-live".into(),
@@ -233,6 +257,7 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
         },
         prompt: None,
         inputs: json!({}),
+        for_each: None,
     };
 
     // A real auth/lagom/exec failure surfaces as a typed AgentSpawnError with the

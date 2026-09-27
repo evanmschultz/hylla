@@ -1,9 +1,12 @@
 //! Pairing link v2:
-//! `http://host:port/#v=2&k=<desktop static public key>&p=<one-time secret>&h=<handshake ms>`.
+//! `http://host:port/#v=2&k=<desktop static public key>&p=<one-time secret>&h=<handshake ms>`
+//! with an optional `&a=<ip:port>,<ip:port>…`.
 //!
 //! Values ride in the fragment so they never reach a request line. The link carries no
 //! long-term secret: `k` is public and `p` is consumed by the first successful pairing. `h` is
 //! the desktop's declared handshake bound, the only one a phone has before its first admission.
+//! `a` lists the desktop's further addresses, so one phone reaches it on the LAN or over a
+//! tailnet; none is trusted more than the host, since the key is what the handshake checks.
 //! Parsing is strict — no negotiation, so a v1 `t=` link or anything unrecognised is refused
 //! rather than guessed at.
 
@@ -25,6 +28,7 @@ pub enum LinkField {
     DesktopKey,
     Secret,
     HandshakeTimeout,
+    AlsoAddresses,
 }
 
 impl LinkField {
@@ -34,6 +38,7 @@ impl LinkField {
             "k" => Some(Self::DesktopKey),
             "p" => Some(Self::Secret),
             "h" => Some(Self::HandshakeTimeout),
+            "a" => Some(Self::AlsoAddresses),
             _ => None,
         }
     }
@@ -46,6 +51,7 @@ impl fmt::Display for LinkField {
             Self::DesktopKey => "k (desktop public key)",
             Self::Secret => "p (one-time pairing secret)",
             Self::HandshakeTimeout => "h (handshake timeout, milliseconds)",
+            Self::AlsoAddresses => "a (further desktop addresses)",
         })
     }
 }
@@ -61,6 +67,8 @@ pub enum LinkFormatError {
     BadAddress,
     #[error("pairing link names an unspecified address the phone cannot reach")]
     UnspecifiedHost,
+    #[error("pairing link names {0} more than once")]
+    RepeatedAddress(SocketAddr),
     #[error("pairing link is a v1 token link (t=); pair again from the desktop")]
     V1TokenLink,
     #[error("pairing link fragment has an entry without =")]
@@ -108,10 +116,18 @@ impl fmt::Debug for PairingSecret {
     }
 }
 
+/// Canonical first: `::ffff:0.0.0.0` is the IPv4 wildcard spelled as IPv6, and
+/// `Ipv6Addr::is_unspecified` answers only for `::`.
+pub fn is_unspecified_host(addr: SocketAddr) -> bool {
+    addr.ip().to_canonical().is_unspecified()
+}
+
 /// No `Display`: the rendered link holds the secret, so producing it is an explicit call.
 #[derive(Clone, Debug)]
 pub struct PairingLink {
     addr: SocketAddr,
+    /// Tried after `addr`, in order; never empty of meaning: each is distinct and dialable.
+    also: Vec<SocketAddr>,
     desktop_key: [u8; KEY_LEN],
     secret: PairingSecret,
     handshake_timeout_ms: u64,
@@ -126,17 +142,35 @@ impl PairingLink {
         secret: PairingSecret,
         handshake_timeout: Duration,
     ) -> Result<Self, LinkFormatError> {
-        if addr.ip().is_unspecified() {
+        if is_unspecified_host(addr) {
             return Err(LinkFormatError::UnspecifiedHost);
         }
         let handshake_timeout_ms =
             whole_millis(handshake_timeout).ok_or(LinkFormatError::BadHandshakeTimeout)?;
         Ok(Self {
             addr,
+            also: Vec::new(),
             desktop_key,
             secret,
             handshake_timeout_ms,
         })
+    }
+
+    /// The desktop's further addresses, tried after the host in this order. Each must be
+    /// dialable and named once, host included: a repeat would be dialled twice for nothing.
+    pub fn with_also(mut self, also: Vec<SocketAddr>) -> Result<Self, LinkFormatError> {
+        let mut seen = vec![self.addr];
+        for addr in &also {
+            if is_unspecified_host(*addr) {
+                return Err(LinkFormatError::UnspecifiedHost);
+            }
+            if seen.contains(addr) {
+                return Err(LinkFormatError::RepeatedAddress(*addr));
+            }
+            seen.push(*addr);
+        }
+        self.also = also;
+        Ok(self)
     }
 
     pub fn parse(raw: &str) -> Result<Self, LinkFormatError> {
@@ -153,6 +187,7 @@ impl PairingLink {
         let mut key = None;
         let mut secret = None;
         let mut timeout = None;
+        let mut also = None;
         for pair in fragment.split('&') {
             let (name, value) = pair.split_once('=').ok_or_else(|| {
                 if pair == "t" {
@@ -171,6 +206,7 @@ impl PairingLink {
                 LinkField::DesktopKey => &mut key,
                 LinkField::Secret => &mut secret,
                 LinkField::HandshakeTimeout => &mut timeout,
+                LinkField::AlsoAddresses => &mut also,
             };
             if slot.replace(value).is_some() {
                 return Err(LinkFormatError::Duplicate(field));
@@ -186,21 +222,42 @@ impl PairingLink {
         let desktop_key = decode_hex::<KEY_LEN>(LinkField::DesktopKey, key)?;
         let secret = PairingSecret(decode_hex::<SECRET_LEN>(LinkField::Secret, secret)?);
         let timeout = timeout.ok_or(LinkFormatError::Missing(LinkField::HandshakeTimeout))?;
-        Self::new(addr, desktop_key, secret, decode_millis(timeout)?)
+        let also = also
+            .map(|listed| {
+                listed
+                    .split(',')
+                    .map(|a| SocketAddr::from_str(a).map_err(|_| LinkFormatError::BadAddress))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Self::new(addr, desktop_key, secret, decode_millis(timeout)?)?.with_also(also)
     }
 
     pub fn to_link_string(&self) -> String {
-        format!(
+        let mut out = format!(
             "{SCHEME}{}/#v={LINK_VERSION}&k={}&p={}&h={}",
             self.addr,
             encode_hex(&self.desktop_key),
             encode_hex(self.secret.as_bytes()),
             self.handshake_timeout_ms
-        )
+        );
+        if !self.also.is_empty() {
+            let listed: Vec<String> = self.also.iter().map(SocketAddr::to_string).collect();
+            out.push_str("&a=");
+            out.push_str(&listed.join(","));
+        }
+        out
     }
 
+    /// The host the link names.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Every address to try: the host, then the further ones in order.
+    pub fn addrs(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        std::iter::once(self.addr).chain(self.also.iter().copied())
     }
 
     pub fn desktop_key(&self) -> &[u8; KEY_LEN] {

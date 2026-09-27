@@ -30,6 +30,7 @@ use thiserror::Error;
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{self, LanguageSymbols, Plan, SymbolError};
+use crate::report::{ImplementsGap, ImplementsGapReason};
 use crate::source::SourceTree;
 
 /// Provenance of every edge this pass builds.
@@ -88,6 +89,31 @@ pub struct ImplementsEdges {
     pub unqueried_languages: Vec<String>,
 }
 
+impl ImplementsEdges {
+    /// Every served language this pass asked nothing, with why, sorted by
+    /// language: what the ingest report owes a reader of an empty edge set.
+    pub fn gaps(&self) -> Vec<ImplementsGap> {
+        let mut gaps: Vec<ImplementsGap> = self
+            .unsupported_languages
+            .iter()
+            .map(|language| ImplementsGap {
+                language: language.clone(),
+                reason: ImplementsGapReason::ServerCannotAnswer,
+            })
+            .chain(
+                self.unqueried_languages
+                    .iter()
+                    .map(|language| ImplementsGap {
+                        language: language.clone(),
+                        reason: ImplementsGapReason::NothingDeclaredImplementable,
+                    }),
+            )
+            .collect();
+        gaps.sort();
+        gaps
+    }
+}
+
 /// One implementor, already resolved by the server to its own declaration.
 struct Implementor {
     /// The declaration that was queried: what is implemented.
@@ -125,6 +151,7 @@ pub async fn build(
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
+    depth: &symbols::ContainmentDepth,
 ) -> Result<ImplementsEdges, ImplementsEdgeError> {
     let served: HashSet<String> = sessions.languages().map(str::to_owned).collect();
     let mut by_language = symbols::collect(
@@ -132,6 +159,7 @@ pub async fn build(
         units,
         source,
         nodes,
+        depth,
         EmbeddingUnits::is_named_declaration as symbols::Select,
         EmbeddingUnits::is_implementable as symbols::Select,
     )?;
@@ -150,7 +178,7 @@ pub async fn build(
                 else {
                     return Ok(Answered::default());
                 };
-                implementors(client, &absolute, plan, declared)
+                implementors(client, &absolute, language, plan, declared)
             })
             .await
     };
@@ -234,6 +262,7 @@ fn unqueried(served: &HashSet<String>, queries: &BTreeMap<String, Plan>) -> Vec<
 fn implementors(
     client: &mut Client,
     root: &Utf8Path,
+    language: &str,
     plan: &Plan,
     declared: &LanguageSymbols,
 ) -> Result<Answered, LspError> {
@@ -254,7 +283,9 @@ fn implementors(
         probe.character,
     )?;
     let mut found = Vec::new();
+    let mut progress = symbols::QueryProgress::new("implements", language, plan.queries.len());
     for query in &plan.queries {
+        progress.tick();
         let sites = match client.implementation(
             root.join(&query.path).as_str(),
             text(&query.path),
@@ -341,7 +372,7 @@ mod tests {
     use super::*;
     use crate::lsp::symbols::{Query, Symbol};
 
-    fn symbol(name: &str, start: u64, end: u64) -> Symbol {
+    fn symbol(name: &str, start: u64, end: u64, depth: u32) -> Symbol {
         let artifact = ArtifactRef::new("example/implements", "main").expect("artifact");
         Symbol {
             id: hylla_model::NodeIdBuilder::new(&artifact)
@@ -350,6 +381,7 @@ mod tests {
             name: name.to_owned(),
             start,
             end,
+            depth,
             queryable: true,
         }
     }
@@ -368,10 +400,12 @@ mod tests {
             Plan {
                 probe: None,
                 queries: vec![Query {
-                    node: symbol("Shape", 0, 10).id,
+                    node: symbol("Shape", 0, 10, 1).id,
                     path: "src/shapes.rs".into(),
                     line: 0,
                     character: 6,
+                    start: 0,
+                    end: 10,
                 }],
             },
         );
@@ -380,9 +414,30 @@ mod tests {
     }
 
     #[test]
+    fn every_language_asked_nothing_becomes_a_reported_gap_with_its_reason() {
+        let edges = ImplementsEdges {
+            unsupported_languages: vec!["zig".into()],
+            unqueried_languages: vec!["python".into(), "go".into()],
+            ..ImplementsEdges::default()
+        };
+        let gap = |language: &str, reason| ImplementsGap {
+            language: language.into(),
+            reason,
+        };
+        assert_eq!(
+            edges.gaps(),
+            [
+                gap("go", ImplementsGapReason::NothingDeclaredImplementable),
+                gap("python", ImplementsGapReason::NothingDeclaredImplementable),
+                gap("zig", ImplementsGapReason::ServerCannotAnswer),
+            ]
+        );
+    }
+
+    #[test]
     fn a_nested_declaration_at_the_site_is_an_implementor_not_the_query_itself() {
-        let outer = symbol("A", 0, 200);
-        let nested = symbol("B", 50, 120);
+        let outer = symbol("A", 0, 200, 1);
+        let nested = symbol("B", 50, 120, 2);
         let site_symbols = [outer.clone(), nested.clone()];
 
         // `class B(A)` names `A` at byte 60: inside A's span, but held by B.

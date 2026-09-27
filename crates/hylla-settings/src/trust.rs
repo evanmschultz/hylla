@@ -90,7 +90,7 @@ pub enum TrustKind {
 
 impl TrustKind {
     /// On-disk `kind` token.
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             TrustKind::Dir => "dir",
             TrustKind::Repo => "repo",
@@ -99,7 +99,7 @@ impl TrustKind {
 
     /// Reconstructs from the stored token; an unknown token = corruption (this
     /// crate + the DB `CHECK` are the sole writers).
-    fn from_stored(s: &str) -> Result<Self, SettingsError> {
+    pub(crate) fn from_stored(s: &str) -> Result<Self, SettingsError> {
         match s {
             "dir" => Ok(TrustKind::Dir),
             "repo" => Ok(TrustKind::Repo),
@@ -873,7 +873,7 @@ fn normalize_abs(path: &Utf8Path) -> Result<Utf8PathBuf, SettingsError> {
 /// here so neither a trust nor a deny can ever anchor at root; `trust_revoke`
 /// intentionally does NOT (a root row can never be stored, so removing one is a
 /// harmless no-op and needn't fail loud).
-fn normalize_abs_gated(path: &Utf8Path) -> Result<Utf8PathBuf, SettingsError> {
+pub(crate) fn normalize_abs_gated(path: &Utf8Path) -> Result<Utf8PathBuf, SettingsError> {
     let canon = normalize_abs(path)?;
     // `parent()` is `None` only for the bare root (or a bare prefix); every
     // real trust anchor has at least one `Normal` component.

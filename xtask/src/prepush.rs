@@ -31,11 +31,17 @@ fn git_cmd(cwd: &Path) -> Command {
     c
 }
 
+/// Every spawn in this file names its cwd, because a spawn failure cannot say which half is
+/// missing: a program that is not on PATH and a `current_dir` that does not exist both surface as
+/// a bare `os error 2`.
 fn git_out(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
-    let out = git_cmd(cwd)
-        .args(args)
-        .output()
-        .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
+    let out = git_cmd(cwd).args(args).output().with_context(|| {
+        format!(
+            "failed to spawn `git {}` in {}",
+            args.join(" "),
+            cwd.display()
+        )
+    })?;
     Ok(out
         .status
         .success()
@@ -137,7 +143,7 @@ impl CleanCheckout {
         let status = git_cmd(repo)
             .args(["worktree", "add", "--detach", "--quiet", &path_s, sha])
             .status()
-            .context("failed to spawn `git worktree add`")?;
+            .with_context(|| format!("failed to spawn `git worktree add` in {}", repo.display()))?;
         // Constructed before the status check so a half-created worktree is still removed.
         let checkout = CleanCheckout {
             repo: repo.to_path_buf(),
@@ -192,36 +198,56 @@ pub fn with_clean_checkout<T>(
     result
 }
 
-/// Setup the hosted jobs do in YAML, then the checkout's own `ci-job changed --with-act`.
-/// Returns the tiers that could not be provisioned, so the final verdict can name them.
-fn check_checkout(repo: &Path, checkout: &Path, base: Option<&str>) -> Result<Vec<String>> {
-    let app = checkout.join("app");
-    if app.join("package.json").is_file() {
-        println!("pre-push: pnpm install --frozen-lockfile (app/, clean checkout)");
-        let s = Command::new("pnpm")
-            .args(["install", "--frozen-lockfile", "--prefer-offline"])
-            .current_dir(&app)
-            .status()
-            .context("failed to spawn pnpm (corepack enable; app/package.json pins it)")?;
-        if !s.success() {
-            bail!("`pnpm install --frozen-lockfile` in the clean checkout exited with {s}");
-        }
-    }
-    // An undeclared target dir would be a fresh one inside the checkout: a cold build per push.
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo.join("target"));
+/// The checkout's own `ci-job changed --with-act`: the pushed commit judges itself.
+///
+/// It builds into the CALLER's target dir. The checkout path carries a fresh sha, pid and nanos
+/// every push, so its own workspace units are cold regardless; what the shared dir buys is the
+/// registry and toolchain artifacts already sitting there, and `with_sibling_target` landing the
+/// Tauri suites in the standing `-mobile`/`-tauri` gate dirs rather than in cold siblings.
+fn checkout_cargo(checkout: &Path, target: &Path, base: Option<&str>) -> Command {
     let mut c = Command::new("cargo");
     c.args(["xtask", "ci-job", "changed", "--with-act"])
         .current_dir(checkout)
-        .env("CARGO_TARGET_DIR", &target);
+        .env("CARGO_TARGET_DIR", target);
     if let Some(b) = base {
         c.args(["--base", b]);
     }
     for v in GIT_ENV {
         c.env_remove(v);
     }
-    let (status, scan) = crate::act::run_scanning(c).context("failed to spawn cargo")?;
+    c
+}
+
+/// Setup the hosted jobs do in YAML, then the checkout's own `ci-job changed --with-act`.
+/// Returns the tiers that could not be provisioned, so the final verdict can name them.
+fn check_checkout(repo: &Path, checkout: &Path, base: Option<&str>) -> Result<Vec<String>> {
+    // Every vitest project, not only app/: `frontend-unit` runs mobile/'s suite too.
+    for project in crate::ci_job::VITEST_PROJECTS {
+        let dir = checkout.join(project);
+        if !dir.join("package.json").is_file() {
+            continue;
+        }
+        println!("pre-push: pnpm install --frozen-lockfile ({project}/, clean checkout)");
+        let s = Command::new("pnpm")
+            .args(["install", "--frozen-lockfile", "--prefer-offline"])
+            .current_dir(&dir)
+            .status()
+            .with_context(|| {
+                format!("failed to spawn pnpm (corepack enable; {project}/package.json pins it)")
+            })?;
+        if !s.success() {
+            bail!(
+                "`pnpm install --frozen-lockfile` in the clean checkout's {project}/ exited with {s}"
+            );
+        }
+    }
+    // An undeclared target dir would be a fresh one inside the checkout: a cold build per push.
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.join("target"));
+    let c = checkout_cargo(checkout, &target, base);
+    let (status, scan) = crate::act::run_scanning(c)
+        .with_context(|| format!("failed to spawn cargo in {}", checkout.display()))?;
     if !status.success() {
         bail!("ci-job changed on the clean checkout exited with {status}");
     }
@@ -429,6 +455,45 @@ mod tests {
             remote_sha: Z.to_owned(),
         };
         assert_eq!(base_for(r, &new_branch).unwrap(), None);
+    }
+
+    /// `os error 2` alone cannot be acted on: it is the same message for a missing program.
+    #[test]
+    fn a_repo_directory_that_does_not_exist_is_named_in_the_spawn_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("removed-clean-checkout");
+        let p = Pushed {
+            local_sha: "a".repeat(40),
+            remote_sha: "b".repeat(40),
+        };
+        let err = format!("{:#}", base_for(&gone, &p).unwrap_err());
+        assert!(err.contains(&gone.display().to_string()), "{err}");
+
+        let Err(e) = CleanCheckout::create(&gone, &"a".repeat(40), d.path()) else {
+            panic!("a checkout was minted from a repo that does not exist");
+        };
+        let err = format!("{e:#}");
+        assert!(err.contains(&gone.display().to_string()), "{err}");
+    }
+
+    /// A target dir of its own would be cold on every push, and would push the Tauri suites off
+    /// the standing gate dirs onto fresh ones — measured at tens of GiB.
+    #[test]
+    fn the_checkout_reuses_the_callers_target_dir() {
+        let outer = Path::new("/gate-target");
+        let c = checkout_cargo(Path::new("/checkout"), outer, Some("abc123"));
+        let (_, target) = c
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("CARGO_TARGET_DIR"))
+            .expect("the checkout declares its target dir");
+        let target = Path::new(target.expect("CARGO_TARGET_DIR is set, not cleared"));
+        assert_eq!(target, outer);
+        assert_eq!(c.get_current_dir(), Some(Path::new("/checkout")));
+        let args: Vec<_> = c.get_args().collect();
+        assert!(args.ends_with(&[
+            std::ffi::OsStr::new("--base"),
+            std::ffi::OsStr::new("abc123")
+        ]));
     }
 
     #[test]

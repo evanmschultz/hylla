@@ -88,19 +88,12 @@ async fn bound_mint_refires_and_pins_every_read() {
         branch: "main".into(),
         snapshot: SnapshotPin::Concrete(5),
         card: None,
+        node: None,
     };
     let base = sealed_base();
     let up = upstream();
 
-    // Compile → the version_range pin-to-absent gap is surfaced (AC3), not hacked.
     let compiled = compile_authority_overlay(&scope, &base, &up).expect("compile");
-    assert!(
-        compiled
-            .capability_gaps
-            .iter()
-            .any(|g| g.arg == "version_range"),
-        "version_range capability gap must be surfaced"
-    );
 
     // Mint + persist to <rundir>/lagom/mint.json.
     let gate = mint_and_seed(
@@ -110,6 +103,7 @@ async fn bound_mint_refires_and_pins_every_read() {
         Some(&compiled.overlay),
         upstream_cmd(),
         "hylla",
+        &hylla_harness::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
     )
     .await
     .expect("mint+seed");

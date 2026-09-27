@@ -160,6 +160,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         hylla::hylla_graph_stats("scope"),
         hylla::hylla_graph_head("scope"),
         hylla::hylla_ingest_start("request"),
+        hylla::hylla_ingest_choices(),
+        hylla::hylla_ingest_type_default_set("request"),
         hylla::hylla_enrichment_coverage("artifact"),
         hylla::hylla_card_answer("request"),
         trust::hylla_trust_check("path"),
@@ -172,7 +174,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_prompt_upsert("promptGroup", "nodeType", "action", "template"),
         settings_cmds::hylla_prompt_get("promptGroup", "nodeType", "action"),
         settings_cmds::hylla_prompt_delete("promptGroup", "nodeType", "action"),
-        settings_groups::hylla_group_create("name"),
+        settings_groups::hylla_group_create("name", "description"),
         settings_groups::hylla_group_get("name"),
         settings_groups::hylla_group_list(),
         settings_groups::hylla_group_delete("name"),
@@ -189,6 +191,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_workflow_get("id"),
         settings_cmds::hylla_routes_set("route"),
         settings_cmds::hylla_routes_list(),
+        settings_cmds::hylla_shipped_differences(),
+        settings_cmds::hylla_shipped_reset("id"),
     );
 }
 
@@ -203,7 +207,7 @@ mod tests {
     use tauri::Manager;
 
     use super::super::frames::{DesktopFrame, PhoneFrame};
-    use super::super::{Table, COMMANDS_KEY};
+    use super::super::Table;
     use crate::hylla::{self, HyllaState};
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::testing::{self, Served};
@@ -213,16 +217,10 @@ mod tests {
 
     const ORIGIN: &str = "tauri://localhost";
 
-    /// This group's slice of the example allowlist: every `hylla_*` entry.
+    /// This group's slice of the full-app list: every `hylla_*` entry.
     fn example_hylla_commands() -> BTreeSet<String> {
-        let path = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/desktop-settings.toml");
-        let mut example = Cascade::new();
-        example.push(Layer::from_file(&path).expect("the example parses"));
-        example
-            .resolve::<Vec<String>>(COMMANDS_KEY)
-            .expect("the example lists its commands")
-            .value
+        hylla_settings::shipped_full_app_commands()
+            .expect("the full-app list parses")
             .into_iter()
             .filter(|c| c.starts_with("hylla_"))
             .collect()
@@ -432,17 +430,38 @@ mod tests {
         let scope_a = json!({"Artifact": art_a});
 
         // Graph: the phone ingests A, the desktop ingests the same bytes as B.
-        let ingest =
-            |artifact: &Value| json!({"repo": repo, "artifact": artifact, "version": "0.0.1"});
+        let ingest = |artifact: &Value| {
+            json!({
+                "repo": repo,
+                "artifact": artifact,
+                "version": "0.0.1",
+                "artifact_type": "code",
+                "prompt_profile": "default",
+            })
+        };
         let r = p
             .call("hylla_ingest_start", json!({"request": ingest(&art_a)}))
             .await;
-        let d = seen(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
+        let d = seen_typed(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
         assert!(
             matches!(&r, Ok(v) if v["nodes_written"].as_u64() > Some(0)),
             "the phone's ingest wrote nothing: {r:?}"
         );
         pairs.push(("hylla_ingest_start", r, d));
+
+        let r = p.call("hylla_ingest_choices", json!({})).await;
+        let d = seen(hylla::hylla_ingest_choices(st()).await);
+        pairs.push(("hylla_ingest_choices", r, d));
+
+        let choice = json!({"artifact_type": "code", "prompt_set": "default"});
+        let r = p
+            .call(
+                "hylla_ingest_type_default_set",
+                json!({"request": choice.clone()}),
+            )
+            .await;
+        let d = seen(hylla::hylla_ingest_type_default_set(st(), from(&choice)).await);
+        pairs.push(("hylla_ingest_type_default_set", r, d));
 
         let r = p.call("hylla_list_artifacts", json!({})).await;
         let d = seen(hylla::hylla_list_artifacts(st()).await);
@@ -573,7 +592,8 @@ mod tests {
                 "agent_type": agent, "kind": "claude-code", "profile_name": "phone-h",
                 "model": "claude-opus-5", "base_policy_ref": "default",
                 "upstream_command": "claude", "upstream_args": ["-p"],
-                "upstream_env_names": ["ANTHROPIC_API_KEY"]
+                "upstream_env_names": ["ANTHROPIC_API_KEY"], "deny_set_ref": null,
+                "effort": null
             })
         };
         let r = p
@@ -584,6 +604,29 @@ mod tests {
         let r = p.call("hylla_routes_list", json!({})).await;
         let d = seen(settings_cmds::hylla_routes_list(st()).await);
         pairs.push(("hylla_routes_list", r, d));
+
+        // Shipped defaults: the review, a reset, and a reset nothing ships for.
+        let r = p.call("hylla_shipped_differences", json!({})).await;
+        let d = seen(settings_cmds::hylla_shipped_differences(st()).await);
+        pairs.push(("hylla_shipped_differences", r, d));
+        let r = p
+            .call("hylla_shipped_reset", json!({"id": "lsp_servers/rust"}))
+            .await;
+        let d = seen(settings_cmds::hylla_shipped_reset(st(), "lsp_servers/rust".into()).await);
+        assert_eq!(r, Ok(Value::Null), "the phone's reset landed");
+        pairs.push(("hylla_shipped_reset", r, d));
+        let r = p
+            .call("hylla_shipped_reset", json!({"id": "lsp_servers/zig"}))
+            .await;
+        let d = seen(settings_cmds::hylla_shipped_reset(st(), "lsp_servers/zig".into()).await);
+        assert_eq!(
+            r,
+            Err("`lsp_servers/zig` has no shipped default to reset to; \
+                 `hylla settings review` lists settings you can reset"
+                .to_owned()),
+            "the phone reads the one plain sentence"
+        );
+        pairs.push(("hylla_shipped_reset(refused)", r, d));
 
         let r = p
             .call("hylla_harness_delete", json!({"name": "desk-h"}))
@@ -597,9 +640,15 @@ mod tests {
 
         // Prompt groups: the typed refusal reaches the phone as its JSON.
         let r = p
-            .call("hylla_group_create", json!({"name": "rust-project"}))
+            .call(
+                "hylla_group_create",
+                json!({"name": "rust-project", "description": "Rust prompts."}),
+            )
             .await;
-        let d = seen_typed(settings_groups::hylla_group_create(st(), "math-books".into()).await);
+        let d = seen_typed(
+            settings_groups::hylla_group_create(st(), "math-books".into(), "Math prompts.".into())
+                .await,
+        );
         pairs.push(("hylla_group_create", r, d));
         let r = p.call("hylla_group_list", json!({})).await;
         let d = seen_typed(settings_groups::hylla_group_list(st()).await);
@@ -695,7 +744,7 @@ mod tests {
         pairs.push(("hylla_group_delete", r, d));
 
         // Model settings.
-        let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openai/gpt-5", "reasoning_effort": "medium"}});
+        let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openrouter/z-ai/glm-5.3-flash", "reasoning_effort": "medium"}});
         let r = p
             .call(
                 "hylla_model_settings_upsert",
@@ -851,5 +900,62 @@ mod tests {
             (Vec::<String>::new(), Vec::<String>::new()),
             "(rpc answers differing from the direct call, commands never called)"
         );
+    }
+
+    /// The phone answers a board card's question through the desktop's own
+    /// command: the answer lands, names no run, and a second answer from the
+    /// desktop meets the same refusal the phone would.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_answers_a_board_card_question() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        let handle = app.handle().clone();
+        let work = hylla::test_runner_work(root.path()).await;
+        let (card, question) = hylla::seed_board_question(&work, "phone").await;
+
+        let server = testing::serve(&declaration("hylla_card_answer"), &handle)
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+
+        let request = |text: &str| json!({"card_id": card, "question_id": question, "text": text});
+        let r = p
+            .call(
+                "hylla_card_answer",
+                json!({"request": request("from the phone")}),
+            )
+            .await
+            .expect("the phone's answer is accepted");
+        assert_eq!(
+            (&r["run_id"], &r["step_key"], &r["run_status"]),
+            (&Value::Null, &Value::Null, &Value::Null),
+            "{r}"
+        );
+        let answer = work
+            .node(
+                &hylla_fe_api::parse_node_id(r["answer_id"].as_str().expect("answer id"))
+                    .expect("answer id parses"),
+            )
+            .await
+            .expect("the phone's answer is in the graph");
+        assert_eq!(answer.body, "from the phone");
+
+        let r = p
+            .call("hylla_card_answer", json!({"request": request("again")}))
+            .await;
+        let d = seen(
+            hylla::hylla_card_answer(handle.state::<HyllaState>(), from(&request("again"))).await,
+        );
+        assert!(
+            matches!(&r, Err(m) if m.contains("already answered")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
     }
 }

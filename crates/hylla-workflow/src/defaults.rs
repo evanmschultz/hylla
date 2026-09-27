@@ -1,15 +1,25 @@
 //! Hylla's own default process, seeded into `settings.db` as ordinary
-//! user-editable rows (HYLLA.md §1 first rule): the shipped workflow definitions
-//! and the prompt templates every shipped definition and composite references.
+//! user-editable rows (HYLLA.md §1 first rule): the shipped workflow definitions,
+//! the shipped composites, and the prompt templates every shipped definition and
+//! composite references.
 //!
 //! The assets are JSON beside the composites, so changing our default is an
-//! edit to data. Seeding only ever INSERTS an absent row: a row a user edited,
-//! or wrote before seeding ever ran, is never touched.
+//! edit to data. A row a user edited, or wrote before seeding ever ran, is
+//! never touched. Prompt components, bodies and profiles seed ONCE PER NAME
+//! (DL-378 item 1): a shipped one the user deleted stays deleted. Composites
+//! follow the dpkg conffile rule instead: a deleted one is not resurrected, an
+//! unedited one takes a changed shipped body, and an edited one is kept and
+//! reported.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use hylla_settings::{ProfileName, ProfileNameError, SettingsDb, SettingsError};
+use hylla_settings::{
+    BodySeed, COMPOSITE_SEED_SET, ComponentSeed, Description, DescriptionError, ProfileName,
+    ProfileNameError, ProfileSeed, SettingsDb, SettingsError, ShippedDifference, SkippedBody,
+    SkippedProfile, kept_edit_warning, shipped_row_id,
+};
 use serde::Deserialize;
+use serde_json::Value as Json;
 use thiserror::Error;
 
 use crate::DEFINITION_SCHEMA_VERSION;
@@ -40,6 +50,34 @@ const SHIPPED_DELIVERED_PROMPTS: [&str; 2] = [
 /// why the fence is visible to whoever edits the row.
 const SHIPPED_RENDERED_PROMPTS: [&str; 1] = [include_str!("../definitions/prompts/rendered.json")];
 
+/// What each shipped prompt component is for.
+const SHIPPED_COMPONENTS: &str = include_str!("../definitions/prompts/components.json");
+
+/// The shipped prompt profiles.
+const SHIPPED_PROFILES: &str = include_str!("../definitions/prompts/profiles.json");
+
+/// One shipped component's description.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShippedComponent {
+    /// Component (prompt group) name.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+}
+
+/// One shipped profile.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShippedProfile {
+    /// Profile name.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+    /// Component names, in order.
+    pub components: Vec<String>,
+}
+
 /// One shipped prompt template row.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,14 +98,27 @@ impl ShippedPrompt {
     }
 }
 
-/// What one seeding pass wrote. Zero on both counts means every shipped row was
-/// already present, edited or not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What one seeding pass wrote, and what it declined to overwrite.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SeedReport {
     /// Workflow definitions inserted.
     pub definitions_inserted: usize,
     /// Prompt templates inserted.
     pub prompts_inserted: usize,
+    /// Prompt components inserted, or given a description they lacked.
+    pub components_inserted: usize,
+    /// Prompt profiles inserted.
+    pub profiles_inserted: usize,
+    /// Shipped bodies left out because the user deleted their component.
+    pub prompts_skipped: Vec<SkippedBody>,
+    /// Shipped profiles left out because the user deleted a component.
+    pub profiles_skipped: Vec<SkippedProfile>,
+    /// Composites inserted.
+    pub composites_inserted: usize,
+    /// Unedited composites moved to a changed shipped body.
+    pub composites_updated: Vec<String>,
+    /// User-edited composites kept although a newer shipped body exists.
+    pub composites_newer_shipped: Vec<String>,
 }
 
 /// Why the shipped defaults could not be seeded. Every variant is raised BEFORE
@@ -110,13 +161,35 @@ pub enum SeedError {
     /// Two shipped templates claim one key.
     #[error("shipped prompt {0:?} is declared twice")]
     DuplicatePrompt(PromptKey),
-    /// A shipped template's group is not a usable group name.
+    /// A shipped template's group, component or profile is not a usable name.
     #[error("shipped prompt group {group:?} is not a usable name: {source}")]
     Group {
         /// The declared group.
         group: String,
         /// Why it was refused.
         source: ProfileNameError,
+    },
+    /// A shipped template's group has no shipped component description.
+    #[error("shipped prompt group {0:?} has no component description")]
+    UndescribedComponent(String),
+    /// A shipped component or profile description shows nothing.
+    #[error("shipped {owner:?} has no usable description: {source}")]
+    Description {
+        /// The component or profile.
+        owner: String,
+        /// Why it was refused.
+        source: DescriptionError,
+    },
+    /// A shipped component or profile is declared twice.
+    #[error("shipped prompt component or profile {0:?} is declared twice")]
+    DuplicateName(String),
+    /// A shipped profile names a component nothing ships.
+    #[error("shipped profile {profile:?} names component {component:?}, which is not shipped")]
+    UnknownProfileComponent {
+        /// The profile.
+        profile: String,
+        /// The unshipped component.
+        component: String,
     },
     /// The settings store refused a write.
     #[error("settings.db refused a seed write: {0}")]
@@ -199,9 +272,92 @@ fn reject_duplicate_keys(prompts: &[ShippedPrompt]) -> Result<(), SeedError> {
     Ok(())
 }
 
-/// Seeds every shipped definition and prompt template into `db`, inserting only
-/// absent rows, and registers each template's group so a run's render can find
-/// it.
+/// The shipped prompt components (each with its bodies) and profiles, checked
+/// against each other: every body's group is a described component, no name
+/// is declared twice, and every profile names only shipped components.
+///
+/// # Errors
+/// Any [`SeedError`] except [`SeedError::Settings`].
+pub fn shipped_prompt_seeds() -> Result<(Vec<ComponentSeed>, Vec<ProfileSeed>), SeedError> {
+    shipped_prompt_seeds_from(&shipped_prompts()?)
+}
+
+fn parse_name(raw: &str) -> Result<ProfileName, SeedError> {
+    ProfileName::parse(raw).map_err(|source| SeedError::Group {
+        group: raw.to_owned(),
+        source,
+    })
+}
+
+fn parse_description(owner: &str, raw: &str) -> Result<Description, SeedError> {
+    Description::parse(raw).map_err(|source| SeedError::Description {
+        owner: owner.to_owned(),
+        source,
+    })
+}
+
+fn shipped_prompt_seeds_from(
+    prompts: &[ShippedPrompt],
+) -> Result<(Vec<ComponentSeed>, Vec<ProfileSeed>), SeedError> {
+    let declared: Vec<ShippedComponent> = serde_json::from_str(SHIPPED_COMPONENTS)?;
+    let mut components: BTreeMap<ProfileName, ComponentSeed> = BTreeMap::new();
+    for c in &declared {
+        let name = parse_name(&c.name)?;
+        let seed = ComponentSeed {
+            name: name.clone(),
+            description: parse_description(&c.name, &c.description)?,
+            bodies: Vec::new(),
+        };
+        if components.insert(name, seed).is_some() {
+            return Err(SeedError::DuplicateName(c.name.clone()));
+        }
+    }
+    for p in prompts {
+        let component = components
+            .get_mut(&parse_name(&p.group)?)
+            .ok_or_else(|| SeedError::UndescribedComponent(p.group.clone()))?;
+        component.bodies.push(BodySeed {
+            node_type: p.node_type.clone(),
+            action: p.action.clone(),
+            template: p.template.clone(),
+        });
+    }
+
+    let declared: Vec<ShippedProfile> = serde_json::from_str(SHIPPED_PROFILES)?;
+    let mut profiles = Vec::new();
+    let mut seen = BTreeSet::new();
+    for p in &declared {
+        let name = parse_name(&p.name)?;
+        if !seen.insert(name.clone()) {
+            return Err(SeedError::DuplicateName(p.name.clone()));
+        }
+        let mut members = Vec::new();
+        for c in &p.components {
+            let member = parse_name(c)?;
+            if !components.contains_key(&member) {
+                return Err(SeedError::UnknownProfileComponent {
+                    profile: p.name.clone(),
+                    component: c.clone(),
+                });
+            }
+            members.push(member);
+        }
+        profiles.push(ProfileSeed {
+            name,
+            description: parse_description(&p.name, &p.description)?,
+            components: members,
+        });
+    }
+    Ok((components.into_values().collect(), profiles))
+}
+
+/// Seeds every shipped definition, prompt component, body and profile into
+/// `db`. Definitions are inserted only when absent; prompt rows seed once per
+/// name, so a shipped one the user deleted stays deleted.
+///
+/// COMPOSITES follow the conffile rule (`composite_seed_shipped`): a user's
+/// DELETION stays deleted, an unedited row follows the shipped body across a
+/// body or format change, and a kept edit is reported and logged at WARN.
 ///
 /// Every asset is parsed and cross-checked before the first write: a shipped
 /// definition or composite naming a prompt no shipped template supplies is
@@ -228,32 +384,17 @@ pub async fn seed_shipped_defaults(db: &SettingsDb) -> Result<SeedReport, SeedEr
         }
     }
 
-    let mut groups = Vec::new();
-    for p in &prompts {
-        let group = ProfileName::parse(&p.group).map_err(|source| SeedError::Group {
-            group: p.group.clone(),
-            source,
-        })?;
-        groups.push(group);
-    }
+    let (components, profiles) = shipped_prompt_seeds_from(&prompts)?;
 
-    let mut report = SeedReport::default();
-    let mut registered = BTreeSet::new();
-    for group in &groups {
-        // A registered group carries no body, so re-creating one cannot revert
-        // anything a user declared under it.
-        if registered.insert(group.as_str()) {
-            db.group_create(group).await?;
-        }
-    }
-    for (p, group) in prompts.iter().zip(&groups) {
-        if db
-            .prompt_insert_if_absent(group, &p.node_type, &p.action, &p.template)
-            .await?
-        {
-            report.prompts_inserted += 1;
-        }
-    }
+    let prompt_report = db.seed_prompt_defaults(&components, &profiles).await?;
+    let mut report = SeedReport {
+        prompts_inserted: prompt_report.bodies_inserted,
+        components_inserted: prompt_report.components_inserted,
+        profiles_inserted: prompt_report.profiles_inserted,
+        prompts_skipped: prompt_report.bodies_skipped,
+        profiles_skipped: prompt_report.profiles_skipped,
+        ..SeedReport::default()
+    };
     for def in &definitions {
         let value = serde_json::to_value(def)?;
         if db
@@ -263,7 +404,84 @@ pub async fn seed_shipped_defaults(db: &SettingsDb) -> Result<SeedReport, SeedEr
             report.definitions_inserted += 1;
         }
     }
+    let rows = composite_rows(&composites)?;
+    let seeded = db.composite_seed_shipped(&rows).await?;
+    for name in &seeded.edited_kept {
+        tracing::warn!(
+            "{}",
+            kept_edit_warning(&shipped_row_id(COMPOSITE_SEED_SET, name))
+        );
+    }
+    report.composites_inserted = seeded.inserted;
+    report.composites_updated = seeded.updated;
+    report.composites_newer_shipped = seeded.edited_kept;
     Ok(report)
+}
+
+/// The shipped composites as the `(name, body)` rows the store holds.
+fn composite_rows(library: &CompositeLibrary) -> Result<Vec<(String, Json)>, SeedError> {
+    Ok(library
+        .defs()
+        .map(|c| Ok((c.name.clone(), serde_json::to_value(c)?)))
+        .collect::<Result<Vec<_>, serde_json::Error>>()?)
+}
+
+/// Why [`reset_to_shipped`] refused. Transparent, so a refusal reads as its cause's own sentence
+/// once: a reset writes one row, and "a seed write" would name the wrong act.
+#[derive(Debug, Error)]
+pub enum ResetError {
+    /// The store refused, [`SettingsError::NotShipped`] included.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// A shipped asset this build carries is malformed.
+    #[error(transparent)]
+    Shipped(SeedError),
+}
+
+impl From<SeedError> for ResetError {
+    fn from(e: SeedError) -> Self {
+        match e {
+            SeedError::Settings(e) => Self::Settings(e),
+            other => Self::Shipped(other),
+        }
+    }
+}
+
+/// Every seeded row — language server, harness profile, agent route, composite — whose stored
+/// body is not what this release ships, each with both sides. A row the user removed is not
+/// listed.
+///
+/// # Errors
+/// A malformed shipped asset, or [`SeedError::Settings`].
+pub async fn shipped_differences(db: &SettingsDb) -> Result<Vec<ShippedDifference>, SeedError> {
+    let mut out = db.shipped_differences().await?;
+    let rows = composite_rows(&CompositeLibrary::shipped()?)?;
+    out.extend(db.composite_shipped_differences(&rows).await?);
+    Ok(out)
+}
+
+/// Resets the seeded row `id` (`<set>/<key>`, as [`shipped_differences`] names it) to what this
+/// release ships, bringing it back if the user removed it. The shipped hash is recorded with it,
+/// so the row follows the next release instead of reading as an edit.
+///
+/// # Errors
+/// [`ResetError::Settings`] carrying [`SettingsError::NotShipped`] for a row this release ships
+/// no default for, or the write's own failure; [`ResetError::Shipped`] for a malformed shipped
+/// asset.
+pub async fn reset_to_shipped(db: &SettingsDb, id: &str) -> Result<(), ResetError> {
+    match id.split_once('/') {
+        Some((COMPOSITE_SEED_SET, name)) => {
+            let rows = composite_rows(&CompositeLibrary::shipped().map_err(SeedError::from)?)?;
+            let (_, body) = rows
+                .iter()
+                .find(|(n, _)| n == name)
+                .ok_or_else(|| SettingsError::NotShipped { id: id.to_owned() })?;
+            db.composite_reset_to_shipped(name, body).await?;
+        }
+        _ => db.reset_to_shipped(id).await?,
+    }
+    tracing::info!(row = %id, "reset to the shipped default");
+    Ok(())
 }
 
 /// Every agent step's prompt key in `graph`, at any depth.
@@ -347,6 +565,29 @@ mod tests {
         assert!(!delivered.is_empty() && !rendered.is_empty());
         let both: Vec<&PromptKey> = delivered.intersection(&rendered).collect();
         assert!(both.is_empty(), "claimed by both shapes: {both:?}");
+    }
+
+    /// Every shipped body lands inside a described component, and a body filed
+    /// under a group no component describes is refused before any write.
+    #[test]
+    fn every_shipped_body_belongs_to_a_described_component() {
+        let prompts = shipped_prompts().expect("prompts");
+        let (components, profiles) = shipped_prompt_seeds().expect("seeds");
+        let carried: usize = components.iter().map(|c| c.bodies.len()).sum();
+        assert_eq!(carried, prompts.len(), "a shipped body was dropped");
+        assert!(!profiles.is_empty());
+
+        let mut stray = prompts.clone();
+        stray.push(ShippedPrompt {
+            group: "undescribed".into(),
+            node_type: "x".into(),
+            action: "y".into(),
+            template: "z".into(),
+        });
+        assert!(matches!(
+            shipped_prompt_seeds_from(&stray),
+            Err(SeedError::UndescribedComponent(g)) if g == "undescribed"
+        ));
     }
 
     /// The pre-write cross-check refuses a definition naming a prompt no

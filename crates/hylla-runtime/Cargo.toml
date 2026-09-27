@@ -30,14 +30,6 @@ hylla-audit = { path = "../hylla-audit" }
 # resolve_secret_from_env rather than mint a second env reader. Acyclic: hylla-config carries no
 # hylla edge.
 hylla-config = { path = "../hylla-config" }
-# kebab-aware lagom Policy loader. Raw `toml::from_str::<Policy>` SILENTLY coerces
-# `default-presence = "drop"` to Keep (DEPENDENCIES.md:187-193) — a sealed allowlist
-# degrading to open. Admission MUST load through this, never raw toml.
-lagom-config = { workspace = true }
-# the DECLARED builtin-tool deny-set asset (`packaging/lagom/deny/*.toml`). Raw toml is correct
-# HERE and wrong for a lagom Policy: this document has one field and no kebab/presence coercion to
-# get wrong, and `deny_unknown_fields` makes a misspelled key a refusal rather than an empty set.
-toml = { workspace = true }
 # `base_url` crosses the settings→harness seam as String→Url; parsing it here is FALLIBLE, so the
 # parser's own typed error must be nameable rather than flattened to a string (§8).
 url = { workspace = true }
@@ -68,6 +60,9 @@ pretty_assertions = { workspace = true }
 # a REAL on-disk audit db is the only admissible evidence for the persisted-mint lock;
 # in-memory would not prove the row survives a reopen.
 tempfile = { workspace = true }
+# `vouching_the_stub`: the shipped deny asset pointed at a probe's stub binary, so a fixture cannot
+# drift from the policy the product stamps.
+hylla-test-support = { path = "../hylla-test-support" }
 
 [lints]
 workspace = true

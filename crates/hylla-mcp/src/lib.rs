@@ -13,9 +13,14 @@
 
 pub mod authority;
 pub mod authority_gate;
+pub mod board_channel;
 pub mod error;
 pub mod filter;
-pub mod prompt_profile;
+pub mod notify;
+/// The ingest profile resolution, which lives BELOW this crate: three ingest
+/// hosts run it and only one of them is here.
+pub use hylla_prompt as prompt_profile;
+pub mod query_settings;
 pub mod registry;
 pub mod scope;
 pub mod skills_content;
@@ -30,12 +35,22 @@ pub mod view;
 /// block itself lives in, so this needs no `tools/mod.rs` beyond the
 /// per-tool files and this declaration.
 pub mod tools {
+    /// `hylla_admin_artifact_type_{list,get,create,update,delete,default_set}`
+    /// and `hylla_admin_prompt_set_types_set` — orch-only artifact-type
+    /// registry administration.
+    pub mod admin_artifact_types;
     /// `hylla_admin_group_{create,get,list,delete}` — construction-stage
     /// orch-only prompt-group administration.
     pub mod admin_groups;
     /// `hylla_admin_harness_{upsert,list,delete}` — construction-stage
     /// orch-only harness-profile administration.
     pub mod admin_harnesses;
+    /// `hylla_admin_node_type_{upsert,list,delete}` — construction-stage
+    /// orch-only node-type taxonomy administration.
+    pub mod admin_node_types;
+    /// `hylla_admin_phone_link_{get,set}` — orch-only phone link settings,
+    /// through the same validated write the desktop app uses.
+    pub mod admin_phone_link;
     /// `hylla_admin_prompt_{upsert,get,list,delete}` — construction-stage
     /// orch-only prompt-template administration.
     pub mod admin_prompts;
@@ -67,8 +82,12 @@ pub mod tools {
     /// `hylla_ingest` — the privileged, `full`-tier-only ingest tool.
     pub mod ingest;
     /// Cross-node traversal/reverse-lookup tools: `hylla_graph_nav`
-    /// (bounded, scope-tunneling multi-hop nav) and `hylla_imports_find`.
+    /// (one-call multi-hop subgraph, scope-tunneling) and `hylla_imports_find`.
     pub mod link;
+    /// `hylla_query` — one query mixing keyword, vector and graph parts under
+    /// declared weights — plus the orch-only `hylla_settings_query_get` /
+    /// `hylla_settings_query_set` that declare its defaults.
+    pub mod query;
     /// `hylla_node_full` — full detail for a single node.
     pub mod read;
     /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
@@ -78,7 +97,9 @@ pub mod tools {
     /// `mode` is set.
     pub mod search;
     /// `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin
-    /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`).
+    /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`),
+    /// plus `hylla_settings_enrichment_claim_policy_set` /
+    /// `hylla_settings_enrichment_claim_policy_get`.
     pub mod settings;
     /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
     /// the shadow-workspace lifecycle.
@@ -95,7 +116,7 @@ pub use authority::{
     AuthorityBinding, AuthorityParseError, ShadowSessionIdentity, VersionPin, VersionRange,
 };
 pub use authority_gate::{BoundedRead, resolve_bounded_read};
-pub use error::McpError;
+pub use error::{McpError, Untrusted};
 pub use registry::AuthorityClass;
 pub use scope::ScopeBinding;
 pub use tools::card::{CardPin, CardPinError};
@@ -132,6 +153,17 @@ impl TrustGate {
         canonical: &camino::Utf8Path,
     ) -> Result<hylla_settings::TrustBinding, hylla_settings::SettingsError> {
         self.db.trust_binding(canonical).await
+    }
+
+    /// Leaves `path` for the owner to decide in the app. A headless agent
+    /// cannot grant itself trust; without this its refusal reaches no human.
+    pub(crate) async fn request(
+        &self,
+        path: &camino::Utf8Path,
+    ) -> Result<(), hylla_settings::SettingsError> {
+        self.db
+            .trust_request_record(path, hylla_settings::TrustKind::Repo)
+            .await
     }
 
     /// The checkout `(artifact_id, branch)` was ingested from, or `None` when
@@ -380,9 +412,21 @@ pub struct HyllaServer {
     /// The work graph the card tools read and write. `None` = those tools
     /// refuse by name: an unwired board and an empty one are different states.
     work: Option<std::sync::Arc<hylla_work::WorkGraph>>,
+    /// Declared size limits on orchestrator board writes. `None` = those
+    /// writes refuse by name rather than run unbounded.
+    work_limits: Option<hylla_work::WorkLimits>,
+    /// Where a question to the developer is pushed. `None` = questions refuse
+    /// by name, so an unwired push is never mistaken for a disabled one.
+    notify: Option<hylla_config::NotifyConfig>,
+    /// The phone app a push opens, read from this root's settings. `None` =
+    /// pushes carry no tap target rather than a guessed one.
+    question_link: Option<hylla_settings::QuestionLink>,
     /// The card and author this serve's agent is pinned to. `None` = no card
     /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
     card_pin: Option<tools::card::CardPin>,
+    /// Whether answers to this session's board questions are pushed to it.
+    /// `None` = no channel capability declared and no watcher run.
+    board_channel: Option<board_channel::BoardChannel>,
     /// The prompt profile this serve's agent summarizes under (DL-253). PINNED
     /// rather than an argument, exactly as the card is: the agent picks no
     /// profile and cannot name another one, so what an operator edited is what
@@ -390,6 +434,20 @@ pub struct HyllaServer {
     /// carries no prompt at all rather than reaching for a profile nobody
     /// named.
     prompt_profile: Option<hylla_settings::ProfileName>,
+    /// The `hylla.toml` this serve resolved its configuration from, kept so the
+    /// prompt taxonomy reaches the operator's `prompts.node_types` declaration.
+    /// `None` = the shipped declaration plus whatever settings.db holds; a
+    /// compiled taxonomy an operator cannot redeclare would violate §1.
+    config_path: Option<camino::Utf8PathBuf>,
+    /// [`Self::config_path`] and the environment READ, once for this serve.
+    ///
+    /// Those two layers need a restart to change, while a STORED row is honoured
+    /// on the next resolution — so the file belongs here and the stored rows do
+    /// not. Filled on first use rather than at construction because
+    /// [`Self::with_config_path`] runs after `new`, and because a refusal must
+    /// reach the caller instead of a constructor that cannot return one. A
+    /// failure caches nothing, so it surfaces on every call.
+    taxonomy_declaration: std::sync::OnceLock<prompt_profile::TaxonomyDeclaration>,
     /// What `hylla_workflow_{run,resume}` drive declared workflows through. `None` = those tools
     /// refuse by name.
     workflow_control: Option<std::sync::Arc<dyn tools::workflow_run::WorkflowControl>>,
@@ -582,8 +640,14 @@ impl HyllaServer {
             eligibility: None,
             pairing_units: None,
             work: None,
+            work_limits: None,
+            notify: None,
+            question_link: None,
             card_pin: None,
+            board_channel: None,
             prompt_profile: None,
+            config_path: None,
+            taxonomy_declaration: std::sync::OnceLock::new(),
             workflow_control: None,
             weights: default_weights(),
             vector_search: hylla_model::VectorSearchMode::Exact,
@@ -756,6 +820,40 @@ impl HyllaServer {
         self
     }
 
+    /// Wires the declared size limits the orchestrator's board writes obey.
+    #[must_use]
+    pub fn with_work_limits(mut self, limits: hylla_work::WorkLimits) -> Self {
+        self.work_limits = Some(limits);
+        self
+    }
+
+    pub(crate) fn work_limits(&self) -> Option<&hylla_work::WorkLimits> {
+        self.work_limits.as_ref()
+    }
+
+    /// Wires the declared sink questions to the developer are pushed to.
+    #[must_use]
+    pub fn with_notify(mut self, notify: hylla_config::NotifyConfig) -> Self {
+        self.notify = Some(notify);
+        self
+    }
+
+    pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
+        self.notify.as_ref()
+    }
+
+    /// Wires the phone app a question push opens when tapped; `None`, the
+    /// root declares none, sends pushes with no tap target.
+    #[must_use]
+    pub fn with_question_link(mut self, link: Option<hylla_settings::QuestionLink>) -> Self {
+        self.question_link = link;
+        self
+    }
+
+    pub(crate) fn question_link(&self) -> Option<&hylla_settings::QuestionLink> {
+        self.question_link.as_ref()
+    }
+
     /// Pins this serve to one card and author; every card call is checked
     /// against it, and orch-only tools refuse.
     #[must_use]
@@ -786,6 +884,14 @@ impl HyllaServer {
         self.card_pin.as_ref()
     }
 
+    /// Declares the Claude Code channel capability and pushes answers to this
+    /// session's questions from the wired work graph.
+    #[must_use]
+    pub fn with_board_channel(mut self, channel: board_channel::BoardChannel) -> Self {
+        self.board_channel = Some(channel);
+        self
+    }
+
     /// Pins this serve to one prompt profile, so every summary it serves
     /// grounding for is asked under the bodies filed under that profile.
     #[must_use]
@@ -798,10 +904,44 @@ impl HyllaServer {
         self.prompt_profile.as_ref()
     }
 
-    /// Replays any GDD edit-session WAL intent a prior process left dangling
-    /// (crash between a prepare and its commit), converging every affected
-    /// file + the graph and clearing the WAL. A no-op on a clean/empty home,
-    /// so it is always safe to call once on startup.
+    /// Hands this serve the config file its declarations are read from, so an
+    /// operator's `prompts.node_types` reaches the prompt taxonomy.
+    #[must_use]
+    pub fn with_config_path(mut self, path: camino::Utf8PathBuf) -> Self {
+        self.config_path = Some(path);
+        self
+    }
+
+    /// The node-type taxonomy over every layer this serve can see.
+    ///
+    /// The file and the environment are read ONCE for this serve; the STORED
+    /// layer is re-read here, which is exactly the split the two layers'
+    /// lifetimes demand — `hylla.toml` needs a restart, a stored row is honoured
+    /// on the next resolution. This runs once per NODE on the enrichment path,
+    /// where a blocking file read and a TOML parse bought nothing an operator
+    /// could observe.
+    ///
+    /// # Errors
+    /// Propagates a layer that does not read.
+    pub(crate) async fn prompt_taxonomy(
+        &self,
+    ) -> Result<prompt_profile::Taxonomy, prompt_profile::ProfileResolveError> {
+        let declaration = match self.taxonomy_declaration.get() {
+            Some(held) => held,
+            None => {
+                let read =
+                    prompt_profile::TaxonomyDeclaration::resolve(self.config_path.as_deref())?;
+                self.taxonomy_declaration.get_or_init(|| read)
+            }
+        };
+        prompt_profile::Taxonomy::over(declaration, self.settings.as_ref()).await
+    }
+
+    /// Replays any GDD edit-session WAL intent a prior process left, keeping
+    /// landed changes, undoing unfinished ones, and clearing the WAL. A no-op
+    /// on a clean/empty home, so it is always safe to call once on startup.
+    /// A path recovery left as found fails it with
+    /// [`hylla_gdd::CoordinatorError::RecoverLeftPaths`], the only record of it.
     pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
         self.gdd.recover()
     }
@@ -861,6 +1001,7 @@ impl HyllaServer {
             + Self::read_tool_router()
             + Self::analytics_tool_router()
             + Self::link_tool_router()
+            + Self::query_tool_router()
             + Self::enrich_tool_router()
             + Self::concepts_tool_router()
             + Self::skill_tool_router()
@@ -870,10 +1011,13 @@ impl HyllaServer {
             + Self::audit_tool_router()
             + Self::settings_tool_router()
             + Self::admin_prompts_tool_router()
+            + Self::admin_node_types_tool_router()
             + Self::admin_groups_tool_router()
+            + Self::admin_artifact_types_tool_router()
             + Self::admin_workflows_tool_router()
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
+            + Self::admin_phone_link_tool_router()
             + Self::card_tool_router()
             + Self::workflow_run_tool_router()
     }
@@ -890,10 +1034,14 @@ impl HyllaServer {
     /// gate actually cares about (does a denied tool ever appear in the list).
     fn visible_router_tools(&self) -> Vec<rmcp::model::Tool> {
         let scope = self.scope();
+        // A card-pinned serve refuses every board-state write, so it is never
+        // offered one.
+        let card_pinned = self.card_pin().is_some();
         Self::combined_tool_router()
             .list_all()
             .into_iter()
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
+            .filter(|tool| !(card_pinned && tools::card::is_board_state_write(tool.name.as_ref())))
             .collect()
     }
 
@@ -909,16 +1057,28 @@ impl HyllaServer {
         if registry::find(request.name.as_ref())
             .is_some_and(|spec| spec.authority == AuthorityClass::Sm)
         {
+            let board_write = tools::card::is_board_state_write(request.name.as_ref());
+            let code = if board_write {
+                tools::card::BOARD_WRITE_FORBIDDEN
+            } else {
+                "settings-admin-forbidden"
+            };
             authority_gate::enforce_orch_only(
                 request.name.as_ref(),
                 self.scope().authority.as_ref(),
             )
             .map_err(|err| {
+                let message = if board_write {
+                    format!(
+                        "`{}` is orchestrator-only; an agent cannot move or archive a board card",
+                        request.name
+                    )
+                } else {
+                    err.to_string()
+                };
                 rmcp::ErrorData::invalid_params(
-                    err.to_string(),
-                    Some(serde_json::json!({
-                        "hylla_error": "settings-admin-forbidden",
-                    })),
+                    message,
+                    Some(serde_json::json!({ "hylla_error": code })),
                 )
             })?;
             // A card pin marks an agent spawn even with no artifact tuple bound,
@@ -930,9 +1090,7 @@ impl HyllaServer {
                         request.name,
                         pin.card_id()
                     ),
-                    Some(serde_json::json!({
-                        "hylla_error": "settings-admin-forbidden",
-                    })),
+                    Some(serde_json::json!({ "hylla_error": code })),
                 ));
             }
         }
@@ -941,8 +1099,10 @@ impl HyllaServer {
     }
 
     /// This server's live run id, starting the run on first use. The run is
-    /// keyed to the initialized client's name so a reader can find a session's
-    /// stream without knowing the server-minted id.
+    /// keyed to the pinned agent when a card pin names one, else to the
+    /// initialized client's name, so a reader can find a session's stream
+    /// without knowing the server-minted id — and whoever killed that agent can
+    /// close the run the killed server could not.
     async fn live_run_id(
         &self,
         audit: &hylla_audit::AuditDb,
@@ -955,11 +1115,15 @@ impl HyllaServer {
                     audit_write_failed("tool call arrived before client initialization")
                 })?;
                 let run_id = uuid::Uuid::new_v4().to_string();
+                let agent_id = self.card_pin().map_or_else(
+                    || client.client_info.name.clone(),
+                    |pin| pin.agent_id().to_owned(),
+                );
                 audit
                     .start_live_run(&hylla_audit::LiveRunStart {
                         run_id: run_id.clone(),
                         workflow_id: None,
-                        agent_id: client.client_info.name.clone(),
+                        agent_id,
                         run_kind: "mcp-serve".to_owned(),
                         step_key: None,
                         harness: format!(
@@ -1032,8 +1196,38 @@ fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
 // generating a method this impl block already defines by that name, so
 // providing these here (instead of an empty `impl ... {}`) is enough to
 // wire the gate in without fighting the macro.
-#[rmcp::tool_handler(router = Self::combined_tool_router())]
+//
+// `name` is explicit because the macro's no-name fallback is
+// `Implementation::from_build_env()`, whose `env!` expands inside rmcp's own
+// source — so clients would see this server as `rmcp`/rmcp's version.
+// `version` stays UNSET deliberately: omitting it makes the macro emit
+// `env!("CARGO_PKG_VERSION")` into THIS crate, tracking the workspace version,
+// where a literal would freeze at whatever was typed.
+#[rmcp::tool_handler(router = Self::combined_tool_router(), name = "hylla")]
 impl rmcp::ServerHandler for HyllaServer {
+    /// The macro's `get_info` plus, only when a board channel is declared, the
+    /// Claude Code channel capability and what its events mean. A client that
+    /// never opted in would drop the events anyway; declaring it unasked is
+    /// noise in every session.
+    fn get_info(&self) -> rmcp::model::ServerInfo {
+        let mut capabilities = rmcp::model::ServerCapabilities::builder()
+            .enable_tools()
+            .build();
+        let info = |capabilities| {
+            rmcp::model::ServerInfo::new(capabilities).with_server_info(
+                rmcp::model::Implementation::new("hylla", env!("CARGO_PKG_VERSION")),
+            )
+        };
+        let Some(channel) = &self.board_channel else {
+            return info(capabilities);
+        };
+        capabilities.experimental = Some(std::collections::BTreeMap::from([(
+            board_channel::CHANNEL_CAPABILITY.to_owned(),
+            rmcp::model::JsonObject::new(),
+        )]));
+        info(capabilities).with_instructions(channel.instructions())
+    }
+
     /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
     /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
     /// the "disallowed tools never appear in `tools/list`" gate.
@@ -1126,7 +1320,38 @@ pub enum ServeStdioError {
     /// handshake.
     #[error("mcp stdio server task failed to join: {0}")]
     Join(#[from] tokio::task::JoinError),
+    /// The declared board channel could not start or stopped with an error.
+    #[error(transparent)]
+    BoardChannel(#[from] board_channel::BoardChannelError),
+    /// The session ended but its `audit.db` run could not be closed, so it would read as still
+    /// running.
+    #[error("close audit run {run_id} as `{outcome}`")]
+    AuditClose {
+        /// The live run left open.
+        run_id: String,
+        /// The outcome it should have been closed with.
+        outcome: String,
+        /// Why the close failed.
+        #[source]
+        source: hylla_audit::AuditError,
+    },
+    /// The clock gave no end time to close the session's audit run with.
+    #[error("close audit run {run_id}: no end time ({detail})")]
+    AuditCloseClock {
+        /// The live run left open.
+        run_id: String,
+        /// The clock's failure.
+        detail: String,
+    },
 }
+
+/// The live run's outcome when its session ends on the client closing the pipe.
+const SESSION_EXITED: &str = "exited";
+/// The live run's outcome when its session ends on an error.
+const SESSION_FAILED: &str = "failed";
+/// xxHash64 of the empty byte string. A live session keeps no transcript file: its stream is its
+/// own `tool_calls` rows.
+const NO_TRANSCRIPT_XXH64: &str = "ef46db3751d8e999";
 
 /// Serves `server` over stdio (`transport-io`) until the client disconnects
 /// (stdin EOF) or the service task ends.
@@ -1139,14 +1364,95 @@ pub enum ServeStdioError {
 /// `CancellationToken` seam belongs to the CLI bin (`hylla serve`, a later
 /// build unit) that owns process-level signal handling, not this library
 /// function.
+///
+/// A declared board channel takes its "already seen" snapshot BEFORE the
+/// handshake, so an answer written while the client connects is still pushed.
+///
+/// However the session ends, a live `audit.db` run it opened is closed with
+/// that ending — never left reading as running.
 pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
+    let audit = server.audit.clone();
+    let live_run = std::sync::Arc::clone(&server.live_run);
+    let served = serve_session(server).await;
+    let closed = match (audit, live_run.get()) {
+        (Some(audit), Some(run_id)) => close_live_run(&audit, run_id, served.is_ok()).await,
+        _ => Ok(()),
+    };
+    match (served, closed) {
+        (Err(served), Err(closed)) => {
+            tracing::error!(error = %closed, "the failed session's audit run stays open");
+            Err(served)
+        }
+        (Err(served), Ok(())) => Err(served),
+        (Ok(()), closed) => closed,
+    }
+}
+
+async fn close_live_run(
+    audit: &hylla_audit::AuditDb,
+    run_id: &str,
+    clean: bool,
+) -> Result<(), ServeStdioError> {
+    let outcome = if clean {
+        SESSION_EXITED
+    } else {
+        SESSION_FAILED
+    };
+    let failed = |source| ServeStdioError::AuditClose {
+        run_id: run_id.to_owned(),
+        outcome: outcome.to_owned(),
+        source,
+    };
+    let ended_ms = epoch_ms().map_err(|err| ServeStdioError::AuditCloseClock {
+        run_id: run_id.to_owned(),
+        detail: err.message.to_string(),
+    })?;
+    audit
+        .finish_live_run(
+            run_id,
+            &hylla_audit::LiveRunFinish {
+                ended_ms,
+                outcome: outcome.to_owned(),
+                usage_json: "{}".to_owned(),
+                transcript_xxh64: NO_TRANSCRIPT_XXH64.to_owned(),
+            },
+        )
+        .await
+        .map(|_| ())
+        .map_err(failed)
+}
+
+async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
     use rmcp::ServiceExt as _;
 
+    let watcher = match (&server.board_channel, &server.work) {
+        (None, _) => None,
+        (Some(_), None) => return Err(board_channel::BoardChannelError::NoWorkGraph.into()),
+        (Some(channel), Some(work)) => {
+            Some(board_channel::Watcher::start(channel.clone(), std::sync::Arc::clone(work)).await?)
+        }
+    };
     let running = server
         .serve(rmcp::transport::io::stdio())
         .await
         .map_err(|e| ServeStdioError::Initialize(Box::new(e)))?;
-    running.waiting().await?;
+    let Some(watcher) = watcher else {
+        running.waiting().await?;
+        return Ok(());
+    };
+    let mut watch = tokio::spawn(watcher.run(running.peer().clone()));
+    let served = running.waiting();
+    tokio::pin!(served);
+    tokio::select! {
+        done = &mut served => {
+            watch.abort();
+            done?;
+        }
+        stopped = &mut watch => {
+            stopped??;
+            served.await?;
+        }
+    }
     Ok(())
 }
 
@@ -1168,6 +1474,69 @@ mod tests {
         Arc::new(storage)
     }
 
+    /// A session's live run is closed with how the session ended: `exited` on a clean end,
+    /// `failed` on an error — and a run still holding a pending call refuses loudly rather than
+    /// losing that call.
+    #[tokio::test]
+    async fn a_live_run_closes_with_the_sessions_real_ending() {
+        let audit = hylla_audit::AuditDb::open_in_memory().await.expect("audit");
+        for (run_id, clean, expected) in [("clean", true, "exited"), ("broken", false, "failed")] {
+            audit
+                .start_live_run(&hylla_audit::LiveRunStart {
+                    run_id: run_id.to_owned(),
+                    workflow_id: None,
+                    agent_id: "client".to_owned(),
+                    run_kind: "mcp-serve".to_owned(),
+                    step_key: None,
+                    harness: "client/0".to_owned(),
+                    model: String::new(),
+                    started_ms: 1,
+                })
+                .await
+                .expect("start");
+            close_live_run(&audit, run_id, clean).await.expect("close");
+            let run = audit
+                .runs_by_agent("client", None)
+                .await
+                .expect("runs")
+                .items
+                .into_iter()
+                .find(|r| r.run_id == run_id)
+                .expect("row");
+            assert_eq!(run.outcome, expected);
+            assert!(run.ended_ms.is_some());
+        }
+
+        audit
+            .start_live_run(&hylla_audit::LiveRunStart {
+                run_id: "mid-call".to_owned(),
+                workflow_id: None,
+                agent_id: "client".to_owned(),
+                run_kind: "mcp-serve".to_owned(),
+                step_key: None,
+                harness: "client/0".to_owned(),
+                model: String::new(),
+                started_ms: 1,
+            })
+            .await
+            .expect("start");
+        audit
+            .start_live_tool_call(
+                "mid-call",
+                &hylla_audit::LiveToolCallStart {
+                    ts_ms: 2,
+                    tool_name: "t".to_owned(),
+                    args_json: "{}".to_owned(),
+                },
+            )
+            .await
+            .expect("pending call");
+        assert!(matches!(
+            close_live_run(&audit, "mid-call", true).await,
+            Err(ServeStdioError::AuditClose { .. })
+        ));
+    }
+
     /// Compile-time proof `HyllaServer` actually implements `ServerHandler`
     /// — the load-bearing claim of "mcp-skeleton" (`#[tool_router]`/
     /// `#[tool_handler]` wiring compiles and produces a usable handler).
@@ -1180,6 +1549,162 @@ mod tests {
     /// unit (which owns the actual `hylla serve` binary).
     fn _assert_server_handler<T: rmcp::ServerHandler>() {}
     const _: fn() = _assert_server_handler::<HyllaServer>;
+
+    /// A `hylla.toml` declaring one raw kind onto `key`.
+    fn taxonomy_file(dir: &tempfile::TempDir, key: &str) -> camino::Utf8PathBuf {
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml"))
+            .expect("utf-8 tempdir");
+        std::fs::write(
+            path.as_std_path(),
+            format!(
+                "[[prompts.node_types]]\nraw = \"code.function_item\"\nsemantic = \"function\"\n\
+                 required = [{{ action = \"summarize\", key = \"{key}\" }}]\n"
+            ),
+        )
+        .expect("write declaration");
+        path
+    }
+
+    /// The coordinate this server's taxonomy resolves `code.function_item` to.
+    async fn resolved_key(server: &HyllaServer) -> String {
+        server
+            .prompt_taxonomy()
+            .await
+            .expect("the taxonomy resolves")
+            .required_coordinate_for_kind("code.function_item", "summarize")
+            .expect("declared")
+            .expect("a function is summarized")
+            .0
+    }
+
+    /// THE FILE LAYER IS READ ONCE PER SERVE, and the STORED layer is still read
+    /// every time. That split is the two layers' own lifetimes: `hylla.toml`
+    /// needs a restart, a stored row is honoured on the next resolution — so
+    /// re-reading the file per NODE bought a blocking `read_to_string` and a TOML
+    /// parse for an edit no running process can see.
+    ///
+    /// COUNTED at the production entry point: five resolutions with the file
+    /// DELETED under the server. Before this change every one of the five failed;
+    /// the control below is that same read, still refusing when it is the first.
+    #[tokio::test]
+    async fn the_config_file_is_read_once_per_serve_and_the_stored_layer_every_time() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = taxonomy_file(&dir, "code.from_file");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await)
+            .with_settings(settings.clone())
+            .with_config_path(path.clone());
+
+        assert_eq!(resolved_key(&server).await, "code.from_file");
+
+        std::fs::remove_file(path.as_std_path()).expect("delete the declaration");
+        let mut served = 0;
+        for _ in 0..5 {
+            if server.prompt_taxonomy().await.is_ok() {
+                served += 1;
+            }
+        }
+        assert_eq!(served, 5, "the file is still read per resolution");
+        assert_eq!(
+            resolved_key(&server).await,
+            "code.from_file",
+            "the once-read declaration was lost"
+        );
+
+        // THE CONTROL: a serve whose FIRST read meets the absent file must still
+        // refuse — a memo that swallowed the read would pass the count above.
+        let fresh = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await)
+            .with_settings(settings.clone())
+            .with_config_path(path);
+        assert!(
+            fresh.prompt_taxonomy().await.is_err(),
+            "an absent declaration was answered from the shipped defaults"
+        );
+
+        // AND THE STORED LAYER IS STILL LIVE: a row written after the first
+        // resolution reaches the next one.
+        settings
+            .prompt_node_type_upsert(
+                "code.function_item",
+                &hylla_config::NodeType {
+                    semantic: "function".to_owned(),
+                    required: vec![hylla_config::RequiredPrompt {
+                        action: "summarize".to_owned(),
+                        key: "code.from_store".to_owned(),
+                    }],
+                },
+            )
+            .await
+            .expect("write the stored row");
+        assert_eq!(
+            resolved_key(&server).await,
+            "code.from_store",
+            "a stored row written while the serve ran was not honoured"
+        );
+    }
+
+    /// THE PER-NODE BODY LOOKUP READS NO PROFILE REGISTRY. The caller already
+    /// holds a normalized `ProfileName` — the artifact's recorded pin or the
+    /// serve's — so re-parsing it and re-reading `prompt_groups` spent a parse
+    /// and a query per node to re-derive what the caller handed in.
+    ///
+    /// COUNTED: five bodies served under a profile the registry does not list at
+    /// all. Before this change all five refused `MissingGroup`.
+    /// `prompt_templates` carries no foreign key to `prompt_groups`
+    /// (`migrate.rs`), so a body under an unlisted group is a real row.
+    ///
+    /// THE CONTROL is the INGEST gate over that same unlisted group, which must
+    /// still refuse: the registry check belongs there, once per run, and taking
+    /// it off the per-node path must not delete it.
+    #[tokio::test]
+    async fn the_per_node_body_lookup_reads_no_profile_registry() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let group = hylla_settings::ProfileName::parse("math-books").expect("usable name");
+        let taxonomy = prompt_profile::Taxonomy::shipped().expect("the shipped taxonomy reads");
+        let key = taxonomy
+            .required_coordinate_for_kind("code.function_item", "summarize")
+            .expect("declared")
+            .expect("a function is summarized");
+        settings
+            .prompt_upsert(&group, &key.0, &key.1, "summarize it.")
+            .await
+            .expect("write the body");
+
+        let body = || async {
+            prompt_profile::resolve_node_body(
+                &taxonomy,
+                &settings,
+                &group,
+                "code.function_item",
+                prompt_profile::SUMMARIZE_ACTION,
+            )
+            .await
+        };
+        assert!(
+            settings.group_get(&group).await.is_err(),
+            "the fixture must leave the group UNLISTED, or the count proves nothing"
+        );
+        let mut served = 0;
+        for _ in 0..5 {
+            if matches!(body().await, Ok(Some(_))) {
+                served += 1;
+            }
+        }
+        assert_eq!(served, 5, "the per-node lookup still reads the registry");
+
+        let gate = prompt_profile::resolve_declared_profile(&settings, group.as_str()).await;
+        assert!(
+            matches!(
+                gate,
+                Err(prompt_profile::ProfileResolveError::MissingGroup { .. })
+            ),
+            "the INGEST gate stopped refusing an undeclared profile: {gate:?}"
+        );
+    }
 
     /// Model identity of [`caller_runtime`], distinct from every other declared
     /// model in this crate's fixtures.
@@ -3265,12 +3790,24 @@ mod tests {
     fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
         const HEADERS: &[(&str, &str)] = &[
             (
+                "tools/admin_artifact_types.rs",
+                include_str!("tools/admin_artifact_types.rs"),
+            ),
+            (
                 "tools/admin_groups.rs",
                 include_str!("tools/admin_groups.rs"),
             ),
             (
                 "tools/admin_harnesses.rs",
                 include_str!("tools/admin_harnesses.rs"),
+            ),
+            (
+                "tools/admin_node_types.rs",
+                include_str!("tools/admin_node_types.rs"),
+            ),
+            (
+                "tools/admin_phone_link.rs",
+                include_str!("tools/admin_phone_link.rs"),
             ),
             (
                 "tools/admin_prompts.rs",
@@ -3292,6 +3829,7 @@ mod tests {
             ("tools/gdd.rs", include_str!("tools/gdd.rs")),
             ("tools/ingest.rs", include_str!("tools/ingest.rs")),
             ("tools/link.rs", include_str!("tools/link.rs")),
+            ("tools/query.rs", include_str!("tools/query.rs")),
             ("tools/read.rs", include_str!("tools/read.rs")),
             ("tools/resolve.rs", include_str!("tools/resolve.rs")),
             ("tools/search.rs", include_str!("tools/search.rs")),
@@ -3355,10 +3893,10 @@ mod tests {
 /// Three legs:
 ///   1. [`tests_conformance::every_live_read_tool_is_routed_and_mandates_the_authority_contract`]
 ///      — SCHEMA leg (generic, straight off the live combined router): every
-///      live `R`/`RProjection` entry IS routed AND its wire schema mandates the
-///      `artifact_id`+`branch`+`version_pin` triple (missing-authority →
-///      deserialization rejection) with `additionalProperties:false` (unknown
-///      extra field → rejection).
+///      live `R`/`RProjection` entry IS routed AND its wire schema mandates
+///      `artifact_id`+`branch` (missing-authority → deserialization rejection),
+///      offers an OPTIONAL `version_pin` (absent = latest, DL-257), and sets
+///      `additionalProperties:false` (unknown extra field → rejection).
 ///   2. [`tests_conformance::bound_server_refuses_every_read_class_off_scope_with_zero_graph_data`]
 ///      — BEHAVIORAL leg (real in-memory libsql, two branches, secret content
 ///      on `dev`, server bound to `main`): for EACH swept name the shared
@@ -3506,7 +4044,7 @@ mod tests_conformance {
         what: &str,
     ) -> McpError {
         match server
-            .resolve_authority(artifact_id.to_string(), branch.to_string(), pin, None)
+            .resolve_authority(artifact_id.to_string(), branch.to_string(), Some(pin), None)
             .await
         {
             Ok(_) => panic!("{name}: {what} must be refused, but resolve_authority succeeded"),
@@ -3569,21 +4107,34 @@ mod tests_conformance {
                  extra wire field is rejected, not silently ignored"
             );
 
-            // AC1a: the authority triple is schema-mandatory, so a request that
-            // omits any of it fails deserialization before any handler/storage.
+            // AC1a: the artifact and branch are schema-mandatory, so a request that
+            // omits either fails deserialization before any handler/storage.
             let required = schema
                 .get("required")
                 .and_then(Value::as_array)
                 .unwrap_or_else(|| {
                     panic!("{name} schema has no `required` array — authority is not mandatory")
                 });
-            for field in ["artifact_id", "branch", "version_pin"] {
+            let requires = |field: &str| required.iter().any(|v| v.as_str() == Some(field));
+            for field in ["artifact_id", "branch"] {
                 assert!(
-                    required.iter().any(|v| v.as_str() == Some(field)),
+                    requires(field),
                     "{name} must make `{field}` mandatory (schema `required`) so a \
                      missing-authority call is rejected at deserialization"
                 );
             }
+            // DL-257: the pin is offered and optional — absent means latest.
+            assert!(
+                schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|props| props.contains_key("version_pin")),
+                "{name} must offer `version_pin`"
+            );
+            assert!(
+                !requires("version_pin"),
+                "{name} must not require `version_pin`: a query with no pin asks for the latest"
+            );
         }
     }
 
@@ -3676,7 +4227,7 @@ mod tests_conformance {
                 .resolve_authority(
                     main.artifact_id.to_string(),
                     "main".into(),
-                    "snapshot:1000000",
+                    Some("snapshot:1000000"),
                     None,
                 )
                 .await
@@ -3723,5 +4274,81 @@ mod tests_conformance {
             );
             assert_tagged_and_leak_free(name, err, "authority-missing", &secrets);
         }
+    }
+
+    /// DL-257 at the shared funnel: unbound, an absent pin resolves to HEAD
+    /// exactly as `@LATEST` does. A bound spawn whose ceiling sits behind HEAD
+    /// reads its ceiling, and an explicit `@LATEST` past it still refuses.
+    #[tokio::test]
+    async fn an_absent_pin_is_the_latest_the_caller_may_read() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let main = main_ref();
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+        for (seg, snap) in [("one.rs", one), ("two.rs", two)] {
+            storage
+                .apply(changeset(
+                    Scope::Artifact(main.clone()),
+                    vec![plain_node(&main, seg, "code.Function", seg, snap)],
+                ))
+                .await
+                .expect("apply band");
+        }
+        let storage = Arc::new(storage);
+
+        let unbound = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let absent = unbound
+            .resolve_authority(main.artifact_id.to_string(), "main".into(), None, None)
+            .await
+            .expect("an absent pin resolves");
+        let latest = unbound
+            .resolve_authority(
+                main.artifact_id.to_string(),
+                "main".into(),
+                Some("@LATEST"),
+                None,
+            )
+            .await
+            .expect("@LATEST resolves");
+        assert_eq!(absent, latest);
+        assert_eq!(absent.at, SnapshotPredicate::At(two));
+
+        let binding = AuthorityBinding {
+            artifact: main.clone(),
+            version_pin: VersionPin::Snapshot(one),
+            version_range: None,
+            identity: None,
+        };
+        let bound = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            storage,
+        );
+        let at_ceiling = bound
+            .resolve_authority(main.artifact_id.to_string(), "main".into(), None, None)
+            .await
+            .expect("an absent pin on a bound spawn reads its ceiling");
+        assert_eq!(at_ceiling.at, SnapshotPredicate::At(one));
+
+        let err = match bound
+            .resolve_authority(
+                main.artifact_id.to_string(),
+                "main".into(),
+                Some("@LATEST"),
+                None,
+            )
+            .await
+        {
+            Err(ToolError::Scope(err)) => err,
+            other => panic!("an explicit @LATEST past the ceiling must refuse, got {other:?}"),
+        };
+        assert_eq!(
+            err,
+            McpError::SnapshotBoundExceeded {
+                requested: two.value(),
+                ceiling: one.value(),
+            }
+        );
+        assert_tagged_and_leak_free("explicit @LATEST", err, "snapshot-bound-exceeded", &[]);
     }
 }

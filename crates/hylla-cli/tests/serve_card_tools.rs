@@ -285,8 +285,9 @@ async fn pinned_card_tools_write_work_db_as_the_pinned_agent_and_refuse_other_ca
     )
     .await
     .expect("open audit.db");
+    // A pinned serve keys its run to the pinned agent, not the client.
     let runs = audit
-        .runs_by_agent(CLIENT_NAME, None)
+        .runs_by_agent(AGENT, None)
         .await
         .expect("runs by agent");
     assert_eq!(runs.items.len(), 1, "one live run: {:?}", runs.items);

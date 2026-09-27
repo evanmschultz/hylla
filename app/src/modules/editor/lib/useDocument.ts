@@ -31,7 +31,7 @@ type WriteResult =
   | { status: "saved"; mtime: number; version: string }
   | { status: "version-conflict"; currentVersion: string };
 
-type WriteDisposition = "saved" | "conflict" | "stale";
+type WriteDisposition = "saved" | "conflict" | "stale" | "failed";
 
 /// Mirrors FORCE_MAX_READ_BYTES in src-tauri fs/file.rs.
 export const FORCE_READ_LIMIT = 50 * 1024 * 1024;
@@ -68,12 +68,24 @@ function cloneWorkspace(workspace: WorkspaceEnv): WorkspaceEnv {
     : { kind: "local" };
 }
 
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+/** One id per file, so repeated failures replace each other instead of stacking. */
+function saveErrorToastId(path: string): string {
+  return `save-error:${path}`;
+}
+
 /** Owns one tab's buffer across clean loads and dirty rename transitions. */
 export function useDocument({ path, onDirtyChange }: Options) {
   const [doc, setDoc] = useState<DocumentState>({ status: "loading" });
   const [dirty, setDirty] = useState(false);
 
-  const autoSave = usePreferencesStore((s) => s.editorAutoSave);
+  // The focus and window modes run from EditorPane, through format-on-save.
+  const autoSave = usePreferencesStore(
+    (s) => s.editorAutoSaveMode === "afterDelay",
+  );
   const autoSaveDelay = usePreferencesStore((s) => s.editorAutoSaveDelay);
   const workspace = useWorkspaceEnvStore((s) => s.env);
   const workspaceKey = workspaceScopeKey(workspace);
@@ -357,7 +369,13 @@ export function useDocument({ path, onDirtyChange }: Options) {
         });
       } catch (error) {
         if (!isCurrent(operation.authority)) return "stale";
-        throw error;
+        // Every save path lands here, so no caller can drop the failure.
+        const { path } = operation.authority;
+        toast.error(`Couldn't save ${fileName(path)}`, {
+          id: saveErrorToastId(path),
+          description: String(error),
+        });
+        return "failed";
       }
       if (
         !isCurrent(operation.authority) ||
@@ -373,6 +391,7 @@ export function useDocument({ path, onDirtyChange }: Options) {
       savedRef.current = operation.content;
       // Edits typed while the write was in flight must stay dirty.
       publishDirty(bufferRef.current !== operation.content);
+      toast.dismiss(saveErrorToastId(operation.authority.path));
       notifyDocumentSaved(operation.authority.path);
       return "saved";
     },
@@ -402,7 +421,7 @@ export function useDocument({ path, onDirtyChange }: Options) {
       const operation = snapshotWrite(authority);
       return enqueueSave(async () => {
         const publishConflict = () => {
-          const name = authority.path.split(/[\\/]/).pop() ?? authority.path;
+          const name = fileName(authority.path);
           toast.warning("File changed on disk", {
             id: `save-conflict:${authority.path}`,
             description: `${name} was modified by another program while you had unsaved changes. Overwrite to keep your version.`,
@@ -580,5 +599,21 @@ export function useDocument({ path, onDirtyChange }: Options) {
     ],
   );
 
-  return { doc, dirty, onChange, save, reload, adoptDiskText, openAnyway };
+  // Synchronous: a trigger right after an edit must not read the last render.
+  // An in-flight write counts: it can land bytes the buffer no longer holds.
+  const needsSave = useCallback(
+    () => dirtyRef.current || savePendingRef.current !== 0,
+    [],
+  );
+
+  return {
+    doc,
+    dirty,
+    needsSave,
+    onChange,
+    save,
+    reload,
+    adoptDiskText,
+    openAnyway,
+  };
 }

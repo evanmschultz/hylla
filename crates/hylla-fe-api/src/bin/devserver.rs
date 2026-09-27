@@ -31,6 +31,9 @@
 //! without an extraction run dialling a model. See [`concept_seed`] for what
 //! that does and does not represent.
 //!
+//! `--seed-board <path>` writes the board cards and questions a declared file
+//! names into the work graph; see [`board_seed`].
+//!
 //! `--db <path>` opens a persistent on-disk corpus at `path` instead of
 //! the default in-memory store, mirroring the Tauri shell's
 //! `build_state_from` (`app/src-tauri/src/hylla.rs`) sequence —
@@ -42,6 +45,9 @@
 // `src/bin/concept_seed.rs` is auto-discovered by cargo as a SECOND binary.
 #[path = "devserver/concept_seed.rs"]
 mod concept_seed;
+
+#[path = "devserver/board_seed.rs"]
+mod board_seed;
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -83,12 +89,14 @@ const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 /// the environment both outrank it by construction.
 fn shipped_defaults_toml() -> String {
     format!(
-        "{DEFAULT_ADDR_TOML}{}{}{}{}",
+        "{DEFAULT_ADDR_TOML}{}{}{}{}{}",
         hylla_config::WEIGHTS_DEFAULTS_TOML,
         hylla_config::EMBED_BATCH_DEFAULTS_TOML,
         hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
         // A run an answer resumes is driven under these, and they compile no fallback.
-        hylla_config::WORKFLOW_RUN_DEFAULTS_TOML
+        hylla_config::WORKFLOW_RUN_DEFAULTS_TOML,
+        // Fallback `split` splits at this size and compiles none of its own.
+        hylla_config::SPLIT_DEFAULTS_TOML
     )
 }
 
@@ -314,7 +322,16 @@ fn resolve_addr(cascade: &Cascade) -> Result<SocketAddr, BoxError> {
 /// retracted node (veracity 0.0) suppressed on one surface and surfaced on the
 /// other. A malformed declaration is the typed `hylla-config` refusal — the
 /// server never starts on defaults it silently substituted.
-fn live_api(cascade: &Cascade, storage: Arc<dyn Storage>) -> Result<LiveFeApi, BoxError> {
+///
+/// THE ONE ROUTE to this host's api, ingest seams included. `main` opens four
+/// stores and binds a socket, so nothing spelled there is test-reachable and a
+/// seam chained there is one whose deletion leaves every suite green; wiring
+/// them here puts them inside what the tests below already drive.
+fn live_api(
+    cascade: &Cascade,
+    storage: Arc<dyn Storage>,
+    settings: &SettingsDb,
+) -> Result<LiveFeApi, BoxError> {
     let w = hylla_config::resolve_weights_config(cascade)?;
     // The vector mode comes from the SAME cascade the MCP server reads, so one
     // corpus cannot answer exact on one surface and approximate on the other.
@@ -326,13 +343,25 @@ fn live_api(cascade: &Cascade, storage: Arc<dyn Storage>) -> Result<LiveFeApi, B
             ucb_c: w.ucb_c.value,
             decay_half_life_snapshots: w.decay_half_life_snapshots.value,
             decay_floor: w.decay_floor.value,
+            base_scale: w.base_scale.value,
+            relevance_half_saturation: w.relevance_half_saturation.value,
+            explore_tail_fraction: w.explore_tail_fraction.value,
+            retrieve_depth: w.retrieve_depth.value,
         })
-        .with_vector_search(vector.mode))
+        .with_vector_search(vector.mode)
+        .with_language_server_source(Arc::new(settings.clone()))
+        .with_artifact_root_sink(Arc::new(settings.clone()))
+        // The SAME gate the MCP and CLI ingest hosts run: a profile that can no
+        // longer serve this artifact refuses before a node is published. No
+        // config file: this host's cascade declares none.
+        .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
+            settings.clone(),
+            None,
+        ))))
 }
 
-/// The ONE algorithm id whose configured vector width bootstraps the devserver
-/// corpus index.
-const EMBED_CONTENT_ALGO: &str = "embed_content";
+// The corpus index's width comes from the same declaration every server resolves.
+use hylla_config::EMBED_CONTENT_ALGO;
 
 /// Opens the devserver corpus DIMENSION-FIRST from the shared `cascade`:
 /// `Some(path)` = the persistent `--db` target, `None` = the in-memory default.
@@ -552,6 +581,10 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
             repo,
             artifact: seed_fixture_artifact(),
             version: "0.0.1".into(),
+            // A Rust crate under the shipped prompt set, named as a user would.
+            artifact_type: "code".into(),
+            prompt_profile: hylla_settings::DEFAULT_PROFILE.as_str().to_owned(),
+            ignore: Vec::new(),
         })
         .await?;
     tracing::info!(
@@ -563,8 +596,53 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// This binary, as the gate every agent it spawns launches.
+fn own_gate() -> Result<hylla_fe_api::GateProgram, BoxError> {
+    let exe = std::env::current_exe()?;
+    let exe = camino::Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| format!("devserver binary path is not UTF-8: {}", p.display()))?;
+    Ok(hylla_fe_api::GateProgram::new(exe)?)
+}
+
+/// Seeds the shipped defaults this host serves from. Conffile rule: an unedited shipped row
+/// moves to a newer shipped declaration, an edited one is kept and named at WARN, so the
+/// operator learns a fix exists that their edit is holding back.
+async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
+    hylla_workflow::seed_shipped_defaults(settings).await?;
+    let routes = settings.seed_default_agent_routes().await?;
+    let ingest = settings.seed_default_ingest_declarations().await?;
+    for row in routes.edited_kept.iter().chain(&ingest.edited_kept) {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
+    // First, before logging: a spawned agent's MCP entry launched this binary as its gate, and
+    // stdout is that agent's JSON-RPC channel from the first byte.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(invocation) = hylla_fe_api::gate_invocation(&argv) {
+        let served = match invocation {
+            Ok(invocation) => hylla_fe_api::serve_gate(invocation).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = served {
+            eprintln!("hylla gate: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // A `{hylla}` route names this binary as its agents' server, which it cannot be; starting the
+    // HTTP server under an MCP client instead would hold the port until the probe gave up.
+    if argv.get(1).is_some_and(|a| a == "serve") {
+        eprintln!(
+            "hylla devserver: this binary does not serve MCP; declare the route's upstream_command \
+             as a `hylla` binary's absolute path"
+        );
+        std::process::exit(1);
+    }
+
     // Not `?`: `Termination` renders a returned `Err` with `Debug`, which prints
     // the variant name and hides the refusal the operator has to act on.
     if let Err(e) = hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Capture) {
@@ -601,18 +679,12 @@ async fn main() -> Result<(), BoxError> {
     // Opened before the api so every ingest, the fixture seed included, is
     // checked against the declared language servers.
     let dirs = declared_data_dirs(&cascade)?;
-    // Default harness profiles are seeded idempotently so the FE harness list
-    // is never empty and the router state has its `updated_at` donor.
+    // Default harness profiles are seeded so the FE harness list is never empty
+    // and the router state has its `updated_at` donor.
     let settings = open_settings(dirs.as_ref(), &cascade).await?;
-    settings.seed_default_harness_profiles().await?;
-    // Insert-if-absent: a user's edit to a shipped default survives every restart.
-    hylla_workflow::seed_shipped_defaults(&settings).await?;
-    settings.seed_default_ingest_declarations().await?;
+    seed_shipped(&settings).await?;
 
-    let api = live_api(&cascade, storage)?
-        .with_content_embedding(Ok(content_embedding))
-        .with_language_server_source(Arc::new(settings.clone()))
-        .with_artifact_root_sink(Arc::new(settings.clone()));
+    let api = live_api(&cascade, storage, &settings)?.with_content_embedding(Ok(content_embedding));
     // Servers are rooted at a copy under this host's resolved data dir, never
     // at the repository: a server writes into the tree it is rooted at, and
     // ingest must leave the checkout exactly as it found it. Undeclared dirs
@@ -645,23 +717,34 @@ async fn main() -> Result<(), BoxError> {
     }
 
     let work = open_work(dirs.as_ref(), &cascade).await?;
+    if let Some(path) = board_seed::seed_board_arg()? {
+        board_seed::seed_board(&work, &settings, &path).await?;
+    }
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;
-    // The policy root and run bounds are NOT required here: the runner refuses an answer naming
-    // whichever is undeclared, so a devserver serving only the board still starts.
+    // The run bounds are NOT required here: the runner refuses an answer naming whichever is
+    // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {
         Some(dirs) => {
             let audit = AuditDb::open(&dirs.audit_db().path).await?;
+            let gate = own_gate()?;
             let starter = WorkflowStarter::new(
                 settings.clone(),
                 audit.clone(),
                 dirs.clone(),
                 cascade.clone(),
                 Author::new(DEVELOPER)?,
+                gate.clone(),
             );
-            let runner =
-                CardAnswerRunner::open(settings, audit, dirs, cascade, Author::new(DEVELOPER)?)
-                    .await?;
+            let runner = CardAnswerRunner::open(
+                settings,
+                audit,
+                dirs,
+                cascade,
+                Author::new(DEVELOPER)?,
+                gate,
+            )
+            .await?;
             state.with_card_answer(runner).with_workflow_start(starter)
         }
         None => {
@@ -696,6 +779,125 @@ mod tests {
     use super::*;
     use hylla_fe_api::SearchRequest;
     use hylla_model::{Page, Scope, SearchHit};
+
+    /// Formatted subscriber output, readable after the subscriber is done with it.
+    #[derive(Clone, Default)]
+    struct CaptureWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("capture buffer")
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for CaptureWriter {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// A restart over a kept language-server edit and a kept route edit names both at WARN,
+    /// with the command that takes the default.
+    #[tokio::test]
+    async fn the_startup_seed_warns_on_every_kept_edit() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        seed_shipped(&settings).await.expect("first start");
+        settings
+            .lsp_set(&hylla_settings::LspServer {
+                language: "rust".into(),
+                command: "rust-analyzer".into(),
+                args: vec![],
+                root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+                install_hint: None,
+            })
+            .await
+            .expect("edit rust");
+        let mut route = settings
+            .routes_get("enrichment")
+            .await
+            .expect("read")
+            .expect("the enrichment route ships");
+        route.model = "my-own-model".into();
+        settings.routes_set(&route).await.expect("edit route");
+
+        let capture = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        // Thread-scoped: `#[tokio::test]` polls on this thread, and no parallel test sees it.
+        let _default = tracing::subscriber::set_default(subscriber);
+        seed_shipped(&settings).await.expect("restart");
+
+        let text = String::from_utf8(capture.0.lock().expect("capture").clone()).expect("utf8");
+        for id in ["lsp_servers/rust", "agent_routes/enrichment"] {
+            let line = hylla_settings::kept_edit_warning(id);
+            assert!(
+                text.lines()
+                    .any(|l| l.contains("WARN") && l.contains(&line)),
+                "{id} not warned: {text}"
+            );
+        }
+    }
+
+    /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
+    /// `hylla_fe_api::api`; what no test could see is whether THIS host hands
+    /// them to the api at all. ALL THREE, because deleting all three left
+    /// 146/147 green — the gate was the only one locked, and the e2e tier
+    /// catching one of the others indirectly is not a cargo-level lock.
+    ///
+    /// What each absence costs: no gate publishes graphs a later enrichment
+    /// refuses node by node; no language-server source leaves every language
+    /// undeclared, so no cross-file edge comes from a server; no artifact-root
+    /// sink leaves every GDD disk leg on a freshly ingested artifact refusing.
+    ///
+    /// Driven through [`live_api`], the host's ONLY route to an api, so a
+    /// deletion reddens this whether it is inside that function or is `main`
+    /// reaching around it.
+    ///
+    /// The control is an api built WITHOUT the wiring, which must carry none of
+    /// the three — without it accessors answering `Some` unconditionally would
+    /// pass.
+    #[tokio::test]
+    async fn the_devserver_wires_every_ingest_seam_onto_its_api() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let storage: Arc<dyn Storage> =
+            Arc::new(LibsqlStorage::open_in_memory().await.expect("open"));
+
+        let bare = LiveFeApi::new(Arc::clone(&storage));
+        assert!(
+            bare.prompt_profile_gate().is_none()
+                && bare.language_server_source().is_none()
+                && bare.artifact_root_sink().is_none(),
+            "an unwired api already carries a seam, so the assertions below prove nothing"
+        );
+
+        let wired = live_api(&weights_cascade(""), storage, &settings)
+            .expect("the shipped cascade resolves");
+        assert!(
+            wired.prompt_profile_gate().is_some(),
+            "this host starts ingests with no profile gate"
+        );
+        assert!(
+            wired.language_server_source().is_some(),
+            "this host starts ingests with no declared language servers"
+        );
+        assert!(
+            wired.artifact_root_sink().is_some(),
+            "this host ingests artifacts no GDD leg can then edit"
+        );
+    }
 
     // --- --project-logged-runs ------------------------------------------------
 
@@ -922,7 +1124,9 @@ mod tests {
             page.items[0].score
         };
 
-        let shipped = live_api(&weights_cascade(""), storage.clone()).expect("shipped weights");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let shipped =
+            live_api(&weights_cascade(""), storage.clone(), &settings).expect("shipped weights");
         assert_eq!(
             score(shipped.search(query()).await.expect("search")),
             0.0,
@@ -932,6 +1136,7 @@ mod tests {
         let declared = live_api(
             &weights_cascade("[weights]\nveracity_weight = 0.0\n"),
             storage,
+            &settings,
         )
         .expect("declared weights");
         assert_ne!(

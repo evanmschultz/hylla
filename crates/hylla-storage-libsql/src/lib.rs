@@ -83,6 +83,92 @@ pub enum VectorIndexDeclaration {
     Approximate(hylla_model::AnnIndexParams),
 }
 
+/// The libsql driver's own failure, sealed.
+///
+/// Naming the driver's error type in a public variant puts it in the contract
+/// of every crate matching on [`LibsqlError`], so the engine could not be
+/// swapped without rewriting them. The cause stays reachable through
+/// [`std::error::Error::source`], so diagnosis loses nothing.
+///
+/// Callers get the sealed type and nothing more:
+///
+/// ```
+/// use hylla_storage_libsql::{BackendError, LibsqlError};
+///
+/// fn backend(err: LibsqlError) -> Option<BackendError> {
+///     match err {
+///         LibsqlError::Backend(e) => Some(e),
+///         LibsqlError::WriteContention { source, .. } => Some(source),
+///         _ => None,
+///     }
+/// }
+/// // The driver type itself is nameable here, so the refusals below are
+/// // about the variant payload, never an unresolvable path.
+/// let _: Option<libsql::Error> = None;
+/// ```
+///
+/// A variant never hands out the driver's type:
+///
+/// ```compile_fail,E0308
+/// use hylla_storage_libsql::LibsqlError;
+///
+/// fn leak(err: LibsqlError) -> Option<libsql::Error> {
+///     match err {
+///         LibsqlError::Backend(e) => Some(e),
+///         _ => None,
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use hylla_storage_libsql::LibsqlError;
+///
+/// fn leak(err: LibsqlError) -> Option<libsql::Error> {
+///     match err {
+///         LibsqlError::WriteContention { source, .. }
+///         | LibsqlError::WriteContentionUndeclared { source } => Some(source),
+///         _ => None,
+///     }
+/// }
+/// ```
+#[derive(Debug)]
+pub struct BackendError(libsql::Error);
+
+impl BackendError {
+    pub(crate) fn new(source: libsql::Error) -> Self {
+        Self(source)
+    }
+
+    /// The SQLite result code, when the driver reported one — what the
+    /// in-crate lock and constraint classifiers branch on.
+    pub(crate) fn sqlite_code(&self) -> Option<i32> {
+        match &self.0 {
+            libsql::Error::SqliteFailure(code, _) => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for BackendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for BackendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Every `?` on a driver result converts through this impl, schema passes
+/// included; sealing each site explicitly instead is what would retire it.
+impl From<libsql::Error> for LibsqlError {
+    fn from(source: libsql::Error) -> Self {
+        Self::Backend(BackendError::new(source))
+    }
+}
+
 /// Errors this crate's write-side operations can fail with.
 ///
 /// Mirrors [`hylla_storage::StorageError`]'s variant shapes (never
@@ -517,7 +603,7 @@ pub enum LibsqlError {
 
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
     #[error("libsql backend error: {0}")]
-    Backend(#[from] libsql::Error),
+    Backend(BackendError),
 
     /// A stored JSON column (locator/enrichment) failed to (de)serialize.
     #[error("failed to (de)serialize a stored JSON column: {0}")]
@@ -626,7 +712,7 @@ pub enum LibsqlError {
         attempts: u32,
         /// The last lock failure SQLite reported.
         #[source]
-        source: libsql::Error,
+        source: BackendError,
     },
 
     /// A rival held the write lock and this store has NO declared
@@ -638,7 +724,7 @@ pub enum LibsqlError {
     WriteContentionUndeclared {
         /// The lock failure SQLite reported.
         #[source]
-        source: libsql::Error,
+        source: BackendError,
     },
 
     /// A [`WriteContention`] declaration that describes no coherent policy.
@@ -1385,6 +1471,12 @@ impl Storage for LibsqlStorage {
         ids: &[NodeId],
     ) -> Result<HashMap<NodeId, Activation>, StorageError> {
         LibsqlStorage::activations(self, ids)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn total_retrievals(&self) -> Result<u64, StorageError> {
+        LibsqlStorage::total_retrievals(self)
             .await
             .map_err(StorageError::from)
     }

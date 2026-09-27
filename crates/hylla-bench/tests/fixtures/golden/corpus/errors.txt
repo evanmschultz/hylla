@@ -1,0 +1,1 @@
+Diagnostics report each error with its line and column.

@@ -63,20 +63,23 @@ pub mod validate;
 
 pub use audit_agent::{
     AUDIT_RUN_KIND, AgentContribution, AgentRunView, AuditDiscrepancy, AuditReport,
-    AuditReportError, AuditSuspect, ClaimedCheck, EvidenceVerdict, FailureFinding, FailureMode,
-    FailureModeDecl, FailureTaxonomy, RootCause, SpawnAuditError, TaxonomyError, ToolCallView,
-    audit_report_prompt, audit_workflow, spawn_audit,
+    AuditReportError, AuditSpawn, AuditSuspect, ClaimedCheck, DECLARED_MODES_KEY, EVIDENCE_KEY,
+    EvidenceVerdict, FailureFinding, FailureMode, FailureModeDecl, FailureTaxonomy, RootCause,
+    SpawnAuditError, TaxonomyError, ToolCallView, audit_declared_modes, audit_workflow,
+    spawn_audit,
 };
 pub use board::{Board, Column};
 pub use def::{
     Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
-    Edge, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError, Subscription,
-    WorkflowDefinition, canonical_json, conditional_input_hash, definition_json_schema,
-    executable_node_kinds, input_hash,
+    Edge, ForEach, Gate, GateExpiry, Graph, Inputs, ItemExhausted, ItemRetry, Node, PromptKey,
+    SchemaShapeError, Subscription, WorkflowDefinition, canonical_json, conditional_input_hash,
+    definition_json_schema, executable_node_kinds, input_hash,
 };
 pub use defaults::{
-    SeedError, SeedReport, ShippedPrompt, seed_shipped_defaults, shipped_default_definitions,
-    shipped_delivered_prompts, shipped_prompts, shipped_rendered_prompts,
+    ResetError, SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt,
+    reset_to_shipped, seed_shipped_defaults, shipped_default_definitions,
+    shipped_delivered_prompts, shipped_differences, shipped_prompt_seeds, shipped_prompts,
+    shipped_rendered_prompts,
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,
@@ -160,9 +163,30 @@ pub enum WorkflowPersistError {
     },
     /// A stored DECLARATION referenced a composite that could not be resolved
     /// into the five executable primitives (unknown name, unbound parameter,
-    /// malformed reference). Nothing runs — the refusal names the composite.
-    #[error("workflow declaration composite resolution failed: {0}")]
+    /// malformed reference, unusable stored row). Nothing runs — the refusal
+    /// names the composite. Transparent: the composite's own text is already the
+    /// headline, and a prefix would only push it further from the reader.
+    #[error(transparent)]
     Composite(#[from] CompositeError),
+    /// A stored workflow row does not decode as a definition. Named by row and
+    /// pointer, because a `Value` decode reports no location of its own. A row
+    /// every write path gates cannot reach this shape, so it is corruption or a
+    /// raw write, never a declaration the API accepted.
+    #[error(
+        "Workflow {id:?} is stored in a shape this build cannot read, at {}. Fix it in \
+         settings.db, table workflow_defs.",
+        def::pointer_label(.path)
+    )]
+    CorruptDefinition {
+        /// The row's id.
+        id: String,
+        /// JSON pointer into the stored declaration; empty when no narrower
+        /// location exists.
+        path: String,
+        /// The decoder's own account.
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 impl WorkflowDefinition {
@@ -248,8 +272,58 @@ impl WorkflowDefinition {
         let env_id = row.id;
         let env_schema = row.schema_version;
         Self::gate_stored_version(env_schema, &row.definition)?;
-        let def = lib.resolve(&row.definition)?;
+        let def = Self::resolve_row(&env_id, &row.definition, lib)?;
         Self::gate(env_id, env_schema, def).map(Some)
+    }
+
+    /// THE PRODUCTION READ every host uses: the declaration resolved against the
+    /// composites STORED in `settings.db` that it references
+    /// ([`CompositeLibrary::from_settings_for`]).
+    ///
+    /// One function rather than a library each host builds for itself: a host
+    /// resolving against [`CompositeLibrary::shipped`] would run a different
+    /// vocabulary from its neighbours, so what a declaration means would depend
+    /// on which surface opened it.
+    ///
+    /// The workflow row is read FIRST: a miss is `Ok(None)` whatever state the
+    /// composite rows are in, and only the rows this declaration names are
+    /// decoded, so one bad row cannot refuse a workflow that never uses it.
+    ///
+    /// # Errors
+    /// [`WorkflowPersistError`] on storage failure, an unusable REFERENCED
+    /// composite, composite resolution failure, or a declaration that no longer
+    /// agrees/validates.
+    pub async fn load_stored(
+        db: &SettingsDb,
+        id: &str,
+    ) -> Result<Option<Self>, WorkflowPersistError> {
+        let Some(row) = db.workflow_get(id).await? else {
+            return Ok(None);
+        };
+        let env_id = row.id;
+        let env_schema = row.schema_version;
+        Self::gate_stored_version(env_schema, &row.definition)?;
+        let lib = CompositeLibrary::from_settings_for(db, &row.definition).await?;
+        let def = Self::resolve_row(&env_id, &row.definition, &lib)?;
+        Self::gate(env_id, env_schema, def).map(Some)
+    }
+
+    /// Lowers the stored declaration, then decodes it, naming the ROW and a
+    /// pointer when the decode fails — a composite error there would blame a
+    /// composite the row may not even use.
+    fn resolve_row(
+        id: &str,
+        declaration: &Value,
+        lib: &CompositeLibrary,
+    ) -> Result<Self, WorkflowPersistError> {
+        let lowered = lib.lower_declaration(declaration)?;
+        <Self as serde::Deserialize>::deserialize(&lowered).map_err(|source| {
+            WorkflowPersistError::CorruptDefinition {
+                id: id.to_string(),
+                path: def::locate_workflow(&lowered),
+                source,
+            }
+        })
     }
 
     /// The version gate, run on the RAW stored body before it is decoded: a body
@@ -332,6 +406,7 @@ mod tests {
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 }],
                 edges: vec![],
             },
@@ -372,6 +447,7 @@ mod tests {
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
                     gate: None,
+                    for_each: None,
                 }],
                 edges: vec![],
             },
@@ -388,6 +464,7 @@ mod tests {
             prompt: PromptKey::new("g", "enrichment", "summarize"),
             inputs: Inputs::new(),
             gate: None,
+            for_each: None,
         });
         def
     }

@@ -17,7 +17,10 @@ TOON-format audit (https://github.com/toon-format/toon):
   - one chronological `calls` table (idx, tool, bucket, err, flags, input)
     — order preserved so the orchestrator can verify claimed sequencing
   - graphify_first verdict — CLAUDE.md HARD RULE: zero graphify calls
-    before substantive work (Edit/Write/Bash) = audit finding
+    before substantive work (Edit/Write/Bash) = audit finding; binds every
+    agent whose stream touches the repository
+  - graphify_graphs — which graph each graphify call read (main, lane:<dir>,
+    mcp), since a lane agent querying main's graph cannot see its own edits
   - git_mutations table — Bash commands matching history/remote-mutating
     git verbs (read-only-git HARD RULE for all subagents)
   - out_of_scope table — calls outside the persona `tools:` frontmatter
@@ -230,6 +233,10 @@ def extract_calls(jsonl_path: Path):
                             "id": c.get("id", ""),
                             "name": c.get("name", "?"),
                             "input": c.get("input", {}) or {},
+                            # A CLI graphify call reads the graph under the
+                            # directory it runs in, so the record's cwd is
+                            # half of which graph was queried.
+                            "cwd": str(rec.get("cwd") or ""),
                         })
                     elif rec.get("type") == "user" and \
                             c.get("type") == "tool_result":
@@ -410,37 +417,63 @@ def is_graphify_probe(c) -> bool:
     return bool(re.search(r"which\s+graphify|ls\s+graphify-out", cmd))
 
 
-# Cascade personas are the agent definitions under .claude/agents/, and they
-# share one name prefix. Applicability is DERIVED from that convention rather
-# than rostered: a roster goes dead the moment a persona is renamed or added,
-# and it goes dead SILENTLY, because a rule that no longer applies to anyone
-# and an agent that is genuinely exempt print the same sentinel.
-CASCADE_PERSONA_PREFIX = "cas_"
+# Calls that look at or change this repository. The graphify-first rule binds
+# EVERY agent, keyed on what it DID rather than on its type name: a rule keyed
+# on names goes silently dead the moment the names change, and an agent whose
+# stream touches no repository owes no code-graph grounding.
+REPO_WORK = SUBSTANTIVE | frozenset({"Read", "Grep", "Glob", "LSP"})
 
-# AN EXEMPTION, NOT AN ABSENCE OF THE RULE: these roles ground their findings in
-# transcripts, records and outside sources rather than in this repository's code
-# graph, so no graphify call is owed. Keyed on the trailing role segment so a
-# family variant of the same role inherits the basis without an edit here.
-GRAPHIFY_EXEMPT_ROLES = frozenset({"research", "retro"})
+# `cd <dir>` before the graphify word, in the same command string.
+_CD_RE = re.compile(r"(?:^|[|;&(]\s*)cd\s+(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)")
 
 
-def carries_graphify_mandate(agent_type: str) -> bool:
-    """Whether CLAUDE.md's graphify-first HARD RULE binds this agent type.
+def graphify_graph(c) -> str:
+    """Which graph one graphify call read: `main`, `lane:<dir>`, `mcp`, or a path.
 
-    False for general-purpose and utility agents, which are not cascade
-    personas at all, and for the exempt roles above.
+    The CLI reads `graphify-out/graph.json` under the directory it runs in
+    (graphify SKILL.md, "Fast path — existing graph"), so a lane agent that
+    queries from `main/` grounds itself in a graph without its own edits. The
+    MCP server reads whatever graph it was started on, which the stream does
+    not show, so it is labelled `mcp` rather than guessed.
     """
-    if not agent_type.startswith(CASCADE_PERSONA_PREFIX):
-        return False
-    role = agent_type[len(CASCADE_PERSONA_PREFIX):]
-    return role.rsplit("_", 1)[-1] not in GRAPHIFY_EXEMPT_ROLES
+    if categorize(c["name"]) == "graphify":
+        return "mcp"
+    cmd = str(c.get("input", {}).get("command", ""))
+    at = re.search(r"(^|[|;&]\s*)graphify\s+\w", cmd)
+    base = str(c.get("cwd") or "")
+    for m in _CD_RE.finditer(cmd[:at.start() if at else len(cmd)]):
+        d = m.group(1).strip("'\"")
+        base = d if os.path.isabs(d) or not base else os.path.join(base, d)
+    if not base:
+        return "unknown"
+    base = os.path.normpath(base)
+    name = os.path.basename(base)
+    if name == "main":
+        return "main"
+    if os.path.basename(os.path.dirname(base)) == "lanes":
+        return f"lane:{name}"
+    return base
 
 
-def graphify_verdict(calls, agent_type: str) -> str:
-    if not carries_graphify_mandate(agent_type):
-        return "N/A_NON_PERSONA"
+def graphify_graphs(calls) -> list[str]:
+    """Every distinct graph the agent's graphify calls read, first use first."""
+    seen = []
+    for c in calls:
+        if is_graphify_call(c):
+            g = graphify_graph(c)
+            if g not in seen:
+                seen.append(g)
+    return seen
+
+
+def graphify_verdict(calls) -> str:
+    """CLAUDE.md's graphify-first HARD RULE, asked of every agent."""
     first_graphify = next((i for i, c in enumerate(calls)
                            if is_graphify_call(c)), None)
+    if first_graphify is None and not any(c["name"] in REPO_WORK
+                                          or categorize(c["name"]) == "lsp"
+                                          for c in calls):
+        return "N/A_NO_REPO_WORK"
     first_substantive = next((i for i, c in enumerate(calls)
                               if c["name"] in SUBSTANTIVE
                               and not is_graphify_call(c)
@@ -485,7 +518,8 @@ def render_toon(event: str, agent_id: str, meta: dict, calls, errors,
              f"  description: {toon_val(desc)}",
              f"  tool_uses_total: {len(calls)}",
              f"  errors_total: {err_total}",
-             f"  graphify_first: {graphify_verdict(calls, agent_type)}",
+             f"  graphify_first: {graphify_verdict(calls)}",
+             f"  graphify_graphs: {toon_val(','.join(graphify_graphs(calls)) or 'none')}",
              ""]
 
     if not calls:
@@ -602,6 +636,14 @@ def render_digest(toon: str, agent_id: str) -> str:
         # Without it the reader cannot tell totals earned over a real stream
         # from totals ranging over none at all.
         keep.insert(totals_at + 1, f"  tool_uses_total: {tool_uses_total}")
+        # Inline, because a verdict that binds every agent is only acted on
+        # where the parent reads it.
+        at = totals_at + 2
+        for key in ("graphify_first", "graphify_graphs"):
+            g = re.search(rf"^\s*{key}:.*$", toon, re.MULTILINE)
+            if g:
+                keep.insert(at, "  " + g.group(0).strip())
+                at += 1
         if tool_uses_total == 0:
             return (EMPTY_STREAM_HEADER + f"\n  {path}\n" + "\n".join(keep))
         return (DIGEST_HEADER + f"\n  {path}\n"

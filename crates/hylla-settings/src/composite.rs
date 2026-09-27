@@ -2,12 +2,12 @@
 //! keyed by an OPAQUE user name.
 //!
 //! A composite is a node kind assembled from the five workflow primitives. The
-//! ones Hylla ships are packaging assets; without a store there is nowhere for a
-//! user's OWN composite to live, so adding one needs a recompile — which
-//! HYLLA.md §1 forbids. This table is that home, and it is what lets the
-//! resolvable library be `shipped ∪ stored` with STORED WINNING ON NAME: a user
-//! overrides a shipped composite by storing one under the same name, which turns
-//! the shipped set from a compiled constant into an overridable DEFAULT.
+//! ones Hylla ships are SEEDED here as ordinary rows; without a store there is
+//! nowhere for a user's OWN composite to live, so adding one needs a recompile —
+//! which HYLLA.md §1 forbids. The resolvable library is exactly these rows: a
+//! user replaces a shipped composite by storing over its name, DELETES one by
+//! removing its row, and the shipped set is a DEFAULT rather than a compiled
+//! constant.
 //!
 //! Deliberately NOT `workflow_defs`: that table's key is a workflow `id` and its
 //! columns are a workflow ENVELOPE, so filing composites there would collide a
@@ -26,7 +26,11 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::execute_with_lock_retry;
+use crate::seed::{
+    Conffile, ShippedDifference, canonical_hash, conffile_verdict, record_shipped, unreadable,
+};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -53,8 +57,7 @@ impl SettingsDb {
     /// `updated_at` advances.
     ///
     /// Upsert rather than insert-only BY DESIGN: re-storing a name is how a user
-    /// revises their own composite, and how the stored side keeps winning over a
-    /// shipped default of the same name.
+    /// revises a composite, shipped or their own.
     ///
     /// # Errors
     /// JSON serialization, timestamp formatting, or driver failures (including
@@ -86,11 +89,140 @@ impl SettingsDb {
         Ok(())
     }
 
-    /// Fetches one composite by name; miss = `Ok(None)`.
+    /// Seeds the shipped composites under the dpkg conffile rule, in ONE
+    /// transaction.
     ///
-    /// A miss is NOT an error: the resolver's next move on a miss is to fall
-    /// back to the shipped set, which is the precedence this store exists to
-    /// express.
+    /// - A name never seeded is inserted, and the hash of what was written is
+    ///   recorded.
+    /// - A row whose current body still hashes to its record was never edited,
+    ///   so a changed shipped body (a new schema version included) replaces it.
+    ///   Without this a format bump leaves every unedited row unusable forever.
+    /// - A row the user edited is KEPT and named in
+    ///   [`CompositeSeedReport::edited_kept`] when the shipped body differs.
+    /// - A recorded name whose row is gone was DELETED by the user and stays
+    ///   deleted; insert-if-absent alone would resurrect it on every open.
+    ///
+    /// A row with no recorded hash (seeded before hashes were kept, or written
+    /// before any seed) cannot be proven unedited, so it is kept unless it
+    /// already equals the shipped body.
+    ///
+    /// # Errors
+    /// JSON serialization, timestamp formatting, or driver failures.
+    pub async fn composite_seed_shipped(
+        &self,
+        composites: &[(String, Json)],
+    ) -> Result<CompositeSeedReport, SettingsError> {
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        let mut report = CompositeSeedReport::default();
+        for (name, body) in composites {
+            let shipped_text = serde_json::to_string(body)?;
+            let shipped_hash = canonical_hash(body)?;
+            let current = current_body_hash(&tx, name).await?;
+            let verdict = conffile_verdict(
+                &tx,
+                SEED_SET,
+                name,
+                &shipped_hash,
+                &[],
+                current.as_deref(),
+                &now,
+            )
+            .await?;
+            match verdict {
+                Conffile::Insert => {
+                    tx.execute(
+                        "INSERT INTO workflow_composites (name, body, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?3)",
+                        [
+                            Value::Text(name.clone()),
+                            Value::Text(shipped_text),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .await
+                    .seal()?;
+                    report.inserted += 1;
+                }
+                Conffile::Replace => {
+                    tx.execute(
+                        "UPDATE workflow_composites SET body = ?2, updated_at = ?3
+                         WHERE name = ?1",
+                        [
+                            Value::Text(name.clone()),
+                            Value::Text(shipped_text),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .await
+                    .seal()?;
+                    report.updated.push(name.clone());
+                }
+                Conffile::EditedKept => report.edited_kept.push(name.clone()),
+                Conffile::Current | Conffile::Deleted => {}
+            }
+        }
+        commit_migration_tx(tx).await?;
+        Ok(report)
+    }
+
+    /// Every composite in `shipped` whose stored body is not the shipped one. A composite the
+    /// user deleted is not listed: deleting it was their choice.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn composite_shipped_differences(
+        &self,
+        shipped: &[(String, Json)],
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for (name, body) in shipped {
+            let yours = match self.composite_get(name).await {
+                Ok(Some(stored)) => stored.body,
+                Ok(None) => continue,
+                Err(e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_))) => unreadable(&e),
+                Err(e) => return Err(e),
+            };
+            if canonical_hash(&yours)? != canonical_hash(body)? {
+                out.push(ShippedDifference::new(SEED_SET, name, yours, body.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes the shipped `body` over composite `name`, bringing back one the user deleted, and
+    /// records it as shipped so the next release moves it again. The caller owns which body is
+    /// shipped: this crate cannot see the workflow library.
+    ///
+    /// # Errors
+    /// JSON serialization, timestamp or driver failures.
+    pub async fn composite_reset_to_shipped(
+        &self,
+        name: &str,
+        body: &Json,
+    ) -> Result<(), SettingsError> {
+        let text = serde_json::to_string(body)?;
+        let hash = canonical_hash(body)?;
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        tx.execute(
+            "INSERT INTO workflow_composites (name, body, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT(name) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
+            [
+                Value::Text(name.to_string()),
+                Value::Text(text),
+                Value::Text(now.clone()),
+            ],
+        )
+        .await
+        .seal()?;
+        record_shipped(&tx, SEED_SET, name, &hash, &now).await?;
+        commit_migration_tx(tx).await?;
+        Ok(())
+    }
+
+    /// Fetches one composite by name; miss = `Ok(None)`.
     ///
     /// # Errors
     /// Reconstruction or driver failures.
@@ -110,11 +242,27 @@ impl SettingsDb {
         }
     }
 
-    /// Deletes a composite; returns `true` if a row was removed.
+    /// Every stored composite name, sorted, and nothing else from the row.
     ///
-    /// Removing a stored composite that shadowed a shipped name un-shadows it —
-    /// the shipped default becomes resolvable again rather than the name
-    /// becoming unresolvable.
+    /// A reader that needs one composite must not be failed by another row it
+    /// never uses, so this decodes no body and no timestamp.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn composite_names(&self) -> Result<Vec<String>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query("SELECT name FROM workflow_composites ORDER BY name", ())
+            .await
+            .seal()?;
+        let mut names = Vec::new();
+        while let Some(row) = rows.next().await.seal()? {
+            names.push(row.get::<String>(0).seal()?);
+        }
+        Ok(names)
+    }
+
+    /// Deletes a composite; returns `true` if a row was removed.
     ///
     /// # Errors
     /// Driver failures.
@@ -150,6 +298,43 @@ impl SettingsDb {
             row_to_composite,
         )
         .await
+    }
+}
+
+/// What [`SettingsDb::composite_seed_shipped`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompositeSeedReport {
+    /// Names inserted for the first time.
+    pub inserted: usize,
+    /// Unedited rows moved to a changed shipped body.
+    pub updated: Vec<String>,
+    /// Rows the user edited, kept although the shipped body differs.
+    pub edited_kept: Vec<String>,
+}
+
+/// The `shipped_seed_rows` set shipped composites are recorded under.
+pub const COMPOSITE_SEED_SET: &str = "workflow_composites";
+const SEED_SET: &str = COMPOSITE_SEED_SET;
+
+/// The [`canonical_hash`] of the row's current body.
+async fn current_body_hash(
+    tx: &libsql::Transaction,
+    name: &str,
+) -> Result<Option<String>, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT body FROM workflow_composites WHERE name = ?1",
+            [Value::Text(name.to_string())],
+        )
+        .await
+        .seal()?;
+    match rows.next().await.seal()? {
+        Some(row) => {
+            let text: String = row.get(0).seal()?;
+            let body: Json = serde_json::from_str(&text)?;
+            Ok(Some(canonical_hash(&body)?))
+        }
+        None => Ok(None),
     }
 }
 
@@ -300,7 +485,301 @@ mod tests {
         assert_eq!(second.body, json!({ "v": 2 }));
     }
 
-    /// Deleting a stored composite un-shadows the name; a miss deletes nothing.
+    /// The seeding write is once per NAME: an edit survives byte-identical, a
+    /// DELETION stays deleted, and a name a later release adds still lands.
+    #[tokio::test]
+    async fn seeding_respects_an_edit_and_a_deletion_and_still_adds_a_new_name() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let first = vec![
+            ("judge".to_string(), json!({ "v": 1 })),
+            ("fusion".to_string(), json!({ "v": 1 })),
+        ];
+        assert_eq!(
+            db.composite_seed_shipped(&first)
+                .await
+                .expect("first seed")
+                .inserted,
+            2
+        );
+
+        db.composite_upsert("judge", &json!({ "v": "edited" }))
+            .await
+            .expect("edit");
+        assert!(db.composite_delete("fusion").await.expect("delete"));
+
+        assert_eq!(
+            db.composite_seed_shipped(&first).await.expect("re-seed"),
+            CompositeSeedReport {
+                inserted: 0,
+                updated: vec![],
+                edited_kept: vec!["judge".into()],
+            },
+            "a seeded name is never inserted twice, and the kept edit is reported"
+        );
+        assert_eq!(
+            db.composite_get("judge").await.expect("g").expect("s").body,
+            json!({ "v": "edited" })
+        );
+        assert!(
+            db.composite_get("fusion").await.expect("g").is_none(),
+            "a deleted composite must stay deleted"
+        );
+
+        // A name a later release adds is not blocked by the record of the others.
+        let mut grown = first;
+        grown.push(("triage".to_string(), json!({ "v": 1 })));
+        assert_eq!(
+            db.composite_seed_shipped(&grown)
+                .await
+                .expect("grown seed")
+                .inserted,
+            1
+        );
+        assert!(db.composite_get("triage").await.expect("g").is_some());
+    }
+
+    /// THE CONFFILE RULE. After the shipped bodies change: the row nobody
+    /// edited takes the new body, the edited row keeps its edit and is
+    /// reported, and the deleted row stays deleted — all from one seed pass.
+    #[tokio::test]
+    async fn a_changed_shipped_body_replaces_only_the_unedited_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let v1 = vec![
+            ("pristine".to_string(), json!({ "v": 1 })),
+            ("edited".to_string(), json!({ "v": 1 })),
+            ("deleted".to_string(), json!({ "v": 1 })),
+        ];
+        db.composite_seed_shipped(&v1).await.expect("seed v1");
+        db.composite_upsert("edited", &json!({ "v": "mine" }))
+            .await
+            .expect("edit");
+        assert!(db.composite_delete("deleted").await.expect("delete"));
+
+        let v2: Vec<(String, Json)> = v1
+            .iter()
+            .map(|(n, _)| (n.clone(), json!({ "v": 2 })))
+            .collect();
+        let report = db.composite_seed_shipped(&v2).await.expect("seed v2");
+        assert_eq!(
+            report,
+            CompositeSeedReport {
+                inserted: 0,
+                updated: vec!["pristine".into()],
+                edited_kept: vec!["edited".into()],
+            }
+        );
+        let body = |n: &'static str| {
+            let db = &db;
+            async move { db.composite_get(n).await.expect("get").map(|r| r.body) }
+        };
+        assert_eq!(body("pristine").await, Some(json!({ "v": 2 })));
+        assert_eq!(body("edited").await, Some(json!({ "v": "mine" })));
+        assert_eq!(body("deleted").await, None, "a deletion must survive");
+
+        // The replaced row's record moved with it: a third release replaces
+        // it again, rather than mistaking the v2 body for a user edit.
+        let v3: Vec<(String, Json)> = v1
+            .iter()
+            .map(|(n, _)| (n.clone(), json!({ "v": 3 })))
+            .collect();
+        let report = db.composite_seed_shipped(&v3).await.expect("seed v3");
+        assert_eq!(report.updated, vec!["pristine".to_string()]);
+        assert_eq!(body("pristine").await, Some(json!({ "v": 3 })));
+    }
+
+    /// A key seeded before hashes were recorded cannot be proven unedited, so
+    /// a differing row is KEPT and reported, never overwritten.
+    #[tokio::test]
+    async fn a_row_with_no_recorded_hash_is_kept() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.composite_seed_shipped(&[("judge".to_string(), json!({ "v": 1 }))])
+            .await
+            .expect("seed");
+        db.conn()
+            .execute(
+                "UPDATE shipped_seed_rows SET seeded_hash = NULL WHERE seed_key = 'judge'",
+                (),
+            )
+            .await
+            .expect("forget the hash");
+
+        let report = db
+            .composite_seed_shipped(&[("judge".to_string(), json!({ "v": 2 }))])
+            .await
+            .expect("re-seed");
+        assert_eq!(report.edited_kept, vec!["judge".to_string()]);
+        assert!(report.updated.is_empty(), "{report:?}");
+        assert_eq!(
+            db.composite_get("judge").await.expect("g").expect("s").body,
+            json!({ "v": 1 })
+        );
+    }
+
+    async fn recorded_hash(db: &SettingsDb, name: &str) -> Option<Option<String>> {
+        let mut rows = db
+            .conn()
+            .query(
+                "SELECT seeded_hash FROM shipped_seed_rows
+                 WHERE seed_set = 'workflow_composites' AND seed_key = ?1",
+                [name],
+            )
+            .await
+            .expect("query");
+        rows.next()
+            .await
+            .expect("row")
+            .map(|r| r.get::<Option<String>>(0).expect("hash"))
+    }
+
+    /// A USER ROW FROM BEFORE ANY SEED, on a file from before the hash column.
+    /// The migration and the next seed keep it, record NO hash (nothing proves
+    /// it unedited), report it, and keep it again when a newer shipped body
+    /// arrives.
+    #[tokio::test]
+    async fn a_pre_seed_user_row_from_before_the_hash_step_survives_every_later_seed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db"))
+            .expect("utf8 tempdir");
+        {
+            let db = SettingsDb::open(&path).await.expect("open");
+            db.conn()
+                .execute_batch(&format!(
+                    "ALTER TABLE shipped_seed_rows DROP COLUMN seeded_hash;
+                         PRAGMA user_version = {};",
+                    crate::migrate::SEEDED_HASH_STEP - 1
+                ))
+                .await
+                .expect("rewind to the version before the step");
+            db.composite_upsert("judge", &json!({ "v": "mine" }))
+                .await
+                .expect("the user's own row");
+        }
+
+        let db = SettingsDb::open(&path).await.expect("migrate to v31");
+        assert_eq!(user_version(&db).await, SCHEMA_VERSION);
+        let first = db
+            .composite_seed_shipped(&[("judge".to_string(), json!({ "v": 1 }))])
+            .await
+            .expect("first seed");
+        assert_eq!(first.edited_kept, vec!["judge".to_string()], "{first:?}");
+        assert_eq!(
+            recorded_hash(&db, "judge").await,
+            Some(None),
+            "recorded, with no hash"
+        );
+
+        let second = db
+            .composite_seed_shipped(&[("judge".to_string(), json!({ "v": 2 }))])
+            .await
+            .expect("newer shipped body");
+        assert_eq!(second.edited_kept, vec!["judge".to_string()], "{second:?}");
+        assert!(second.updated.is_empty(), "{second:?}");
+        assert_eq!(
+            db.composite_get("judge").await.expect("g").expect("s").body,
+            json!({ "v": "mine" })
+        );
+    }
+
+    /// Key order and whitespace are not edits: an unedited row re-saved that way
+    /// still takes the next shipped body. A value change still counts.
+    #[tokio::test]
+    async fn key_order_and_whitespace_are_not_edits() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let v1 = json!({ "a": 1, "b": { "x": 1, "y": [ { "p": 1, "q": 2 } ] } });
+        db.composite_seed_shipped(&[("c".to_string(), v1)])
+            .await
+            .expect("seed");
+        db.conn()
+            .execute(
+                "UPDATE workflow_composites SET body =
+                   '{ \"b\" : { \"y\" : [ { \"q\" : 2 , \"p\" : 1 } ] , \"x\" : 1 } ,\n \"a\" : 1 }'
+                 WHERE name = 'c'",
+                (),
+            )
+            .await
+            .expect("re-save reordered");
+
+        let report = db
+            .composite_seed_shipped(&[("c".to_string(), json!({ "v": 2 }))])
+            .await
+            .expect("re-seed");
+        assert_eq!(report.updated, vec!["c".to_string()], "{report:?}");
+
+        db.composite_upsert("c", &json!({ "v": 3 }))
+            .await
+            .expect("a real edit");
+        let report = db
+            .composite_seed_shipped(&[("c".to_string(), json!({ "v": 4 }))])
+            .await
+            .expect("re-seed");
+        assert_eq!(report.edited_kept, vec!["c".to_string()], "{report:?}");
+    }
+
+    /// Concurrent seeders on ONE file: each name lands once and is counted once.
+    /// Without an up-front write lock two seeders both see "never seeded" and
+    /// the second insert fails or double-counts.
+    ///
+    /// Each handle opens through the production door under the SHIPPED
+    /// declaration, as every Hylla process does. Plain `open` sets no SQLite
+    /// lock wait, so its seeders queue on the per-statement backoff alone, which
+    /// six whole-set transactions outlast on a loaded host.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+    async fn concurrent_seeders_insert_each_name_exactly_once() {
+        const SEEDERS: usize = 6;
+        const NAMES: usize = 50;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db"))
+            .expect("utf8 tempdir");
+        let shipped: Vec<(String, Json)> = (0..NAMES)
+            .map(|i| (format!("c{i:02}"), json!({ "v": i })))
+            .collect();
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("shipped declaration"),
+        );
+        let budget = crate::OpenLockBudget::from_declared(
+            &hylla_config::resolve_storage_write_contention(&cascade).expect("contention"),
+        )
+        .expect("budget");
+        let mut dbs = Vec::new();
+        for _ in 0..SEEDERS {
+            dbs.push(
+                SettingsDb::open_with_lock_budget(&path, budget)
+                    .await
+                    .expect("open"),
+            );
+        }
+
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(SEEDERS));
+        let tasks: Vec<_> = dbs
+            .into_iter()
+            .map(|db| {
+                let shipped = shipped.clone();
+                let barrier = barrier.clone();
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    db.composite_seed_shipped(&shipped).await
+                })
+            })
+            .collect();
+        let mut inserted = 0;
+        for t in tasks {
+            inserted += t.await.expect("join").expect("seed").inserted;
+        }
+        assert_eq!(inserted, NAMES, "each name inserted exactly once");
+
+        let db = SettingsDb::open(&path).await.expect("reopen");
+        assert_eq!(db.composite_names().await.expect("names").len(), NAMES);
+        for (name, _) in &shipped {
+            assert!(
+                matches!(recorded_hash(&db, name).await, Some(Some(_))),
+                "{name} has no hashed record"
+            );
+        }
+    }
+
+    /// Deleting a stored composite removes the row; a miss deletes nothing.
     #[tokio::test]
     async fn delete_reports_whether_a_row_went() {
         let db = SettingsDb::open_in_memory().await.expect("open");

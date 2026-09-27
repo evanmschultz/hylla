@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
-import { awaitHoverPick } from "./hover-sweep";
+import { pickCandidateNode } from "./hover-sweep";
 
 /**
  * FE1F — closes the §9 breakpoint gap. graph-canvas.spec.ts asserts the full
@@ -56,46 +56,6 @@ async function hudCount(page: Page, testid: string): Promise<number> {
   return Number(/:\s*(\d+)/.exec(t)?.[1] ?? "NaN");
 }
 
-/**
- * Enumerates the renderer's own addressable points and confirms one through
- * Cosmos's real hover picker. Mirrors graph-canvas.spec.ts. A blind viewport
- * grid sweep pays a throttled hover round trip per empty pixel and cannot
- * finish inside the 30s budget at 375x667 under six-worker load.
- */
-async function pickSeamNode(
-  page: Page,
-  requirement: "connected" | "foldable",
-): Promise<{ id: string; sx: number; sy: number } | null> {
-  const candidates = await page.evaluate(
-    (needed) =>
-      (
-        window as unknown as CosmosWindow
-      ).__hyllaCosmos?.getVisiblePointCandidates(needed) ?? [],
-    requirement,
-  );
-  for (const target of candidates) {
-    await page.mouse.move(target.x, target.y);
-    await awaitHoverPick(page);
-    const hovered = await page.evaluate(
-      () =>
-        (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
-        null,
-    );
-    if (hovered === null) continue;
-    const matches = await page.evaluate(
-      ({ id, needed }) => {
-        const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
-        return needed === "foldable"
-          ? (seam?.hasChildren(id) ?? false)
-          : (seam?.hasVisibleNeighbor(id) ?? false);
-      },
-      { id: hovered, needed: requirement },
-    );
-    if (matches) return { id: hovered, sx: target.x, sy: target.y };
-  }
-  return null;
-}
-
 // Serial within each project worker: fetching the 65,275-declaration hylla@main graph_view
 // concurrently across the nav tests would saturate the single-conn devserver and
 // tip the 30s per-test budget (ENV-2 lineage). Same discipline as
@@ -123,7 +83,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     await awaitCosmosReady(page);
 
     await expect(page.getByTestId("graph-canvas-root")).toBeVisible();
-    const pick = await pickSeamNode(page, "connected");
+    const pick = await pickCandidateNode(page, "connected");
     expect(pick, "a hoverable node must be found on the canvas").not.toBeNull();
     if (!pick) return;
 
@@ -242,7 +202,7 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     await awaitCosmosReady(page);
 
     await expect(page.getByTestId("graph-canvas-root")).toBeVisible();
-    const foldable = await pickSeamNode(page, "foldable");
+    const foldable = await pickCandidateNode(page, "foldable");
     expect(
       foldable,
       "corpus must contain a foldable (hasChildren) node",

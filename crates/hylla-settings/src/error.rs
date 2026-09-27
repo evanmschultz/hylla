@@ -105,7 +105,10 @@ pub enum SettingsError {
     /// knows how to read. Refusing loudly (rather than reading a v(N+1) file
     /// through v(N) code) prevents silent misinterpretation of columns a
     /// future migration added or reshaped.
-    #[error("settings.db schema version {found} is newer than supported version {supported}")]
+    #[error(
+        "This settings file is from a newer Hylla. Update Hylla to open it. \
+         (settings.db schema version {found}; this Hylla reads up to {supported})"
+    )]
     UnsupportedSchemaVersion {
         /// The `user_version` actually found in the file.
         found: i64,
@@ -130,6 +133,49 @@ pub enum SettingsError {
     /// never coerced to a default.
     #[error("stored row failed to reconstruct a valid value: {0}")]
     CorruptRow(String),
+
+    /// A node-type declaration left a half blank. Every half becomes part of a
+    /// prompt coordinate, so a blank one files a template under a key no lookup
+    /// can spell — refused at the write rather than read back as a live route.
+    #[error("node type {raw:?} declares a blank {part}")]
+    BlankNodeTypeDeclaration {
+        /// The raw ingest kind the declaration is keyed on.
+        raw: String,
+        /// Which half was blank.
+        part: &'static str,
+    },
+
+    /// A prompt body renders to nothing an agent could act on. Refused at the
+    /// write under the rule the resolver reads by, so an operator learns at the
+    /// edit rather than at the ingest that consumes it.
+    #[error("prompt profile {prompt_group:?} holds an empty template for {node_type}/{action}")]
+    BlankPromptTemplate {
+        /// Group half of the key the write targeted.
+        prompt_group: String,
+        /// Node type half of the key.
+        node_type: String,
+        /// Action half of the key.
+        action: String,
+    },
+
+    /// A prompt body's fence does not enclose its content slot, so the render
+    /// path refuses it. Refused at the write under that same rule: the
+    /// arrangement is the editor's to fix, and no corpus text can move a marker.
+    #[error(
+        "prompt profile {prompt_group:?} holds an unservable template for {node_type}/{action}: {source}"
+    )]
+    UnservablePromptTemplate {
+        /// Group half of the key the write targeted.
+        prompt_group: String,
+        /// Node type half of the key.
+        node_type: String,
+        /// Action half of the key.
+        action: String,
+        /// The arrangement fault, naming the offending slot occurrence. Boxed
+        /// because an unboxed one widens every `Result` in this crate.
+        #[source]
+        source: Box<hylla_llm::prompts::PromptError>,
+    },
 
     /// A trust API call was handed a RELATIVE path. Trust decisions gate
     /// filesystem access and MUST be anchored to an unambiguous absolute
@@ -218,6 +264,17 @@ pub enum SettingsError {
     LspNotRegistered {
         /// The language key that had no `lsp_servers` row.
         language: String,
+    },
+
+    /// A reset named a row this release ships no default for, so there is
+    /// nothing to reset it to.
+    #[error(
+        "`{id}` has no shipped default to reset to; `hylla settings review` lists settings you \
+         can reset"
+    )]
+    NotShipped {
+        /// The `<set>/<key>` the caller named.
+        id: String,
     },
 
     /// A caller tried to persist a [`crate::HarnessProfile`] carrying a
@@ -358,6 +415,27 @@ pub enum SettingsError {
         source: Box<hylla_config::ConfigError>,
     },
 
+    /// A declared `agent_routes.effort` is blank or holds whitespace. It reaches the harness as
+    /// one `--effort=<level>` token, so either shape would launch at a level nobody named.
+    /// Refused at the write so the mistake surfaces where it was made, not at the next run.
+    #[error("agent_routes.effort is not a usable level: {reason}")]
+    InvalidRouteEffort {
+        /// Which half of the rule the level broke.
+        reason: &'static str,
+    },
+
+    /// A `harness_profiles.env_names` element is not a canonical variable NAME.
+    /// Same contract as [`SettingsError::InvalidRouteEnvName`]: the element is
+    /// never carried, `position` locates it.
+    #[error("harness_profiles.env_names element {position} is not a variable name: {source}")]
+    InvalidProfileEnvName {
+        /// The offending element's index in the declared vector.
+        position: usize,
+        /// The shared validator's refusal, naming the column and the rule only.
+        #[source]
+        source: Box<hylla_config::ConfigError>,
+    },
+
     /// `harness_delete` targeted a profile that `agent_routes` rows still name.
     /// Deleting it would strand every one of those declarations with a referent
     /// the assembly path cannot resolve at spawn time, so the delete is refused
@@ -372,6 +450,46 @@ pub enum SettingsError {
         /// The profile the delete targeted (v11 PK).
         name: String,
         /// `agent_routes.agent_type` of every referencing route, ascending.
+        agent_types: Vec<String>,
+    },
+
+    /// A lagom ceiling or deny set failed the rule every door applies: an
+    /// unusable name, a document lagom refuses, an open ceiling, or a floor env
+    /// entry that is not a listed switch. Nothing was written.
+    #[error("{kind} {name:?} refused: {reason}")]
+    InvalidLagomAsset {
+        /// Which kind of document.
+        kind: crate::LagomAsset,
+        /// The name it was to be stored under.
+        name: String,
+        /// The rule it broke. Names a variable, never an env value.
+        reason: String,
+    },
+
+    /// A route names a ceiling or deny set that no row and no shipped
+    /// definition declares, so the spawn could not resolve it.
+    #[error(
+        "agent_routes.{column} names {kind} {name:?}, which is not declared; \
+         `hylla settings list` shows the declared names"
+    )]
+    UnknownLagomAsset {
+        /// Which kind of document.
+        kind: crate::LagomAsset,
+        /// The route column that named it.
+        column: &'static str,
+        /// The name that resolved to nothing.
+        name: String,
+    },
+
+    /// A reset targeted a ceiling or deny set with no shipped default that
+    /// routes still name; removing it would strand them.
+    #[error("{kind} {name:?} is still named by agent routes {agent_types:?}")]
+    LagomAssetInUse {
+        /// Which kind of document.
+        kind: crate::LagomAsset,
+        /// The name the reset targeted.
+        name: String,
+        /// `agent_type` of every route naming it, ascending.
         agent_types: Vec<String>,
     },
 
@@ -446,6 +564,62 @@ pub enum SettingsError {
 }
 
 impl SettingsError {
+    /// Whether this refusal is about a value THE CALLER DECLARED, refused
+    /// before anything was written.
+    ///
+    /// A surface with a fault axis — HTTP status, JSON-RPC error code — owes the
+    /// distinction: a blank prompt body or a relative trust path is the
+    /// operator's own declaration and their edit to make, and reporting it as a
+    /// server fault sends them to file a bug about their own input.
+    ///
+    /// NARROW BY DESIGN. A lookup MISS (`PromptNotFound`, `LspNotRegistered`), a
+    /// CONFLICT (`ProfileInUse`), and every store, schema and contention fault
+    /// are all `false`: each is caller-visible in its own way, but none is "the
+    /// value you declared is not one we can store", and a surface that wants to
+    /// branch on those wants a different question.
+    ///
+    /// EXHAUSTIVE, with no wildcard: a new variant must be classified here
+    /// before it compiles, which is the only way a refusal inventory stays
+    /// complete.
+    #[must_use]
+    pub fn is_declaration_refusal(&self) -> bool {
+        match self {
+            Self::InvalidTimeout { .. }
+            | Self::BlankNodeTypeDeclaration { .. }
+            | Self::BlankPromptTemplate { .. }
+            | Self::UnservablePromptTemplate { .. }
+            | Self::RelativeTrustPath { .. }
+            | Self::RelativeArtifactRoot { .. }
+            | Self::UnknownTrustDecision { .. }
+            | Self::TrustPathTooBroad { .. }
+            | Self::EnvValuesNotPersistable { .. }
+            | Self::InvalidApiKeyEnvVar { .. }
+            | Self::InvalidRouteKey { .. }
+            | Self::InvalidRouteEnvName { .. }
+            | Self::InvalidRouteEffort { .. }
+            | Self::InvalidProfileEnvName { .. }
+            | Self::InvalidLagomAsset { .. }
+            | Self::UnknownLagomAsset { .. } => true,
+            Self::LagomAssetInUse { .. }
+            | Self::PromptNotFound { .. }
+            | Self::UnsupportedSchemaVersion { .. }
+            | Self::CorruptRow(_)
+            | Self::TrustReserveLost { .. }
+            | Self::TrustReleaseNotHeld { .. }
+            | Self::LspNotRegistered { .. }
+            | Self::NotShipped { .. }
+            | Self::StoredApiKeyEnvVarInvalid { .. }
+            | Self::SecureDeleteUnavailable { .. }
+            | Self::ForeignKeysUnavailable { .. }
+            | Self::ProfileInUse { .. }
+            | Self::DeleteRaceExhausted { .. }
+            | Self::LockRetryExhausted { .. }
+            | Self::OpenLockContended { .. }
+            | Self::Backend(_)
+            | Self::Json(_) => false,
+        }
+    }
+
     /// Label naming the profile behind an api-key refusal, unless rendering it
     /// would reproduce `rejected`.
     ///

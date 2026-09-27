@@ -316,6 +316,43 @@ export interface IngestRequest {
   repo: string;
   artifact: ArtifactRef;
   version: string;
+  /** What the artifact is (`code`, `docs`, …). Required. */
+  artifact_type: string;
+  /** The prompt set, declared to serve `artifact_type`. Required. */
+  prompt_profile: string;
+  /** Gitignore-style patterns left out of THIS ingest. Not saved. */
+  ignore?: string[];
+}
+
+/** One artifact type the form offers — `hylla_fe_api::ArtifactTypeChoice`. */
+export interface ArtifactTypeChoice {
+  name: string;
+  description: string;
+  covers: string[];
+  /** The prompt set the user saved for this type; the form pre-fills it. */
+  default_prompt_set: string | null;
+}
+
+/** One prompt set the form offers — `hylla_fe_api::PromptSetChoice`. */
+export interface PromptSetChoice {
+  name: string;
+  description: string | null;
+  /** Every type this set serves. */
+  serves: string[];
+}
+
+/** What an ingest may declare — `hylla_fe_api::IngestChoices`. */
+export interface IngestChoices {
+  artifact_types: ArtifactTypeChoice[];
+  prompt_sets: PromptSetChoice[];
+  /** How long the app waits for one ingest, ms: the declared `ingest.wait`. */
+  wait_timeout_ms: number;
+}
+
+/** Saves or clears the user's prompt set for one type. */
+export interface IngestTypeDefaultRequest {
+  artifact_type: string;
+  prompt_set: string | null;
 }
 
 /** Terminal counts from one completed ingest — `hylla_fe_api::IngestSummary`. */
@@ -332,6 +369,54 @@ export interface IngestSummary {
    * language was served.
    */
   unserved_languages: UnservedLanguage[];
+  /** The ignore patterns this call declared. */
+  ignore_patterns: string[];
+  /** Files those patterns left out; not counted in `files_walked`. */
+  files_ignored_by_call: number;
+  /**
+   * Files the main walk left out, each named: not read, or read another way.
+   * The skip list's drops are here, under `skip_list`.
+   */
+  not_read: NotRead;
+  /** The skip list applied; the files it dropped are in `not_read`. */
+  skip_list: SkipListReport;
+}
+
+/** Why the main walk left a file out — `hylla_ingest::NotReadReason`. */
+export type NotReadReason =
+  | "never_ingested"
+  | "skip_list"
+  | "hidden"
+  | "build_surface"
+  | "dependency_data";
+
+/** Files under one top-level entry left out for one reason. */
+export interface NotReadGroup {
+  reason: NotReadReason;
+  /** `vendor/` for a directory, the name for a file. */
+  group: string;
+  files: string[];
+}
+
+/** Every file one walk left out before routing — `hylla_ingest::NotRead`. */
+export interface NotRead {
+  groups: NotReadGroup[];
+}
+
+/** One declared skip list and the layer that set it — `hylla_ingest::skiplist::DeclaredList`. */
+export interface DeclaredSkipList {
+  literals: string[];
+  /** `built-in default`, or `settings:ingest.skip` when a row changed it. */
+  provenance: string;
+}
+
+/** `hylla_ingest::skiplist::SkipListReport`; `declared` is null only on an old report. */
+export interface SkipListReport {
+  declared: {
+    filenames: DeclaredSkipList;
+    dirs: DeclaredSkipList;
+    extensions: DeclaredSkipList;
+  } | null;
 }
 
 /** One walked code language no server reached — `hylla_fe_api::UnservedLanguage`. */
@@ -354,6 +439,20 @@ export interface EnrichmentCoverage {
  * Validated fail-loud at the client seam, NEVER `as`-cast off a raw wire string.
  */
 export type HarnessOutputMode = "json" | "jsonl" | "text";
+
+/**
+ * One seeded settings row that holds something other than what this release
+ * ships — `hylla_settings::ShippedDifference`. `id` is `<set>/<key>`, the same
+ * name the startup warning and `hylla settings reset` use. `yours` is
+ * `{ unreadable: string }` for a row that fails to read.
+ */
+export interface ShippedDifference {
+  id: string;
+  set: string;
+  key: string;
+  yours: unknown;
+  shipped: unknown;
+}
 
 /**
  * How a spawned harness authenticates — `hylla_settings::ApiAuthMode` on-disk
@@ -389,6 +488,12 @@ export interface HarnessProfile {
   argv: string[];
   /** Environment overrides (default `{}`). */
   env: Record<string, string>;
+  /**
+   * Variable NAMES the spawn passes from its environment, never values.
+   * Required on every write: the upsert replaces the row, so leaving it out
+   * would clear the pass-through (`PATH`, `HOME`) and break the next spawn.
+   */
+  env_names: string[];
   /** Working directory; `null` = per-run tmp dir (SPEC §14.1 isolation). */
   cwd: string | null;
   /** Config dir seeded with a clean MCP profile (defeats parent inherit). */
@@ -445,7 +550,7 @@ export interface PromptTemplate {
 export interface AlgoModelSetting {
   /** Provider-prefixed model id (required; blank = loud backend rejection). */
   model: string;
-  /** Reasoning-effort token (`low|medium|high|xhigh`); omit when unset. */
+  /** Reasoning-effort token (`low|medium|high|xhigh|max`); omit when unset. */
   reasoning_effort?: string;
   /** Embedding input-token cap; MUST be `> 0` (backend fail-loud, no `0 = unlimited`). */
   max_input_tokens?: number;
@@ -456,8 +561,17 @@ export interface AlgoModelSetting {
    * silently falls the resolver back to the shipped definition (HYLLA.md §1).
    */
   max_batch_tokens?: number;
+  /** Per-request item cap; MUST be `> 0` (backend fail-loud). */
+  max_batch_items?: number;
+  /** Per-request UTF-8 byte cap; MUST be `> 0` (backend fail-loud). */
+  max_batch_bytes?: number;
   /** Vector-index dimensionality; MUST be `1..=u32::MAX` (backend fail-loud, fixed width). */
   embedding_dim?: number;
+  /**
+   * Send `dimensions = embedding_dim` on the embeddings request. Only
+   * shortening-capable models accept it; `true` needs `embedding_dim`.
+   */
+  request_dimensions?: boolean;
   /** Tokenizer name for the pre-flight guard (embedding algos only). */
   tokenizer?: string;
   /** Over-cap fallback token (`resummarize|split|reject`). */
@@ -504,6 +618,12 @@ export interface ProviderSetting {
   timeout_ms: number;
   /** Connection bound in ms; MUST be `> 0` (backend fail-loud). */
   connect_timeout_ms: number;
+  /**
+   * Structured-output constraint as the operator's own JSON TEXT. Hylla picks
+   * no schema, so absence means nothing is constrained; a value that is not a
+   * JSON object is a loud backend refusal.
+   */
+  response_format?: string;
 }
 
 /**
@@ -622,6 +742,15 @@ export interface TrustedPath {
 export interface TrustListing {
   items: TrustedPath[];
   truncated: boolean;
+}
+
+/**
+ * A path a GDD leg refused that no decision covers yet — the app asks the owner
+ * about it. Same shape on both legs (`TrustRequestWire` / `GET /trust_requests`).
+ */
+export interface TrustRequest {
+  path: string;
+  kind: TrustKind;
 }
 
 /**
@@ -751,18 +880,23 @@ export interface KanbanQuestion {
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
+  /** One-line title; `null` for a question written without one. */
+  title: string | null;
   body: string;
+  /** Id of the question this one follows up, when it is a follow-up. */
+  caused_by: string | null;
   answers: KanbanEntry[];
 }
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
- * `hylla_fe_api::CardAnswerOutcome`. */
+ * `hylla_fe_api::CardAnswerOutcome`. The run fields are all `null` for a
+ * board card, which resumes no run. */
 export interface CardAnswerOutcome {
   answer_id: string;
-  run_id: string;
-  step_key: string;
+  run_id: string | null;
+  step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
-  run_status: string;
+  run_status: string | null;
 }
 
 /**
@@ -802,7 +936,25 @@ export interface WorkflowStartOutcome {
 export interface KanbanBoard {
   columns: KanbanColumn[];
   runs: KanbanRun[];
+  /** Cards that are steps of a run. */
   cards: KanbanCard[];
+  /** Cards tied to no run, in id order. */
+  free_cards: KanbanFreeCard[];
+}
+
+/** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
+export interface KanbanFreeCard {
+  /** Work-graph node id. */
+  id: string;
+  title: string;
+  /** The column the card's open window records; may be undeclared. */
+  column: string;
+  /** The branch its work happens on, once linked. */
+  branch: string | null;
+  body: string;
+  comments: KanbanEntry[];
+  questions: KanbanQuestion[];
+  outcomes: KanbanEntry[];
 }
 
 /**
@@ -814,4 +966,27 @@ export interface KanbanBoard {
 export interface WorkflowEventPage {
   items: WorkflowEvent[];
   truncated: boolean;
+}
+
+/**
+ * Where the desktop app's views sit — mirror of
+ * `hylla_settings::WorkbenchLayout`, the one `ui.workbench` row. View ids are
+ * open strings; the app's registry decides what they mean.
+ */
+export interface WorkbenchLayout {
+  version: 1;
+  primarySide: "left" | "right";
+  regions: {
+    /** Rail order per sidebar. */
+    primary: string[];
+    secondary: string[];
+    /** Views open in the main area, left to right. */
+    main: string[];
+  };
+  /** Showing view per sidebar; null is folded. */
+  active: { primary: string | null; secondary: string | null };
+  /** Main-area views folded to their edge; a subset of `regions.main`. */
+  minimized: string[];
+  /** Sidebar widths in px, by sidebar id. */
+  sizes: Record<string, number>;
 }

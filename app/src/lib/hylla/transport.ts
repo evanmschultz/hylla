@@ -39,23 +39,69 @@ export class HyllaClientError extends Error {
    * target is ES2020, whose `Error` ctor takes no options bag.
    */
   readonly cause?: unknown;
+  /**
+   * The backend's error object, `{"error": "<message>", …}` plus any typed
+   * refusal beside it, when the failure carried one. Branch on its fields,
+   * never on the message.
+   */
+  readonly body?: WireErrorBody;
+  /**
+   * The deadline (ms) the client gave up at, present only when it did. The
+   * backend may still be working: giving up stops the wait, not the call.
+   */
+  readonly timeoutMs?: number;
 
   /**
    * @param kind branchable {@link HyllaClientErrorKind}
    * @param message human-facing text (surfaced in `[role="alert"]`)
-   * @param opts `status` for http failures, `cause` for chaining
+   * @param opts `status` for http failures, `cause` for chaining, `body` for
+   *   the backend's error object, `timeoutMs` for a deadline that fired
    */
   constructor(
     kind: HyllaClientErrorKind,
     message: string,
-    opts?: { status?: number; cause?: unknown },
+    opts?: {
+      status?: number;
+      cause?: unknown;
+      body?: WireErrorBody;
+      timeoutMs?: number;
+    },
   ) {
     super(message);
     this.name = "HyllaClientError";
     this.kind = kind;
     this.status = opts?.status;
     this.cause = opts?.cause;
+    this.body = opts?.body;
+    this.timeoutMs = opts?.timeoutMs;
   }
+}
+
+/** The backend's error object: its message, and any typed data beside it. */
+export type WireErrorBody = { error: string } & Record<string, unknown>;
+
+/**
+ * `value` as a {@link WireErrorBody}, reading a JSON string too: the phone's
+ * relay carries a structured error as its JSON text.
+ */
+export function wireErrorBody(value: unknown): WireErrorBody | undefined {
+  let parsed = value;
+  if (typeof value === "string") {
+    if (!value.startsWith("{")) return undefined;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (
+    typeof parsed === "object" &&
+    parsed !== null &&
+    typeof (parsed as { error?: unknown }).error === "string"
+  ) {
+    return parsed as WireErrorBody;
+  }
+  return undefined;
 }
 
 /**
@@ -162,6 +208,10 @@ export type HttpQuery = Record<string, string | undefined>;
  * aborted consumer can never masquerade as a `decode` "malformed JSON"; only a
  * genuine syntax error is.
  *
+ * `timeoutMs` replaces the connect deadline for a call whose reply only comes
+ * when its work is done (an ingest): its headers arrive at the end, so a
+ * read-sized deadline would cut it off mid-run.
+ *
  * @typeParam T the decoded response shape (caller-asserted against the Rust DTO)
  */
 export async function httpRequest<T>(
@@ -171,8 +221,10 @@ export async function httpRequest<T>(
     query?: HttpQuery;
     body?: unknown;
     method?: "GET" | "POST" | "DELETE";
+    timeoutMs?: number;
   },
 ): Promise<T> {
+  const connectMs = opts?.timeoutMs ?? HTTP_TIMEOUT_MS;
   const url = new URL(path, baseUrl);
   if (opts?.query) {
     for (const [k, v] of Object.entries(opts.query)) {
@@ -184,7 +236,7 @@ export async function httpRequest<T>(
 
   // ONE controller drives BOTH phases; the timer is retargeted headers-in.
   const ac = new AbortController();
-  let timer = setTimeout(() => ac.abort(), HTTP_TIMEOUT_MS);
+  let timer = setTimeout(() => ac.abort(), connectMs);
   let res: Response;
   try {
     res = await fetch(url, {
@@ -197,13 +249,12 @@ export async function httpRequest<T>(
     clearTimeout(timer);
     // Aborted ⇒ the connect deadline tripped (no response); else a real fetch
     // throw (offline / refused). Either way no body arrived → `network` kind.
-    const reason = ac.signal.aborted
-      ? `timed out after ${HTTP_TIMEOUT_MS}ms`
-      : "failed";
+    const timedOut = ac.signal.aborted;
+    const reason = timedOut ? `timed out after ${connectMs}ms` : "failed";
     throw new HyllaClientError(
       "network",
       `request to ${url.pathname} ${reason}`,
-      { cause },
+      { cause, timeoutMs: timedOut ? connectMs : undefined },
     );
   }
   // Headers arrived: retire the connect deadline, arm the (generous) body budget.
@@ -217,6 +268,7 @@ export async function httpRequest<T>(
         `${res.status} ${url.pathname}: ${detail}`,
         {
           status: res.status,
+          body: wireErrorBody(detail),
         },
       );
     }
@@ -283,6 +335,7 @@ export async function tauriInvoke<T>(
           new HyllaClientError(
             "tauri",
             `invoke ${command} timed out after ${timeoutMs}ms`,
+            { timeoutMs },
           ),
         ),
       timeoutMs,
@@ -293,9 +346,11 @@ export async function tauriInvoke<T>(
   } catch (cause) {
     // A timeout already IS the typed error — re-raise as-is, never re-wrap.
     if (cause instanceof HyllaClientError) throw cause;
+    const body = wireErrorBody(cause);
     const message =
-      typeof cause === "string" ? cause : `invoke ${command} failed`;
-    throw new HyllaClientError("tauri", message, { cause });
+      body?.error ??
+      (typeof cause === "string" ? cause : `invoke ${command} failed`);
+    throw new HyllaClientError("tauri", message, { cause, body });
   } finally {
     clearTimeout(timer);
   }

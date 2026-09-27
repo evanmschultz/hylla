@@ -131,7 +131,7 @@ impl SealedSocket {
         Ok(())
     }
 
-    /// The sealed CLOSE, then the bare 1000.
+    /// The sealed CLOSE, then the bare 1000, then the closing handshake.
     pub(super) async fn close(mut self, (code, reason): (u16, &str)) {
         // Every desktop-side close funnels here, so one line covers them all.
         log::info!("remote link: desktop closed the link: {code} {reason}");
@@ -147,6 +147,7 @@ impl SealedSocket {
             reason: "".into(),
         }));
         let _ = self.socket.send(bare).await;
+        settle(&mut self.socket).await;
     }
 
     /// After the phone's close: waits for its bare close if only the sealed
@@ -167,4 +168,25 @@ impl SealedSocket {
         // The peer asked to close; a failure here means it already has.
         let _ = SinkExt::close(&mut self.socket).await;
     }
+}
+
+/// Flushes what was sent, then reads to the peer's own close or the end of the
+/// stream, bounded. The desktop's half of the closing handshake, which the
+/// phone's own client already does.
+///
+/// A socket let go with bytes it never read IS reset, not closed — observed, not
+/// a hazard in theory — and the RST discards whatever the peer had buffered,
+/// including the close frame saying WHY. Without this a phone refused on
+/// revocation has only a bare transport failure to explain itself with.
+pub(super) async fn settle(socket: &mut WebSocket) {
+    let _ = SinkExt::flush(socket).await;
+    let drain = async {
+        while let Some(Ok(message)) = socket.recv().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    // A peer that answers nothing is let go at the bound rather than held open.
+    let _ = tokio::time::timeout(AUTH_TIMEOUT, drain).await;
 }

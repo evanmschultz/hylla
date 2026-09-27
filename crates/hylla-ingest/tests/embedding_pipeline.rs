@@ -420,6 +420,10 @@ async fn reject_refuses_over_cap_content_before_any_provider_request_or_write() 
         None,
         std::time::Duration::from_secs(5),
         std::time::Duration::from_secs(5),
+        hylla_llm::DeclaredWidth {
+            width: dimension,
+            request: false,
+        },
     )
     .expect("bounded fixture embedder");
     let runtime = ContentEmbeddingRuntime::new(

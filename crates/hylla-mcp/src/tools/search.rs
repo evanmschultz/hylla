@@ -6,7 +6,7 @@
 //! translates the wire-shaped [`SearchParams`] into a retrieval call and drops
 //! any hit the caller's [`crate::ScopeBinding`] does not permit before
 //! returning. Absent `mode` selects snapshot-pinned weighted keyword
-//! retrieval; a present one selects [`hylla_search::vector_search`], whose
+//! retrieval; a present one selects [`hylla_search::vector_search_weighted`], whose
 //! index is HEAD-only and unpaged — hence the guard that refuses rather than
 //! silently widens.
 //!
@@ -82,6 +82,17 @@ pub(crate) enum ToolError {
         /// Which param was zero.
         field: &'static str,
     },
+    /// A query setting — a stored row or this call's override — is outside its
+    /// declared domain, or names no known key.
+    #[error(transparent)]
+    QuerySetting(#[from] crate::query_settings::QuerySettingError),
+    /// A `hylla_query` request whose parts do not form a query, named so the
+    /// caller can fix it.
+    #[error("hylla_query refused: {reason}")]
+    QueryInvalid {
+        /// What to change.
+        reason: &'static str,
+    },
 }
 
 impl From<ToolError> for rmcp::ErrorData {
@@ -109,6 +120,31 @@ impl From<ToolError> for rmcp::ErrorData {
                 ToolError::EmptyQueryEmbedding.to_string(),
                 Some(serde_json::json!({ "hylla_error": "empty-query-embedding" })),
             ),
+            ToolError::QuerySetting(
+                ref inner @ (crate::query_settings::QuerySettingError::UnknownKey {
+                    ref key, ..
+                }
+                | crate::query_settings::QuerySettingError::OutOfDomain {
+                    ref key, ..
+                }),
+            ) => {
+                let data =
+                    serde_json::json!({ "hylla_error": "invalid-query-setting", "key": key });
+                rmcp::ErrorData::invalid_params(inner.to_string(), Some(data))
+            }
+            err @ ToolError::QueryInvalid { .. } => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-query" })),
+            ),
+            ToolError::Search(
+                inner @ (hylla_search::SearchError::EmptyQuery
+                | hylla_search::SearchError::NoWeightedLeg
+                | hylla_search::SearchError::GraphSeedsNeedTextLeg
+                | hylla_search::SearchError::UnsupportedKeywordInput { .. }),
+            ) => rmcp::ErrorData::invalid_params(
+                inner.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-query" })),
+            ),
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
@@ -127,24 +163,34 @@ impl From<ToolError> for rmcp::ErrorData {
 /// NOT (its schema derive would live in `authority.rs`, outside this unit's
 /// file scope); the `FromStr` spelling is the SAME contract lagom mints a pin
 /// from. A malformed spelling is a fail-loud [`crate::McpError::AuthorityMissing`]
-/// BEFORE any storage touch (AC6). The full artifact+branch+pin triple is
-/// schema-mandatory on every request struct, so a partial tuple is rejected at
-/// deserialization; `resolve_bounded_read` then enforces empty-id / unresolvable
-/// -pin / range-over-pin / binding-mismatch (AC1–AC5).
+/// BEFORE any storage touch (AC6). `artifact_id` + `branch` are schema-mandatory
+/// on every request struct; `resolve_bounded_read` then enforces empty-id /
+/// unresolvable-pin / range-over-pin / binding-mismatch (AC1–AC5).
+///
+/// An ABSENT pin is the latest snapshot this caller may read (DL-257): a query
+/// carrying no temporal information asks for the open windows, and needs no
+/// field to say so. Unbound, that is `@LATEST`. A bound spawn gets its
+/// binding's own pin — the ceiling it could never read past anyway — so an
+/// absent pin never widens a spawn's read and never refuses naming a snapshot
+/// the caller did not ask for.
 impl HyllaServer {
     pub(crate) async fn resolve_authority(
         &self,
         artifact_id: String,
         branch: String,
-        version_pin: &str,
+        version_pin: Option<&str>,
         version_range: Option<&str>,
     ) -> Result<crate::BoundedRead, ToolError> {
+        let binding = self.scope().authority.as_ref();
         let pin =
-            version_pin
-                .parse::<VersionPin>()
-                .map_err(|e| crate::McpError::AuthorityMissing {
-                    detail: e.to_string(),
-                })?;
+            match version_pin {
+                None => binding.map_or(VersionPin::Latest, |b| b.version_pin.clone()),
+                Some(spelled) => spelled.parse::<VersionPin>().map_err(|e| {
+                    crate::McpError::AuthorityMissing {
+                        detail: e.to_string(),
+                    }
+                })?,
+            };
         let range = version_range
             .map(str::parse::<VersionRange>)
             .transpose()
@@ -156,11 +202,31 @@ impl HyllaServer {
             Some(branch),
             Some(pin),
             range,
-            self.scope().authority.as_ref(),
+            binding,
             self.storage(),
         )
         .await?;
         Ok(bounded)
+    }
+
+    /// True when `bounded` reads the artifact's HEAD — the only pin the vector
+    /// index can answer. Re-resolves `@LATEST` through the one authority path, so a
+    /// pin that already names HEAD passes. A bound spawn whose ceiling sits below
+    /// HEAD is refused HEAD by that path, which answers this question: not HEAD.
+    pub(crate) async fn reads_head(
+        &self,
+        artifact_id: String,
+        branch: String,
+        bounded: &crate::BoundedRead,
+    ) -> Result<bool, ToolError> {
+        match self
+            .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
+            .await
+        {
+            Ok(head) => Ok(head.at == bounded.at),
+            Err(ToolError::Scope(crate::McpError::SnapshotBoundExceeded { .. })) => Ok(false),
+            Err(other) => Err(other),
+        }
     }
 }
 
@@ -376,7 +442,9 @@ pub struct SearchParams {
     /// The snapshot pin this read is fixed at, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`) —
     /// resolved to a concrete committed snapshot BEFORE storage (AC1/AC2).
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>` in `version_pin`
     /// spellings); its resolved upper may never exceed the pin (AC3).
     #[serde(default)]
@@ -406,6 +474,12 @@ pub struct SearchHitDto {
     pub language: Option<String>,
     /// Relevance score; adapter-defined scale, higher is more relevant.
     pub score: f32,
+    /// True when the exploration stage placed this hit: it is here because the
+    /// ranker is exploring, not because it scored. Omitted otherwise — a hit a
+    /// caller cannot tell apart from a scored one is a silent cap in the other
+    /// direction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explored: Option<bool>,
 }
 
 /// `hylla_search` output: the scope-filtered hit page plus the storage
@@ -432,7 +506,7 @@ impl HyllaServer {
     /// search-first). Absent `mode`: the imports facet when `imports` is set,
     /// else qualified-identifier-aware keyword search — see
     /// [`hylla_search::search`] for the full ranking contract this wraps.
-    /// Present `mode`: [`hylla_search::vector_search`], whose refusals are
+    /// Present `mode`: [`hylla_search::vector_search_weighted`], whose refusals are
     /// spelled out in the wire description because an agent predicts this
     /// tool's behaviour from that string alone.
     #[tool(
@@ -480,7 +554,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -492,13 +566,17 @@ impl HyllaServer {
             other => unreachable!("resolve_bounded_read always yields At(_): {other:?}"),
         };
         let artifact_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+        // Weighted rank (INV-117): both legs fold the durable veracity and the
+        // non-versioned activation axes into the ranking with the server's
+        // resolved weights.
+        let weights = self.blend_weights();
         let (hits, truncated, next_cursor, approximate) = match params.mode {
             Some(mode) => {
                 // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
                 // `@LATEST` through the one authority path, so a pin that already
                 // names HEAD (every lagom-pinned spawn) still succeeds.
                 let head = self
-                    .resolve_authority(artifact_id, branch, "@LATEST", None)
+                    .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
                     .await?;
                 if head.at != bounded.at {
                     return Err(ToolError::VectorModeUnsupported {
@@ -517,17 +595,26 @@ impl HyllaServer {
                     .next()
                     .ok_or(ToolError::EmptyQueryEmbedding)?;
                 let vector_mode = self.vector_search();
-                let hits = hylla_search::vector_search(
+                let page = hylla_search::vector_search_weighted(
                     self.storage(),
                     &embedding,
                     k,
                     Some(&artifact_scope),
                     vector_mode,
+                    &weights,
+                    now,
                 )
                 .await?;
                 // The declared mode decides the statement, not the hits: an
                 // approximate search returning zero rows is still approximate.
-                (hits, false, None, vector_mode.is_approximate())
+                // `truncated` is the leg's own: it retrieves past `k` so the
+                // exploration stage has candidates, and says when it cut.
+                (
+                    page.items,
+                    page.truncated,
+                    page.next_cursor,
+                    vector_mode.is_approximate(),
+                )
             }
             None => {
                 let query = hylla_model::SearchQuery {
@@ -539,18 +626,6 @@ impl HyllaServer {
                     scope: Some(artifact_scope),
                     snapshot: Some(bounded.at),
                     after: params.cursor.map(hylla_model::Cursor::new),
-                };
-                // Weighted rank (INV-117): fold the durable veracity + non-versioned
-                // activation axes into the ranking with the server's resolved weights.
-                let weights = {
-                    let w = self.weights();
-                    hylla_search::BlendWeights {
-                        veracity_weight: w.veracity_weight.value,
-                        activation_weight: w.activation_weight.value,
-                        ucb_c: w.ucb_c.value,
-                        decay_half_life_snapshots: w.decay_half_life_snapshots.value,
-                        decay_floor: w.decay_floor.value,
-                    }
                 };
                 let page =
                     hylla_search::search_weighted(self.storage(), query, &weights, now).await?;
@@ -596,6 +671,7 @@ impl HyllaServer {
                 name: hit.name.to_string(),
                 language: hit.language.map(|l| l.to_string()),
                 score: hit.score,
+                explored: hit.explored,
             })
             .collect();
 
@@ -643,7 +719,7 @@ mod tests {
             reinforce: true,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
             cursor: None,
             mode: None,
@@ -1645,17 +1721,92 @@ mod tests {
         );
     }
 
-    /// AC1/AC6: a request missing the mandatory authority triple is rejected at
-    /// deserialization — it can never reach `run_search`/storage.
-    #[test]
-    fn hylla_search_request_missing_version_pin_fails_deserialization_before_storage() {
-        let err = serde_json::from_value::<SearchParams>(serde_json::json!({
-            "query": "anything",
-            "artifact_id": "github.com/me/foo",
-            "branch": "main",
-        }))
-        .expect_err("a missing version_pin must fail the schema, never default to HEAD");
-        assert!(err.to_string().contains("version_pin"));
+    /// DL-257: no pin reads the latest. The band-1 row the band-2 ingest
+    /// closed is absent, exactly as under an explicit `@LATEST`, while an
+    /// explicit historical pin still answers from its band.
+    #[tokio::test]
+    async fn hylla_search_without_a_pin_reads_only_open_windows() {
+        let artifact = artifact();
+        let old = node_at(
+            &artifact,
+            "same.rs",
+            "code.Function",
+            "unpinnedprobeold",
+            Snapshot::committed(1).unwrap(),
+        );
+        let new = node_at(
+            &artifact,
+            "same.rs",
+            "code.Function",
+            "unpinnedprobenew",
+            Snapshot::committed(2).unwrap(),
+        );
+        let server = server_with_bands(vec![old, new], ScopeBinding::unrestricted()).await;
+        let unpinned = |query: &str| {
+            serde_json::from_value::<SearchParams>(serde_json::json!({
+                "query": query,
+                "artifact_id": artifact.artifact_id.to_string(),
+                "branch": artifact.branch.to_string(),
+            }))
+            .expect("version_pin is optional")
+        };
+
+        let names =
+            |out: SearchOutput| -> Vec<String> { out.items.into_iter().map(|h| h.name).collect() };
+        assert_eq!(
+            names(
+                server
+                    .run_search(unpinned("unpinnedprobenew"))
+                    .await
+                    .unwrap()
+            ),
+            vec!["unpinnedprobenew".to_owned()]
+        );
+        assert!(
+            names(
+                server
+                    .run_search(unpinned("unpinnedprobeold"))
+                    .await
+                    .unwrap()
+            )
+            .is_empty(),
+            "a closed window never answers an unpinned query"
+        );
+        assert_eq!(
+            names(
+                server
+                    .run_search(params_at("unpinnedprobeold", &artifact, "snapshot:1000000"))
+                    .await
+                    .unwrap()
+            ),
+            vec!["unpinnedprobeold".to_owned()],
+            "an explicit pin still reads its band"
+        );
+    }
+
+    /// Vector mode is HEAD-only, so an absent pin passes the pin gate and
+    /// reaches storage — here a vector-less corpus, whose typed refusal proves
+    /// the call got past the gate.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_without_a_pin_passes_the_pin_gate() {
+        let artifact = artifact();
+        let target = node(&artifact, "v.rs", "code.Function", "vectorunpinned");
+        let server = server_with(vec![target], ScopeBinding::unrestricted()).await;
+        let err = server
+            .run_search(SearchParams {
+                version_pin: None,
+                mode: Some(VectorMode { k: 1 }),
+                ..params_at("vectorunpinned", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("vector-less corpus");
+        assert!(
+            matches!(
+                err,
+                ToolError::Search(hylla_search::SearchError::VectorUnavailable)
+            ),
+            "an absent pin is HEAD, never a pin refusal: {err:?}"
+        );
     }
 
     /// AC6: an empty `artifact_id` (schema-present but invalid) is a typed
@@ -1925,6 +2076,51 @@ mod tests {
         ));
     }
 
+    /// Vector search is HEAD-only, so its HEAD check must ask for `@LATEST`
+    /// explicitly: an absent pin resolves to a bound spawn's own ceiling, which
+    /// would always "match" and let a spawn bound behind HEAD read past it.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_refuses_a_bound_spawn_behind_head_with_no_pin() {
+        let artifact = artifact();
+        let old = node_at(
+            &artifact,
+            "old.rs",
+            "code.Function",
+            "ceilingprobe",
+            Snapshot::committed(1).unwrap(),
+        );
+        let new = node_at(
+            &artifact,
+            "new.rs",
+            "code.Function",
+            "ceilingprobe",
+            Snapshot::committed(2).unwrap(),
+        );
+        let binding = AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+            version_range: None,
+            identity: None,
+        };
+        let scope = ScopeBinding::unrestricted().with_authority(Some(binding));
+        let err = server_with_bands(vec![old, new], scope)
+            .await
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 4 }),
+                version_pin: None,
+                ..params_at("ceilingprobe", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("a spawn bound behind HEAD must never reach the HEAD vector index");
+        assert!(
+            matches!(
+                err,
+                ToolError::Scope(crate::McpError::SnapshotBoundExceeded { .. })
+            ),
+            "expected the ceiling refusal, got {err:?}"
+        );
+    }
+
     #[test]
     fn parse_node_id_round_trips_a_raw_string() {
         let artifact = artifact();
@@ -1973,6 +2169,85 @@ mod tests {
         assert_eq!(out.items[1].id, retracted.core.id.to_string());
     }
 
+    /// Vector mode ranks through the same blend as keyword: over real libsql, a
+    /// refuted node at the SAME distance as a clean one is served below it,
+    /// though the index's own tie-break serves it first.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure the declared test vector width");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .ensure_search_schema()
+            .await
+            .expect("ensure_search_schema");
+        let mut refuted = node_veracity(&artifact, "a_refuted.rs", "refutedvec", Some(0.0));
+        let mut clean = node_veracity(&artifact, "b_clean.rs", "cleanvec", None);
+        refuted.core.content = Some("refuted body".into());
+        clean.core.content = Some("clean body".into());
+        let writes: Vec<hylla_storage::EmbeddingWrite> = [&refuted, &clean]
+            .iter()
+            .map(|n| hylla_storage::EmbeddingWrite {
+                node_id: n.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: n.version.version_start,
+                expected_content_fingerprint: n.core.content_fingerprint(),
+                // The server's test embedder answers every query with this
+                // vector, so both nodes sit at the same distance from it.
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                    crate::testing::expected_vector(),
+                ),
+            })
+            .collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![refuted.clone(), clean.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        hylla_search::vector::apply_embedding_outcomes(&storage, &scope, writes)
+            .await
+            .expect("seed embeddings");
+
+        let raw = hylla_search::vector_search(
+            &storage,
+            &crate::testing::expected_vector(),
+            std::num::NonZeroU32::new(8).expect("non-zero"),
+            Some(&scope),
+            hylla_model::VectorSearchMode::Exact,
+        )
+        .await
+        .expect("raw top-k");
+        assert_eq!(
+            raw.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+            vec![refuted.core.id.clone(), clean.core.id.clone()],
+            "control: unblended, the index serves the refuted node first"
+        );
+        assert_eq!(raw[0].score, raw[1].score, "control: equal distance");
+
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let out = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 8 }),
+                ..params_at("anything", &artifact, "@LATEST")
+            })
+            .await
+            .expect("vector search");
+        assert_eq!(
+            out.items.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            vec![clean.core.id.as_str(), refuted.core.id.as_str()],
+            "the refuted node is demoted by rank and still served"
+        );
+        assert!(out.items[1].score < out.items[0].score);
+    }
+
     /// OQ8 reinforce-on-served: omitting `reinforce` on the wire preserves the
     /// established default and each call bumps every SERVED id exactly once.
     #[tokio::test]
@@ -2003,6 +2278,73 @@ mod tests {
             acts.get(&target.core.id).map(|a| a.usage_count),
             Some(2),
             "two searches each serving the hit ⇒ usage_count 2"
+        );
+    }
+
+    /// DL-374 item 2 at the WIRE: an exploration pick reaches the caller
+    /// saying it is one. A field the pipeline sets and the DTO drops would let
+    /// an agent read an explored hit as a scored one, which is the silent cap
+    /// the rule names.
+    #[tokio::test]
+    async fn an_exploration_pick_reaches_the_caller_marked_as_one() {
+        let artifact = artifact();
+        let term = "explorewireterm";
+        let nodes: Vec<Node> = (0..8)
+            .map(|i| {
+                node(
+                    &artifact,
+                    &format!("explore{i}.rs"),
+                    "code.Function",
+                    // The term as its own token, and a name that is never the
+                    // query itself, so every hit stays in the blended tier.
+                    &format!("{term} sym{i}"),
+                )
+            })
+            .collect();
+        let server = server_with(nodes.clone(), ScopeBinding::unrestricted()).await;
+
+        // Everything but the last node is heavily served, so exactly one
+        // candidate carries a meaningful exploration bid.
+        let warm: Vec<hylla_model::NodeId> = nodes[..7]
+            .iter()
+            .flat_map(|n| std::iter::repeat_n(n.core.id.clone(), 60))
+            .collect();
+        server
+            .storage()
+            .record_activation(&warm, Snapshot::committed(1).unwrap())
+            .await
+            .expect("seed activations");
+
+        let out = server
+            .run_search(SearchParams {
+                reinforce: false,
+                ..params_at(term, &artifact, "@LATEST")
+            })
+            .await
+            .expect("search");
+        assert_eq!(out.items.len(), 8, "control: the whole set is served");
+        let explored: Vec<&SearchHitDto> = out
+            .items
+            .iter()
+            .filter(|hit| hit.explored == Some(true))
+            .collect();
+        assert_eq!(
+            explored.len(),
+            1,
+            "exactly one reserved position was filled by exploration"
+        );
+        assert_eq!(explored[0].id, nodes[7].core.id.to_string());
+
+        let wire = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(
+            wire["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .filter(|item| item.get("explored").is_some())
+                .count(),
+            1,
+            "the mark must survive serialization, and only where it applies"
         );
     }
 

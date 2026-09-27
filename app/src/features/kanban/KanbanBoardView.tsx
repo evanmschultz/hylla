@@ -1,5 +1,6 @@
 /**
- * The column strip for ONE run, rendered from the work-graph board DTO. Columns
+ * The column strip for ONE run plus every board card, rendered from the
+ * work-graph board DTO. Columns
  * are the declaration's, in declared order, under their declared names — this
  * component knows none of them. A card whose column is undeclared is refused in
  * a visible `[role="alert"]` naming that column (HYLLA.md §9), never dropped and
@@ -8,7 +9,7 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import type { KanbanBoard, KanbanCard } from "@/lib/hylla";
+import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import type { ReactElement } from "react";
 import { layoutBoard } from "./board";
 
@@ -59,19 +60,48 @@ function StepCard({
   );
 }
 
+/** A card tied to no run: its title leads, and open questions read as words,
+ * since a board card exists to ask the developer something. */
+function BoardCard({
+  card,
+  onOpenCard,
+}: {
+  card: KanbanFreeCard;
+  onOpenCard?: OpenCard;
+}): ReactElement {
+  const open = card.questions.filter((q) => q.answers.length === 0).length;
+  return (
+    <button
+      type="button"
+      data-board-card-id={card.id}
+      aria-label={`Open ${card.title}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}`}
+      onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
+      className="flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <span className="break-words">{card.title}</span>
+      {open > 0 && (
+        <Badge variant="secondary" aria-hidden>
+          {open} open
+        </Badge>
+      )}
+    </button>
+  );
+}
+
 export function KanbanBoardView({
   board,
   runId,
   onOpenCard,
 }: {
   board: KanbanBoard;
-  runId: string;
+  /** The run whose steps show; `null` shows board cards only. */
+  runId: string | null;
   onOpenCard?: OpenCard;
 }): ReactElement {
   const layout = layoutBoard(board, runId);
   return (
     <>
-      {layout.undeclared.map(({ column, cards }) => (
+      {layout.undeclared.map(({ column, cards, boardCards }) => (
         <Alert
           key={column}
           variant="destructive"
@@ -82,15 +112,19 @@ export function KanbanBoardView({
           <AlertTitle>Undeclared board column "{column}"</AlertTitle>
           <AlertDescription>
             <p>
-              {cards.length} card{cards.length === 1 ? "" : "s"} sit in a column
-              the board declaration does not list. Declare it, or correct the
-              cards.
+              {cards.length + boardCards.length} card
+              {cards.length + boardCards.length === 1 ? "" : "s"} sit in a
+              column the board declaration does not list. Declare it, or correct
+              the cards.
             </p>
             <ul className="mt-1 flex flex-wrap gap-1">
               {cards.map((card) => (
                 <li key={card.id} className="font-mono">
                   {card.step_key}
                 </li>
+              ))}
+              {boardCards.map((card) => (
+                <li key={card.id}>{card.title}</li>
               ))}
             </ul>
           </AlertDescription>
@@ -99,20 +133,23 @@ export function KanbanBoardView({
       {/* Horizontal scroll-snap column strip: the strip owns the overflow so
           the page body never grows a horizontal scrollbar at any column count. */}
       <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
-        {layout.columns.map(({ name, cards }) => (
+        {layout.columns.map(({ name, cards, boardCards }) => (
           <section
             key={name}
             data-column={name}
             aria-label={name}
-            className="flex w-[78vw] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 md:w-[44%] xl:w-56"
+            className="flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56"
           >
             <div className="flex items-center justify-between px-1">
               <span className="text-sm font-medium">{name}</span>
               <Badge variant="outline" data-testid={`kanban-count-${name}`}>
-                {cards.length}
+                {cards.length + boardCards.length}
               </Badge>
             </div>
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+              {boardCards.map((card) => (
+                <BoardCard key={card.id} card={card} onOpenCard={onOpenCard} />
+              ))}
               {cards.map((card) => (
                 <StepCard key={card.id} card={card} onOpenCard={onOpenCard} />
               ))}

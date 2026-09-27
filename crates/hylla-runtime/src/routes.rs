@@ -10,7 +10,7 @@
 //! model, URL, timeout, or output mode is synthesized here; a shape Hylla cannot express is a
 //! typed [`RuntimeError`], never a default.
 
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
 use hylla_harness::{
     AgentRoute, ApiConfig, AuthMode, BuiltinDenySet, ConfigSeed, DenySetDocument, ExtraSeedFile,
@@ -102,74 +102,87 @@ pub fn to_harness_profile(declared: &DeclaredProfile) -> Result<HarnessProfile, 
     Ok(profile)
 }
 
-/// Loads a sealed base [`Policy`] — the capability CEILING an overlay may only narrow — from a
-/// `packaging/lagom` projection.
+/// Resolves the sealed base [`Policy`] — the capability CEILING an overlay may only narrow — a
+/// route names, from `settings.db`: its row, else the shipped definition.
 ///
-/// Routes through `lagom_config::load` because the flat human TOML surface is NOT the core
-/// `Policy` shape: a raw `toml::from_str::<Policy>` coerces `default-presence = "drop"` to `Keep`,
-/// silently turning a sealed allowlist into an open one. `hylla-harness` stays on `lagom-core` by
-/// layering ruling (`gate.rs` boundary note), so the load belongs above it — here.
-///
-/// A `Keep` default is REFUSED BY NAME, never returned. Parsing alone does not make a document a
-/// ceiling: zero bytes, comments only, or a document that simply omits `default-presence` are all
-/// valid TOML lowering to passthrough, so a truncated or half-written projection would install an
-/// OPEN sandbox as the boundary an overlay may only narrow.
+/// `settings.db` holds the rule: a row is parsed by lagom's own strict document reader and must
+/// be sealed, on write and again on read, so an open or half-written ceiling cannot come back
+/// from here. Nothing is read from a file.
 ///
 /// # Errors
-/// [`RuntimeError::Policy`] carrying `lagom_config::ConfigError`, which names the offending PATH;
-/// [`RuntimeError::UnsealedBasePolicy`] when the document parses but its default keeps everything.
-pub fn load_base_policy(path: impl AsRef<Path>) -> Result<Policy, RuntimeError> {
-    let path = path.as_ref();
-    let policy = lagom_config::load(path)?;
-    // `Presence` is not nameable here (only `Policy` crosses via `hylla-harness`), so the sealed
-    // presence is taken from the constructor that defines it.
-    if policy.default_presence != Policy::sealed().default_presence {
-        return Err(RuntimeError::UnsealedBasePolicy {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok(policy)
+/// [`RuntimeError::UnknownLagomPolicy`] when neither a row nor a shipped definition declares the
+/// name; [`RuntimeError::Settings`] for a stored row that fails the rule.
+pub async fn resolve_base_policy(
+    db: &SettingsDb,
+    agent_type: &str,
+    name: &str,
+) -> Result<Policy, RuntimeError> {
+    db.lagom_policy(name)
+        .await?
+        .map(|entry| entry.policy)
+        .ok_or_else(|| RuntimeError::UnknownLagomPolicy {
+            agent_type: agent_type.to_owned(),
+            name: name.to_owned(),
+        })
 }
 
-/// What reading a declared deny-set asset can fail on. Separate from
-/// [`RuntimeError`] so the two causes stay distinguishable: an asset that is not THERE is a
-/// deployment problem, one that does not PARSE is an editing mistake, and collapsing them to a
-/// string would leave a caller matching on prose.
-#[derive(Debug, thiserror::Error)]
-pub enum DenySetLoadError {
-    /// The asset could not be read.
-    #[error("read failed")]
-    Io(#[from] std::io::Error),
-    /// The bytes are not a valid deny-set document. `deny_unknown_fields` lands here, so a
-    /// misspelled key is a refusal rather than a document parsing to an EMPTY deny set.
-    #[error("parse failed: {0}")]
-    Parse(#[from] toml::de::Error),
-}
-
-/// Loads a DECLARED builtin-tool deny set from the asset a route's `deny_set_ref` names.
+/// Resolves the DECLARED builtin-tool deny set a route names, from `settings.db`: its row, else
+/// the shipped definition.
 ///
-/// The `base_policy_ref` sibling (DL-304 item 1b): the shipped defaults live under
-/// `packaging/lagom/deny/` beside the lagom policies, git-tracked and editable, so a team shares
-/// one deny policy the way it shares a ceiling. NOTHING is defaulted — a missing or malformed
-/// asset refuses by PATH rather than yielding an empty set, because an empty set is a legal
-/// DECLARATION meaning "deny nothing" (DL-304 item 1a) and must never arise from a failed read.
+/// NOTHING is defaulted — a name that resolves to nothing refuses rather than yielding an empty
+/// set, because an empty set is a legal DECLARATION meaning "deny nothing" (DL-304 item 1a) and
+/// must never arise from a failed lookup.
 ///
 /// The set it returns is the WEAKER of Hylla's two tool mechanisms and must not be read as the
-/// stronger one. [`load_base_policy`] seals Hylla's OWN MCP tools, server-side, with pinned
+/// stronger one. [`resolve_base_policy`] seals Hylla's OWN MCP tools, server-side, with pinned
 /// arguments; this governs the harness's BUILTIN tools, which never reach Hylla, and is enforced
 /// only by the harness refusing the call (DL-197).
 ///
 /// # Errors
-/// [`RuntimeError::DenySetAsset`] naming the path, on either a read or a parse failure.
-pub fn load_deny_set(path: impl AsRef<Path>) -> Result<BuiltinDenySet, RuntimeError> {
-    let path = path.as_ref();
-    let named = |source: DenySetLoadError| RuntimeError::DenySetAsset {
-        path: path.to_path_buf(),
-        source,
-    };
-    let bytes = std::fs::read_to_string(path).map_err(|e| named(e.into()))?;
-    let doc: DenySetDocument = toml::from_str(&bytes).map_err(|e| named(e.into()))?;
-    Ok(doc.into())
+/// [`RuntimeError::UnknownDenySet`]; [`RuntimeError::DenySetFloor`] when the harness's own env
+/// rule refuses the set; [`RuntimeError::Settings`] for a stored row that fails the rule.
+pub async fn resolve_deny_set(
+    db: &SettingsDb,
+    agent_type: &str,
+    name: &str,
+) -> Result<BuiltinDenySet, RuntimeError> {
+    let entry = db
+        .deny_set(name)
+        .await?
+        .ok_or_else(|| RuntimeError::UnknownDenySet {
+            agent_type: agent_type.to_owned(),
+            name: name.to_owned(),
+        })?;
+    let floor = to_builtin_deny_set(entry.deny_set);
+    floor
+        .check_env()
+        .map_err(|source| RuntimeError::DenySetFloor {
+            name: name.to_owned(),
+            source,
+        })?;
+    Ok(floor)
+}
+
+/// The stored deny set as the harness's floor. Both sides are spelled out field by field with no
+/// rest pattern, so a field added to either fails to compile here rather than being dropped.
+#[must_use]
+pub fn to_builtin_deny_set(stored: hylla_settings::DenySetDocument) -> BuiltinDenySet {
+    let hylla_settings::DenySetDocument {
+        deny,
+        allow,
+        args,
+        settings,
+        argv_allow,
+        config_allow,
+    } = stored;
+    BuiltinDenySet::from(DenySetDocument {
+        deny,
+        allow,
+        args,
+        settings,
+        argv_allow,
+        config_allow,
+    })
 }
 
 /// The spawn-scoped half of an [`AgentRoute`] — everything the `agent_routes` row deliberately
@@ -201,17 +214,14 @@ pub struct SpawnInputs {
 ///
 /// The missing half of DL-188: the table stores the DECLARATION, this resolves it. Six route
 /// fields come off the row (`kind`, the `profile_name` referent, `model`, the `base_policy_ref`
-/// asset, the `deny_set_ref` asset, and the `upstream_command`/`upstream_args` pair); the other
+/// ceiling, the `deny_set_ref` floor, and the `upstream_command`/`upstream_args` pair); the other
 /// six are per-SPAWN and arrive in [`SpawnInputs`].
 ///
-/// The two ASSET refs are different mechanisms and are resolved separately on purpose:
+/// The two named documents are different mechanisms and are resolved separately on purpose:
 /// `base_policy_ref` seals Hylla's own MCP tools server-side with pinned arguments, while
 /// `deny_set_ref` names the harness's BUILTIN deny list, which Hylla never enforces and the
-/// harness refuses on its own (DL-197). Neither substitutes for the other.
-///
-/// `policy_root` is the directory `base_policy_ref` is relative to (the row ships repo-relative
-/// refs such as `packaging/lagom/researcher.toml`). Caller-supplied because a compiled-in asset
-/// root is exactly the policy HYLLA.md §1 forbids.
+/// harness refuses on its own (DL-197). Neither substitutes for the other. Both resolve from
+/// `settings.db`; no file is read.
 ///
 /// **`upstream_env_names` IS NOT LOWERED, AND THAT IS THE POINT.** `UpstreamCommand::env` carries
 /// name→VALUE pairs and the whole command is serialized into the persisted `MintRecord`, where
@@ -225,17 +235,20 @@ pub struct SpawnInputs {
 /// route, because a route that silently substituted a profile or an open ceiling would spawn an
 /// agent under authority its declaration never granted.
 ///
+/// **A `{hylla}` UPSTREAM STAYS UNRESOLVED HERE.** Only a run knows its host's binary, so the
+/// command is filled in by that run's [`crate::serve_binding::RunServe`] at probe and at spawn; a
+/// caller spawning this route directly must do the same, or the spawn fails naming `{hylla}`.
+///
 /// # Errors
 /// [`RuntimeError::UnknownHarnessKind`], [`RuntimeError::UnknownProfile`],
 /// [`RuntimeError::Settings`] from the profile read, whatever [`to_harness_profile`] refuses for
-/// the referenced profile, and whatever [`load_base_policy`] refuses for the referenced asset.
+/// the referenced profile, and whatever [`resolve_base_policy`] and [`resolve_deny_set`] refuse.
 pub async fn to_agent_route(
     db: &SettingsDb,
     row: &AgentRouteRow,
-    policy_root: &Path,
     spawn: SpawnInputs,
 ) -> Result<AgentRoute, RuntimeError> {
-    Ok(lower_route(db, row, policy_root).await?.with_spawn(spawn))
+    Ok(lower_route(db, row).await?.with_spawn(spawn))
 }
 
 /// The ROW-DERIVED half of an [`AgentRoute`]: everything one `agent_routes` row and its referents
@@ -249,6 +262,8 @@ pub struct DeclaredRoute {
     base_policy: Policy,
     deny_tools: BuiltinDenySet,
     upstream: UpstreamCommand,
+    passed_env: Vec<String>,
+    effort: Option<String>,
 }
 
 impl DeclaredRoute {
@@ -258,8 +273,19 @@ impl DeclaredRoute {
         &self.profile
     }
 
+    /// The variable NAMES the profile passes from the spawning environment. The harness tuple
+    /// carries only spawn-time values, so the names ride here until the spawn reads them.
+    pub fn passed_env(&self) -> &[String] {
+        &self.passed_env
+    }
+
+    /// The sealed ceiling this route's agents run under.
+    pub fn base_policy(&self) -> &Policy {
+        &self.base_policy
+    }
+
     /// The adapter this route's declared `kind` resolved to — read by the spawner to pick the
-    /// file each harness auto-reads from its cwd when seeding the agent-protocol skill.
+    /// RunDir destination that harness reaches the seeded agent protocol through.
     pub fn kind(&self) -> HarnessKind {
         self.kind
     }
@@ -279,6 +305,9 @@ impl DeclaredRoute {
             bind_gdd_identity: spawn.bind_gdd_identity,
             // A card belongs to a workflow step, which only the step spawner knows.
             card_id: None,
+            // A node belongs to a one-node dispatch, which only the step spawner drives.
+            node: None,
+            effort: self.effort,
             credentials: spawn.credentials,
             extra_seed_files: spawn.extra_seed_files,
         }
@@ -288,12 +317,16 @@ impl DeclaredRoute {
 /// Lowers the row-derived half of a persisted route. See [`to_agent_route`] for why
 /// `upstream_env_names` is not lowered and why nothing is defaulted.
 ///
+/// The route's model is written into the profile's argv at its [`MODEL_PLACEHOLDER`], so the model
+/// the audit records is the model the harness is told to run.
+///
 /// # Errors
-/// As [`to_agent_route`].
+/// As [`to_agent_route`], plus [`RuntimeError::BlankModel`],
+/// [`RuntimeError::ModelHasNoPlace`], [`RuntimeError::MalformedEffort`],
+/// [`RuntimeError::UpstreamRunBinding`] and [`RuntimeError::HostUpstreamNotServe`].
 pub async fn lower_route(
     db: &SettingsDb,
     row: &AgentRouteRow,
-    policy_root: &Path,
 ) -> Result<DeclaredRoute, RuntimeError> {
     let kind = harness_kind(row)?;
     let declared =
@@ -303,18 +336,32 @@ pub async fn lower_route(
                 agent_type: row.agent_type.clone(),
                 profile_name: row.profile_name.clone(),
             })?;
-    let profile = to_harness_profile(&declared)?;
-    let base_policy = load_base_policy(policy_root.join(&row.base_policy_ref))?;
+    let mut profile = to_harness_profile(&declared)?;
+    output_mode_agrees(kind, &declared, row)?;
+    place_model(&mut profile, row)?;
+    let base_policy = resolve_base_policy(db, &row.agent_type, &row.base_policy_ref).await?;
     // ABSENCE is refused, never filled in: a compiled fallback is the DL-304 item 1 violation, and
-    // an empty fallback is a full shell. `Some("")` is a route declaring the empty-NAMED asset and
-    // goes to the loader, which refuses it by path.
+    // an empty fallback is a full shell.
     let deny_ref = row
         .deny_set_ref
         .as_ref()
         .ok_or_else(|| RuntimeError::MissingDenySetRef {
             agent_type: row.agent_type.clone(),
         })?;
-    let deny_tools = load_deny_set(policy_root.join(deny_ref))?;
+    let deny_tools = resolve_deny_set(db, &row.agent_type, deny_ref).await?;
+    crate::serve_binding::refuse_run_bindings(&row.agent_type, &row.upstream_args)?;
+    crate::serve_binding::refuse_host_upstream_not_serving(
+        &row.agent_type,
+        &row.upstream_command,
+        &row.upstream_args,
+    )?;
+    if let Some(effort) = &row.effort
+        && (effort.is_empty() || effort.chars().any(char::is_whitespace))
+    {
+        return Err(RuntimeError::MalformedEffort {
+            agent_type: row.agent_type.clone(),
+        });
+    }
 
     Ok(DeclaredRoute {
         kind,
@@ -327,7 +374,97 @@ pub async fn lower_route(
             args: row.upstream_args.clone(),
             env: Vec::new(),
         },
+        passed_env: declared.env_names,
+        effort: row.effort.clone(),
     })
+}
+
+/// Refuses a claude profile whose declared `output_mode` and argv disagree.
+///
+/// `json` selects the stream-json parser, and claude writes that stream only when asked for
+/// `stream-json` output, which under `-p` it refuses without `--verbose`; a `text` profile asking
+/// for `stream-json` would hand the text parser a JSON stream as the result. Checked at lowering,
+/// before any spawn, so the refusal costs no tokens. The flag spellings are claude's own CLI, the
+/// same surface the parser is written against; other kinds declare their own framing.
+///
+/// # Errors
+/// [`RuntimeError::OutputModeDisagreesWithArgv`] naming what the argv lacks or carries.
+fn output_mode_agrees(
+    kind: HarnessKind,
+    declared: &DeclaredProfile,
+    row: &AgentRouteRow,
+) -> Result<(), RuntimeError> {
+    if kind != HarnessKind::Claude {
+        return Ok(());
+    }
+    let argv = &declared.argv;
+    let asks_stream_json = argv.iter().any(|a| a == "--output-format=stream-json")
+        || argv
+            .windows(2)
+            .any(|w| w[0] == "--output-format" && w[1] == "stream-json");
+    let problem = match declared.output_mode {
+        DeclaredOutputMode::Json if !asks_stream_json => {
+            Some("does not ask for --output-format=stream-json")
+        }
+        DeclaredOutputMode::Json if !argv.iter().any(|a| a == "--verbose") => {
+            Some("lacks --verbose, without which claude -p refuses stream-json")
+        }
+        DeclaredOutputMode::Text if asks_stream_json => {
+            Some("asks for --output-format=stream-json, which the text parser would misread")
+        }
+        _ => None,
+    };
+    match problem {
+        None => Ok(()),
+        Some(problem) => Err(RuntimeError::OutputModeDisagreesWithArgv {
+            agent_type: row.agent_type.clone(),
+            profile_name: row.profile_name.clone(),
+            output_mode: declared.output_mode.as_str(),
+            kind: row.kind.clone(),
+            problem,
+        }),
+    }
+}
+
+pub use hylla_settings::MODEL_PLACEHOLDER;
+
+/// Substitutes the route's declared model for every [`MODEL_PLACEHOLDER`] in the lowered argv.
+///
+/// The audit row records `row.model`; filling the argv from the SAME value is what makes the
+/// audited model and the running model one fact. A profile with no placeholder is refused rather
+/// than spawned, because the harness would then run its own default under an audit naming another.
+///
+/// # Errors
+/// [`RuntimeError::BlankModel`] for a blank model; [`RuntimeError::ModelHasNoPlace`] when no argv
+/// element carries the placeholder.
+fn place_model(profile: &mut HarnessProfile, row: &AgentRouteRow) -> Result<(), RuntimeError> {
+    if row.model.trim().is_empty() {
+        return Err(RuntimeError::BlankModel {
+            agent_type: row.agent_type.clone(),
+        });
+    }
+    let mut placed = false;
+    let elements = profile
+        .prefix
+        .iter_mut()
+        .chain(std::iter::once(&mut profile.cmd))
+        .chain(profile.headless_cmd.iter_mut())
+        .chain(profile.args.iter_mut());
+    for element in elements {
+        if element.contains(MODEL_PLACEHOLDER) {
+            *element = element.replace(MODEL_PLACEHOLDER, &row.model);
+            placed = true;
+        }
+    }
+    if placed {
+        Ok(())
+    } else {
+        Err(RuntimeError::ModelHasNoPlace {
+            agent_type: row.agent_type.clone(),
+            profile_name: row.profile_name.clone(),
+            placeholder: MODEL_PLACEHOLDER,
+        })
+    }
 }
 
 /// The half of a route's spawn inputs that is the SAME for every step instance of that route:
@@ -342,6 +479,19 @@ pub struct RouteInputs {
     pub bind_gdd_identity: bool,
     /// Extra opaque files seeded into every run tree of this route.
     pub extra_seed_files: Vec<ExtraSeedFile>,
+    /// The route's declared upstream as HYLLA opens it for itself, to drive a one-node dispatch.
+    /// `None` refuses such a step rather than letting an agent read the feed in Hylla's place.
+    pub driver: Option<RouteDriver>,
+}
+
+/// A route's declared upstream, env values resolved for this run, plus the bound on every call
+/// Hylla makes to it. Spawn-scoped: never persisted.
+#[derive(Debug, Clone)]
+pub struct RouteDriver {
+    /// The declared upstream, carrying the values of exactly its declared variable names.
+    pub upstream: hylla_harness::UpstreamCommand,
+    /// The ceiling on each call.
+    pub ceiling: std::time::Duration,
 }
 
 /// Resolves EVERY persisted `agent_routes` row into the spawn table a workflow run keys by
@@ -367,7 +517,6 @@ pub struct RouteInputs {
 /// the table read, and whatever [`to_agent_route`] refuses for any single row.
 pub async fn resolve_route_table(
     db: &SettingsDb,
-    policy_root: &Path,
     inputs: &HashMap<String, SpawnInputs>,
 ) -> Result<HashMap<String, AgentRoute>, RuntimeError> {
     let rows = db.routes_list(None).await?.items;
@@ -385,7 +534,7 @@ pub async fn resolve_route_table(
 
     let mut table = HashMap::with_capacity(pending.len());
     for (row, spawn) in pending {
-        let route = to_agent_route(db, row, policy_root, spawn).await?;
+        let route = to_agent_route(db, row, spawn).await?;
         table.insert(row.agent_type.clone(), route);
     }
     Ok(table)
@@ -437,6 +586,7 @@ mod tests {
                 "two words".to_string(),
             ],
             env: BTreeMap::new(),
+            env_names: Vec::new(),
             cwd: None,
             config_dir: RunDir::new("/tmp/hylla-runtime-routes", "cfg").workspace(),
             mcp_seed: None,
@@ -585,39 +735,40 @@ mod tests {
         assert!(profile.config_seed.mcp_seed.is_null());
     }
 
-    /// The shipped sealed projection, resolved from the crate manifest so the test is
-    /// cwd-independent (nextest gives no cwd guarantee).
-    fn enrichment_toml() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/enrichment.toml")
+    /// The shipped `enrichment` ceiling, resolved the way a spawn resolves it: from a fresh
+    /// `settings.db` holding no row, so the shipped definition answers.
+    async fn shipped_enrichment() -> Policy {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        resolve_base_policy(&db, "test", "enrichment")
+            .await
+            .expect("the shipped ceiling resolves")
     }
 
     /// THE ORACLE: the sealed ceiling actually reaches the caller. `Drop` is neither the serde
     /// default nor `Policy::default()`/`passthrough()`, so any implementation that parses nothing,
     /// or defaults, reads `Keep` and fails here — the allowlist degrading to open is the whole
-    /// hazard the load exists to prevent.
+    /// hazard the resolution exists to prevent.
     ///
     /// `Presence` is not nameable in this crate (only `Policy` crosses via `hylla-harness`), so
     /// the two presences are taken from the constructors that define them.
-    #[test]
-    fn sealed_base_policy_loads_drop_and_keeps_the_five_declared_tools() {
+    #[tokio::test]
+    async fn sealed_base_policy_resolves_drop_and_keeps_the_three_declared_tools() {
         let drop = Policy::sealed().default_presence;
         let keep = Policy::passthrough().default_presence;
         // Positive control: the two presences are distinct, so the assertions below cannot pass
         // by the constructors collapsing onto one value.
         assert_ne!(drop, keep, "sealed and passthrough presences must differ");
 
-        let policy = load_base_policy(enrichment_toml()).expect("shipped projection loads");
+        let policy = shipped_enrichment().await;
 
         assert_eq!(policy.default_presence, drop);
-        // The ceiling SET, not a subset: a sixth keep tool added to the shipped projection is a
+        // The ceiling SET, not a subset: a fourth keep tool added to the shipped projection is a
         // WIDENING of the shipped authority boundary, and the per-key lookups below cannot see it.
-        assert_eq!(policy.tools.len(), 5, "shipped ceiling changed size");
+        assert_eq!(policy.tools.len(), 3, "shipped ceiling changed size");
         for tool in [
             "hylla_enrichment_context",
             "hylla_submit_summary",
             "hylla_enrichment_ready",
-            "hylla_search",
-            "hylla_node_full",
         ] {
             let declared_tool = policy
                 .tools
@@ -627,70 +778,140 @@ mod tests {
         }
     }
 
-    /// THE ORACLE: a projection that PARSES but leaves the default presence at `Keep` is an open
-    /// ceiling, and is refused by name. Three shapes reach it — zero bytes, comments only, and a
-    /// document declaring a tool but no default — all VALID TOML, all lowering to passthrough, so
-    /// a truncated or half-written projection can never become the authority boundary.
-    ///
-    /// The control arm is the shipped sealed projection, which must still load: a refusal that
-    /// fires on everything would pass the negative half vacuously.
-    #[test]
-    fn an_open_base_projection_is_refused_by_name_never_installed_as_the_ceiling() {
-        let sealed = Policy::sealed().default_presence;
-        let dir = tempfile::tempdir().expect("temp dir");
+    /// The shipped summary ceiling serves no search and no free node read, judged by lagom's own
+    /// projection over an upstream that advertises both: a ceiling keeping them widens past the
+    /// shipped one and is refused naming them. Control: the shipped ceiling against itself.
+    #[tokio::test]
+    async fn the_summary_ceiling_serves_no_search_and_no_free_node_read() {
+        let upstream: Vec<ToolDef> = [
+            "hylla_enrichment_context",
+            "hylla_submit_summary",
+            "hylla_enrichment_ready",
+            "hylla_search",
+            "hylla_node_full",
+        ]
+        .into_iter()
+        .map(|name| {
+            serde_json::from_value(serde_json::json!({
+                "name": name,
+                "inputSchema": { "type": "object", "properties": {} }
+            }))
+            .expect("tool def")
+        })
+        .collect();
+        let shipped = shipped_enrichment().await;
+        hylla_harness::verify_narrows(&upstream, &shipped, &shipped).expect("control");
 
-        // Control: the shipped projection is still accepted and still sealed.
-        let shipped = load_base_policy(enrichment_toml()).expect("shipped projection loads");
-        assert_eq!(shipped.default_presence, sealed);
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        let mut doc = serde_json::to_value(&shipped).expect("policy serializes");
+        doc["lagom_policy"] = serde_json::json!(1);
+        for tool in ["hylla_search", "hylla_node_full"] {
+            doc["tools"][tool] = serde_json::json!({ "presence": "keep" });
+        }
+        db.lagom_policy_set("widened", &doc.to_string())
+            .await
+            .expect("a sealed ceiling that keeps more is still a valid declaration");
+        let widened = resolve_base_policy(&db, "test", "widened")
+            .await
+            .expect("the stored ceiling resolves");
 
-        for (name, body) in [
-            ("zero-byte.toml", ""),
-            ("comment-only.toml", "# nothing declared here\n"),
-            (
-                "no-default-presence.toml",
-                "[tools.hylla_search]\npresence = \"keep\"\n",
-            ),
-        ] {
-            let path = dir.path().join(name);
-            std::fs::write(&path, body).expect("write projection");
-
-            let err = load_base_policy(&path).expect_err("an open ceiling must refuse");
-
-            let rendered = format!("{err}");
-            assert!(
-                rendered.contains(name),
-                "refusal omits the path: {rendered}"
-            );
-            assert!(
-                rendered.contains("open") || rendered.contains("unsealed"),
-                "refusal does not say the ceiling is open: {rendered}"
-            );
-            match err {
-                RuntimeError::UnsealedBasePolicy { path: named } => assert_eq!(named, path),
-                other => panic!("expected UnsealedBasePolicy for {name}, got {other:?}"),
+        match hylla_harness::verify_narrows(&upstream, &shipped, &widened) {
+            Err(hylla_harness::GateError::ProjectionWidens(extra)) => {
+                assert_eq!(extra, "hylla_search, hylla_node_full");
             }
+            other => panic!("the shipped ceiling must exclude both: {other:?}"),
         }
     }
 
-    /// GUARD: an unreadable projection is a typed refusal naming the PATH, never an empty or
-    /// default `Policy` — a silently-empty ceiling under `Keep` is an OPEN sandbox.
-    #[test]
-    fn missing_projection_is_a_typed_refusal_naming_the_path() {
-        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/lagom/no-such.toml");
-
-        let err = load_base_policy(&missing).expect_err("absent projection must refuse");
-
-        let rendered = format!("{err}");
-        assert!(
-            rendered.contains("no-such.toml"),
-            "refusal does not name the path: {rendered}"
+    /// THE ORACLE: a stored ceiling whose default presence is `keep` is an open ceiling and never
+    /// comes back from resolution. The write door refuses one, so the row is written past it —
+    /// the shape another build or a hand edit leaves — and the read refuses it too.
+    ///
+    /// Control: the shipped sealed ceiling still resolves, so a refusal that fires on everything
+    /// cannot pass the negative half vacuously.
+    #[tokio::test]
+    async fn an_open_stored_ceiling_is_refused_never_installed_as_the_ceiling() {
+        assert_eq!(
+            shipped_enrichment().await.default_presence,
+            Policy::sealed().default_presence
         );
-        match err {
-            RuntimeError::Policy(lagom_config::ConfigError::Io { path, .. }) => {
-                assert_eq!(path, missing);
-            }
-            other => panic!("expected Policy(Io), got {other:?}"),
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        for (name, row) in [
+            (
+                "open",
+                serde_json::json!({"lagom_policy": 1, "default_presence": "keep", "tools": {}}),
+            ),
+            (
+                "no-default",
+                serde_json::json!({"lagom_policy": 1, "tools": {}}),
+            ),
+        ] {
+            db.setting_set(
+                &format!("{}{name}", hylla_settings::LAGOM_POLICY_PREFIX),
+                &row,
+            )
+            .await
+            .expect("raw row");
+            let err = resolve_base_policy(&db, "test", name)
+                .await
+                .expect_err("an open or half-written ceiling must refuse");
+            let rendered = format!("{err}");
+            assert!(
+                rendered.contains(name),
+                "refusal omits the name: {rendered}"
+            );
+            assert!(
+                matches!(
+                    err,
+                    RuntimeError::Settings(hylla_settings::SettingsError::CorruptRow(_))
+                ),
+                "{name}: {err:?}"
+            );
         }
+    }
+
+    /// GUARD: a name nothing declares is a typed refusal naming it, never an empty or default
+    /// `Policy` — a silently-empty ceiling under `Keep` is an OPEN sandbox.
+    #[tokio::test]
+    async fn an_undeclared_ceiling_is_a_typed_refusal_naming_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        match resolve_base_policy(&db, "enricher", "no-such").await {
+            Err(RuntimeError::UnknownLagomPolicy { agent_type, name }) => {
+                assert_eq!(agent_type, "enricher");
+                assert_eq!(name, "no-such");
+            }
+            other => panic!("expected UnknownLagomPolicy, got {other:?}"),
+        }
+    }
+
+    /// A file path a pre-settings route kept — one the migration could not prove is a shipped
+    /// asset — is refused naming the path, never resolved to the shipped asset of the same file
+    /// name, which may not be what the file held.
+    #[tokio::test]
+    async fn a_kept_file_path_ref_is_refused_naming_the_path() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        for path in ["/abs/summary.toml", "packaging/lagom/summary.toml"] {
+            let err = resolve_base_policy(&db, "enricher", path)
+                .await
+                .expect_err("a file path is not a declared name");
+            assert!(
+                matches!(err, RuntimeError::UnknownLagomPolicy { ref name, .. } if name == path),
+                "{err:?}"
+            );
+            let rendered = err.to_string();
+            assert!(rendered.contains(path), "{rendered}");
+            assert!(
+                rendered.contains("hylla settings set lagom.policy."),
+                "{rendered}"
+            );
+        }
+        let err = resolve_deny_set(&db, "enricher", "/abs/deny/claude-summary.toml")
+            .await
+            .expect_err("a file path is not a declared name");
+        assert!(
+            err.to_string().contains("/abs/deny/claude-summary.toml"),
+            "{err}"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -704,12 +925,6 @@ mod tests {
     /// have something to leak — an unset variable would pass that test vacuously.
     const ENV_NAME: &str = "SYNTHETIC_LOWERING_TOKEN";
     const ENV_VALUE: &str = "synthetic-not-a-real-key-lowering";
-
-    /// Repo root: `base_policy_ref` is stored repo-relative (`packaging/lagom/…`), and nextest
-    /// gives no cwd guarantee, so the root is resolved from the manifest.
-    fn policy_root() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
 
     /// A real ON-DISK settings.db. In-memory would not prove what `routes_set` persists.
     async fn on_disk(dir: &tempfile::TempDir) -> hylla_settings::SettingsDb {
@@ -730,21 +945,31 @@ mod tests {
         }
     }
 
+    /// A one-program argv that places the route's model, as every lowerable profile must.
+    fn placed_argv(program: &str) -> Vec<String> {
+        vec![
+            program.to_string(),
+            "--model".to_string(),
+            MODEL_PLACEHOLDER.to_string(),
+        ]
+    }
+
     /// The declared route. EVERY row-derived field carries a value no default could produce:
-    /// `codex` is not the seeded default kind, `researcher.toml` is not the enrichment ceiling
-    /// the sibling tests load, and the model/upstream strings appear nowhere else in the crate.
+    /// `codex` is not the seeded default kind, `researcher` is not the enrichment ceiling the
+    /// sibling tests resolve, and the model/upstream strings appear nowhere else in the crate.
     fn route_row(agent_type: &str) -> AgentRouteRow {
         AgentRouteRow {
             agent_type: agent_type.to_owned(),
             kind: "codex".to_owned(),
             profile_name: PROFILE.to_owned(),
             model: "declared-lowering-model".to_owned(),
-            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            base_policy_ref: "researcher".to_owned(),
             upstream_command: "declared-upstream".to_owned(),
             upstream_args: vec!["serve".to_owned(), "two words".to_owned()],
             upstream_env_names: vec![ENV_NAME.to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
-            deny_set_ref: Some("packaging/lagom/deny/codex-default.toml".to_owned()),
+            deny_set_ref: Some("codex-default".to_owned()),
+            effort: None,
         }
     }
 
@@ -804,12 +1029,14 @@ mod tests {
                 "lowering-program".to_string(),
                 "--declared".to_string(),
                 "two words".to_string(),
+                "--model".to_string(),
+                MODEL_PLACEHOLDER.to_string(),
             ],
             &declared_route,
         )
         .await;
 
-        let route = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+        let route = to_agent_route(&db, &read, spawn_inputs())
             .await
             .expect("a declared route lowers");
 
@@ -817,14 +1044,23 @@ mod tests {
         assert_eq!(route.model, declared_route.model);
         assert_eq!(route.upstream.command, declared_route.upstream_command);
         assert_eq!(route.upstream.args, declared_route.upstream_args);
-        // The referent's OWN argv reached the tuple: `cmd` + `args`, embedded space intact.
+        // The referent's OWN argv reached the tuple: `cmd` + `args`, embedded space intact, and
+        // the route's model filled in where the profile placed it.
         assert_eq!(route.profile.cmd, "lowering-program");
-        assert_eq!(route.profile.args, vec!["--declared", "two words"]);
+        assert_eq!(
+            route.profile.args,
+            vec![
+                "--declared",
+                "two words",
+                "--model",
+                "declared-lowering-model"
+            ]
+        );
 
-        let expected = load_base_policy(policy_root().join(&declared_route.base_policy_ref))
-            .expect("the declared asset loads");
-        let other = load_base_policy(policy_root().join("packaging/lagom/enrichment.toml"))
-            .expect("the sibling asset loads");
+        let expected = resolve_base_policy(&db, "test", &declared_route.base_policy_ref)
+            .await
+            .expect("the declared ceiling resolves");
+        let other = shipped_enrichment().await;
         assert_ne!(
             tool_names(&expected),
             tool_names(&other),
@@ -852,19 +1088,14 @@ mod tests {
         unsafe { std::env::set_var(ENV_NAME, ENV_VALUE) };
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = on_disk(&tmp).await;
-        let read = seeded(
-            &db,
-            vec!["lowering-program".to_string()],
-            &route_row("enricher"),
-        )
-        .await;
+        let read = seeded(&db, placed_argv("lowering-program"), &route_row("enricher")).await;
         assert_eq!(
             read.upstream_env_names,
             vec![ENV_NAME.to_string()],
             "the NAME must persist, or the negative below is vacuous"
         );
 
-        let route = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+        let route = to_agent_route(&db, &read, spawn_inputs())
             .await
             .expect("a declared route lowers");
 
@@ -906,7 +1137,7 @@ mod tests {
         let db = on_disk(&tmp).await;
         let read = seeded(&db, Vec::new(), &route_row("enricher")).await;
 
-        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+        let err = to_agent_route(&db, &read, spawn_inputs())
             .await
             .expect_err("an unlowerable referent must refuse");
 
@@ -916,26 +1147,79 @@ mod tests {
         }
     }
 
-    /// CONTROL: a `base_policy_ref` that does not load refuses by PATH. A route that fell back to
-    /// a default `Policy` would install passthrough as the ceiling an overlay may only narrow.
+    /// CONTROL: a `base_policy_ref` or `deny_set_ref` naming nothing refuses by name. A route
+    /// that fell back to a default `Policy` would install passthrough as the ceiling an overlay
+    /// may only narrow. `routes_set` refuses such a row, so it is the read-back row edited in
+    /// memory — the shape of a custom document reset out from under a route.
     #[tokio::test]
-    async fn a_base_policy_ref_that_does_not_load_refuses_instead_of_defaulting() {
+    async fn a_ref_naming_nothing_refuses_instead_of_defaulting() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = on_disk(&tmp).await;
-        let mut declared_route = route_row("enricher");
-        declared_route.base_policy_ref = "packaging/lagom/no-such.toml".to_owned();
-        let read = seeded(&db, vec!["lowering-program".to_string()], &declared_route).await;
+        let read = seeded(&db, placed_argv("lowering-program"), &route_row("enricher")).await;
 
-        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
-            .await
-            .expect_err("an absent ceiling must refuse");
-
-        match err {
-            RuntimeError::Policy(lagom_config::ConfigError::Io { path, .. }) => {
-                assert_eq!(path, policy_root().join("packaging/lagom/no-such.toml"));
-            }
-            other => panic!("expected Policy(Io), got {other:?}"),
+        let mut row = read.clone();
+        row.base_policy_ref = "no-such".to_owned();
+        match to_agent_route(&db, &row, spawn_inputs()).await {
+            Err(RuntimeError::UnknownLagomPolicy { name, .. }) => assert_eq!(name, "no-such"),
+            other => panic!("expected UnknownLagomPolicy, got {other:?}"),
         }
+        let mut row = read;
+        row.deny_set_ref = Some("no-such".to_owned());
+        match to_agent_route(&db, &row, spawn_inputs()).await {
+            Err(RuntimeError::UnknownDenySet { name, .. }) => assert_eq!(name, "no-such"),
+            other => panic!("expected UnknownDenySet, got {other:?}"),
+        }
+    }
+
+    /// THE ORACLE for "settings.db is the source": the route's ceiling and floor follow the rows.
+    /// Overriding the shipped `researcher` ceiling and `codex-default` floor changes what the
+    /// lowered route carries; resetting them brings the shipped definitions back.
+    #[tokio::test]
+    async fn a_changed_row_changes_the_lowered_ceiling_and_floor() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let read = seeded(&db, placed_argv("lowering-program"), &route_row("enricher")).await;
+        let shipped = to_agent_route(&db, &read, spawn_inputs())
+            .await
+            .expect("shipped lowers");
+        assert!(tool_names(&shipped.base_policy).contains("hylla_search"));
+
+        db.lagom_policy_set(
+            "researcher",
+            r#"{"lagom_policy":1,"default_presence":"drop","tools":{"hylla_graph_stats":{"presence":"keep"}}}"#,
+        )
+        .await
+        .expect("override the ceiling");
+        db.deny_set_set(
+            "codex-default",
+            r#"{"deny":[],"argv_allow":["codex","exec","--model","--changed-by-row"]}"#,
+        )
+        .await
+        .expect("override the floor");
+        let changed = to_agent_route(&db, &read, spawn_inputs())
+            .await
+            .expect("changed lowers");
+        assert_eq!(
+            tool_names(&changed.base_policy),
+            std::collections::BTreeSet::from(["hylla_graph_stats".to_owned()])
+        );
+        assert!(
+            changed
+                .deny_tools
+                .argv_allow()
+                .contains(&"--changed-by-row".to_owned())
+        );
+
+        assert!(db.lagom_policy_reset("researcher").await.expect("reset"));
+        assert!(db.deny_set_reset("codex-default").await.expect("reset"));
+        let back = to_agent_route(&db, &read, spawn_inputs())
+            .await
+            .expect("shipped again");
+        assert_eq!(
+            tool_names(&back.base_policy),
+            tool_names(&shipped.base_policy)
+        );
+        assert_eq!(back.deny_tools, shipped.deny_tools);
     }
 
     /// CONTROL: a declared `kind` this build ships no adapter for is refused BY LABEL, never
@@ -947,9 +1231,9 @@ mod tests {
         let db = on_disk(&tmp).await;
         let mut declared_route = route_row("enricher");
         declared_route.kind = "claude-code".to_owned();
-        let read = seeded(&db, vec!["lowering-program".to_string()], &declared_route).await;
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
 
-        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+        let err = to_agent_route(&db, &read, spawn_inputs())
             .await
             .expect_err("an unshipped kind must refuse");
 
@@ -970,7 +1254,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = on_disk(&tmp).await;
 
-        let err = to_agent_route(&db, &route_row("enricher"), &policy_root(), spawn_inputs())
+        let err = to_agent_route(&db, &route_row("enricher"), spawn_inputs())
             .await
             .expect_err("an absent referent must refuse");
 
@@ -999,22 +1283,24 @@ mod tests {
     async fn seeded_pair(db: &hylla_settings::SettingsDb) {
         db.harness_upsert(&profile_row(
             PROFILE,
-            vec!["first-program".to_string(), "two words".to_string()],
+            vec![
+                "first-program".to_string(),
+                "two words".to_string(),
+                format!("--model={MODEL_PLACEHOLDER}"),
+            ],
         ))
         .await
         .expect("persist the first referent");
-        db.harness_upsert(&profile_row(
-            SECOND_PROFILE,
-            vec!["second-program".to_string()],
-        ))
-        .await
-        .expect("persist the second referent");
+        db.harness_upsert(&profile_row(SECOND_PROFILE, placed_argv("second-program")))
+            .await
+            .expect("persist the second referent");
 
         db.routes_set(&route_row("enricher"))
             .await
             .expect("persist the first route");
         let mut second = route_row("mapper");
         second.profile_name = SECOND_PROFILE.to_owned();
+        second.model = "mapper-declared-model".to_owned();
         db.routes_set(&second)
             .await
             .expect("persist the second route");
@@ -1046,7 +1332,7 @@ mod tests {
             ("mapper".to_string(), inputs_for("mapper")),
         ]);
 
-        let table = resolve_route_table(&db, &policy_root(), &inputs)
+        let table = resolve_route_table(&db, &inputs)
             .await
             .expect("both declared routes resolve");
 
@@ -1054,17 +1340,210 @@ mod tests {
 
         let enricher = table.get("enricher").expect("enricher route");
         assert_eq!(enricher.profile.cmd, "first-program");
-        assert_eq!(enricher.profile.args, vec!["two words"]);
+        assert_eq!(
+            enricher.profile.args,
+            vec!["two words", "--model=declared-lowering-model"]
+        );
         assert_eq!(enricher.agent_id, "agent-for-enricher");
 
         let mapper = table.get("mapper").expect("mapper route");
         assert_eq!(mapper.profile.cmd, "second-program");
-        assert!(mapper.profile.args.is_empty());
+        // Each row's OWN model reaches its OWN argv.
+        assert_eq!(
+            mapper.profile.args,
+            vec!["--model", "mapper-declared-model"]
+        );
         assert_eq!(mapper.agent_id, "agent-for-mapper");
 
         // Row-derived values reached both entries, so the table is not half-lowered.
         assert_eq!(enricher.kind, HarnessKind::Codex);
-        assert_eq!(mapper.model, route_row("mapper").model);
+        assert_eq!(mapper.model, "mapper-declared-model");
+    }
+
+    /// THE ORACLE: a profile whose argv has no [`MODEL_PLACEHOLDER`] cannot run the route's model,
+    /// so the route is refused BY NAME rather than spawned under an audit naming a model the
+    /// harness was never told to run. The control arm is the same route over a placed argv.
+    #[tokio::test]
+    async fn a_profile_with_no_place_for_the_model_refuses_the_route() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let read = seeded(
+            &db,
+            vec!["lowering-program".to_string(), "--model".to_string()],
+            &route_row("enricher"),
+        )
+        .await;
+
+        let err = to_agent_route(&db, &read, spawn_inputs())
+            .await
+            .expect_err("an unplaceable model must refuse");
+        let rendered = format!("{err}");
+        assert!(
+            rendered.contains(MODEL_PLACEHOLDER) && rendered.contains(PROFILE),
+            "refusal must name the placeholder and the profile: {rendered}"
+        );
+        match err {
+            RuntimeError::ModelHasNoPlace {
+                agent_type,
+                profile_name,
+                placeholder,
+            } => {
+                assert_eq!(agent_type, "enricher");
+                assert_eq!(profile_name, PROFILE);
+                assert_eq!(placeholder, MODEL_PLACEHOLDER);
+            }
+            other => panic!("expected ModelHasNoPlace, got {other:?}"),
+        }
+
+        db.harness_upsert(&profile_row(PROFILE, placed_argv("lowering-program")))
+            .await
+            .expect("re-declare the profile with a place");
+        let route = to_agent_route(&db, &read, spawn_inputs())
+            .await
+            .expect("control: a placed argv lowers");
+        assert_eq!(
+            route.profile.args,
+            vec!["--model", "declared-lowering-model"]
+        );
+    }
+
+    /// THE ORACLE: a claude profile whose `json` output mode its argv never asks for is refused at
+    /// lowering, naming what is missing, before any spawn spends a token. Each arm removes ONE
+    /// flag from an argv that lowers, and a `text` profile asking for stream-json is refused too.
+    #[tokio::test]
+    async fn a_claude_output_mode_its_argv_disagrees_with_refuses_at_lowering() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut claude = route_row("enricher");
+        claude.kind = "claude".to_owned();
+        let full = |drop: &str| -> Vec<String> {
+            ["claude", "-p", "--output-format=stream-json", "--verbose"]
+                .into_iter()
+                .filter(|a| *a != drop)
+                .map(str::to_owned)
+                .chain(placed_argv("x").into_iter().skip(1))
+                .collect()
+        };
+        let read = seeded(&db, full(""), &claude).await;
+        to_agent_route(&db, &read, spawn_inputs())
+            .await
+            .expect("control: json with stream-json and --verbose lowers");
+
+        let refused = |mode: DeclaredOutputMode, argv: Vec<String>| {
+            let db = &db;
+            let read = &read;
+            async move {
+                let mut profile = profile_row(PROFILE, argv);
+                profile.output_mode = mode;
+                db.harness_upsert(&profile).await.expect("declare");
+                match to_agent_route(db, read, spawn_inputs()).await {
+                    Err(RuntimeError::OutputModeDisagreesWithArgv {
+                        profile_name,
+                        problem,
+                        ..
+                    }) => {
+                        assert_eq!(profile_name, PROFILE);
+                        problem
+                    }
+                    other => panic!("expected OutputModeDisagreesWithArgv, got {other:?}"),
+                }
+            }
+        };
+        let problem = refused(
+            DeclaredOutputMode::Json,
+            full("--output-format=stream-json"),
+        )
+        .await;
+        assert!(problem.contains("stream-json"), "{problem}");
+        let problem = refused(DeclaredOutputMode::Json, full("--verbose")).await;
+        assert!(problem.contains("--verbose"), "{problem}");
+        let problem = refused(DeclaredOutputMode::Text, full("")).await;
+        assert!(problem.contains("text parser"), "{problem}");
+
+        let mut codex = route_row("enricher");
+        codex.kind = "codex".to_owned();
+        db.routes_set(&codex).await.expect("re-declare as codex");
+        db.harness_upsert(&profile_row(PROFILE, full("--verbose")))
+            .await
+            .expect("declare");
+        to_agent_route(&db, &codex, spawn_inputs())
+            .await
+            .expect("control: the claude flag check binds claude routes only");
+    }
+
+    /// GUARD: a blank model is refused, never substituted as an empty argument the harness would
+    /// read as its own default while the audit records nothing.
+    #[tokio::test]
+    async fn a_blank_model_refuses_the_route() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut declared_route = route_row("enricher");
+        declared_route.model = " ".to_owned();
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
+
+        let err = to_agent_route(&db, &read, spawn_inputs())
+            .await
+            .expect_err("a blank model must refuse");
+        match err {
+            RuntimeError::BlankModel { agent_type } => assert_eq!(agent_type, "enricher"),
+            other => panic!("expected BlankModel, got {other:?}"),
+        }
+    }
+
+    /// A declared effort reaches the spawnable route verbatim; a blank or padded one, or an
+    /// upstream naming the flag the run binds, is refused before any spawn.
+    #[tokio::test]
+    async fn effort_lowers_verbatim_and_malformed_declarations_refuse() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut declared_route = route_row("enricher");
+        declared_route.effort = Some("low".to_owned());
+        let read = seeded(&db, placed_argv("lowering-program"), &declared_route).await;
+        let route = to_agent_route(&db, &read, spawn_inputs())
+            .await
+            .expect("a declared effort lowers");
+        assert_eq!(route.effort.as_deref(), Some("low"));
+
+        for bad in ["", " ", "lo w"] {
+            let mut row = read.clone();
+            row.effort = Some(bad.to_owned());
+            let err = to_agent_route(&db, &row, spawn_inputs())
+                .await
+                .expect_err("a malformed effort must refuse");
+            assert!(
+                matches!(err, RuntimeError::MalformedEffort { .. }),
+                "{bad:?}: {err:?}"
+            );
+        }
+
+        let mut bound = read.clone();
+        bound.upstream_args = vec!["serve".to_owned(), "--prompt-profile=x".to_owned()];
+        let err = to_agent_route(&db, &bound, spawn_inputs())
+            .await
+            .expect_err("a route may not bind the run's own flag");
+        assert!(
+            matches!(err, RuntimeError::UpstreamRunBinding { .. }),
+            "{err:?}"
+        );
+
+        let mut host = read.clone();
+        host.upstream_command = hylla_settings::HYLLA_PLACEHOLDER.to_owned();
+        host.upstream_args = vec!["serve".to_owned()];
+        to_agent_route(&db, &host, spawn_inputs())
+            .await
+            .expect("the host serving lowers");
+        host.upstream_args = vec![
+            "--config".to_owned(),
+            "/c.toml".to_owned(),
+            "serve".to_owned(),
+        ];
+        let err = to_agent_route(&db, &host, spawn_inputs())
+            .await
+            .expect_err("the host not serving must refuse");
+        assert!(
+            matches!(err, RuntimeError::HostUpstreamNotServe { ref first, .. } if first.as_deref() == Some("--config")),
+            "{err:?}"
+        );
     }
 
     /// THE ORACLE: a persisted row the caller supplied no [`SpawnInputs`] for is a typed refusal
@@ -1082,7 +1561,7 @@ mod tests {
         // Only ONE of the two persisted keys is supplied.
         let inputs = HashMap::from([("enricher".to_string(), inputs_for("enricher"))]);
 
-        let err = resolve_route_table(&db, &policy_root(), &inputs)
+        let err = resolve_route_table(&db, &inputs)
             .await
             .expect_err("an unsupplied row must refuse");
 

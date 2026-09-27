@@ -174,6 +174,7 @@ fn agent(id: &str, ty: &str, inputs: Inputs) -> Node {
         prompt: PromptKey::new("golden", ty, "run"),
         inputs,
         gate: None,
+        for_each: None,
     }
 }
 

@@ -1,0 +1,388 @@
+[
+  {
+    "name": "concept",
+    "note": "One concept agent. Keeps only hylla_submit_concepts; the mint pins its artifact and branch.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_submit_concepts": {
+          "presence": "keep",
+          "description": {
+            "override": "Submits concepts with auto, exact, or caller-keyed new sense selection and returns each canonical exact sense id."
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "enrichment",
+    "note": "An agent that drains the enrichment frontier itself: context, ready feed and summary write only. Not the shipped route.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_enrichment_context": {
+          "presence": "keep",
+          "description": {
+            "override": "Returns a node's immediate CONTAINMENT children AND its direct dependencies, with their summaries, as grounding."
+          }
+        },
+        "hylla_enrichment_ready": {
+          "presence": "keep",
+          "description": {
+            "override": "Returns the nodes ready to summarize now: every containment child and every import target of each is already satisfied. With claim, takes up to max_units for caller_id under the declared lease; no other caller is offered them until submitted, released, or expired."
+          }
+        },
+        "hylla_submit_summary": {
+          "presence": "keep",
+          "description": {
+            "override": "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized, or if another caller_id holds the node's claim; an accepted write releases the claim."
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "gdd-editor",
+    "note": "Legacy, non-operational. Omits the current edit, commit, resume and abandon tools. Do not wire it.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_graph_edit": {
+          "presence": "keep",
+          "description": {
+            "override": "File-first two-phase GDD edit leg: stage a region-anchored edit in the current shadow workspace."
+          }
+        },
+        "hylla_graph_nav": {
+          "presence": "keep",
+          "description": {
+            "override": "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
+          }
+        },
+        "hylla_ingest": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_search": {
+          "presence": "keep",
+          "description": {
+            "override": "Keyword search over the graph, or vector nearest-neighbour when `mode` is supplied; never mutates the graph, but records activation for the nodes it serves."
+          }
+        },
+        "hylla_shadow_copy": {
+          "presence": "keep",
+          "description": {
+            "override": "Creates a shadow workspace from a live snapshot."
+          }
+        },
+        "hylla_shadow_diff": {
+          "presence": "keep",
+          "description": {
+            "override": "Diffs a shadow workspace against its live parent (read-only)."
+          }
+        },
+        "hylla_shadow_merge": {
+          "presence": "keep",
+          "description": {
+            "override": "Promotes a shadow workspace to live as one new snapshot."
+          }
+        },
+        "hylla_submit_concepts": {
+          "presence": "drop",
+          "description": "passthrough"
+        }
+      }
+    }
+  },
+  {
+    "name": "orchestrator",
+    "note": "A hand-launched orchestrator: board reads and moves plus corpus reads, each pinned to one artifact, branch and snapshot. Mint it with `hylla policy mint --serve unbound`.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_board_get": {
+          "presence": "keep",
+          "description": {
+            "override": "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
+          }
+        },
+        "hylla_card_archive": {
+          "presence": "keep",
+          "description": {
+            "override": "Archives a board card: hidden from the board, never deleted."
+          }
+        },
+        "hylla_card_comment": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_card_get": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_card_move": {
+          "presence": "keep",
+          "description": {
+            "override": "Moves a board card to a declared column."
+          }
+        },
+        "hylla_card_unarchive": {
+          "presence": "keep",
+          "description": {
+            "override": "Returns an archived board card to the board."
+          }
+        },
+        "hylla_concept_group": {
+          "presence": "keep",
+          "description": {
+            "override": "Lists concept groups with their member nodes (read-only)."
+          }
+        },
+        "hylla_gdd_commit": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_god_nodes": {
+          "presence": "keep",
+          "description": {
+            "override": "Ranks nodes by total edge degree (read-only)."
+          }
+        },
+        "hylla_graph_edit": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_graph_nav": {
+          "presence": "keep",
+          "description": {
+            "override": "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
+          }
+        },
+        "hylla_graph_stats": {
+          "presence": "keep",
+          "description": {
+            "override": "Exhaustive node/edge counts by kind and confidence tier (read-only)."
+          }
+        },
+        "hylla_imports_find": {
+          "presence": "keep",
+          "description": {
+            "override": "Reverse-lookup: artifacts importing a given import path (read-only)."
+          }
+        },
+        "hylla_ingest": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_node_full": {
+          "presence": "keep",
+          "description": {
+            "override": "Full detail for a single node (read-only)."
+          }
+        },
+        "hylla_query": {
+          "presence": "keep",
+          "description": {
+            "override": "One query mixing keyword, vector and graph parts under declared weights (read-only)."
+          }
+        },
+        "hylla_search": {
+          "presence": "keep",
+          "description": {
+            "override": "Ranked keyword search by default, or vector nearest-neighbour when `mode` is supplied; without activation reinforcement."
+          },
+          "args": {
+            "reinforce": {
+              "pin": false
+            }
+          }
+        },
+        "hylla_shortest_path": {
+          "presence": "keep",
+          "description": {
+            "override": "Fewest-hops directed path between two nodes (read-only)."
+          }
+        },
+        "hylla_skill_list": {
+          "presence": "keep",
+          "description": {
+            "override": "Lists the skills available to this session (read-only)."
+          }
+        },
+        "hylla_skill_run": {
+          "presence": "keep",
+          "description": {
+            "override": "Runs a named .hylla/skills/ skill (read-only provider, never a verdict)."
+          }
+        },
+        "hylla_workflow_run": {
+          "presence": "drop",
+          "description": "passthrough"
+        }
+      }
+    }
+  },
+  {
+    "name": "researcher",
+    "note": "Read-only exploration: search, navigation, analytics and skills. Search reinforcement is pinned off.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_concept_group": {
+          "presence": "keep",
+          "description": {
+            "override": "Lists corpus concept groups with their member nodes (read-only)."
+          }
+        },
+        "hylla_god_nodes": {
+          "presence": "keep",
+          "description": {
+            "override": "Ranks nodes by total edge degree (read-only)."
+          }
+        },
+        "hylla_graph_edit": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_graph_nav": {
+          "presence": "keep",
+          "description": {
+            "override": "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
+          }
+        },
+        "hylla_graph_stats": {
+          "presence": "keep",
+          "description": {
+            "override": "Exhaustive node/edge counts by kind and confidence tier (read-only)."
+          }
+        },
+        "hylla_imports_find": {
+          "presence": "keep",
+          "description": {
+            "override": "Reverse-lookup: artifacts importing a given import path (read-only)."
+          }
+        },
+        "hylla_ingest": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_node_full": {
+          "presence": "keep",
+          "description": {
+            "override": "Full detail for a single node (read-only)."
+          }
+        },
+        "hylla_query": {
+          "presence": "keep",
+          "description": {
+            "override": "One query mixing keyword, vector and graph parts under declared weights (read-only)."
+          }
+        },
+        "hylla_search": {
+          "presence": "keep",
+          "description": {
+            "override": "Ranked keyword search by default, or vector nearest-neighbour when `mode` is supplied; without activation reinforcement."
+          },
+          "args": {
+            "reinforce": {
+              "pin": false
+            }
+          }
+        },
+        "hylla_shadow_copy": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_shadow_diff": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_shadow_merge": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_shortest_path": {
+          "presence": "keep",
+          "description": {
+            "override": "Fewest-hops directed path between two nodes (read-only)."
+          }
+        },
+        "hylla_skill_list": {
+          "presence": "keep",
+          "description": {
+            "override": "Lists the skills available to this spawn (read-only)."
+          }
+        },
+        "hylla_skill_run": {
+          "presence": "keep",
+          "description": {
+            "override": "Runs a named .hylla/skills/ skill (read-only provider, never a verdict)."
+          }
+        },
+        "hylla_submit_concepts": {
+          "presence": "drop",
+          "description": "passthrough"
+        },
+        "hylla_submit_summary": {
+          "presence": "drop",
+          "description": "passthrough"
+        }
+      }
+    }
+  },
+  {
+    "name": "summary",
+    "note": "One summary agent, one node. Keeps only hylla_submit_summary; the mint pins node_id and caller_id. The shipped enrichment route uses it.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_submit_summary": {
+          "presence": "keep",
+          "description": {
+            "override": "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized, or if another caller_id holds the node's claim; an accepted write releases the claim."
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "workflow-step",
+    "note": "One workflow step's agent. Keeps only its own card's tools; the mint pins card_id and agent_id.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_card_ask": {
+          "presence": "keep",
+          "description": {
+            "override": "Asks an open question on this step's card."
+          }
+        },
+        "hylla_card_comment": {
+          "presence": "keep",
+          "description": {
+            "override": "Appends a comment to this step's card."
+          }
+        },
+        "hylla_card_get": {
+          "presence": "keep",
+          "description": {
+            "override": "Reads this step's card: its body, comments, questions and outcome."
+          }
+        },
+        "hylla_card_outcome": {
+          "presence": "keep",
+          "description": {
+            "override": "Records this step's outcome on its card."
+          }
+        }
+      }
+    }
+  }
+]

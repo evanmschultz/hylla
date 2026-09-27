@@ -1,3 +1,4 @@
+import { appStore } from "@/lib/appStore";
 import {
   type AutocompleteProviderId,
   type CustomEndpoint,
@@ -14,10 +15,29 @@ import {
   type SttProvider,
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
+import {
+  AUTO_SAVE_MODE_DEFAULT,
+  type AutoSaveMode,
+  isAutoSaveMode,
+  resolveAutoSaveMode,
+} from "@/modules/settings/autoSaveMode";
+import {
+  checkReplayRing,
+  REPLAY_RING_DEFAULT,
+  REPLAY_RING_KEY,
+  readReplayRing,
+} from "@/modules/settings/replayRing";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import {
+  checkUpdateValue,
+  readUpdatePrefs,
+  UPDATE_DEFAULTS,
+  UPDATE_KEYS,
+  type UpdateFaults,
+  type UpdatePrefs,
+} from "@/modules/settings/updates";
 import type { KeyBinding, ShortcutId } from "@/modules/shortcuts/shortcuts";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { LazyStore } from "@tauri-apps/plugin-store";
 
 export type ThemePref = "system" | "light" | "dark";
 
@@ -163,12 +183,16 @@ export type Preferences = {
    */
   phoneTerminalFontSize: number;
   terminalScrollback: number;
+  /** Bytes each terminal keeps for a reload to bring back. */
+  terminalReplayRingBytes: number;
+  /** A stored ring size no terminal can open with; never written, only shown. */
+  terminalReplayRingFault: string | null;
   lastWslDistro: string | null;
   zoomLevel: number;
   agentNotifications: boolean;
   defaultWorkspaceEnv: string;
   shortcuts: Record<ShortcutId, KeyBinding[]>;
-  editorAutoSave: boolean;
+  editorAutoSaveMode: AutoSaveMode;
   editorAutoSaveDelay: number;
   editorFormatOnSave: boolean;
   editorFormatter: EditorFormatter;
@@ -178,7 +202,10 @@ export type Preferences = {
   editorCustomFormatCommand: string;
   lspActivation: Record<string, LspActivation>;
   lspCustomServers: LspCustomServer[];
-};
+} & UpdatePrefs & {
+    /** Stored update values no code knows; never written, only shown. */
+    updateFaults: UpdateFaults;
+  };
 
 export type EditorFormatter =
   | "lsp"
@@ -204,7 +231,6 @@ export type LspCustomServer = {
   rootMarkers: string[];
 };
 
-const STORE_PATH = "terax-settings.json";
 const KEY_THEME = "theme";
 const KEY_THEME_ID = "themeId";
 const KEY_BG_KIND = "backgroundKind";
@@ -258,7 +284,12 @@ const KEY_ZOOM_LEVEL = "zoomLevel";
 const KEY_AGENT_NOTIFICATIONS = "agentNotifications";
 const KEY_DEFAULT_WORKSPACE_ENV = "defaultWorkspaceEnv";
 const KEY_SHORTCUTS = "shortcuts";
-const KEY_EDITOR_AUTO_SAVE = "editorAutoSave";
+/**
+ * Kept as a boolean mirror of the mode for older builds, which know only
+ * this key. Never holds a mode string: an old build would read it as `true`.
+ */
+const LEGACY_KEY_EDITOR_AUTO_SAVE = "editorAutoSave";
+const KEY_EDITOR_AUTO_SAVE_MODE = "editorAutoSaveMode";
 const KEY_EDITOR_AUTO_SAVE_DELAY = "editorAutoSaveDelay";
 const KEY_EDITOR_FORMAT_ON_SAVE = "editorFormatOnSave";
 const KEY_EDITOR_FORMATTER = "editorFormatter";
@@ -274,7 +305,7 @@ export const TERMINAL_FONT_SIZE_MIN = 8;
 export const TERMINAL_FONT_SIZE_MAX = 32;
 
 export const TERMINAL_FONT_SIZES = [
-  10, 12, 13, 14, 15, 16, 18, 20, 22, 24,
+  10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24,
 ] as const;
 
 export const EDITOR_FONT_SIZE_DEFAULT = 13;
@@ -337,12 +368,14 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
   phoneTerminalFontSize: PHONE_TERMINAL_FONT_SIZE_DEFAULT,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
+  terminalReplayRingBytes: REPLAY_RING_DEFAULT,
+  terminalReplayRingFault: null,
   lastWslDistro: null,
   zoomLevel: 1.0,
   agentNotifications: true,
   defaultWorkspaceEnv: "local",
   shortcuts: {} as Record<ShortcutId, KeyBinding[]>,
-  editorAutoSave: false,
+  editorAutoSaveMode: AUTO_SAVE_MODE_DEFAULT,
   editorAutoSaveDelay: 1000,
   editorFormatOnSave: false,
   editorFormatter: "lsp",
@@ -350,14 +383,14 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorCustomFormatCommand: "",
   lspActivation: {},
   lspCustomServers: [],
+  ...UPDATE_DEFAULTS,
+  updateFaults: {},
 };
 
-const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 200 });
+const store = appStore("settings");
 
-// LazyStore.onChange only fires within the writing process. The settings
-// page lives in a separate webview, so writes there never reach the main
-// window's subscribers. Mirror every setter through a Tauri event so any
-// window can listen.
+// The settings page lives in a separate webview. Every setter emits a Tauri
+// event, which reaches every window's listener, the writer's own included.
 const PREFS_CHANGED_EVENT = "terax://prefs-changed";
 
 async function writePref<T>(key: string, value: T): Promise<void> {
@@ -372,7 +405,17 @@ export async function loadPreferences(): Promise<Preferences> {
   const entries = await store.entries();
   const map = new Map<string, unknown>(entries);
   const get = <T>(k: string): T | undefined => map.get(k) as T | undefined;
+  const updates = readUpdatePrefs((k) => map.get(k));
+  for (const fault of Object.values(updates.faults)) {
+    console.error(`[hylla] ${fault}`);
+  }
+  const ring = readReplayRing(map.get(REPLAY_RING_KEY));
+  if (ring.fault) console.error(`[hylla] ${ring.fault}`);
   return {
+    ...updates.prefs,
+    updateFaults: updates.faults,
+    terminalReplayRingBytes: ring.bytes,
+    terminalReplayRingFault: ring.fault,
     theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
     themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
     backgroundKind:
@@ -516,8 +559,10 @@ export async function loadPreferences(): Promise<Preferences> {
     shortcuts:
       get<Record<ShortcutId, KeyBinding[]>>(KEY_SHORTCUTS) ??
       DEFAULT_PREFERENCES.shortcuts,
-    editorAutoSave:
-      get<boolean>(KEY_EDITOR_AUTO_SAVE) ?? DEFAULT_PREFERENCES.editorAutoSave,
+    editorAutoSaveMode: resolveAutoSaveMode(
+      get<unknown>(KEY_EDITOR_AUTO_SAVE_MODE),
+      get<unknown>(LEGACY_KEY_EDITOR_AUTO_SAVE),
+    ),
     editorAutoSaveDelay: clampAutoSaveDelay(
       get<number>(KEY_EDITOR_AUTO_SAVE_DELAY) ??
         DEFAULT_PREFERENCES.editorAutoSaveDelay,
@@ -753,7 +798,21 @@ export async function setTerminalFontFamily(value: string): Promise<void> {
   await writePref(KEY_TERMINAL_FONT_FAMILY, value.trim());
 }
 
-const TERMINAL_FONT_WEIGHT_VALUES = new Set(["normal", "500", "600", "bold"]);
+/** One list feeds both the picker and the allowlist, so a weight offered is a
+ * weight that survives reload. */
+export const TERMINAL_FONT_WEIGHTS = [
+  { value: "100", label: "Thin" },
+  { value: "200", label: "Extra-Light" },
+  { value: "300", label: "Light" },
+  { value: "normal", label: "Normal" },
+  { value: "500", label: "Medium" },
+  { value: "600", label: "Semi-Bold" },
+  { value: "bold", label: "Bold" },
+] as const;
+
+const TERMINAL_FONT_WEIGHT_VALUES = new Set<string>(
+  TERMINAL_FONT_WEIGHTS.map((w) => w.value),
+);
 
 export function coerceFontWeight(value: string): string {
   const v = value.trim();
@@ -820,6 +879,11 @@ export async function setTerminalScrollback(value: number): Promise<void> {
   await writePref(KEY_TERMINAL_SCROLLBACK, clampScrollback(value));
 }
 
+/** Refuses, and stores nothing, for a size no terminal can open with. */
+export async function setTerminalReplayRingBytes(value: number): Promise<void> {
+  await writePref(REPLAY_RING_KEY, checkReplayRing(value));
+}
+
 export async function setLastWslDistro(value: string | null): Promise<void> {
   await writePref(KEY_LAST_WSL_DISTRO, value);
 }
@@ -839,8 +903,14 @@ export function clampAutoSaveDelay(v: number): number {
   );
 }
 
-export async function setEditorAutoSave(value: boolean): Promise<void> {
-  await writePref(KEY_EDITOR_AUTO_SAVE, value);
+export async function setEditorAutoSaveMode(
+  value: AutoSaveMode,
+): Promise<void> {
+  if (!isAutoSaveMode(value)) {
+    throw new Error(`unknown auto save mode: ${String(value)}`);
+  }
+  await writePref(KEY_EDITOR_AUTO_SAVE_MODE, value);
+  await writePref(LEGACY_KEY_EDITOR_AUTO_SAVE, value === "afterDelay");
 }
 
 export async function setEditorAutoSaveDelay(value: number): Promise<void> {
@@ -885,6 +955,14 @@ export async function setShortcuts(
 
 export async function resetShortcuts(): Promise<void> {
   await writePref(KEY_SHORTCUTS, DEFAULT_PREFERENCES.shortcuts);
+}
+
+/** Refuses, and stores nothing, for a value outside the declared list. */
+export async function setUpdatePref<K extends keyof UpdatePrefs>(
+  pref: K,
+  value: UpdatePrefs[K],
+): Promise<void> {
+  await writePref(UPDATE_KEYS[pref], checkUpdateValue(pref, value));
 }
 
 export type PrefKey = keyof Preferences;
@@ -939,12 +1017,13 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
     [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
     [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
+    [REPLAY_RING_KEY]: "terminalReplayRingBytes",
     [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
     [KEY_ZOOM_LEVEL]: "zoomLevel",
     [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
     [KEY_DEFAULT_WORKSPACE_ENV]: "defaultWorkspaceEnv",
     [KEY_SHORTCUTS]: "shortcuts",
-    [KEY_EDITOR_AUTO_SAVE]: "editorAutoSave",
+    [KEY_EDITOR_AUTO_SAVE_MODE]: "editorAutoSaveMode",
     [KEY_EDITOR_AUTO_SAVE_DELAY]: "editorAutoSaveDelay",
     [KEY_EDITOR_FORMAT_ON_SAVE]: "editorFormatOnSave",
     [KEY_EDITOR_FORMATTER]: "editorFormatter",
@@ -952,24 +1031,14 @@ export async function onPreferencesChange(
     [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
     [KEY_LSP_ACTIVATION]: "lspActivation",
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
+    [UPDATE_KEYS.updateMode]: "updateMode",
+    [UPDATE_KEYS.updateChannel]: "updateChannel",
+    [UPDATE_KEYS.updateApply]: "updateApply",
   };
-  // Same-process writes still fire onChange immediately; cross-window writes
-  // arrive via the Tauri event emitted by writePref().
-  const unsubLocal = await store.onChange<unknown>((key, value) => {
-    const mapped = map[key];
-    if (mapped) cb(mapped, value);
+  return listen<{ key: string; value: unknown }>(PREFS_CHANGED_EVENT, (e) => {
+    const mapped = map[e.payload.key];
+    if (mapped) cb(mapped, e.payload.value);
   });
-  const unsubEvent = await listen<{ key: string; value: unknown }>(
-    PREFS_CHANGED_EVENT,
-    (e) => {
-      const mapped = map[e.payload.key];
-      if (mapped) cb(mapped, e.payload.value);
-    },
-  );
-  return () => {
-    unsubLocal();
-    unsubEvent();
-  };
 }
 
 // API key changes are stored in OS keychain (not the prefs store),
