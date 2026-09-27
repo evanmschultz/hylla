@@ -1,7 +1,7 @@
 //! The app's own stores — preferences, spaces, AI sessions, todos, agents and
 //! snippets — kept in settings.db, one row per store holding its whole object.
 //!
-//! One row per store makes the move from the forked build's `terax-*.json`
+//! One row per store makes the move from an older build's per-store JSON
 //! files a single create-only statement per file: it either lands whole or not
 //! at all, and a row that exists is never overwritten, so the move happens once.
 //! The old file is left where it was; nothing reads it again.
@@ -15,7 +15,8 @@ use serde_json::{Map, Value};
 use tauri::{plugin::TauriPlugin, Manager, Runtime, State};
 use tokio::sync::Mutex;
 
-/// A store's name and the file the forked build kept it in.
+/// A store's name and the legacy file an older build kept it in; `forked_file`
+/// is read only by [`carry_forked_files`].
 pub struct StoreName {
     pub name: &'static str,
     pub forked_file: &'static str,
@@ -253,6 +254,15 @@ mod tests {
         SettingsDb::open_in_memory().await.expect("open settings")
     }
 
+    /// The older build's file for `store`, from the one legacy table.
+    fn forked(store: &str) -> &'static str {
+        STORES
+            .iter()
+            .find(|s| s.name == store)
+            .map(|s| s.forked_file)
+            .expect("a known store")
+    }
+
     async fn row(db: &SettingsDb, store: &str) -> Option<Value> {
         db.setting_get(&row_key(store))
             .await
@@ -264,25 +274,21 @@ mod tests {
     async fn a_forked_file_moves_whole_into_its_row_and_stays_on_disk() {
         let dir = TempDir::new().unwrap();
         let saved = json!({"themeId": "nord", "vimMode": true, "customEndpoints": [{"id": "a"}]});
-        std::fs::write(dir.path().join("terax-settings.json"), saved.to_string()).unwrap();
+        std::fs::write(dir.path().join(forked("settings")), saved.to_string()).unwrap();
         let db = db().await;
 
         let carried = carry_forked_files(&db, dir.path()).await.unwrap();
 
-        assert_eq!(carried, vec!["terax-settings.json"]);
+        assert_eq!(carried, vec![forked("settings")]);
         assert_eq!(row(&db, "settings").await, Some(saved));
-        assert!(dir.path().join("terax-settings.json").exists());
+        assert!(dir.path().join(forked("settings")).exists());
         assert_eq!(row(&db, "spaces").await, None, "no file, no row");
     }
 
     #[tokio::test]
     async fn the_move_happens_once_and_never_overwrites_a_row() {
         let dir = TempDir::new().unwrap();
-        std::fs::write(
-            dir.path().join("terax-spaces.json"),
-            r#"{"activeId":"old"}"#,
-        )
-        .unwrap();
+        std::fs::write(dir.path().join(forked("spaces")), r#"{"activeId":"old"}"#).unwrap();
         let db = db().await;
         carry_forked_files(&db, dir.path()).await.unwrap();
 
@@ -305,19 +311,19 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_forked_file_refuses_and_writes_nothing() {
         let dir = TempDir::new().unwrap();
-        std::fs::write(dir.path().join("terax-ai-todos.json"), "{ not json").unwrap();
-        std::fs::write(dir.path().join("terax-ai-agents.json"), "[1, 2]").unwrap();
+        std::fs::write(dir.path().join(forked("ai-todos")), "{ not json").unwrap();
+        std::fs::write(dir.path().join(forked("ai-agents")), "[1, 2]").unwrap();
         let db = db().await;
 
         let err = carry_forked_files(&db, dir.path()).await.unwrap_err();
-        assert!(err.contains("terax-ai-todos.json"), "{err}");
+        assert!(err.contains(forked("ai-todos")), "{err}");
         assert!(
             err.ends_with("Fix or remove that file, then start Hylla again."),
             "{err}"
         );
         assert_eq!(row(&db, "ai-todos").await, None);
 
-        std::fs::remove_file(dir.path().join("terax-ai-todos.json")).unwrap();
+        std::fs::remove_file(dir.path().join(forked("ai-todos"))).unwrap();
         let err = carry_forked_files(&db, dir.path()).await.unwrap_err();
         assert!(err.contains("does not hold an object"), "{err}");
         assert_eq!(row(&db, "ai-agents").await, None);
@@ -354,7 +360,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_store_is_refused() {
         let stores = AppStores::new(db().await);
-        let err = stores.entries("terax-settings.json").await.unwrap_err();
+        let err = stores.entries(forked("settings")).await.unwrap_err();
         assert!(err.contains("no app store"), "{err}");
         assert!(stores.set("nope", "k".into(), json!(1)).await.is_err());
     }
@@ -380,8 +386,7 @@ mod tests {
                 "{} is not in APP_STORES",
                 store.name
             );
-            assert!(store.forked_file.starts_with("terax-"));
-            assert!(!store.name.contains("terax"));
+            assert_ne!(store.forked_file, store.name);
         }
     }
 }

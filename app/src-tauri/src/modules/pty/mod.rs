@@ -163,7 +163,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
     if exited {
         if let Some(s) = state.take(id) {
             thread::Builder::new()
-                .name(format!("terax-pty-drop-{id}"))
+                .name(format!("hylla-pty-drop-{id}"))
                 .spawn(move || session::drop_session(s))
                 .expect("spawn pty drop thread");
         }
@@ -482,7 +482,7 @@ fn close_session(id: u32, s: Arc<Session>) {
     // Detached: on Windows `ClosePseudoConsole` can block until conhost
     // drains, which would freeze this Tauri worker thread and stall IPC.
     thread::Builder::new()
-        .name(format!("terax-pty-drop-{id}"))
+        .name(format!("hylla-pty-drop-{id}"))
         .spawn(move || {
             let t0 = std::time::Instant::now();
             session::drop_session(s);
@@ -723,7 +723,7 @@ fn reap_unclaimed(sessions: &Sessions, keep: &[u32]) -> usize {
             log::debug!("pty reap: kill id={id} returned {e}");
         }
         thread::Builder::new()
-            .name(format!("terax-pty-drop-{id}"))
+            .name(format!("hylla-pty-drop-{id}"))
             .spawn(move || session::drop_session(s))
             .expect("spawn pty drop thread");
     }

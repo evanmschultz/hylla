@@ -28,8 +28,9 @@ const USER_ZDOTDIR_ENV: &str = "HYLLA_USER_ZDOTDIR";
 const CACHE_DIR: &str = "hylla";
 /// Written into fish's conf.d, which every fish session sources.
 const FISH_CONF_FILE: &str = "hylla.fish";
-/// The conf.d file the forked build installed, and the first line that proves
-/// it is that file and not one the user named the same way.
+/// Legacy: the conf.d file an older build installed, and the first line that
+/// proves it is that file and not one the user named the same way. Read only
+/// by [`retire_forked_fish_init`].
 const FORKED_FISH_CONF_FILE: &str = "terax.fish";
 const FORKED_FISH_HEADER: &str = "# terax-shell-integration (fish)\n";
 
@@ -1123,8 +1124,8 @@ fn which_in_path(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::{
         apply_common, retire_forked_fish_init, sanitize_shell_override, BLOCKS_ENV, CACHE_DIR,
-        FISH_CONF_FILE, FISH_REINSTALL_PROMPT, FORKED_FISH_CONF_FILE, TERMINAL_ENV,
-        USER_ZDOTDIR_ENV,
+        FISH_CONF_FILE, FISH_REINSTALL_PROMPT, FORKED_FISH_CONF_FILE, FORKED_FISH_HEADER,
+        TERMINAL_ENV, USER_ZDOTDIR_ENV,
     };
     use portable_pty::CommandBuilder;
 
@@ -1276,14 +1277,23 @@ mod tests {
             set.contains(&("HYLLA_BLOCKS".into(), "1".into())),
             "{set:?}"
         );
+        let fork = forked_name();
         assert!(
-            set.iter().all(|(k, _)| !k.to_lowercase().contains("terax")),
+            set.iter().all(|(k, _)| !k.to_lowercase().contains(&fork)),
             "{set:?}"
         );
     }
 
+    /// The older build's name, taken from the one legacy constant that holds it.
+    fn forked_name() -> String {
+        FORKED_FISH_CONF_FILE
+            .trim_end_matches(".fish")
+            .to_lowercase()
+    }
+
     #[test]
     fn no_injected_name_or_path_carries_the_fork() {
+        let fork = forked_name();
         for name in [
             TERMINAL_ENV,
             BLOCKS_ENV,
@@ -1292,10 +1302,10 @@ mod tests {
             FISH_CONF_FILE,
             FISH_REINSTALL_PROMPT,
         ] {
-            assert!(!name.to_lowercase().contains("terax"), "{name}");
+            assert!(!name.to_lowercase().contains(&fork), "{name}");
         }
         for (file, body) in SCRIPTS {
-            assert!(!body.to_lowercase().contains("terax"), "{file}");
+            assert!(!body.to_lowercase().contains(&fork), "{file}");
         }
     }
 
@@ -1331,13 +1341,17 @@ mod tests {
 
         retire_forked_fish_init(dir.path()).unwrap();
 
-        std::fs::write(&forked, "# my own terax.fish\nset -g x 1\n").unwrap();
+        std::fs::write(
+            &forked,
+            format!("# my own {FORKED_FISH_CONF_FILE}\nset -g x 1\n"),
+        )
+        .unwrap();
         retire_forked_fish_init(dir.path()).unwrap();
         assert!(forked.exists(), "a user's file of the same name is kept");
 
         std::fs::write(
             &forked,
-            "# terax-shell-integration (fish)\r\nif not set -q TERAX_TERMINAL\r\n",
+            format!("{}set -g x 1\r\n", FORKED_FISH_HEADER.replace('\n', "\r\n")),
         )
         .unwrap();
         retire_forked_fish_init(dir.path()).unwrap();

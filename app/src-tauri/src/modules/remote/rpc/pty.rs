@@ -116,7 +116,16 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
                     format!("terminal_take: pty {id} is not attached by this connection")
                 })?;
                 share::claim(id, &me, held.typing_hold()).map_err(|held| held.to_string())?;
-                Ok(Reply::Json(Value::Null))
+                log::info!(
+                    "remote: {} (connection {}) took control of terminal {id}",
+                    me.device,
+                    me.connection
+                );
+                // The answer is the owner itself: a phone whose owner event is
+                // lost still learns it holds the terminal it just took.
+                serde_json::to_value(share::owner_of(id))
+                    .map(Reply::Json)
+                    .map_err(|e| e.to_string())
             });
         async move { answer }
     });

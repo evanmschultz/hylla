@@ -907,8 +907,8 @@ mod tests {
         std::fs::write(&outside, b"untouched").unwrap();
 
         let target = dir.path().join("note.txt");
-        // Pre-stage a symlink at the legacy deterministic staging path.
-        let legacy = dir.path().join(".note.txt.terax.tmp");
+        // Pre-stage a symlink at a predictable staging path.
+        let legacy = dir.path().join(".note.txt.hylla.tmp");
         symlink(&outside, &legacy).unwrap();
 
         write_atomic(&target, b"payload").unwrap();

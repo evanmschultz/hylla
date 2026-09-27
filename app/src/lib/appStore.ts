@@ -6,22 +6,56 @@ import { LazyStore } from "@tauri-apps/plugin-store";
  * The app's own stores. On the desktop each is one settings.db row, moved there
  * from the forked build's file once by the host (`src-tauri/src/app_store.rs`,
  * which lists the same names). The phone has no settings.db yet, so it keeps
- * its own store file under the name it has always had.
+ * each store in its own file.
  */
 export const APP_STORES = {
-  settings: { name: "settings", phoneFile: "terax-settings.json" },
+  settings: { name: "settings", phoneFile: "hylla-settings.json" },
   spaces: {
     name: "spaces",
-    phoneFile: "terax-spaces.json",
+    phoneFile: "hylla-spaces.json",
     phoneAutoSave: 500,
   },
-  aiSessions: { name: "ai-sessions", phoneFile: "terax-ai-sessions.json" },
-  aiTodos: { name: "ai-todos", phoneFile: "terax-ai-todos.json" },
-  aiAgents: { name: "ai-agents", phoneFile: "terax-ai-agents.json" },
-  aiSnippets: { name: "ai-snippets", phoneFile: "terax-ai-snippets.json" },
+  aiSessions: { name: "ai-sessions", phoneFile: "hylla-ai-sessions.json" },
+  aiTodos: { name: "ai-todos", phoneFile: "hylla-ai-todos.json" },
+  aiAgents: { name: "ai-agents", phoneFile: "hylla-ai-agents.json" },
+  aiSnippets: { name: "ai-snippets", phoneFile: "hylla-ai-snippets.json" },
 } as const;
 
 export type AppStoreId = keyof typeof APP_STORES;
+
+/** The file the forked app kept each phone store in. Read only to carry it. */
+export const LEGACY_PHONE_FILES: Readonly<Record<AppStoreId, string>> = {
+  settings: "terax-settings.json",
+  spaces: "terax-spaces.json",
+  aiSessions: "terax-ai-sessions.json",
+  aiTodos: "terax-ai-todos.json",
+  aiAgents: "terax-ai-agents.json",
+  aiSnippets: "terax-ai-snippets.json",
+};
+
+/**
+ * Moves the forked app's phone store into the current file. The plugin
+ * auto-saves on every `set`, so an interrupted carry can leave the current file
+ * holding only part of the old one: every old key the current file lacks is
+ * therefore copied in, a key it already holds keeps its current value, and the
+ * old file is emptied only once the current one is saved holding every old key.
+ * Emptying it then stops a key removed later from coming back.
+ */
+export async function carryLegacyPhoneFile(
+  current: LazyStore,
+  legacyFile: string,
+): Promise<void> {
+  const old = new LazyStore(legacyFile, { defaults: {}, autoSave: false });
+  const entries = await old.entries();
+  if (entries.length === 0) return;
+  const held = new Set((await current.entries()).map(([key]) => key));
+  for (const [key, value] of entries) {
+    if (!held.has(key)) await current.set(key, value);
+  }
+  await current.save();
+  await old.clear();
+  await old.save();
+}
 
 export interface AppStore {
   get<T>(key: string): Promise<T | undefined>;
@@ -50,14 +84,41 @@ function desktopStore(store: string): AppStore {
   };
 }
 
-function phoneStore(file: string, autoSave: number): AppStore {
+function phoneStore(
+  file: string,
+  legacyFile: string,
+  autoSave: number,
+): AppStore {
   const lazy = new LazyStore(file, { defaults: {}, autoSave });
+  // Every call waits on the carry, so nothing reads the store before it holds
+  // what the old file had. A failed carry fails every call this launch: the
+  // store's memory may hold half of it, and the next launch retries clean.
+  let carried: Promise<void> | null = null;
+  const ready = () => {
+    carried ??= carryLegacyPhoneFile(lazy, legacyFile);
+    return carried;
+  };
   return {
-    get: (key) => lazy.get(key),
-    set: (key, value) => lazy.set(key, value),
-    delete: (key) => lazy.delete(key),
-    entries: () => lazy.entries(),
-    save: () => lazy.save(),
+    async get<T>(key: string) {
+      await ready();
+      return lazy.get<T>(key);
+    },
+    async set(key, value) {
+      await ready();
+      return lazy.set(key, value);
+    },
+    async delete(key) {
+      await ready();
+      return lazy.delete(key);
+    },
+    async entries<T>() {
+      await ready();
+      return lazy.entries<T>();
+    },
+    async save() {
+      await ready();
+      return lazy.save();
+    },
   };
 }
 
@@ -65,6 +126,10 @@ export function appStore(id: AppStoreId): AppStore {
   const spec: { name: string; phoneFile: string; phoneAutoSave?: number } =
     APP_STORES[id];
   return isPhoneBuild()
-    ? phoneStore(spec.phoneFile, spec.phoneAutoSave ?? 200)
+    ? phoneStore(
+        spec.phoneFile,
+        LEGACY_PHONE_FILES[id],
+        spec.phoneAutoSave ?? 200,
+      )
     : desktopStore(spec.name);
 }

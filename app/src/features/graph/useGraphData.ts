@@ -18,7 +18,7 @@
  * store is in `error` force-refetches to clear the alert even if the marker did
  * not move.
  *
- * StrictMode (terax-inherited React 19 double-mount): the effect is idempotent
+ * StrictMode (React 19 double-mount): the effect is idempotent
  * and its cleanup is exact — `AbortController` gates every post-await store
  * write so an aborted (first) mount can never write, and only the surviving
  * mount keeps its interval, so exactly ONE poll chain runs at steady state.

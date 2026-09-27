@@ -15,7 +15,7 @@ use super::shell_init;
 use super::Owner;
 use crate::modules::workspace::WorkspaceEnv;
 
-const AGENT_EVENT: &str = "terax:agent-signal";
+const AGENT_EVENT: &str = "hylla:agent-signal";
 
 // Flusher coalesces a short window after first-byte arrival so we send chunks,
 // not single bytes. MAX_IDLE is only a safety net for missed signals.
@@ -351,7 +351,7 @@ pub(super) fn spawn_command(
     } = host;
     let first_byte_r = first_byte;
     let reader_thread = thread::Builder::new()
-        .name("terax-pty-reader".into())
+        .name("hylla-pty-reader".into())
         .spawn(move || {
             let mut buf = [0u8; READ_BUF];
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
@@ -408,7 +408,7 @@ pub(super) fn spawn_command(
     let done_f = done.clone();
     let fanout_f = fanout.clone();
     thread::Builder::new()
-        .name("terax-pty-flusher".into())
+        .name("hylla-pty-flusher".into())
         .spawn(move || {
             run_flusher(&pending_f, &done_f, |chunk| {
                 let mut sink = lock_sink(&sink_f);
@@ -426,7 +426,7 @@ pub(super) fn spawn_command(
     let fanout_e = fanout;
     let exited_w = exited;
     thread::Builder::new()
-        .name("terax-pty-waiter".into())
+        .name("hylla-pty-waiter".into())
         .spawn(move || {
             let code = match child.wait() {
                 Ok(status) => status.exit_code() as i32,

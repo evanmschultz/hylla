@@ -13,7 +13,7 @@ import ReactDOM from "react-dom/client";
  * (vite rolldownOptions.input.graph).
  *
  * StrictMode ON: the WebGL renderer mount MUST survive React 19 strict
- * double-invoke (terax-inherited). This shell proves the Suspense/error-boundary
+ * double-invoke. This shell proves the Suspense/error-boundary
  * scaffold double-mounts clean; GraphCanvas owns its renderer's own safety.
  *
  * NO ThemeProvider here: its store bootstrap calls Tauri `invoke`, which throws

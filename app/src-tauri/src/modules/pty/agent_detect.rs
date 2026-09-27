@@ -380,10 +380,11 @@ mod tests {
     }
 
     #[test]
-    fn the_forked_marker_is_not_a_second_spelling() {
+    fn the_legacy_marker_is_not_a_second_spelling() {
+        let legacy = crate::modules::agent::LEGACY_MARKERS[0];
         let mut d = AgentDetector::new();
-        assert!(run(&mut d, &osc("777;notify;Terax;attention")).is_empty());
-        assert!(run(&mut d, &osc("777;notify;Terax;codex;working")).is_empty());
+        assert!(run(&mut d, &osc(&format!("777;{legacy}attention"))).is_empty());
+        assert!(run(&mut d, &osc(&format!("777;{legacy}codex;working"))).is_empty());
     }
 
     #[test]

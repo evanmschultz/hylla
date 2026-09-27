@@ -56,7 +56,7 @@ const LOCAL_PREFIXES = [
 // listener never hears them, and the desktop's same-named events are not the phone's state.
 const PHONE_EMITTED_EVENTS: ReadonlySet<string> = new Set([
   "store://change",
-  "terax://prefs-changed",
+  "hylla://prefs-changed",
   "hylla://question-link",
 ]);
 const LISTEN_COMMANDS = new Set([
@@ -79,9 +79,98 @@ const disconnected: Invoker = (cmd) =>
 
 let remote: Invoker = disconnected;
 
-/** Installs the paired-link invoker; `null` returns to refusing every desktop command. */
+/**
+ * A desktop listener lives on one connection, and the desktop drops it when
+ * that connection ends. The phone's own id stays put, so a caller's `unlisten`
+ * still names it after the link is rebuilt under a new desktop id.
+ */
+type DesktopListener = {
+  args: InvokeArgs & { event: string };
+  /** The id on the current link; null until that link has answered. */
+  remoteId: number | null;
+};
+
+const desktopListeners = new Map<number, DesktopListener>();
+let nextListenerId = 1;
+let linkGeneration = 0;
+
+/** A dropped link, which the next link's re-registration answers. */
+function isDrop(e: unknown): boolean {
+  if (e instanceof RemoteNotConnected) return true;
+  const err = e as { name?: unknown; kind?: unknown } | null;
+  return err?.name === "RemoteError" && err.kind === "disconnected";
+}
+
+function register(id: number, entry: DesktopListener): Promise<void> {
+  const via = remote;
+  const generation = linkGeneration;
+  return via<number>("plugin:event|listen", entry.args).then((remoteId) => {
+    if (generation === linkGeneration && desktopListeners.get(id) === entry) {
+      entry.remoteId = remoteId;
+      return;
+    }
+    // Unlistened or relinked meanwhile: this desktop listener serves nobody.
+    via("plugin:event|unlisten", {
+      event: entry.args.event,
+      eventId: remoteId,
+    }).catch(() => {});
+  });
+}
+
+function listenOnDesktop(args: DesktopListener["args"]): Promise<number> {
+  const id = nextListenerId++;
+  const entry: DesktopListener = { args, remoteId: null };
+  desktopListeners.set(id, entry);
+  if (remote === disconnected) return Promise.resolve(id);
+  return register(id, entry).then(
+    () => id,
+    (e: unknown) => {
+      if (isDrop(e)) return id;
+      desktopListeners.delete(id);
+      throw e;
+    },
+  );
+}
+
+function unlistenOnDesktop(
+  cmd: string,
+  args: InvokeArgs & { eventId?: unknown },
+): Promise<void> {
+  const entry =
+    typeof args.eventId === "number"
+      ? desktopListeners.get(args.eventId)
+      : undefined;
+  if (entry === undefined) return remote<void>(cmd, args);
+  desktopListeners.delete(args.eventId as number);
+  // Not yet on this link: an in-flight registration unlistens itself.
+  if (entry.remoteId === null) return Promise.resolve();
+  return remote<void>(cmd, { ...args, eventId: entry.remoteId });
+}
+
+/**
+ * Installs the paired-link invoker; `null` returns to refusing every desktop
+ * command. Every desktop listener is registered again on a new link.
+ */
 export function setRemoteInvoker(invoker: Invoker | null): void {
   remote = invoker ?? disconnected;
+  linkGeneration++;
+  for (const entry of desktopListeners.values()) entry.remoteId = null;
+  if (invoker === null) return;
+  for (const [id, entry] of desktopListeners) {
+    register(id, entry).catch((e: unknown) => {
+      if (isDrop(e)) return;
+      desktopListeners.delete(id);
+      console.error(
+        `desktop listener for ${entry.args.event} was refused on the new link`,
+        e,
+      );
+    });
+  }
+}
+
+/** Forgets every desktop listener, as a fresh page starts. */
+export function forgetDesktopListeners(): void {
+  desktopListeners.clear();
 }
 
 /** A desktop command the phone must never send, whatever reaches for it. */
@@ -123,5 +212,12 @@ export function route<T>(
 ): Promise<T> {
   const why = refusal(cmd);
   if (why !== undefined) return Promise.reject(new PhoneRefused(cmd, why));
-  return (isPhoneLocal(cmd, args) ? local : remote)<T>(cmd, args, options);
+  if (isPhoneLocal(cmd, args)) return local<T>(cmd, args, options);
+  if (cmd === "plugin:event|listen") {
+    return listenOnDesktop(args as DesktopListener["args"]) as Promise<T>;
+  }
+  if (cmd === "plugin:event|unlisten") {
+    return unlistenOnDesktop(cmd, args as InvokeArgs) as Promise<T>;
+  }
+  return remote<T>(cmd, args, options);
 }

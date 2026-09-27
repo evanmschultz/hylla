@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
+import { LEGACY_LOCAL_KEYS, LOCAL_KEYS } from "@/lib/storageNames";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { paintStoredTheme, readFastMode, readFastThemeId } from "./fastPath";
 import { getDefaultTheme } from "./themes";
 
-const MODE_KEY = "terax-ui-theme-shadow";
-const THEME_ID_KEY = "terax-ui-theme-id-shadow";
+const MODE_KEY = LOCAL_KEYS.themeMode;
+const THEME_ID_KEY = LOCAL_KEYS.themeId;
 
 function fakeStorage() {
   const map = new Map<string, string>();
@@ -94,6 +95,15 @@ describe("paintStoredTheme", () => {
     window.localStorage.setItem(THEME_ID_KEY, "nord");
     expect(readFastMode("dark")).toBe("light");
     expect(readFastThemeId("terax-default")).toBe("nord");
+  });
+
+  it("carries the mode and theme an older build stored", () => {
+    window.localStorage.setItem(LEGACY_LOCAL_KEYS[MODE_KEY], "light");
+    window.localStorage.setItem(LEGACY_LOCAL_KEYS[THEME_ID_KEY], "nord");
+    expect(readFastMode("dark")).toBe("light");
+    expect(readFastThemeId("kanagawa")).toBe("nord");
+    expect(window.localStorage.getItem(MODE_KEY)).toBe("light");
+    expect(window.localStorage.getItem(THEME_ID_KEY)).toBe("nord");
   });
 
   it("refuses a stored mode it does not recognise", () => {

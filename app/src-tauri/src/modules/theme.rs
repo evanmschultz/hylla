@@ -27,8 +27,10 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tempfile::Builder as TempFileBuilder;
 
 const SCHEMA_VERSION: u32 = 1;
-const STATE_DIR: &str = "terax-theme-authority-v1";
-const LOCK_FILE: &str = "terax-theme-authority-v1.lock";
+const STATE_DIR: &str = "hylla-theme-authority-v1";
+const LOCK_FILE: &str = "hylla-theme-authority-v1.lock";
+/// Where an older build kept [`STATE_DIR`]. Read only by [`carry_legacy_state_dir`].
+const LEGACY_STATE_DIR: &str = "terax-theme-authority-v1";
 const STATE_PREFIX: &str = "state-";
 const STATE_SUFFIX: &str = ".json";
 const TEMP_STATE_PREFIX: &str = ".theme-state-tmp-";
@@ -43,7 +45,7 @@ const MAX_MUTATION_RECEIPTS: usize = 256;
 const MAX_STATE_DIR_ENTRIES: usize = 1_024;
 const MAX_SAFE_INTEGER_REVISION: u64 = 9_007_199_254_740_991;
 const RETAINED_STATE_REVISIONS: usize = 2;
-const CHANGED_EVENT: &str = "terax://theme-authority-changed";
+const CHANGED_EVENT: &str = "hylla://theme-authority-changed";
 
 const BUILTIN_THEME_IDS: &[&str] = &[
     "terax-default",
@@ -1132,11 +1134,56 @@ fn migrate(paths: &AuthorityPaths) -> Result<ThemeAuthorityDocument, String> {
     Ok(document)
 }
 
+/// Moves an older build's authority directory to [`STATE_DIR`] when only the old
+/// one exists, so a user's themes and selection survive the rename. A present
+/// [`STATE_DIR`] wins and the old directory is left untouched; a concurrent
+/// launch that moved it first is not an error.
+fn carry_legacy_state_dir(paths: &AuthorityPaths) -> Result<(), String> {
+    match fs::symlink_metadata(&paths.state_dir) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let legacy = paths.app_data.join(LEGACY_STATE_DIR);
+    match fs::symlink_metadata(&legacy) {
+        Ok(metadata)
+            if metadata.file_type().is_dir()
+                && !metadata.file_type().is_symlink()
+                && !metadata_is_reparse_point(&metadata) => {}
+        Ok(_) => {
+            return Err(format!(
+                "{} is not a regular authority directory",
+                legacy.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    }
+    match fs::rename(&legacy, &paths.state_dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if paths.state_dir.exists() => {
+            log::warn!(
+                "theme authority: {} left in place, {} already exists: {error}",
+                legacy.display(),
+                paths.state_dir.display()
+            );
+            Ok(())
+        }
+        Err(error) => Err(format!(
+            "failed to move theme authority {} to {}: {error}",
+            legacy.display(),
+            paths.state_dir.display()
+        )),
+    }
+}
+
 fn with_stable_lock<T>(
     paths: &AuthorityPaths,
     operation: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     fs::create_dir_all(&paths.app_data).map_err(|error| error.to_string())?;
+    carry_legacy_state_dir(paths)?;
     ensure_state_dir(&paths.state_dir)?;
     let lock = open_lock_file(&paths.lock_file)?;
     FileExt::lock_exclusive(&lock).map_err(|error| error.to_string())?;
@@ -1756,6 +1803,53 @@ mod tests {
             outcome: ThemeReceiptOutcome::Unchanged,
             repairs: vec![],
         }
+    }
+
+    #[test]
+    fn an_older_builds_authority_directory_is_carried_over() {
+        let temp = TempDir::new().unwrap();
+        let paths = AuthorityPaths::new(temp.path().to_path_buf());
+        let process_lock = Arc::new(Mutex::new(()));
+        assert_eq!(snapshot_locked(&paths).unwrap().revision, 1);
+        let response = mutate(
+            &paths,
+            &process_lock,
+            &request(
+                1,
+                1,
+                ThemeMutationOperation::Upsert {
+                    record: theme("kept"),
+                },
+            ),
+        );
+        assert!(
+            matches!(response, ThemeMutationResponse::Committed { .. }),
+            "{response:?}"
+        );
+        let before = snapshot_locked(&paths).unwrap();
+        assert!(!before.records.is_empty());
+        fs::rename(&paths.state_dir, temp.path().join(LEGACY_STATE_DIR)).unwrap();
+
+        let after = snapshot_locked(&paths).unwrap();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.records, before.records);
+        assert!(!temp.path().join(LEGACY_STATE_DIR).exists());
+
+        // Idempotent: a second read finds nothing left to move.
+        assert_eq!(snapshot_locked(&paths).unwrap().records, before.records);
+    }
+
+    #[test]
+    fn a_current_authority_directory_wins_over_an_older_one() {
+        let temp = TempDir::new().unwrap();
+        let paths = AuthorityPaths::new(temp.path().to_path_buf());
+        let current = snapshot_locked(&paths).unwrap();
+        let legacy = temp.path().join(LEGACY_STATE_DIR);
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("state-99.json"), b"not read").unwrap();
+
+        assert_eq!(snapshot_locked(&paths).unwrap().revision, current.revision);
+        assert_eq!(fs::read(legacy.join("state-99.json")).unwrap(), b"not read");
     }
 
     #[test]

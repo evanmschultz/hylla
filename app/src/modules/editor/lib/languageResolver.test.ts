@@ -1,3 +1,4 @@
+import { LEGACY_THEME_FILE_EXT } from "@/modules/theme/themeFileExt";
 import { describe, expect, it } from "vitest";
 import { resolveDisplayName, resolveLanguage } from "./languageResolver";
 
@@ -46,11 +47,15 @@ describe("resolveDisplayName", () => {
     expect(resolveDisplayName("json.backup")).not.toBe("JSON");
   });
 
-  it("opens .hylla-theme and legacy .terax-theme files as Hylla Theme", async () => {
+  it("opens current and legacy theme files as Hylla Theme", async () => {
     expect(resolveDisplayName("mine.hylla-theme")).toBe("Hylla Theme");
-    expect(resolveDisplayName("/themes/old.terax-theme")).toBe("Hylla Theme");
+    expect(resolveDisplayName(`/themes/old${LEGACY_THEME_FILE_EXT}`)).toBe(
+      "Hylla Theme",
+    );
     expect((await resolveLanguage("a.hylla-theme"))?.id).toBe("hylla-theme");
-    expect((await resolveLanguage("b.terax-theme"))?.name).toBe("Hylla Theme");
+    expect((await resolveLanguage(`b${LEGACY_THEME_FILE_EXT}`))?.name).toBe(
+      "Hylla Theme",
+    );
   });
 
   it("falls back to a capitalized basename for unknown files", () => {

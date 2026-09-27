@@ -1,4 +1,4 @@
-//! Hylla FE seam grafted onto the terax shell.
+//! Hylla FE seam grafted onto the vendored terminal shell.
 //!
 //! Thin `#[tauri::command]` wrappers over `Arc<dyn hylla_fe_api::FeApi>` — the
 //! same port `hylla-fe-api`'s axum devserver (the Playwright e2e target)
@@ -9,8 +9,9 @@
 //! Each command is a one-liner over a plain `*_impl` fn taking `&HyllaState`
 //! (not `tauri::State`) — `tauri::State`'s inner field has no public ctor
 //! outside a live `tauri::App`, so plain-fn bodies stay unit-testable against a
-//! real `FeApi` without booting Tauri. Registered from terax's `run()` via an
-//! additive `.manage()` + `generate_handler!` block; terax modules untouched.
+//! real `FeApi` without booting Tauri. Registered from `run()` via an additive
+//! `.manage()` + `generate_handler!` block, so the vendored modules stay as
+//! upstream wrote them.
 
 use std::sync::Arc;
 
@@ -551,7 +552,7 @@ const DEVELOPER: &str = "developer";
 ///
 /// A content-embedding route that does not resolve is CARRIED, never fatal:
 /// `init_state` refuses the launch on that result, so aborting here would take
-/// terax's unrelated terminal, editor and git surfaces down and print the cause
+/// the unrelated terminal, editor and git surfaces down and print the cause
 /// only to stderr. The typed error surfaces at the ingest that needs it.
 fn desktop_api(
     cascade: &Cascade,
@@ -640,7 +641,7 @@ async fn build_state_from(
     // empty-table limitation documented at `resolve_optional_embedding_dim`).
     let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?;
     if embedding_dim.is_none() {
-        // `log` (not `tracing`) — the terax shell's logging facade.
+        // `log` (not `tracing`) — the app shell's logging facade.
         log::info!(
             "hylla: no models.{EMBED_CONTENT_ALGO} model/dimension key resolved from the app cascade (probed models.{EMBED_CONTENT_ALGO} plus {}); no shipped default, settings.db model row or HYLLA_ environment declaration supplied one; vector capability will not be configured",
             models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
@@ -802,8 +803,8 @@ async fn seed_and_capture_donor(
 }
 
 /// Blocks the setup thread to build the real, on-disk [`HyllaState`] at the
-/// PLATFORM-DEFAULT root (`hylla_config::HYLLA_APP_ID`) — called from terax's
-/// `run()` setup, `.manage()`d alongside terax's own states.
+/// PLATFORM-DEFAULT root (`hylla_config::HYLLA_APP_ID`) — called from the
+/// `run()` setup, `.manage()`d alongside the shell's own states.
 ///
 /// Feeds `None` (not a Tauri `app_data_dir`) because it is `.manage()`d without
 /// an `App` handle in scope; the platform default is keyed on

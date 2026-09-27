@@ -5,6 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as shim from "./core";
 import {
+  forgetDesktopListeners,
   type Invoker,
   isPhoneLocal,
   PhoneRefused,
@@ -14,6 +15,7 @@ import {
 
 afterEach(() => {
   setRemoteInvoker(null);
+  forgetDesktopListeners();
   clearMocks();
 });
 
@@ -163,7 +165,7 @@ describe("mobile invoke routing", () => {
     const remote = vi.fn(async () => 2);
     setRemoteInvoker(remote as unknown as Invoker);
 
-    for (const event of ["store://change", "terax://prefs-changed"]) {
+    for (const event of ["store://change", "hylla://prefs-changed"]) {
       await shim.invoke("plugin:event|listen", { event, handler: 0 });
       await shim.invoke("plugin:event|unlisten", { event, eventId: 1 });
     }
@@ -172,15 +174,14 @@ describe("mobile invoke routing", () => {
     expect(local).toEqual([
       "plugin:event|listen:store://change",
       "plugin:event|unlisten:store://change",
-      "plugin:event|listen:terax://prefs-changed",
-      "plugin:event|unlisten:terax://prefs-changed",
+      "plugin:event|listen:hylla://prefs-changed",
+      "plugin:event|unlisten:hylla://prefs-changed",
     ]);
     expect(remote).toHaveBeenCalledTimes(1);
-    expect(remote).toHaveBeenCalledWith(
-      "plugin:event|listen",
-      { event: "pty://x", handler: 0 },
-      undefined,
-    );
+    expect(remote).toHaveBeenCalledWith("plugin:event|listen", {
+      event: "pty://x",
+      handler: 0,
+    });
   });
 
   it("re-exports every runtime export of the real core", () => {

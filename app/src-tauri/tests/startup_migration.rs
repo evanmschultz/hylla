@@ -1,5 +1,5 @@
-//! What the real binary carries forward from the forked build when it starts:
-//! agent hooks in the user's agent configs, and the forked store files. Only
+//! What the real binary carries forward from an older build when it starts:
+//! agent hooks in the user's agent configs, and the legacy store files. Only
 //! the running process shows the startup path calls them.
 //!
 //! Unix only: the binary finds HOME through `dirs`, which reads `$HOME` there
@@ -11,7 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Exactly what the forked build installed for Claude and Codex, beside a
+/// Legacy names an older build wrote; this file's only reason to hold them is
+/// to prove they are carried forward.
+const LEGACY_MARKER_NAME: &str = "Terax";
+const LEGACY_TERMINAL_ENV: &str = "TERAX_TERMINAL";
+const LEGACY_SETTINGS_FILE: &str = "terax-settings.json";
+
+/// Exactly what an older build installed for Claude and Codex, beside a
 /// hook and a setting the user wrote.
 const FORKED_CLAUDE: &str = r#"{
   "permissions": { "allow": ["Bash"] },
@@ -112,8 +118,8 @@ fn a_forked_agent_hook_is_rewritten_when_the_app_starts() {
 
     let mut child = launch.spawn();
     let rewritten = || {
-        !read(&claude).contains("Terax")
-            && !read(&codex).contains("Terax")
+        !read(&claude).contains(LEGACY_MARKER_NAME)
+            && !read(&codex).contains(LEGACY_MARKER_NAME)
             && read(&claude).contains("notify;Hylla;finished")
             && read(&codex).contains("notify;Hylla;codex;finished")
     };
@@ -124,7 +130,7 @@ fn a_forked_agent_hook_is_rewritten_when_the_app_starts() {
     let codex_text = read(&codex);
     assert!(seen, "claude: {claude_text}\ncodex: {codex_text}");
     for text in [&claude_text, &codex_text] {
-        assert!(!text.contains("TERAX_TERMINAL"), "{text}");
+        assert!(!text.contains(LEGACY_TERMINAL_ENV), "{text}");
         assert!(text.contains("HYLLA_TERMINAL"), "{text}");
     }
     let claude: serde_json::Value = serde_json::from_str(&claude_text).expect("json");
@@ -146,7 +152,7 @@ fn an_unreadable_forked_store_refuses_the_launch_and_says_what_to_do() {
     let launch = Launch::new();
     let app_data = app_data_under(launch.home.path());
     std::fs::create_dir_all(&app_data).expect("a temp app data dir");
-    let forked = app_data.join("terax-settings.json");
+    let forked = app_data.join(LEGACY_SETTINGS_FILE);
     std::fs::write(&forked, "{ not json").expect("a forked store");
 
     let mut child = launch.spawn();
@@ -166,7 +172,7 @@ fn an_unreadable_forked_store_refuses_the_launch_and_says_what_to_do() {
         "refusal: {refusal}\ndialog: {shown}"
     );
     for text in [&refusal, &shown] {
-        assert!(text.contains("terax-settings.json"), "{text}");
+        assert!(text.contains(LEGACY_SETTINGS_FILE), "{text}");
         assert!(
             text.contains("Fix or remove that file, then start Hylla again."),
             "{text}"

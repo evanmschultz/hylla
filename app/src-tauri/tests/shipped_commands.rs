@@ -3,7 +3,7 @@
 //! still compiles and still lints clean — `dead_code` fires only for a command
 //! with no other user, and every one of these has one — while every caller,
 //! desktop and phone alike, breaks at runtime. A mock-runtime handler cannot
-//! stand in either: commands inherited from terax take a concrete `AppHandle`
+//! stand in either: the vendored shell's commands take a concrete `AppHandle`
 //! or `WebviewWindow`, which pins the list to the real runtime.
 //!
 //! Both sides of the lock are derived from code that moves with the surface —

@@ -12,25 +12,25 @@ export type SidebarPanelSeed = {
   group: SidebarGroupId;
 };
 
-export const SIDEBAR_LAYOUT_STORAGE_KEY = "terax.sidebar.layout";
+/**
+ * Where the sidebar layout lived before settings.db, under the forked app's
+ * names. Read once, to import it; removed once the import is saved.
+ */
+export const LEGACY_SIDEBAR_LAYOUT_KEY = "terax.sidebar.layout";
 /** Pre-two-sidebar key. Its value becomes the primary sidebar's showing panel. */
 const LEGACY_VIEW_KEY = "terax.sidebar.view";
 const LEGACY_COLLAPSED_KEY = "terax.sidebar.collapsed";
-export const SIDEBAR_WIDTH_STORAGE_KEY = {
+export const LEGACY_SIDEBAR_WIDTH_KEY = {
   primary: "terax.sidebar.width",
   secondary: "terax.sidebar.width.secondary",
 } as const;
 
-/**
- * Where the sidebar layout lived before settings.db. Read once, to import it;
- * removed once the import is saved.
- */
 export const LEGACY_LAYOUT_KEYS: readonly string[] = [
-  SIDEBAR_LAYOUT_STORAGE_KEY,
+  LEGACY_SIDEBAR_LAYOUT_KEY,
   LEGACY_VIEW_KEY,
   LEGACY_COLLAPSED_KEY,
-  SIDEBAR_WIDTH_STORAGE_KEY.primary,
-  SIDEBAR_WIDTH_STORAGE_KEY.secondary,
+  LEGACY_SIDEBAR_WIDTH_KEY.primary,
+  LEGACY_SIDEBAR_WIDTH_KEY.secondary,
 ];
 
 /** Accessible name per sidebar. Two unnamed landmarks are indistinguishable. */
@@ -165,7 +165,7 @@ function readJson(key: string): unknown {
 export function readSidebarLayout(
   panels: readonly SidebarPanelSeed[],
 ): ResolvedLayout {
-  const stored = readJson(SIDEBAR_LAYOUT_STORAGE_KEY);
+  const stored = readJson(LEGACY_SIDEBAR_LAYOUT_KEY);
   if (stored !== undefined) return resolveSidebarLayout(stored, panels);
 
   let legacyView: string | null = null;
@@ -188,9 +188,7 @@ export function readSidebarLayout(
 /** A width the pre-settings.db app stored, or `null` when it stored none. */
 export function readLegacySidebarWidth(group: SidebarGroupId): number | null {
   try {
-    const stored = window.localStorage.getItem(
-      SIDEBAR_WIDTH_STORAGE_KEY[group],
-    );
+    const stored = window.localStorage.getItem(LEGACY_SIDEBAR_WIDTH_KEY[group]);
     const parsed = stored ? Number.parseInt(stored, 10) : Number.NaN;
     return Number.isFinite(parsed) ? parsed : null;
   } catch {

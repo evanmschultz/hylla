@@ -10,6 +10,7 @@ vi.mock("@/modules/workspace", () => ({ currentWorkspaceEnv: () => null }));
 
 import {
   isThemeFilePath,
+  LEGACY_THEME_FILE_EXT,
   THEME_FILE_EXT,
   THEME_IMPORT_ACCEPT,
   themeFilePath,
@@ -21,16 +22,17 @@ describe("theme files", () => {
     expect(await themeFilePath("mine")).toBe("/cfg/themes/mine.hylla-theme");
   });
 
-  it("recognises both .hylla-theme and existing .terax-theme files", () => {
+  it("recognises current and legacy theme files, in any case", () => {
+    const legacy = `/cfg/themes/OLD${LEGACY_THEME_FILE_EXT.toUpperCase()}`;
     expect(isThemeFilePath("/cfg/themes/mine.hylla-theme")).toBe(true);
-    expect(isThemeFilePath("/cfg/themes/OLD.TERAX-THEME")).toBe(true);
+    expect(isThemeFilePath(legacy)).toBe(true);
     expect(isThemeFilePath("/cfg/themes/notes.json")).toBe(false);
   });
 
   it("offers both extensions in the import picker", () => {
     const accepted = THEME_IMPORT_ACCEPT.split(",");
     expect(accepted).toContain(".hylla-theme");
-    expect(accepted).toContain(".terax-theme");
+    expect(accepted).toContain(LEGACY_THEME_FILE_EXT);
     expect(accepted).toContain(".json");
   });
 });

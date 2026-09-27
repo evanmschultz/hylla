@@ -17,11 +17,11 @@
 //! 3. Any line nested inside a `#[cfg(test)]`-attributed item/module.
 //! 4. `env::args`/`env::args_os` (process argv, not an env var read) is
 //!    never flagged — only `var`/`var_os`/`vars`/`vars_os`.
-//! 5. `app/src-tauri/src/modules/**` — the vendored terax fork's OWN
+//! 5. `app/src-tauri/src/modules/**` — the vendored terminal shell's OWN
 //!    terminal-emulation modules (pty/shell_init, lsp/env, workspace,
 //!    history, agent). WHY: `app/` is a hard-fork excluded from the cargo
 //!    workspace (HYLLA.md §10); those modules read SHELL/PATH/ZDOTDIR/
-//!    HISTFILE/APPDIR/etc. to EMULATE a terminal — terax's own env
+//!    HISTFILE/APPDIR/etc. to EMULATE a terminal — a terminal's own env
 //!    conventions, not hylla config. The HYLLA integration edge
 //!    (`app/src-tauri/src/hylla.rs`, `lib.rs`) stays GUARDED: it must
 //!    still route env through `hylla-config` (INV-010).
@@ -129,7 +129,7 @@ pub(crate) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()>
 }
 
 /// Exemption (1) `hylla-config/**`, (2) any `tests/` directory, and (5)
-/// the terax fork's own `app/src-tauri/src/modules/**` terminal-emulation
+/// the vendored shell's own `app/src-tauri/src/modules/**` terminal-emulation
 /// modules — checked on the path itself, not the file contents. The
 /// `src-tauri`-anchored `modules` segment keeps the exemption from leaking
 /// to any crate that happens to name a dir `modules`, and leaves the HYLLA
@@ -142,7 +142,7 @@ fn is_exempt_path(path: &Path) -> bool {
     if components.contains(&"hylla-config") || components.contains(&"tests") {
         return true;
     }
-    // (5) `.../src-tauri/.../modules/...`: terax-fork modules only.
+    // (5) `.../src-tauri/.../modules/...`: vendored shell modules only.
     let tauri = components.iter().position(|&c| c == "src-tauri");
     let modules = components.iter().position(|&c| c == "modules");
     matches!((tauri, modules), (Some(t), Some(m)) if m > t)
@@ -598,12 +598,12 @@ mod tests {
         assert_eq!(violations[0].line, 10);
     }
 
-    /// Exemption (5), both directions: a read under the terax fork's
+    /// Exemption (5), both directions: a read under the vendored shell's
     /// `app/src-tauri/src/modules/**` is exempt, but the HYLLA integration
     /// edge (`app/src-tauri/src/hylla.rs`) is NOT — it must still route env
     /// through hylla-config (INV-010) — and `crates/*/src` stays guarded.
     #[test]
-    fn terax_modules_exempt_but_hylla_edge_and_crates_still_guarded() {
+    fn vendored_modules_exempt_but_hylla_edge_and_crates_still_guarded() {
         let dir = tempfile::tempdir().unwrap();
         let modules = dir
             .path()

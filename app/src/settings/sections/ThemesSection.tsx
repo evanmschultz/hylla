@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import { LOCAL_KEYS, readLocal, removeLocal } from "@/lib/storageNames";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
@@ -49,6 +50,8 @@ import {
 } from "@/modules/theme/customThemes";
 import {
   emitThemeEdit,
+  LEGACY_THEME_FILE_EXT,
+  THEME_FILE_EXT,
   THEME_IMPORT_ACCEPT,
   themeFilePath,
 } from "@/modules/theme/themeFiles";
@@ -214,8 +217,8 @@ export function inferredMimeType(filename: string): string {
     json: "application/json",
     png: "image/png",
     svg: "image/svg+xml",
-    "hylla-theme": "application/json",
-    "terax-theme": "application/json",
+    [THEME_FILE_EXT.slice(1)]: "application/json",
+    [LEGACY_THEME_FILE_EXT.slice(1)]: "application/json",
     webp: "image/webp",
   };
   return extension ? (types[extension] ?? "") : "";
@@ -410,7 +413,7 @@ const themeRepairOps: ThemeRepairOps = {
   repair: repairCustomThemeIdentityConflicts,
 };
 
-const BACKGROUND_CLEANUP_LEDGER_KEY = "terax-background-cleanup-ledger";
+const BACKGROUND_CLEANUP_LEDGER_KEY = LOCAL_KEYS.backgroundCleanupLedger;
 const MAX_CLEANUP_LEDGER_IDS = 1_000;
 
 function validCleanupId(value: unknown): value is string {
@@ -428,7 +431,7 @@ function loadBackgroundCleanupLedger(): {
 } {
   if (typeof window === "undefined") return { ids: new Set(), error: null };
   try {
-    const raw = window.localStorage.getItem(BACKGROUND_CLEANUP_LEDGER_KEY);
+    const raw = readLocal(BACKGROUND_CLEANUP_LEDGER_KEY);
     if (raw === null) return { ids: new Set(), error: null };
     const parsed: unknown = JSON.parse(raw);
     if (
@@ -461,7 +464,7 @@ function persistBackgroundCleanupLedger(): string | null {
   }
   try {
     if (pendingBackgroundCleanupIds.size === 0) {
-      window.localStorage.removeItem(BACKGROUND_CLEANUP_LEDGER_KEY);
+      removeLocal(BACKGROUND_CLEANUP_LEDGER_KEY);
     } else {
       window.localStorage.setItem(
         BACKGROUND_CLEANUP_LEDGER_KEY,

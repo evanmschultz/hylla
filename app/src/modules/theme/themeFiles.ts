@@ -2,19 +2,18 @@ import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { appConfigDir, join } from "@tauri-apps/api/path";
+import { LEGACY_THEME_FILE_EXT, THEME_FILE_EXT } from "./themeFileExt";
 import type { Theme } from "./types";
 import { type ValidationResult, validateTheme } from "./validateTheme";
 
-export const THEME_FILE_EXT = ".hylla-theme";
-/** Read, never written: theme files users already hold keep importing. */
-export const LEGACY_THEME_FILE_EXT = ".terax-theme";
+export { LEGACY_THEME_FILE_EXT, THEME_FILE_EXT };
 export const THEME_IMPORT_ACCEPT = [
   THEME_FILE_EXT,
   LEGACY_THEME_FILE_EXT,
   ".json",
   "application/json",
 ].join(",");
-const THEME_EDIT_EVENT = "terax://theme-edit";
+const THEME_EDIT_EVENT = "hylla://theme-edit";
 
 export type ThemeEditRequest =
   | { action: "create" }

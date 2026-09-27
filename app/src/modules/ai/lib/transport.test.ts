@@ -55,14 +55,14 @@ beforeEach(() => {
 describe("context-aware transport project memory", () => {
   it("sends HYLLA.md from the workspace root as project memory", async () => {
     files.set("/proj-a/HYLLA.md", "hylla rules");
-    files.set("/proj-a/TERAX.md", "terax rules");
+    files.set("/proj-a/AGENTS.md", "other rules");
     await transportAt("/proj-a").sendMessages({ messages });
     expect(reads).toEqual(["/proj-a/HYLLA.md"]);
     expect(runs[0]?.projectMemory).toBe("hylla rules");
   });
 
-  it("sends no project memory when only TERAX.md exists", async () => {
-    files.set("/proj-b/TERAX.md", "terax rules");
+  it("sends no project memory when only another memory file exists", async () => {
+    files.set("/proj-b/AGENTS.md", "other rules");
     await transportAt("/proj-b").sendMessages({ messages });
     expect(runs[0]?.projectMemory).toBeNull();
   });

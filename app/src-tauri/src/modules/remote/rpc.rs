@@ -1932,6 +1932,55 @@ mod tests {
         );
     }
 
+    /// A tap draws from the take's own answer, so a phone whose owner event
+    /// never arrives still stops blurring the terminal it just took.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_take_answers_with_the_owner_it_leaves() {
+        const PTY: u32 = 9208;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_spawned, _desktop) = desktop_cat(PTY);
+        let server = testing::serve(
+            &declared_holding(
+                Some("remote_pty_attach,terminal_take,plugin:event|*"),
+                &BOUNDS,
+                "1",
+            ),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let took = ask(
+            &mut ip,
+            &mut seen,
+            with_args(2, "terminal_take", serde_json::json!({"id": PTY})),
+        )
+        .await;
+        // The holder lapses within the 1ms typing hold, so only who owns it is fixed.
+        let answered = match &took {
+            DesktopFrame::OkJson { id: 2, value } => {
+                Some((value.get("pty").cloned(), value.get("owner").cloned()))
+            }
+            _ => None,
+        };
+
+        assert_eq!(
+            answered,
+            Some((
+                Some(serde_json::json!(PTY)),
+                Some(serde_json::json!({"device": "iphone", "connection": 1})),
+            )),
+            "took {took:?}\nstray {:?}",
+            seen.stray,
+        );
+    }
+
     /// The desktop's own window has no way to learn its grid moved except the
     /// SIZE riding the ownership word, so the FIRST word after a take must
     /// already carry the size the PTY ended at. A word built before the size
