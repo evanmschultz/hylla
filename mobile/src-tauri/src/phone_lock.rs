@@ -131,7 +131,8 @@ pub fn seed(get: impl Fn(&str) -> Option<Value>) -> Vec<(&'static str, Value)> {
 
 enum Gate {
     Locked,
-    /// `None` only when the user declared the lock off: the key is then read without a prompt.
+    /// `None` when nothing is cached — the lock declared off, or the key forgotten — so the key is
+    /// read from the Keychain. `Some` always mirrors the Keychain's key; see [`PhoneLock::recache`].
     Unlocked(Option<StaticKeypair>),
 }
 
@@ -317,6 +318,14 @@ impl PhoneLock {
         let key = read.map_err(|_| UnlockError::Aborted)??;
         *held(&self.gate) = Gate::Unlocked(Some(key));
         Ok(())
+    }
+
+    /// Replaces the cached key whenever the Keychain's changes, so a resume never presents a key
+    /// the desktop has not enrolled. A locked phone caches nothing and stays locked.
+    pub fn recache(&self, key: Option<StaticKeypair>) {
+        if let Gate::Unlocked(cached) = &mut *held(&self.gate) {
+            *cached = key;
+        }
     }
 
     /// Refuses with the declaration's own error, so no device key is ever written under a
