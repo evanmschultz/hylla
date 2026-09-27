@@ -258,12 +258,14 @@ pub async fn run(
     // was ingested with — never the platform default a cleared environment would resolve.
     // Settings rows included: the embedding provider is the one the servers themselves resolve.
     let serve_cascade = common::build_cascade_with_settings(config_path).await?;
+    let gate = common::own_gate()?;
     let serve = RunServe::resolve(
         &db,
         &dirs,
         &serve_cascade,
         &artifact.artifact_id,
         &artifact.branch,
+        gate.clone(),
     )
     .await
     .context("resolve what this run binds on every server it starts")?;
@@ -285,7 +287,7 @@ pub async fn run(
             route_inputs,
             spawn_concurrency: bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
             serve,
-            gate: common::own_gate()?,
+            gate,
         },
     )
     .await
@@ -1047,14 +1049,14 @@ mod tests {
     }
 
     /// THE ORACLE FOR THE ENTRY POINT'S OWN SEED: on a settings.db nothing has
-    /// written to, `workflow run enrich` seeds the shipped route ITSELF, probes
-    /// its bare `hylla` upstream and spawns its bare `claude` harness, both found
-    /// through the `PATH` the shipped declarations pass. Nothing is edited: the
-    /// stubs are what `PATH` resolves those two names to.
+    /// written to, `workflow run` seeds the shipped route ITSELF, its upstream the
+    /// `{hylla}` placeholder the running binary fills in.
     ///
-    /// The harness stub records its environment, so the pass-through is proved at
-    /// the child: `PATH` and `HOME` arrive with the spawning process's values, and
-    /// `ANTHROPIC_API_KEY`, set here and declared nowhere, does not.
+    /// Then, with only the seeded route's upstream repointed at a stub (this unit
+    /// test's own binary serves no MCP), the bare `claude` harness is found
+    /// through the `PATH` the shipped profile passes. The harness stub records its environment, so the pass-through is
+    /// proved at the child: `PATH` and `HOME` arrive with the spawning process's
+    /// values, and `ANTHROPIC_API_KEY`, set here and declared nowhere, does not.
     #[tokio::test]
     async fn a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path() {
         const ENRICH_ID: &str = "enrich";
@@ -1078,7 +1080,8 @@ mod tests {
             ),
         );
         let upstream = stub_upstream(dir.path());
-        std::fs::rename(&upstream, bin.join("hylla")).expect("put the upstream stub on PATH");
+        let on_path = bin.join("hylla");
+        std::fs::rename(&upstream, &on_path).expect("put the upstream stub on PATH");
 
         let path = format!(
             "{}:{}",
@@ -1092,20 +1095,53 @@ mod tests {
             std::env::set_var("ANTHROPIC_API_KEY", "undeclared-must-not-pass");
         }
 
-        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+        let mint = |run_id: &'static str, workflow_id: &'static str| {
+            let audit_path = state.join("audit.db");
+            async move {
+                let audit = AuditDb::open(audit_path.to_str().unwrap())
+                    .await
+                    .expect("open the real audit.db");
+                mint_and_record_root(&audit, run_id, workflow_id, ARTIFACT, BRANCH, SNAPSHOT, 7)
+                    .await
+                    .expect("mint the grant this run is admitted under")
+                    .token
+            }
+        };
+
+        // Admitted, seeded, then refused before any probe: nothing is spawned.
+        const UNDECLARED: &str = "no-such-workflow";
+        let err = run(
+            Some(&config),
+            WorkflowArgs {
+                workflow_id: UNDECLARED.to_owned(),
+                ..args(&mint("seed-only", UNDECLARED).await)
+            },
+        )
+        .await
+        .expect_err("no workflow is declared under that id");
+        assert!(format!("{err:#}").contains(UNDECLARED), "{err:#}");
+
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+        let settings = SettingsDb::open(&settings_path).await.expect("reopen");
+        let mut route = settings
+            .routes_get("enrichment")
             .await
-            .expect("open the real audit.db");
-        let minted =
-            mint_and_record_root(&audit, ENRICH_ID, ENRICH_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
-                .await
-                .expect("mint the grant this run is admitted under");
-        drop(audit);
+            .expect("read")
+            .expect("the run seeded the shipped route");
+        assert_eq!(route.upstream_command, hylla_settings::HYLLA_PLACEHOLDER);
+        route.upstream_command = on_path.to_str().expect("utf8 stub").to_owned();
+        settings
+            .routes_set(&route)
+            .await
+            .expect("repoint the upstream");
+        drop(settings);
 
         let report = run(
             Some(&config),
             WorkflowArgs {
                 workflow_id: ENRICH_ID.to_owned(),
-                ..args(&minted.token)
+                ..args(&mint(ENRICH_ID, ENRICH_ID).await)
             },
         )
         .await
