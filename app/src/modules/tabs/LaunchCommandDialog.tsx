@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import {
   checkLaunchCommand,
   LaunchCommandRefused,
+  launchCommandFault,
 } from "@/modules/terminal/lib/launchCommand";
 import { useEffect, useId, useState } from "react";
 
@@ -34,10 +35,13 @@ export function LaunchCommandDialog({
   const [error, setError] = useState<string | null>(null);
   const inputId = useId();
 
+  // A single-line field drops a stored newline, so it would show, and then
+  // save, a command other than the stored one without saying so.
   useEffect(() => {
     if (!open) return;
     setValue(current ?? "");
-    setError(null);
+    const fault = current === undefined ? null : launchCommandFault(current);
+    setError(fault ? `The saved command will not run: ${fault}.` : null);
   }, [open, current]);
 
   const save = () => {

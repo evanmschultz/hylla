@@ -126,4 +126,26 @@ describe("Run on restart", () => {
       null,
     );
   });
+
+  it("says up front that a saved command with a newline will not run", () => {
+    bar(
+      terminal({
+        paneTree: { kind: "leaf", id: 2, launch: "echo one\ntouch two" },
+      }),
+    );
+    const dialog = openDialog();
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "The saved command will not run: it holds a control character.",
+    );
+  });
+
+  it("is not offered in the phone build", () => {
+    vi.stubEnv("MODE", "mobile");
+    bar(terminal());
+    openMenu();
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /run on restart/i })).toBe(
+      null,
+    );
+  });
 });

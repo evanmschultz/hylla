@@ -1,23 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 
 const written = vi.hoisted(() => [] as [string, unknown][]);
+const stores = vi.hoisted(() => [] as string[]);
 
-vi.mock("@tauri-apps/plugin-store", () => ({
-  LazyStore: class {
-    async set(k: string, v: unknown) {
-      written.push([k, v]);
-    }
-    async save() {}
-    async entries() {
-      return [];
-    }
+vi.mock("@/lib/appStore", () => ({
+  appStore: (id: string) => {
+    stores.push(id);
+    return {
+      async set(k: string, v: unknown) {
+        written.push([k, v]);
+      },
+      async save() {},
+      async entries() {
+        return [];
+      },
+    };
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   emit: async () => {},
   listen: async () => () => {},
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("./settingsSheet", () => ({ isPhoneBuild: () => false }));
 
 import { DEFAULT_PREFERENCES, setUpdatePref } from "./store";
 import {
@@ -47,6 +51,7 @@ describe("update settings", () => {
   it("store a declared value under its key", async () => {
     written.length = 0;
     await setUpdatePref("updateChannel", "beta");
+    expect(stores).toEqual(["settings"]);
     expect(written).toEqual([["updates.channel", "beta"]]);
   });
 

@@ -402,10 +402,10 @@ mod tests {
     }
 
     /// "Allow the whole app" is one click, so it must still keep out what no
-    /// phone should hold: secrets, closing every terminal, and the desktop's
-    /// own controls over the link.
+    /// phone should hold: secrets, detaching or reaping every terminal, and the
+    /// desktop's own controls over the link.
     #[test]
-    fn the_full_app_list_keeps_out_secrets_close_all_and_the_links_own_controls() {
+    fn the_full_app_list_keeps_out_secrets_the_reaper_and_the_links_own_controls() {
         let listed = commands(&full_app_declaration());
         let listed: Vec<&str> = listed.split(',').collect();
         let admits = |cmd: &str| {

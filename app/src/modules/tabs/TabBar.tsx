@@ -22,6 +22,7 @@ import {
 import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { findLeafLaunch, isLeaf } from "@/modules/terminal/lib/panes";
 import {
   Cancel01Icon,
   Clock01Icon,
@@ -48,7 +49,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { findLeafLaunch, isLeaf } from "@/modules/terminal/lib/panes";
 import { LaunchCommandDialog } from "./LaunchCommandDialog";
 import { labelFor } from "./lib/tabLabel";
 import type { EditorTab, Tab, TerminalTab } from "./lib/useTabs";

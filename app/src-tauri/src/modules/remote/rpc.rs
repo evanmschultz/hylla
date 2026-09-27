@@ -736,7 +736,7 @@ mod tests {
     /// "Allow the whole app" is one click, so the gate itself, reading the
     /// shipped list, must keep out what no phone should hold.
     #[test]
-    fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_close_all() {
+    fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_the_reaper() {
         let declared = crate::phone_link::full_app_declaration();
         let allow = super::Allowlist::declared(&declared).expect("the shipped list is valid");
         let admitted = |cmd: &str| allow.admits(cmd);
