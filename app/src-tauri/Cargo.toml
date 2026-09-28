@@ -122,7 +122,7 @@ keyring = { version = "=3.6.3", default-features = false, features = [
 	"apple-native",
 ] }
 objc2 = "=0.6.4"
-objc2-foundation = { version = "=0.3.2", features = ["NSString", "NSUserDefaults"] }
+objc2-foundation = { version = "=0.3.2", features = ["NSBundle", "NSString", "NSUserDefaults"] }
 
 # WebKitGTK can't read external clipboard copies; mac/win webviews can.
 [target.'cfg(target_os = "linux")'.dependencies]

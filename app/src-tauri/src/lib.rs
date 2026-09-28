@@ -1,4 +1,5 @@
 pub mod app_store;
+pub mod cli_install;
 pub mod desktop_settings;
 pub mod hylla;
 pub mod modules;
@@ -1741,6 +1742,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_shipped_reset,
         settings_cmds::hylla_enrichment_claim_policy_get,
         settings_cmds::hylla_enrichment_claim_policy_set,
+        cli_install::hylla_cli_status,
+        cli_install::hylla_cli_install,
     ]
 }
 
