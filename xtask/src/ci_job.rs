@@ -449,6 +449,12 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             "python3",
             &["-B", ".claude/hooks/cargo_target_guard_test.py"],
         ),
+        // The hook that keeps API keys out of commands and process listings.
+        cmd(
+            root,
+            "python3",
+            &["-B", ".claude/hooks/secret_guard_test.py"],
+        ),
     ]
 }
 
@@ -1460,6 +1466,7 @@ mod tests {
             ".claude/tools/targetgc_test.py",
             ".claude/tools/devices_test.py",
             ".claude/hooks/cargo_target_guard_test.py",
+            ".claude/hooks/secret_guard_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");

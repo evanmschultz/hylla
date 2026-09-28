@@ -40,6 +40,10 @@
         "hooks": [
           {
             "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/secret_guard.py\""
+          },
+          {
+            "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/board_write_guard.py\""
           },
           {
