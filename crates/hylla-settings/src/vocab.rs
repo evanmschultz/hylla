@@ -24,6 +24,9 @@ pub struct BoardColumnDecl {
     pub name: String,
     /// Display order, ascending.
     pub position: i64,
+    /// Whether a board card entering this column asks the developer: a phone
+    /// push and a question he can answer, as a question to him gets.
+    pub needs_human: bool,
     /// Row identity, minted by the store.
     pub uuid: String,
 }
@@ -65,6 +68,33 @@ impl SettingsDb {
         )
         .await?;
         Ok(())
+    }
+
+    /// Declares whether a board card entering column `name` asks the developer.
+    /// Returns `false`, writing nothing, when no such column is declared.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn vocab_column_set_needs_human(
+        &self,
+        name: &str,
+        needs_human: bool,
+    ) -> Result<bool, SettingsError> {
+        let params = vec![
+            Value::Text(name.to_string()),
+            Value::Integer(i64::from(needs_human)),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "UPDATE workflow_board_columns SET needs_human = ?2 WHERE name = ?1",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(affected > 0)
     }
 
     /// Declares (or redeclares) an event name. Redeclaring keeps the row's
@@ -173,7 +203,8 @@ impl SettingsDb {
     ) -> Result<Listing<BoardColumnDecl>, SettingsError> {
         util::list_drained(
             self.conn(),
-            "SELECT name, position, uuid FROM workflow_board_columns ORDER BY position, name",
+            "SELECT name, position, needs_human, uuid FROM workflow_board_columns \
+             ORDER BY position, name",
             limit,
             row_to_column_decl,
         )
@@ -191,10 +222,12 @@ fn row_to_event_decl(row: &Row) -> Result<EventNameDecl, SettingsError> {
 }
 
 fn row_to_column_decl(row: &Row) -> Result<BoardColumnDecl, SettingsError> {
+    let needs_human: i64 = row.get(2).seal()?;
     Ok(BoardColumnDecl {
         name: row.get(0).seal()?,
         position: row.get(1).seal()?,
-        uuid: row.get(2).seal()?,
+        needs_human: needs_human != 0,
+        uuid: row.get(3).seal()?,
     })
 }
 
@@ -231,6 +264,94 @@ mod tests {
         uuids.sort_unstable();
         uuids.dedup();
         assert_eq!(uuids.len(), 29);
+    }
+
+    /// Only the shipped "needs you" column asks the developer; the choice is the
+    /// user's to change, survives a redeclare, and a new column asks nobody.
+    #[tokio::test]
+    async fn needs_human_is_seeded_on_waiting_on_human_only_and_editable() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let asking = |cols: &[BoardColumnDecl]| {
+            cols.iter()
+                .filter(|c| c.needs_human)
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let columns = db.vocab_column_list(None).await.expect("list").items;
+        assert_eq!(asking(&columns), ["waiting_on_human"]);
+
+        db.vocab_column_declare("Needs Evan", 9)
+            .await
+            .expect("declare");
+        assert!(
+            db.vocab_column_set_needs_human("Needs Evan", true)
+                .await
+                .expect("set")
+        );
+        assert!(
+            db.vocab_column_set_needs_human("waiting_on_human", false)
+                .await
+                .expect("set")
+        );
+        db.vocab_column_declare("Needs Evan", 10)
+            .await
+            .expect("re-position");
+        let columns = db.vocab_column_list(None).await.expect("list").items;
+        assert_eq!(asking(&columns), ["Needs Evan"], "a redeclare keeps it");
+        assert!(
+            !db.vocab_column_set_needs_human("no-such-column", true)
+                .await
+                .expect("set"),
+            "an undeclared column is reported, never created"
+        );
+    }
+
+    /// A file from before the step gains the column with the shipped seed; a
+    /// replay over a file that has it keeps the user's choice.
+    #[tokio::test]
+    async fn the_needs_human_step_seeds_an_old_file_and_keeps_a_choice_on_replay() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.conn()
+            .execute_batch(
+                "ALTER TABLE workflow_board_columns DROP COLUMN needs_human; \
+                 PRAGMA user_version = 42;",
+            )
+            .await
+            .expect("an old file");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("upgrade");
+        let seeded: Vec<String> = db
+            .vocab_column_list(None)
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .filter(|c| c.needs_human)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(seeded, ["waiting_on_human"]);
+
+        db.vocab_column_set_needs_human("waiting_on_human", false)
+            .await
+            .expect("off");
+        db.conn()
+            .execute_batch("PRAGMA user_version = 42;")
+            .await
+            .expect("rewind");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("replay");
+        assert!(
+            db.vocab_column_list(None)
+                .await
+                .expect("list")
+                .items
+                .iter()
+                .all(|c| !c.needs_human),
+            "a replay must not turn the user's choice back on"
+        );
     }
 
     /// An event naming an undeclared column is refused by the store, and a
