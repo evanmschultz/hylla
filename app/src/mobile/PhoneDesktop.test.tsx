@@ -303,6 +303,25 @@ describe("the phone reconnects by itself", () => {
     expect(desktop.dials).toBe(1);
   });
 
+  // Saving the phone settings on the desktop restarts its listener under a
+  // phone that is still paired: that is a drop to dial back from, not a no.
+  it("a desktop restarting its link is redialled by itself and never called a refusal", async () => {
+    boot();
+    await live();
+
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.RESTARTING,
+        reason: "desktop_restarting",
+      }),
+    );
+
+    await waitFor(() => expect(desktop.dials).toBe(2), { timeout: 2000 });
+    await live();
+    expect(screen.queryByText(/refused/i)).toBe(null);
+  });
+
   it("a handshake the desktop refused is not redialled either", async () => {
     desktop.link.refuseOpen = {
       kind: "refused",

@@ -6,30 +6,49 @@
  */
 
 import type { KanbanBoard } from "@/lib/hylla";
-import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
+import {
+  createHyllaClient,
+  type HyllaClient,
+  HyllaClientError,
+} from "@/lib/hylla";
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
 export interface KanbanBoardState {
   board: KanbanBoard | null;
   error: string | null;
-  /** Reads finished, landed or not: what a caller waiting on "the next read" counts. */
+  /**
+   * Reads that landed: what a caller waiting on "the next read" counts. A
+   * read that failed shows nothing about the board, so it is not counted.
+   */
   reads: number;
+  /**
+   * Reads that failed with the link up. That is the board failing, so a
+   * caller waiting on the next read gives up on it. A read that failed on a
+   * link that is down is in neither count: the next link decides.
+   */
+  misses: number;
   refresh: () => void;
+}
+
+/** The read failed because the phone's link to the desktop did. */
+function failedOnLink(err: unknown): boolean {
+  return (
+    isLinkFailure(err) ||
+    (err instanceof HyllaClientError && isLinkFailure(err.cause))
+  );
 }
 
 export function useKanbanBoard(
   client?: HyllaClient,
   intervalMs: number = POLL_INTERVAL_MS,
 ): KanbanBoardState {
-  const [state, setState] = useState<{
-    board: KanbanBoard | null;
-    error: string | null;
-    reads: number;
-  }>({
+  const [state, setState] = useState<Omit<KanbanBoardState, "refresh">>({
     board: null,
     error: null,
     reads: 0,
+    misses: 0,
   });
   const clientRef = useRef<HyllaClient | null>(null);
   if (clientRef.current === null)
@@ -53,13 +72,18 @@ export function useKanbanBoard(
       try {
         const board = await seam.kanbanBoard();
         if (live)
-          setState((prev) => ({ board, error: null, reads: prev.reads + 1 }));
+          setState((prev) => ({
+            ...prev,
+            board,
+            error: null,
+            reads: prev.reads + 1,
+          }));
       } catch (err) {
         if (live)
           setState((prev) => ({
-            board: prev.board,
+            ...prev,
             error: err instanceof Error ? err.message : String(err),
-            reads: prev.reads + 1,
+            misses: prev.misses + (failedOnLink(err) ? 0 : 1),
           }));
       } finally {
         inFlight = false;

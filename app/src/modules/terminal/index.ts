@@ -14,7 +14,9 @@ export {
   leafHasForegroundProcess,
   leafIdForPty,
   navigateFocusedBlocks,
+  probeOwnTerminals,
   respawnSession,
+  subscribePtyGone,
   whenSessionReady,
   writeToSession,
 } from "./lib/useTerminalSession";

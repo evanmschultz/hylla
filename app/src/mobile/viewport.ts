@@ -87,6 +87,11 @@ export function revealField(
   field: HTMLElement,
   band: { top: number; bottom: number },
 ): void {
+  // A field in a form is typed to be sent: its Send comes up with it when
+  // both fit, or the answer cannot be sent until the keyboard goes away.
+  const send = field
+    .closest("form")
+    ?.querySelector<HTMLElement>('[type="submit"]');
   for (let pane = field.parentElement; pane; pane = pane.parentElement) {
     const { overflowY } = getComputedStyle(pane);
     if (overflowY !== "auto" && overflowY !== "scroll") continue;
@@ -94,7 +99,7 @@ export function revealField(
     const shown = pane.getBoundingClientRect();
     const top = Math.max(shown.top, band.top) + REVEAL_MARGIN;
     const bottom = Math.min(shown.bottom, band.bottom) - REVEAL_MARGIN;
-    const at = field.getBoundingClientRect();
+    const at = withSend(field.getBoundingClientRect(), send, bottom - top);
     if (at.bottom > bottom) {
       // A field taller than the space keeps its top in view, where typing starts.
       pane.scrollTop += Math.max(0, Math.min(at.bottom - bottom, at.top - top));
@@ -102,6 +107,23 @@ export function revealField(
       pane.scrollTop -= top - at.top;
     }
   }
+}
+
+/**
+ * The span from `field` down to its form's Send, where that fits in `room`;
+ * otherwise the field alone, since typing is what the keyboard is up for.
+ */
+function withSend(
+  field: DOMRect,
+  send: HTMLElement | null | undefined,
+  room: number,
+): { top: number; bottom: number } {
+  if (!send) return field;
+  const at = send.getBoundingClientRect();
+  if (at.bottom <= field.bottom) return field;
+  return at.bottom - field.top <= room
+    ? { top: field.top, bottom: at.bottom }
+    : field;
 }
 
 /**

@@ -1365,3 +1365,90 @@ describe("useTerminalSession desktop leaf", () => {
     });
   });
 });
+
+describe("useTerminalSession writes that fail", () => {
+  /** `gone` in `src-tauri/src/modules/pty/mod.rs`, as the phone link carries it. */
+  const GONE =
+    "pty-gone: pty_write: terminal 41 is gone; the desktop no longer has it";
+
+  /** A desktop leaf whose `pty_write` answers `refuse(body)` when it throws. */
+  async function mountRefusing(refuse: (body: Uint8Array) => unknown) {
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") return 41;
+      if (cmd === "pty_write") throw refuse(args as unknown as Uint8Array);
+      return null;
+    });
+    const m = await mount();
+    await waitFor(() => expect(m.mod.leafIdForPty(41)).toBe(m.leafId));
+    return m;
+  }
+
+  const shownIn = async (leafId: number) => {
+    await new Promise((r) => setTimeout(r, 0));
+    const term = termOf(leafId);
+    term.flush();
+    return term.events.join("");
+  };
+
+  it("a terminal the desktop no longer has is said in the pane and handed to whoever closes it", async () => {
+    const { mod, leafId } = await mountRefusing(() => GONE);
+    const gone: number[] = [];
+    const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
+    try {
+      pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("touch file\r");
+      await waitFor(() => expect(gone).toEqual([leafId]));
+      const shown = await shownIn(leafId);
+      expect(shown).toContain("The desktop no longer has this terminal.");
+      expect(statsOf(mod, leafId)?.shellExited).toBe(true);
+    } finally {
+      off();
+    }
+  });
+
+  it("a refusal is shown in the pane, once, never swallowed", async () => {
+    const { leafId, hook } = await mountRefusing(
+      () =>
+        "pty_write: terminal 41 was opened by another phone; only that phone may use it",
+    );
+    hook.result.current.write("a");
+    hook.result.current.write("b");
+    const shown = await shownIn(leafId);
+    expect(shown.split("was opened by another phone").length).toBe(2);
+    expect(shown).toContain("[hylla] Typing did not reach this shell:");
+  });
+
+  it("a link that is away says Not sent once, not per keystroke", async () => {
+    const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
+    const { leafId } = await mountRefusing(
+      () => new RemoteNotConnected("pty_write"),
+    );
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    bridge?.writeToPty("l");
+    bridge?.writeToPty("s");
+    const shown = await shownIn(leafId);
+    expect(shown.split("Not sent").length).toBe(2);
+  });
+
+  it("asks the desktop whether each of its own terminals is still there, and never a mirrored one", async () => {
+    const { mod, leafId } = await mountRefusing((body) =>
+      body.length === 0 ? GONE : "unexpected",
+    );
+    const { conn } = await mountRemote();
+    const gone: number[] = [];
+    const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
+    try {
+      mod.probeOwnTerminals();
+      await waitFor(() => expect(gone).toEqual([leafId]));
+      expect(
+        calls
+          .filter((c) => c.cmd === "pty_write")
+          .map((c) => (c.args as unknown as Uint8Array).length),
+      ).toEqual([0]);
+      expect(conn.sendInput).not.toHaveBeenCalled();
+    } finally {
+      off();
+    }
+  });
+});

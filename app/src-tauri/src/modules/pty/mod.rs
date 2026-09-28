@@ -58,7 +58,24 @@ impl PtyState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Owner {
     Desktop,
-    Remote,
+    /// The paired phone that opened it. Any other phone is a stranger to it.
+    Remote(PhoneKey),
+}
+
+/// A paired phone as its link proved it: the static key its handshake
+/// authenticated. A label or device name is the phone's own say, so it never
+/// decides whose a terminal is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PhoneKey(pub [u8; 32]);
+
+impl std::fmt::Debug for PhoneKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PhoneKey(")?;
+        for b in &self.0[..4] {
+            write!(f, "{b:02x}")?;
+        }
+        write!(f, "…)")
+    }
 }
 
 /// `pty_open`'s arguments, as the desktop UI sends them.
@@ -279,7 +296,7 @@ fn adopt_from(
     adopt: impl Fn(u32, hylla_sessions::Client, usize) -> Result<Arc<Session>, String>,
 ) -> Result<(), String> {
     for listed in link.list()? {
-        let Some((owner, id)) = daemon::parse_name(&listed.session) else {
+        let Some((named, id)) = daemon::parse_name(&listed.session) else {
             log::warn!(
                 "terminal sessions: {:?} is not a name this app gives; left running",
                 listed.session
@@ -290,7 +307,7 @@ fn adopt_from(
         if sessions.read().unwrap().contains_key(&id) {
             continue;
         }
-        if owner == Owner::Remote {
+        if named == daemon::Named::Phone {
             // By name, never by attaching: nothing is taken over. A live one
             // is hung up, and the daemon drops it when its shell goes.
             link.dismiss(&listed.session)?;
@@ -339,11 +356,22 @@ pub(crate) struct RemoteSessionInfo {
     pub shell_pid: u32,
 }
 
-/// Sessions a remote viewer can attach to, sorted by id. One without a
+impl Owner {
+    /// Whether `phone` may view this terminal: the desktop's own, or one
+    /// `phone` opened. Another phone's is a stranger's.
+    pub(crate) fn viewable_by(self, phone: PhoneKey) -> bool {
+        match self {
+            Self::Desktop => true,
+            Self::Remote(opener) => opener == phone,
+        }
+    }
+}
+
+/// Sessions `phone` can attach a viewer to, sorted by id. One without a
 /// fanout has no second consumer to serve a viewer from, so it is withheld
 /// and the missing declaration named in the log.
-pub(crate) fn remote_sessions() -> Vec<RemoteSessionInfo> {
-    sessions_where(|_| true)
+pub(crate) fn remote_sessions(phone: PhoneKey) -> Vec<RemoteSessionInfo> {
+    sessions_where(|owner| owner.viewable_by(phone))
 }
 
 /// The desktop's own sessions only: a phone's PTY is already its own to drive.
@@ -449,45 +477,75 @@ pub(crate) fn remote_attach(id: u32) -> Option<RemoteAttach> {
     })
 }
 
-/// The phone's own session `id`. A desktop session is refused by name, never
-/// reported absent, so the phone learns to attach instead.
-fn remote_owned(sessions: &Sessions, cmd: &str, id: u32) -> Result<Arc<Session>, String> {
+/// `phone`'s own session `id`. A desktop session is refused by name, never
+/// reported absent, so the phone learns to attach instead. Another phone's is
+/// refused too: a phone that names a number it did not open is never let in.
+/// An id no longer live is said to be gone, since ids never repeat.
+fn remote_owned(
+    sessions: &Sessions,
+    cmd: &str,
+    id: u32,
+    phone: PhoneKey,
+) -> Result<Arc<Session>, String> {
     let session = sessions.read().unwrap().get(&id).cloned().ok_or_else(|| {
         log::warn!("{cmd}: unknown id={id}");
-        "no session".to_string()
+        gone(cmd, id)
     })?;
-    refuse_unowned(&session, cmd, id)?;
+    refuse_unowned(&session, cmd, id, phone)?;
     Ok(session)
 }
 
-fn refuse_unowned(session: &Session, cmd: &str, id: u32) -> Result<(), String> {
+/// `pty-gone:` leads the words so the phone can tell a terminal that ended
+/// from a write that failed; `PTY_GONE` in `src/lib/remote/ptyGone.ts` must match.
+fn gone(cmd: &str, id: u32) -> String {
+    format!("pty-gone: {cmd}: terminal {id} is gone; the desktop no longer has it")
+}
+
+fn refuse_unowned(session: &Session, cmd: &str, id: u32, phone: PhoneKey) -> Result<(), String> {
     match session.owner {
-        Owner::Remote => Ok(()),
+        Owner::Remote(opener) if opener == phone => Ok(()),
+        Owner::Remote(_) => {
+            log::warn!("{cmd}: pty {id} refused to a phone that did not open it");
+            Err(format!(
+                "{cmd}: terminal {id} was opened by another phone; only that phone may use it"
+            ))
+        }
         Owner::Desktop => Err(format!(
             "{cmd}: pty {id} belongs to the desktop; a phone reaches it only by attaching"
         )),
     }
 }
 
-pub(crate) fn remote_write(state: &PtyState, id: u32, bytes: &[u8]) -> Result<(), String> {
-    let session = remote_owned(&state.sessions, "pty_write", id)?;
+pub(crate) fn remote_write(
+    state: &PtyState,
+    id: u32,
+    bytes: &[u8],
+    phone: PhoneKey,
+) -> Result<(), String> {
+    let session = remote_owned(&state.sessions, "pty_write", id, phone)?;
     write_input(&session, bytes).map_err(|e| {
         log::debug!("pty_write id={id} failed: {e}");
         e.to_string()
     })
 }
 
-pub(crate) fn remote_resize(state: &PtyState, id: u32, cols: u16, rows: u16) -> Result<(), String> {
-    let session = remote_owned(&state.sessions, "pty_resize", id)?;
+pub(crate) fn remote_resize(
+    state: &PtyState,
+    id: u32,
+    cols: u16,
+    rows: u16,
+    phone: PhoneKey,
+) -> Result<(), String> {
+    let session = remote_owned(&state.sessions, "pty_resize", id, phone)?;
     resize(&session, id, cols, rows)
 }
 
 /// An id no longer live answers Ok, as the desktop's own close does.
-pub(crate) fn remote_close(state: &PtyState, id: u32) -> Result<(), String> {
+pub(crate) fn remote_close(state: &PtyState, id: u32, phone: PhoneKey) -> Result<(), String> {
     let session = {
         let mut sessions = state.sessions.write().unwrap();
         match sessions.get(&id) {
-            Some(s) => refuse_unowned(s, "pty_close", id)?,
+            Some(s) => refuse_unowned(s, "pty_close", id, phone)?,
             None => {
                 log::debug!("pty_close: unknown id={id}");
                 return Ok(());
@@ -928,6 +986,23 @@ pub(crate) mod test_support {
         )
     }
 
+    /// A terminal `phone` opened, where `pty_open` puts it.
+    pub(crate) fn spawn_phone(
+        id: u32,
+        phone: PhoneKey,
+        cmd: CommandBuilder,
+        on_data: Channel<Response>,
+    ) -> Spawned {
+        spawn_in(
+            LIVE.clone(),
+            id,
+            Owner::Remote(phone),
+            cmd,
+            on_data,
+            Channel::new(|_| Ok(())),
+        )
+    }
+
     /// Registers into `map` rather than `LIVE`, so a test that reaps a whole
     /// map never kills a sibling test's sessions.
     pub(crate) fn spawn_in(
@@ -1016,6 +1091,8 @@ mod tests {
 
     use super::test_support::{spawn_in, spawn_rings};
     use super::*;
+
+    const PHONE: Owner = Owner::Remote(PhoneKey([7; 32]));
 
     fn cat() -> CommandBuilder {
         CommandBuilder::new("cat")
@@ -1266,7 +1343,7 @@ mod tests {
         let _desktop = spawn_in(map.clone(), 74, Owner::Desktop, cat(), data, exit);
         let (phone_page, phone_data) = recording();
         let (_, exit) = quiet();
-        let _phone = spawn_in(map.clone(), 75, Owner::Remote, cat(), phone_data, exit);
+        let _phone = spawn_in(map.clone(), 75, PHONE, cat(), phone_data, exit);
 
         assert_eq!(detach_all(&map), vec![74]);
         type_into(&map, 75, "phone-still-hears\n");
@@ -1397,7 +1474,7 @@ mod tests {
     fn a_reattach_refuses_a_phone_session_and_an_unknown_id() {
         let map = Sessions::default();
         let (data, exit) = quiet();
-        let _phone = spawn_in(map.clone(), 21, Owner::Remote, cat(), data, exit);
+        let _phone = spawn_in(map.clone(), 21, PHONE, cat(), data, exit);
         let (data, exit) = quiet();
         let err = reattach(&map, 21, data, exit).expect_err("a phone's pty");
         assert!(err.contains("belongs to a phone"), "{err}");
@@ -1413,7 +1490,7 @@ mod tests {
         let (data, exit) = quiet();
         let desktop = spawn_in(map.clone(), 51, Owner::Desktop, cat(), data, exit);
         let (data, exit) = quiet();
-        let phone = spawn_in(map.clone(), 52, Owner::Remote, cat(), data, exit);
+        let phone = spawn_in(map.clone(), 52, PHONE, cat(), data, exit);
         assert_eq!(quit(&map), 2);
         wait_for("both shells to end", || !desktop.alive() && !phone.alive());
     }
@@ -1706,7 +1783,7 @@ mod tests {
             let desktop = open_in(link, &map, 7, Owner::Desktop, data, exit);
             let (_, data) = recording();
             let (_, exit) = quiet();
-            let phone = open_in(link, &map, 8, Owner::Remote, data, exit);
+            let phone = open_in(link, &map, 8, PHONE, data, exit);
             let (desktop_pid, phone_pid) = (desktop.shell_pid, phone.shell_pid);
             drop((desktop, phone));
             assert_eq!(quit(&map), 1, "only the phone's shell ends");
@@ -1725,7 +1802,7 @@ mod tests {
             let map = Sessions::default();
             let (_, data) = recording();
             let (_, exit) = quiet();
-            let phone = open_in(link, &map, 9, Owner::Remote, data, exit);
+            let phone = open_in(link, &map, 9, PHONE, data, exit);
             let pid = phone.shell_pid;
             drop(phone);
             // What a crash leaves: the connection gone, nothing else done.

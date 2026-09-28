@@ -250,7 +250,12 @@ describe("the focused field and the keyboard", () => {
       term.append(document.createElement("textarea"));
       return term;
     });
-    p.field.querySelector("textarea")?.focus();
+    const input = p.field.querySelector("textarea") as HTMLTextAreaElement;
+    // Its own box, below the keyboard: without one the reveal has nothing to
+    // move, and this would pass with the terminal carve-out gone.
+    input.getBoundingClientRect = () =>
+      new DOMRect(0, 700 - p.scroller.scrollTop, 390, 40);
+    input.focus();
 
     fake.vv.height = 520;
     fake.fire("resize");
@@ -258,6 +263,66 @@ describe("the focused field and the keyboard", () => {
     runFrames();
 
     expect(p.scroller.scrollTop).toBe(0);
+    stop();
+    p.remove();
+  });
+
+  /**
+   * A field typed into a form is typed to be sent. Bringing up the field and
+   * leaving its Send under the keyboard leaves the answer unsendable until the
+   * keyboard is put away.
+   */
+  function formPane(fieldTop: number, sendTop: number) {
+    const p = pane(fieldTop, () => {
+      const form = document.createElement("form");
+      form.append(document.createElement("textarea"));
+      const send = document.createElement("button");
+      send.type = "submit";
+      form.append(send);
+      return form;
+    });
+    const at = (el: Element, top: number, height: number) => {
+      el.getBoundingClientRect = () =>
+        new DOMRect(0, top - p.scroller.scrollTop, 390, height);
+    };
+    const field = p.field.querySelector("textarea") as HTMLTextAreaElement;
+    const send = p.field.querySelector("button") as HTMLButtonElement;
+    at(field, fieldTop, 40);
+    at(send, sendTop, 44);
+    return { ...p, field, send };
+  }
+
+  it("brings a form's Send up with the field being typed into", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = formPane(400, 560);
+    p.field.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
+    expect(p.field.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    stop();
+    p.remove();
+  });
+
+  it("keeps the field in view when its Send is too far below to fit with it", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = formPane(400, 960);
+    p.field.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    const field = p.field.getBoundingClientRect();
+    expect(field.top).toBeGreaterThanOrEqual(0);
+    expect(field.bottom).toBeLessThanOrEqual(520);
     stop();
     p.remove();
   });

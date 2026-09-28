@@ -35,7 +35,7 @@ import {
   type KanbanFreeCard,
   type KanbanQuestion,
 } from "@/lib/hylla";
-import { isLinkFailure } from "@/mobile/ipc/routes";
+import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -130,15 +130,29 @@ export function refusalReason(message: string): string {
 }
 
 /**
- * Each state belongs to one attempt. `checking` is a send that got no reply in
- * time: the desktop may still have recorded it, so the board is read again
- * before anything turns red, and `reads` is how many reads had finished then.
+ * Each state belongs to one attempt. `checking` is a send that got no reply:
+ * it timed out, or the link dropped after it left. The desktop may still have
+ * recorded it, so the board is read again before anything turns red, and
+ * `reads` and `misses` are the board's counts then. `boardError` is set when
+ * the wait ended on a board read failing rather than landing.
  */
 type AnswerState =
   | { kind: "idle" }
   | { kind: "sending" }
-  | { kind: "checking"; reads: number; message: string }
-  | { kind: "failed"; message: string; unsure: boolean; away?: boolean }
+  | {
+      kind: "checking";
+      reads: number;
+      misses: number;
+      message: string;
+      dropped: boolean;
+    }
+  | {
+      kind: "failed";
+      message: string;
+      unsure: boolean;
+      away?: boolean;
+      boardError?: string;
+    }
   | { kind: "answered" };
 
 /** Gave up waiting, which says nothing about whether the answer landed. */
@@ -146,9 +160,18 @@ function noReply(err: unknown): boolean {
   return err instanceof HyllaClientError && err.timeoutMs !== undefined;
 }
 
-/** The phone's link was down, so the desktop never heard the answer at all. */
+/** The link dropped with the answer already sent: it may have landed. */
+function droppedUnderway(err: unknown): boolean {
+  return (
+    err instanceof HyllaClientError &&
+    isLinkFailure(err.cause) &&
+    !neverSent(err.cause)
+  );
+}
+
+/** The phone's link was down, so the answer never left the phone. */
 function linkAway(err: unknown): boolean {
-  return err instanceof HyllaClientError && isLinkFailure(err.cause);
+  return err instanceof HyllaClientError && neverSent(err.cause);
 }
 
 /** The answer box for one open question. */
@@ -160,6 +183,8 @@ function AnswerForm({
   onAnswered,
   onStale,
   reads,
+  misses,
+  boardError,
   boxRef,
 }: {
   cardId: string;
@@ -169,23 +194,34 @@ function AnswerForm({
   onAnswered: (outcome: CardAnswerOutcome) => void;
   onStale?: () => void;
   reads: number;
+  misses: number;
+  boardError: string | null;
   boxRef?: Ref<HTMLTextAreaElement>;
 }): ReactElement | null {
   const boxId = useId();
   const [text, setText] = useState("");
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
-  // The board keeps polling through a slow send, so the count that matters is
-  // the one when the send gave up, not when it began.
-  const readsNow = useRef(reads);
-  readsNow.current = reads;
+  // The board keeps polling through a slow send, so the counts that matter are
+  // the ones when the send gave up, not when it began.
+  const countsNow = useRef({ reads, misses });
+  countsNow.current = { reads, misses };
   const sending = state.kind === "sending" || state.kind === "checking";
   // The server refuses a blank answer too; refusing here spares the round trip.
   const sendable = text.trim() !== "" && !sending;
 
   // A read after the timeout that leaves this box on screen is the answer: the
   // board does not hold it. One that holds it unmounts this form instead.
+  // A read that failed with the link up ends the wait too: the board may stay
+  // unreadable, and waiting on it would hold the box locked indefinitely.
   if (state.kind === "checking" && reads !== state.reads) {
     setState({ kind: "failed", message: state.message, unsure: true });
+  } else if (state.kind === "checking" && misses !== state.misses) {
+    setState({
+      kind: "failed",
+      message: state.message,
+      unsure: true,
+      boardError: boardError ?? undefined,
+    });
   }
 
   const submit = async (): Promise<void> => {
@@ -197,9 +233,10 @@ function AnswerForm({
       onAnswered(outcome);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const dropped = droppedUnderway(err);
       setState(
-        noReply(err)
-          ? { kind: "checking", reads: readsNow.current, message }
+        noReply(err) || dropped
+          ? { kind: "checking", ...countsNow.current, message, dropped }
           : { kind: "failed", message, unsure: false, away: linkAway(err) },
       );
       // A refusal can be the board moving on under this box, as a timeout
@@ -246,7 +283,9 @@ function AnswerForm({
           data-testid="kanban-answer-checking"
           className="text-sm text-muted-foreground"
         >
-          No reply yet. Checking the board…
+          {state.dropped
+            ? "The link dropped before your computer replied. Checking the board once it's back…"
+            : "No reply yet. Checking the board…"}
         </p>
       )}
       {state.kind === "failed" && (
@@ -267,9 +306,16 @@ function AnswerForm({
               {state.away
                 ? "The phone can't reach your computer right now. Your text is kept; send it again once it's back."
                 : state.unsure
-                  ? "The desktop did not reply, and the board does not show it. Your text is kept; send it again."
+                  ? state.boardError !== undefined
+                    ? "The desktop did not reply, and the board could not be read to check. Your text is kept; send it again."
+                    : "The desktop did not reply, and the board does not show it. Your text is kept; send it again."
                   : refusalReason(state.message)}
             </AlertDescription>
+            {state.boardError !== undefined && (
+              <p className="text-sm break-words">
+                Board read failed: {state.boardError}
+              </p>
+            )}
             {state.unsure && <More summary="Details">{state.message}</More>}
           </div>
           <Button
@@ -333,6 +379,8 @@ function QuestionItem({
   onAnswered,
   onStale,
   reads,
+  misses,
+  boardError,
   boxRef,
   linked,
 }: {
@@ -344,6 +392,8 @@ function QuestionItem({
   onAnswered: (outcome: CardAnswerOutcome) => void;
   onStale?: () => void;
   reads: number;
+  misses: number;
+  boardError: string | null;
   boxRef?: Ref<HTMLTextAreaElement>;
   /** The question a tapped push opened. */
   linked: boolean;
@@ -401,6 +451,8 @@ function QuestionItem({
           onAnswered={onAnswered}
           onStale={onStale}
           reads={reads}
+          misses={misses}
+          boardError={boardError}
           boxRef={boxRef}
         />
       ) : (
@@ -444,7 +496,10 @@ function Entries({
  * @param onClose the developer dismissed the panel (Esc, overlay, close button)
  * @param onAnswered an answer was accepted, so the board is stale
  * @param onStale an answer failed or went unanswered, so the board may be stale
- * @param reads board reads finished so far; a send that got no reply waits for the next
+ * @param reads board reads landed so far; a send that got no reply waits for the next
+ * @param misses board reads failed with the link up; one after a send that got no
+ *   reply ends the wait, since the board may not be readable again soon
+ * @param boardError why the last board read failed, shown when the wait ends on it
  * @param onCloseAutoFocus where focus goes on close; defaults to Radix's own
  * @param focusQuestionId the question a tapped push opened; focus lands on it
  */
@@ -455,6 +510,8 @@ export function KanbanCardDetail({
   onAnswered,
   onStale,
   reads = 0,
+  misses = 0,
+  boardError = null,
   onCloseAutoFocus,
   focusQuestionId = null,
 }: {
@@ -464,6 +521,8 @@ export function KanbanCardDetail({
   onAnswered: () => void;
   onStale?: () => void;
   reads?: number;
+  misses?: number;
+  boardError?: string | null;
   onCloseAutoFocus?: (e: Event) => void;
   focusQuestionId?: string | null;
 }): ReactElement {
@@ -501,7 +560,10 @@ export function KanbanCardDetail({
           data-testid="kanban-card-detail"
           data-card-id={card.id}
           data-card-kind={board ? "board" : "step"}
-          className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-md"
+          // Only the body scrolls: with the keyboard up the panel is short,
+          // and a scrolling header slides the title and Close under the
+          // status bar, out of reach.
+          className="data-[side=right]:w-full data-[side=right]:sm:max-w-md"
           onOpenAutoFocus={(e) => {
             // A tapped push named one question: land there first.
             if (
@@ -549,7 +611,7 @@ export function KanbanCardDetail({
               {savedText}
             </p>
           </SheetHeader>
-          <div className="flex flex-col gap-4 px-6 pb-6">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6">
             {isBoardCard(card) && card.body.trim() !== "" && (
               <More summary="About this card">{card.body}</More>
             )}
@@ -569,6 +631,8 @@ export function KanbanCardDetail({
                       onAnswered={(outcome) => answered(card.id, outcome)}
                       onStale={onStale}
                       reads={reads}
+                      misses={misses}
+                      boardError={boardError}
                       boxRef={q === firstOpen ? firstBox : undefined}
                       linked={q.id === focusQuestionId}
                     />

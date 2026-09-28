@@ -105,6 +105,8 @@ import {
   hasLeaf,
   leafIds,
   navigateFocusedBlocks,
+  probeOwnTerminals,
+  subscribePtyGone,
   type TerminalPaneHandle,
   useTerminalFileDrop,
   writeToSession,
@@ -370,9 +372,36 @@ export default function App() {
     };
     sync();
     return onLinkStatus((status) => {
-      if (status === "live") sync();
+      if (status === "live") {
+        sync();
+        probeOwnTerminals();
+      }
     });
   }, [spacesHydrated, attachDesktopSessionTab, closeTab, openFeatureTab]);
+
+  // A shell the phone opened itself ends with the desktop that ran it, and
+  // its number is never handed out again. Its pane closes as a mirrored tab
+  // does, with the same words, wherever the phone learns it: a keystroke, or
+  // the ask each returning link makes.
+  useEffect(() => {
+    if (!isPhoneBuild()) return;
+    return subscribePtyGone((leafId) => {
+      const now = tabsRef.current;
+      const tab = now.find(
+        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+      );
+      if (tab?.kind !== "terminal") return;
+      const lastInSpace =
+        leafIds(tab.paneTree).length === 1 &&
+        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
+      if (lastInSpace) openFeatureTab("kanban");
+      closePaneByLeaf(leafId);
+      sayLinkNotice(
+        `gone-leaf:${leafId}`,
+        `Closed “${tab.customTitle ?? tab.title}”: the desktop no longer has that terminal.`,
+      );
+    });
+  }, [closePaneByLeaf, openFeatureTab]);
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {

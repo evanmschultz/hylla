@@ -7,6 +7,7 @@ import type {
   KanbanFreeCard,
 } from "@/lib/hylla";
 import { HyllaClientError } from "@/lib/hylla";
+import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import {
   act,
@@ -157,6 +158,32 @@ function renderPanel(
   );
   return { onAnswered, onClose };
 }
+
+describe("KanbanCardDetail with the keyboard up", () => {
+  /** The nearest ancestor that scrolls, by the classes that make it scroll. */
+  function scrollerOf(el: Element): Element | null {
+    for (let at = el.parentElement; at; at = at.parentElement) {
+      if (/\boverflow-y-(auto|scroll)\b/.test(at.className)) return at;
+    }
+    return null;
+  }
+
+  // With the keyboard up the panel is short, and what scrolls is what goes
+  // under the status bar or off the top: the title and Close must not.
+  it("scrolls the questions under a header and Close that stay put", () => {
+    renderPanel(vi.fn());
+    const panel = screen.getByRole("dialog", { name: /draft/ });
+    const body = scrollerOf(screen.getByLabelText(BOX));
+    const close = within(panel).getByRole("button", { name: "Close" });
+
+    expect([
+      body !== null && panel.contains(body),
+      body?.contains(within(panel).getByRole("heading", { name: /draft/ })),
+      body?.contains(close),
+      scrollerOf(close),
+    ]).toEqual([true, false, false, null]);
+  });
+});
 
 describe("KanbanCardDetail", () => {
   it("renders the card's comments, its questions with answers, the open question, and its outcome", () => {
@@ -359,15 +386,45 @@ describe("an answer that fails", () => {
       onStale,
     };
     let reads = 3;
+    let misses = 1;
+    let shown: DetailCard = card();
     const view = render(
-      <KanbanCardDetail card={card()} reads={reads} {...props} />,
+      <KanbanCardDetail
+        card={shown}
+        reads={reads}
+        misses={misses}
+        boardError={null}
+        {...props}
+      />,
     );
     /** The next board read landing, with `next` as the card it holds. */
     const show = (next: DetailCard) => {
       reads += 1;
-      view.rerender(<KanbanCardDetail card={next} reads={reads} {...props} />);
+      shown = next;
+      view.rerender(
+        <KanbanCardDetail
+          card={next}
+          reads={reads}
+          misses={misses}
+          boardError={null}
+          {...props}
+        />,
+      );
     };
-    return { onStale, show };
+    /** The next board read failing, with the link up or down. */
+    const fail = (error: string, linkUp: boolean) => {
+      if (linkUp) misses += 1;
+      view.rerender(
+        <KanbanCardDetail
+          card={shown}
+          reads={reads}
+          misses={misses}
+          boardError={error}
+          {...props}
+        />,
+      );
+    };
+    return { onStale, show, fail };
   }
 
   async function send(text: string) {
@@ -412,6 +469,41 @@ describe("an answer that fails", () => {
     expect(alert.textContent).toContain("did not arrive");
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
+    );
+  });
+
+  it("a timed-out answer stops checking when a board read fails with the link up", async () => {
+    const { fail } = mount(vi.fn().mockRejectedValue(timeout()));
+    await send("late");
+
+    act(() => fail("500 /kanban_board: store locked", true));
+
+    expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("did not arrive");
+    expect(alert.textContent).toContain("store locked");
+    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+    expect(box.value).toBe("late");
+    expect(box.disabled).toBe(false);
+    expect(
+      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it("a dropped link keeps checking through reads that fail while it is down", async () => {
+    const { fail } = mount(vi.fn().mockRejectedValue(droppedInFlight()));
+    await send("late");
+
+    act(() => fail("not connected to the desktop", false));
+    act(() => fail("not connected to the desktop", false));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("kanban-answer-checking").textContent).toContain(
+      "Checking",
+    );
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).disabled).toBe(
+      true,
     );
   });
 
@@ -481,6 +573,72 @@ describe("an answer that fails", () => {
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
     );
+  });
+
+  // The link dropped with the answer already on its way: the desktop may have
+  // recorded it, so "Not sent" would be a guess, and a wrong one invites a
+  // second answer. The board decides, as after a timeout.
+  const droppedInFlight = () =>
+    new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
+      cause: new RemoteError(
+        "disconnected",
+        "link to the desktop closed (1006)",
+      ),
+    });
+
+  it("a link that drops after the answer left reads the board again before any red", async () => {
+    const { onStale } = mount(vi.fn().mockRejectedValue(droppedInFlight()));
+    await send("late");
+
+    expect(onStale).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("kanban-answer-checking").textContent).toContain(
+      "Checking",
+    );
+  });
+
+  it("an answer the board shows after the link dropped is simply answered", async () => {
+    const { show } = mount(vi.fn().mockRejectedValue(droppedInFlight()));
+    await send("late");
+
+    act(() => show(answeredCard()));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByRole("listitem", { name: "may I publish?" }).textContent,
+    ).toContain("Answered");
+  });
+
+  it("an answer the board lacks after the link dropped never says Not sent", async () => {
+    const { show } = mount(vi.fn().mockRejectedValue(droppedInFlight()));
+    await send("late");
+
+    act(() => show(card()));
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("did not arrive");
+    expect(alert.textContent).not.toContain("Not sent");
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "late",
+    );
+  });
+
+  it("a link that was already down when sending says Not sent", async () => {
+    mount(
+      vi.fn().mockRejectedValue(
+        new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
+          cause: new RemoteError(
+            "disconnected",
+            "link to the desktop closed (1006): cannot run `hylla_card_answer`",
+            undefined,
+            true,
+          ),
+        }),
+      ),
+    );
+    await send("late");
+
+    expect(screen.getByRole("alert").textContent).toContain("Not sent");
   });
 
   it("a new attempt clears the last attempt's error", async () => {

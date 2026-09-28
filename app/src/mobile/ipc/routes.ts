@@ -116,6 +116,17 @@ export function isLinkFailure(e: unknown): boolean {
   return err?.name === "RemoteError" && err.kind === "protocol";
 }
 
+/**
+ * A command that failed before it left the phone, so the desktop never ran
+ * it. A link that dropped under a command already sent is NOT this: the
+ * desktop may have run it.
+ */
+export function neverSent(e: unknown): boolean {
+  if (e instanceof RemoteNotConnected) return true;
+  const err = e as { name?: unknown; unsent?: unknown } | null;
+  return err?.name === "RemoteError" && err.unsent === true;
+}
+
 function register(id: number, entry: DesktopListener): Promise<void> {
   const via = remote;
   const generation = linkGeneration;

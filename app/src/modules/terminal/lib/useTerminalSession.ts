@@ -1,6 +1,7 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
+import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { terminalBaseFontSize } from "@/modules/settings/store";
@@ -131,6 +132,9 @@ type Session = {
   replyMute: number;
   // The replay went to the dormant ring, so the next bind parses it.
   replayInRing: boolean;
+  // The write failure last said in the pane, until a write lands again: one
+  // line per fault, never one per keystroke.
+  writeFault: string | null;
 };
 
 const sessions = new Map<number, Session>();
@@ -194,11 +198,102 @@ function queuePendingInput(s: Session, data: string): void {
   s.pendingInput += data;
 }
 
+/** Views that close a leaf whose terminal the desktop no longer has. */
+const ptyGoneListeners = new Set<(leafId: number) => void>();
+
+export function subscribePtyGone(cb: (leafId: number) => void): () => void {
+  ptyGoneListeners.add(cb);
+  return () => {
+    ptyGoneListeners.delete(cb);
+  };
+}
+
+/**
+ * Every keystroke's way into `pty`. A write that fails is said in the pane: a
+ * keystroke that reached nobody must never look typed.
+ */
+function writePty(
+  leafId: number,
+  s: Session,
+  pty: PtySession,
+  data: string,
+): void {
+  pty.write(data).then(
+    () => {
+      if (s.pty === pty) s.writeFault = null;
+    },
+    (e: unknown) => writeFailed(leafId, s, pty, e),
+  );
+}
+
+// Link words are the phone's: RemoteNotConnected and a dropped link's
+// RemoteError only ever come from its router.
+const LINK_AWAY_WORDS =
+  "Not sent: the phone can't reach your computer. Type it again once it's back.";
+
+function writeFailed(
+  leafId: number,
+  s: Session,
+  pty: PtySession,
+  e: unknown,
+): void {
+  // A shell this leaf already let go of: its failures are not this one's.
+  if (s.disposed || (s.pty !== null && s.pty !== pty)) return;
+  if (isPtyGone(e)) {
+    terminalGone(leafId, s);
+    return;
+  }
+  const link = isLinkFailure(e);
+  const fault = link
+    ? LINK_AWAY_WORDS
+    : `Typing did not reach this shell: ${String(e)
+        .replace(/[\x00-\x1f\x7f]/g, " ")
+        .slice(0, 300)}`;
+  if (s.writeFault === fault) return;
+  s.writeFault = fault;
+  const tone = link ? 33 : 31;
+  deliverPtyBytes(
+    leafId,
+    textEncoder.encode(`\r\n\x1b[${tone}m[hylla] ${fault}\x1b[0m\r\n`),
+  );
+}
+
+/**
+ * The desktop no longer has this leaf's terminal: its restart ended it, and
+ * its number is never handed out again. Said in the pane, where Enter starts a
+ * new shell, and handed to whoever closes such tabs.
+ */
+function terminalGone(leafId: number, s: Session): void {
+  if (s.shellExited) return;
+  sayGone(leafId, s, "The desktop no longer has this terminal.");
+  for (const cb of ptyGoneListeners) cb(leafId);
+}
+
+/**
+ * Asks the desktop whether it still has each terminal this window opened
+ * itself, by an empty write that types nothing. A mirrored leaf is the
+ * desktop's own and is checked against its listing instead.
+ */
+export function probeOwnTerminals(): void {
+  for (const [leafId, s] of sessions) {
+    const pty = s.pty;
+    if (!pty || s.remote || s.shellExited || s.disposed) continue;
+    pty.write("").catch((e: unknown) => {
+      if (s.disposed || s.pty !== pty) return;
+      if (isPtyGone(e)) terminalGone(leafId, s);
+      // Nothing was typed, so a failed ask has nothing to un-type: the link
+      // dot says a link failure, and anything else is for the log.
+      else if (!isLinkFailure(e))
+        console.error("[hylla] could not ask after terminal", pty.id, e);
+    });
+  }
+}
+
 export function writeToSession(leafId: number, data: string): boolean {
   const s = sessions.get(leafId);
   if (!s || s.shellExited) return false;
   if (s.pty) {
-    void s.pty.write(data);
+    writePty(leafId, s, s.pty, data);
     return true;
   }
   queuePendingInput(s, data);
@@ -213,12 +308,13 @@ export function submitToLeaf(leafId: number, text: string): void {
   const data = text.includes("\n")
     ? `\x1b[200~${text}\x1b[201~\r`
     : `${text}\r`;
-  if (s.pty) void s.pty.write(data);
+  if (s.pty) writePty(leafId, s, s.pty, data);
   else queuePendingInput(s, data);
 }
 
 export function interruptLeaf(leafId: number): void {
-  sessions.get(leafId)?.pty?.write("\x03");
+  const s = sessions.get(leafId);
+  if (s?.pty) writePty(leafId, s, s.pty, "\x03");
 }
 
 export function leafCwd(leafId: number): string | null {
@@ -463,7 +559,7 @@ configureRendererPool({
           return;
         }
         const data = applyTypedModifiers(typed);
-        if (s.pty) void s.pty.write(data);
+        if (s.pty) writePty(leafId, s, s.pty, data);
         else queuePendingInput(s, data);
       },
       resizePty: (cols, rows) => {
@@ -575,6 +671,7 @@ function ensureSession(
     ownerWatch: null,
     replyMute: 0,
     replayInRing: false,
+    writeFault: null,
   };
   sessions.set(leafId, session);
 
@@ -949,7 +1046,7 @@ export function claimRestoreLaunch(leafId: number, cmd: string): void {
   restoreLaunch.set(leafId, cmd);
 }
 
-function runRestoreLaunch(leafId: number, pty: PtySession): void {
+function runRestoreLaunch(leafId: number, s: Session, pty: PtySession): void {
   const cmd = restoreLaunch.get(leafId);
   if (cmd === undefined) return;
   // Once: a respawn after the shell exits is a plain shell.
@@ -966,7 +1063,7 @@ function runRestoreLaunch(leafId: number, pty: PtySession): void {
   }
   // Typed, not passed to the shell's argv: the tty holds it until the prompt
   // reads it, whatever shell the user runs.
-  void pty.write(`${cmd}\r`);
+  writePty(leafId, s, pty, `${cmd}\r`);
 }
 
 async function openPtyForSession(
@@ -1055,7 +1152,7 @@ async function openPtyForSession(
   ) {
     void pty.resize(s.cols, s.rows);
   }
-  runRestoreLaunch(leafId, pty);
+  runRestoreLaunch(leafId, s, pty);
   return pty;
 }
 
@@ -1290,7 +1387,7 @@ function attachSession(
         notifyPtyId(leafId);
         followOwner(leafId, s);
         if (s.pendingInput) {
-          void pty.write(s.pendingInput);
+          writePty(leafId, s, pty, s.pendingInput);
           s.pendingInput = "";
         }
         // A remote leaf's own grid is the desktop's size; what it says is its
@@ -1337,6 +1434,7 @@ export async function respawnSession(
   s.spawnFailed = false;
   s.replyMute = 0;
   s.replayInRing = false;
+  s.writeFault = null;
   cancelHiddenRelease(s);
 
   const slot = getSlotForLeaf(leafId);
@@ -1367,7 +1465,7 @@ export async function respawnSession(
   notifyPtyId(leafId);
   followOwner(leafId, s);
   if (s.pendingInput) {
-    void pty.write(s.pendingInput);
+    writePty(leafId, s, pty, s.pendingInput);
     s.pendingInput = "";
   }
   if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
@@ -1576,7 +1674,7 @@ export function useTerminalSession({
     (data: string) => {
       const s = sessions.get(leafId);
       if (!s || s.shellExited) return;
-      if (s.pty) void s.pty.write(data);
+      if (s.pty) writePty(leafId, s, s.pty, data);
       else queuePendingInput(s, data);
     },
     [leafId],
