@@ -1740,6 +1740,7 @@ mod tests {
                 display_name: "second".to_owned(),
                 latest_version: Snapshot::new(2),
                 split_label: None,
+                structural_only: false,
             };
             second.upsert_artifact(&artifact, &meta).await
         });

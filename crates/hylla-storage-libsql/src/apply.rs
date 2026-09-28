@@ -2681,7 +2681,7 @@ async fn graft_open_carryforward(
                             locator_json,
                             CAST(content AS BLOB) AS content,
                             veracity, embedding_rejected, external_calls_json,
-                            split_label_json
+                            split_label_json, structural_only
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
@@ -2698,6 +2698,7 @@ async fn graft_open_carryforward(
                 .transpose()?
                 .unwrap_or_default();
             node.core.split_label = crate::reads::split_label_from(row.get(7)?)?;
+            node.core.structural_only = crate::reads::structural_only_from(row.get(8)?)?;
             // `kind`/`name` are NOT NULL in the schema, so a NULL here is
             // corruption rather than an absent value.
             node.core.kind = crate::text::blob_text(&row, 0, "kind")?
@@ -2738,7 +2739,7 @@ async fn graft_open_carryforward(
 
         let mut rows = tx
             .query(
-                "SELECT enrichment_json, veracity, embedding_rejected FROM nodes
+                "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                    AND version_end IS NULL",
                 (scope_kind, artifact_id, branch, node.core.id.as_str()),
@@ -2747,6 +2748,9 @@ async fn graft_open_carryforward(
         let Some(row) = rows.next().await? else {
             continue;
         };
+        // No CAS write embeds content, so a node a structural-only ingest wrote
+        // stays labelled through every edit of it.
+        node.core.structural_only |= crate::reads::structural_only_from(row.get(3)?)?;
         let enrichment_json: Option<String> = row.get(0)?;
         node.enrichment = enrichment_json
             .as_deref()
@@ -3944,14 +3948,15 @@ async fn apply_node(
     let embedding_rejected = i64::from(node.core.embedding_rejected);
     let external_calls_json = crate::reads::external_calls_json(&node.core.external_calls)?;
     let split_label_json = crate::reads::split_label_json(node.core.split_label.as_ref())?;
+    let structural_only = i64::from(node.core.structural_only);
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
-             embedding_rejected, external_calls_json, split_label_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             embedding_rejected, external_calls_json, split_label_json, structural_only)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -3966,7 +3971,8 @@ async fn apply_node(
             veracity = excluded.veracity,
             embedding_rejected = excluded.embedding_rejected,
             external_calls_json = excluded.external_calls_json,
-            split_label_json = excluded.split_label_json",
+            split_label_json = excluded.split_label_json,
+            structural_only = excluded.structural_only",
         // `libsql::params!`, not a tuple: libsql's `IntoParams` tuple impls
         // stop at 16 and this binds more.
         libsql::params![
@@ -3989,6 +3995,7 @@ async fn apply_node(
             embedding_rejected,
             external_calls_json,
             split_label_json,
+            structural_only,
         ],
     )
     .await?;
@@ -4410,6 +4417,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -5040,6 +5048,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: Some(Enrichment {
@@ -5182,6 +5191,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -5222,6 +5232,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -5448,6 +5459,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -5489,6 +5501,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -5510,6 +5523,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version,
             enrichment: None,
@@ -7518,6 +7532,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -8387,6 +8402,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
@@ -8485,6 +8501,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,

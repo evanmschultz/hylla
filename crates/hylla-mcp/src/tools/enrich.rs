@@ -323,6 +323,7 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
         // NO wildcard arm: a new reason must be given its own wire tag here,
         // never silently collapse into a neighbouring one.
         hylla_enrich::IneligibleReason::Bookkeeping => "bookkeeping",
+        hylla_enrich::IneligibleReason::StructuralOnly => "structural_only",
     }
 }
 
@@ -1485,6 +1486,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,

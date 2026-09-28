@@ -50,6 +50,7 @@ fn node_with_content(a: &ArtifactRef, segment: &str, content: &str, snapshot: i6
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,

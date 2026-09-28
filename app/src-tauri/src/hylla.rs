@@ -1094,6 +1094,7 @@ mod tests {
                         display_name: "persist".to_string(),
                         latest_version: Snapshot::new(1),
                         split_label: None,
+                        structural_only: false,
                     },
                 )
                 .await
@@ -1720,6 +1721,7 @@ mod tests {
                     display_name: "fixture".to_string(),
                     latest_version: Snapshot::new(1),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await

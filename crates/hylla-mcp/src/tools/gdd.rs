@@ -2927,6 +2927,7 @@ impl HyllaServer {
                     embedding_rejected: false,
                     external_calls: Vec::new(),
                     split_label: None,
+                    structural_only: false,
                 },
                 version: SnapshotWindow::open(start),
                 enrichment: None,
@@ -3228,6 +3229,7 @@ impl HyllaServer {
                     embedding_rejected: false,
                     external_calls: Vec::new(),
                     split_label: None,
+                    structural_only: false,
                 },
                 version: SnapshotWindow::open(next),
                 enrichment: None,
@@ -3352,6 +3354,7 @@ impl HyllaServer {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(start),
             enrichment: None,
@@ -6427,6 +6430,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -8457,6 +8461,7 @@ mod tests {
                     display_name: "A".into(),
                     latest_version: Snapshot::committed(2).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -11505,6 +11510,7 @@ mod tests {
                     display_name: "fixture".into(),
                     latest_version: Snapshot::committed(1).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -12228,6 +12234,7 @@ mod tests {
                     display_name: "fixture".into(),
                     latest_version: Snapshot::committed(1).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -12428,6 +12435,7 @@ mod tests {
                     display_name: "fixture".into(),
                     latest_version: Snapshot::committed(11).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -12509,6 +12517,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -12726,6 +12735,7 @@ mod tests {
                     embedding_rejected: false,
                     external_calls: Vec::new(),
                     split_label: None,
+                    structural_only: false,
                 },
                 // Committed seed (band-0 legacy value 1 == `Snapshot::new(1)`);
                 // `apply` accepts it, and the first edit close+mints working(1,1).
@@ -12831,6 +12841,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             // Committed seed (band-0 legacy value 1 == `Snapshot::new(1)`); `apply`
             // accepts it. The fold first-edits the impl to working(1,1) and closes
@@ -14507,6 +14518,7 @@ mod tests {
                         embedding_rejected: false,
                         external_calls: Vec::new(),
                         split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::new(1)),
                     enrichment: None,
@@ -14925,6 +14937,7 @@ mod tests {
                             embedding_rejected: false,
                             external_calls: Vec::new(),
                             split_label: None,
+                            structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::new(1)),
                         enrichment: None,
@@ -14941,6 +14954,7 @@ mod tests {
                             embedding_rejected: false,
                             external_calls: Vec::new(),
                             split_label: None,
+                            structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::new(1)),
                         enrichment: None,

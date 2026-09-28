@@ -423,6 +423,7 @@ mod tests {
                 display_name: "must not land".to_owned(),
                 latest_version: c1,
                 split_label: None,
+                structural_only: false,
             },
         )
         .await
@@ -459,6 +460,7 @@ mod tests {
                     display_name: "unrelated".to_owned(),
                     latest_version: c1,
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -475,6 +477,7 @@ mod tests {
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 result_receipt: vec![9, 8, 7],
                 split_label: None,
+                structural_only: false,
             })
             .await
             .expect("finalize");
@@ -488,6 +491,7 @@ mod tests {
                     display_name: "allowed after finalize".to_owned(),
                     latest_version: c1,
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -519,6 +523,7 @@ mod tests {
                     display_name: "epoch drift".to_owned(),
                     latest_version: c1,
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -607,6 +612,7 @@ mod tests {
                     display_name: "headed".to_owned(),
                     latest_version: c1,
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -711,6 +717,7 @@ mod tests {
                 display_name: "must roll back".to_owned(),
                 latest_version: c1,
                 split_label: None,
+                structural_only: false,
             },
         )
         .await
