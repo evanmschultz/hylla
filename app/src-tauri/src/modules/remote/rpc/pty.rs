@@ -352,12 +352,17 @@ fn raw_write(args: Args) -> Result<(u32, Vec<u8>), String> {
     let Args::Raw { headers, body } = args else {
         return Err("pty_write: expected raw body".to_owned());
     };
-    let id = headers
+    let id = written_pty(&headers)
+        .ok_or_else(|| format!("pty_write: missing {PTY_ID_HEADER} header"))?;
+    Ok((id, body))
+}
+
+/// The PTY a `pty_write` names.
+pub(super) fn written_pty(headers: &[(String, String)]) -> Option<u32> {
+    headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(PTY_ID_HEADER))
         .and_then(|(_, value)| value.parse().ok())
-        .ok_or_else(|| format!("pty_write: missing {PTY_ID_HEADER} header"))?;
-    Ok((id, body))
 }
 
 fn json(cmd: &str, args: Args) -> Result<Map<String, Value>, String> {

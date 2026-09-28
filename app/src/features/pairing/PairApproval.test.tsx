@@ -5,8 +5,8 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type AnsweredIn,
-  type PairApprovalClient,
   PairApproval,
+  type PairApprovalClient,
 } from "./PairApproval";
 import type { PairRequest } from "./PairingPanel";
 import type {
@@ -210,6 +210,70 @@ describe("allowing a phone that may start nothing", () => {
 
     expect(screen.queryByRole("alertdialog")).toBe(null);
     expect(scope.settings).not.toHaveBeenCalled();
+  });
+});
+
+// The dialog fades out, and it stays on screen while it does: whatever it
+// shows then is read. jsdom computes no animation, so the dialog is given its
+// enter and exit animations here, and jsdom never ending one holds the closing
+// dialog where the test can read it.
+describe("a closing dialog keeps saying what it said", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  function animated(): void {
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const style = real(el, pseudo);
+      if (el.getAttribute("role") !== "alertdialog") return style;
+      // Read when asked, as a live computed style is.
+      return new Proxy(style, {
+        get: (target, key) =>
+          key === "animationName"
+            ? el.getAttribute("data-state") === "open"
+              ? "enter"
+              : "exit"
+            : Reflect.get(target, key),
+      });
+    });
+  }
+
+  it("after the whole app is allowed", async () => {
+    animated();
+    const fake = new Fake();
+    await mounted(fake, row([]));
+    await allow(fake);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    });
+
+    const closing = document.querySelector(
+      '[role="alertdialog"][data-state="closed"]',
+    );
+    expect(closing?.textContent).toContain(
+      "Let “Evan's iPhone” use the whole app?",
+    );
+    expect(closing?.textContent).not.toContain("A phone");
+  });
+
+  it("after Deny", async () => {
+    animated();
+    const fake = new Fake();
+    await mounted(fake, row([]));
+    await fake.change([ASKING]);
+
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Deny" }));
+    });
+
+    const closing = document.querySelector(
+      '[role="alertdialog"][data-state="closed"]',
+    );
+    expect(closing?.textContent).toContain(
+      "Allow “Evan's iPhone” to use this computer?",
+    );
+    expect(closing?.textContent).toContain("482 913");
   });
 });
 

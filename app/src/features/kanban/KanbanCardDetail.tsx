@@ -35,6 +35,7 @@ import {
   type KanbanFreeCard,
   type KanbanQuestion,
 } from "@/lib/hylla";
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -137,12 +138,17 @@ type AnswerState =
   | { kind: "idle" }
   | { kind: "sending" }
   | { kind: "checking"; reads: number; message: string }
-  | { kind: "failed"; message: string; unsure: boolean }
+  | { kind: "failed"; message: string; unsure: boolean; away?: boolean }
   | { kind: "answered" };
 
 /** Gave up waiting, which says nothing about whether the answer landed. */
 function noReply(err: unknown): boolean {
   return err instanceof HyllaClientError && err.timeoutMs !== undefined;
+}
+
+/** The phone's link was down, so the desktop never heard the answer at all. */
+function linkAway(err: unknown): boolean {
+  return err instanceof HyllaClientError && isLinkFailure(err.cause);
 }
 
 /** The answer box for one open question. */
@@ -194,7 +200,7 @@ function AnswerForm({
       setState(
         noReply(err)
           ? { kind: "checking", reads: readsNow.current, message }
-          : { kind: "failed", message, unsure: false },
+          : { kind: "failed", message, unsure: false, away: linkAway(err) },
       );
       // A refusal can be the board moving on under this box, as a timeout
       // can be an answer that landed late: either way the board is re-read.
@@ -251,12 +257,18 @@ function AnswerForm({
         >
           <div className="min-w-0 flex-1">
             <AlertTitle>
-              {state.unsure ? "Answer did not arrive" : "Answer refused"}
+              {state.away
+                ? "Not sent"
+                : state.unsure
+                  ? "Answer did not arrive"
+                  : "Answer refused"}
             </AlertTitle>
             <AlertDescription>
-              {state.unsure
-                ? "The desktop did not reply, and the board does not show it. Your text is kept; send it again."
-                : refusalReason(state.message)}
+              {state.away
+                ? "The phone can't reach your computer right now. Your text is kept; send it again once it's back."
+                : state.unsure
+                  ? "The desktop did not reply, and the board does not show it. Your text is kept; send it again."
+                  : refusalReason(state.message)}
             </AlertDescription>
             {state.unsure && <More summary="Details">{state.message}</More>}
           </div>

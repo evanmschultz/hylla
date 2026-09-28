@@ -1,0 +1,6 @@
+/*
+ * Imported before every other sheet, so `phone-floor` is the first cascade
+ * layer. For !important the first layer wins over later layers and over
+ * unlayered rules, so no important utility can lower what is floored there.
+ */
+@layer phone-floor;

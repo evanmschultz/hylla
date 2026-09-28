@@ -386,6 +386,34 @@ enum LastWord {
     Quiet,
 }
 
+/// Each PTY's writes in the order the phone sent them. A phone sends every
+/// keystroke as its own call without waiting for the answer, and calls run side
+/// by side, so a slow write's successor would otherwise reach the shell first.
+#[derive(Default)]
+struct WriteOrder(HashMap<u32, tokio::sync::oneshot::Receiver<()>>);
+
+impl WriteOrder {
+    /// For a `pty_write`: the write before it on the same PTY, if any, and the
+    /// sender whose drop tells the next one this write is over.
+    fn place(
+        &mut self,
+        call: &PhoneFrame,
+    ) -> Option<(
+        Option<tokio::sync::oneshot::Receiver<()>>,
+        tokio::sync::oneshot::Sender<()>,
+    )> {
+        let PhoneFrame::CallRaw { cmd, headers, .. } = call else {
+            return None;
+        };
+        if cmd != "pty_write" {
+            return None;
+        }
+        let id = pty::written_pty(headers)?;
+        let (over, next) = tokio::sync::oneshot::channel();
+        Some((self.0.insert(id, next), over))
+    }
+}
+
 /// Each call runs as its own task and answers by id when it finishes. Leaving
 /// the loop drops `calls`, which aborts whatever is still running.
 async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: Revocation) {
@@ -400,6 +428,7 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         label,
     });
     let mut calls = JoinSet::new();
+    let mut writes = WriteOrder::default();
     let last = loop {
         let admit = calls.len() < rpc.limits.concurrent_calls;
         // Unbiased, so streamed output never starves the phone's input and a
@@ -454,7 +483,17 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
                 break LastWord::Close(CLOSE_INVALID_FRAME);
             }
         };
-        calls.spawn(run_call(rpc.clone(), call, out.clone()));
+        let (before, over) = writes.place(&call).unzip();
+        let (rpc, out) = (rpc.clone(), out.clone());
+        calls.spawn(async move {
+            if let Some(before) = before.flatten() {
+                // A write that ended unanswered is over all the same; only
+                // that it is over matters here.
+                let _ = before.await;
+            }
+            run_call(rpc, call, out).await;
+            drop(over);
+        });
     };
     drop(calls);
     drop(present);
@@ -968,6 +1007,100 @@ mod tests {
         assert_eq!(
             (held.is_err(), first, second),
             (true, ok(1, "waited"), ok(2, "released")),
+        );
+    }
+
+    /// A `pty_write` arm that records what it writes, per pty, and holds any
+    /// write whose body is `slow` until the gate opens.
+    fn recording_writes() -> (Dispatcher, Arc<Gates>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let gates = Arc::new(Gates::default());
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut table = Table::default();
+        let (held, log) = (gates.clone(), written.clone());
+        table.add("pty_write", move |args, _| {
+            let (gates, log) = (held.clone(), log.clone());
+            async move {
+                let super::Args::Raw { headers, body } = args else {
+                    return Err("expected a raw body".to_owned());
+                };
+                if body == b"slow" {
+                    gates.gate.notified().await;
+                }
+                let pty = headers
+                    .iter()
+                    .find(|(k, _)| k == "x-pty-id")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default();
+                let body = String::from_utf8_lossy(&body);
+                log.lock().expect("the log").push(format!("{pty}:{body}"));
+                Ok(Reply::Json(serde_json::Value::Null))
+            }
+        });
+        let allow = super::Allowlist {
+            exact: ["pty_write".to_owned()].into(),
+            prefixes: Vec::new(),
+        };
+        let rpc = Dispatcher {
+            allow,
+            arms: table.arms,
+            limits: CallLimits {
+                outbound_frames: 16,
+                concurrent_calls: 16,
+            },
+        };
+        (rpc, gates, written)
+    }
+
+    fn write_to(id: u32, pty: u32, body: &str) -> PhoneFrame {
+        PhoneFrame::CallRaw {
+            id,
+            cmd: "pty_write".to_owned(),
+            headers: vec![("x-pty-id".to_owned(), pty.to_string())],
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    // A phone sends each keystroke as its own call and does not wait for the
+    // answer, so calls running side by side put a slow write's successor into
+    // the shell first: "hello" arrived as "olhel".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writes_to_one_pty_land_in_the_order_sent_and_another_pty_is_not_held_behind_them() {
+        let (rpc, gates, written) = recording_writes();
+        let bare = serve_bare(rpc).await;
+        let mut ws = bare.phone().await;
+
+        send(&mut ws, write_to(1, 3, "slow")).await;
+        send(&mut ws, write_to(2, 3, "next")).await;
+        send(&mut ws, write_to(3, 4, "other")).await;
+        let other = next(&mut ws).await;
+        let before = written.lock().expect("the log").clone();
+        gates.gate.notify_one();
+        let first = next(&mut ws).await;
+        let second = next(&mut ws).await;
+        let after = written.lock().expect("the log").clone();
+
+        assert_eq!(
+            (other, before, first, second, after),
+            (
+                Answer::Frame(DesktopFrame::OkJson {
+                    id: 3,
+                    value: serde_json::Value::Null
+                }),
+                vec!["4:other".to_owned()],
+                Answer::Frame(DesktopFrame::OkJson {
+                    id: 1,
+                    value: serde_json::Value::Null
+                }),
+                Answer::Frame(DesktopFrame::OkJson {
+                    id: 2,
+                    value: serde_json::Value::Null
+                }),
+                vec![
+                    "4:other".to_owned(),
+                    "3:slow".to_owned(),
+                    "3:next".to_owned()
+                ],
+            )
         );
     }
 

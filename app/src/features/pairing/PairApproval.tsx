@@ -301,6 +301,13 @@ export function PairApproval({
     }
   };
 
+  // The dialog fades out after it closes, and what it shows meanwhile is
+  // read: it keeps the question it last asked rather than a list emptied by
+  // the very answer that closed it.
+  const lastAsked = useRef({ after, asking });
+  if (open) lastAsked.current = { after, asking };
+  const view = lastAsked.current;
+
   const scoped = after?.ask === true;
   // The scope question takes the dialog it follows, so focus moves by hand.
   useEffect(() => {
@@ -323,11 +330,11 @@ export function PairApproval({
           (after?.ask ? allowAll : deny).current?.focus();
         }}
       >
-        {after !== null ? (
-          after.ask ? (
+        {view.after !== null ? (
+          view.after.ask ? (
             <PhoneScopeAsk
               client={scope}
-              label={after.label}
+              label={view.after.label}
               allowRef={allowAll}
               Heading={AlertDialogTitle}
               onDone={() => setAfter(null)}
@@ -341,12 +348,12 @@ export function PairApproval({
               role="status"
               className="text-[15px] font-semibold"
             >
-              Allowed “{after.label || "A phone"}”.
+              Allowed “{view.after.label || "A phone"}”.
             </AlertDialogTitle>
           )
         ) : (
           <Asking
-            asking={asking}
+            asking={view.asking}
             busy={busy}
             deny={deny}
             onAnswer={(id, allow) => void answer(id, allow)}

@@ -7,6 +7,7 @@ import type {
   KanbanFreeCard,
 } from "@/lib/hylla";
 import { HyllaClientError } from "@/lib/hylla";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import {
   act,
   cleanup,
@@ -455,6 +456,28 @@ describe("an answer that fails", () => {
     );
 
     expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "late",
+    );
+  });
+
+  // The phone's link dropped under the send: the desktop never heard it, so
+  // this is no refusal, and the invoke's own words tell a reader nothing.
+  it("an answer the computer never got says so plainly and keeps the text", async () => {
+    mount(
+      vi.fn().mockRejectedValue(
+        new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
+          cause: new RemoteNotConnected("hylla_card_answer"),
+        }),
+      ),
+    );
+    await send("late");
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Not sent");
+    expect(alert.textContent).toContain("can't reach your computer");
+    expect(alert.textContent).not.toContain("refused");
+    expect(alert.textContent).not.toContain("invoke");
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
     );
