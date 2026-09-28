@@ -119,6 +119,13 @@ fn sanitize_shell_override(shell: Option<String>) -> Option<String> {
     }
 }
 
+/// The shell a new terminal window runs: the account's login shell, as the
+/// terminal emulator itself finds it.
+#[cfg(unix)]
+pub fn login_shell_path() -> String {
+    unix::Shell::detect().1
+}
+
 pub fn detect_shell_name() -> String {
     #[cfg(unix)]
     {

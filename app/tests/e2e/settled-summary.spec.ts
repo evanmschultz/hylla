@@ -162,6 +162,7 @@ function isClaimant(disposition: Disposition): disposition is Claimant {
 const LEDGER: Readonly<Record<string, Disposition>> = {
   "README.md": "not-readiness",
   "a11y.spec.ts": "not-readiness",
+  "ai-chat-hidden.spec.ts": "not-readiness",
   "artifacts.spec.ts": "not-readiness",
   "backend.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
@@ -200,6 +201,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
   "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
+  "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
   "settings-embedding-route.spec.ts": "not-readiness",
   "settings-harness.spec.ts": "not-readiness",

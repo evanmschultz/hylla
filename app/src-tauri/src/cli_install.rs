@@ -308,7 +308,7 @@ fn read_terminal_env(cmd: &mut std::process::Command) -> Option<HashMap<String, 
 /// The environment a new terminal window has: its PATH, and the shell it runs.
 #[cfg(unix)]
 fn terminal_env() -> Option<HashMap<String, String>> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let shell = crate::modules::pty::shell_init::login_shell_path();
     read_terminal_env(&mut terminal_shell(&shell))
 }
 
