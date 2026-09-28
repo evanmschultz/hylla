@@ -7,6 +7,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { cn } from "@/lib/utils";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useGlobalShortcuts } from "@/modules/shortcuts";
@@ -59,6 +60,7 @@ type Props = {
   onPathRenamed?: (from: string, to: string) => void;
   onPathDeleted?: (path: string) => void;
   onRevealInTerminal?: (path: string) => void;
+  /** Offered only on a build with the in-app AI chat, which it feeds. */
   onAttachToAgent?: (path: string) => void;
   gitStatus?: GitStatusSnapshot | null;
 };
@@ -314,11 +316,15 @@ export const FileExplorer = memo(
       onPathRenamed,
       onPathDeleted,
       onRevealInTerminal,
-      onAttachToAgent,
+      onAttachToAgent: attachWhenChatOn,
       gitStatus,
     },
     ref,
   ) {
+    // One gate for both menus: the tree's and the search hits'.
+    const onAttachToAgent = AI_CHAT_ON_THIS_BUILD
+      ? attachWhenChatOn
+      : undefined;
     const tree = useFileTree(rootPath, { onPathRenamed, onPathDeleted });
     const gitDecorations = usePreferencesStore((s) => s.explorerGitDecorations);
     const { lookup: lookupGitStatus } = useGitStatus(
@@ -945,13 +951,17 @@ export const FileExplorer = memo(
                     Copy Relative Path
                   </ContextMenuItem>
                   <ContextMenuSeparator />
-                  <ContextMenuItem
-                    className={COMPACT_ITEM}
-                    onSelect={() => onAttachToAgent?.(menuTarget.path)}
-                  >
-                    Attach to Agent
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
+                  {onAttachToAgent && (
+                    <>
+                      <ContextMenuItem
+                        className={COMPACT_ITEM}
+                        onSelect={() => onAttachToAgent(menuTarget.path)}
+                      >
+                        Attach to Agent
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                    </>
+                  )}
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     variant="destructive"

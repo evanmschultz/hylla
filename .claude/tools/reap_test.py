@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
@@ -1689,6 +1690,175 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
     got = reap.cargo_clean(other, repo)
     check("tag: a CACHEDIR.TAG another tool wrote is refused", got[0] == "kept"
           and os.path.isfile(os.path.join(other, "precious.txt")), str(got))
+
+    # 8. A LANE CLONED FROM A lanes.py SEED IS CARGO'S, TAG OR NOT. A seed built into a dir made
+    # before cargo ran is untagged, every clone inherits that, and `cargo clean --target-dir`
+    # refuses an untagged dir: without this, landing a lane frees nothing.
+    def seeded(name, stamp):
+        path = os.path.join(root, name)
+        shutil.rmtree(path, ignore_errors=True)
+        shutil.copytree(seed, path, symlinks=True)
+        os.unlink(os.path.join(path, "CACHEDIR.TAG"))
+        if stamp is not None:
+            with open(os.path.join(path, reap.SEED_STAMP), "w") as fh:
+                fh.write(stamp)
+        return path
+
+    good_stamp = '{"lock_sha256": "' + "ab" * 32 + '", "toolchain": "rustc 1.98.1"}'
+    path = seeded("hylla-gate-lane-seeded", good_stamp)
+    check("seeded: a stamped, untagged lane dir reads as cargo's",
+          reap.cargo_made_refusal(path) is None, str(reap.cargo_made_refusal(path)))
+    rep, err = attempt(lambda: reap.clean_targets(root=root, repo=repo, lsof=lambda: NOTHING_HELD,
+                                                  dry_run=True))
+    check("seeded: a dry run plans the seeded dir and writes nothing into it",
+          err is None and path in {x for x, _ in rep["cleaned"]}
+          and not os.path.lexists(os.path.join(path, "CACHEDIR.TAG")) and rlibs(path),
+          f"{err!r} {rep}")
+    got = reap.cargo_clean(path, repo)
+    check("seeded: cargo_clean frees a stamped, untagged lane dir",
+          got[0] == "cleaned" and not rlibs(path), str(got))
+    # The controls: without the stamp, or with a stamp that is not the seed's, it stays refused.
+    for label, stamp in (("no stamp", None), ("an empty stamp", ""), ("a stamp that is not JSON", "x"),
+                         ("a stamp with no lock hash", '{"toolchain": "rustc"}'),
+                         ("a stamp that is a list", "[]")):
+        path = seeded("hylla-gate-lane-unseeded", stamp)
+        got = reap.cargo_clean(path, repo)
+        check(f"seeded: {label} keeps an untagged dir from cargo clean",
+              got[0] == "kept" and "CACHEDIR.TAG" in got[1] and rlibs(path), str(got))
+    path = seeded("hylla-gate-lane-linkstamp", None)
+    real_stamp = os.path.join(outside, "real-stamp.json")
+    with open(real_stamp, "w") as fh:
+        fh.write(good_stamp)
+    os.symlink(real_stamp, os.path.join(path, reap.SEED_STAMP))
+    got = reap.cargo_clean(path, repo)
+    check("seeded: a symlinked stamp is never followed", got[0] == "kept" and rlibs(path), str(got))
+
+    # 9. THE TAG lanes.py WRITES is the one cargo writes, and never replaces what is there.
+    fresh = os.path.join(root, "hylla-gate-lane-tagme")
+    os.makedirs(fresh)
+    reap.write_cargo_tag(fresh)
+    with open(os.path.join(fresh, "CACHEDIR.TAG"), encoding="utf-8") as fh, \
+            open(os.path.join(seed, "CACHEDIR.TAG"), encoding="utf-8") as want:
+        check("tag: write_cargo_tag writes cargo's own bytes", fh.read() == want.read())
+    check("tag: a dir write_cargo_tag tagged reads as cargo's",
+          reap.cargo_made_refusal(fresh) is None, str(reap.cargo_made_refusal(fresh)))
+    reap.write_cargo_tag(other)
+    with open(os.path.join(other, "CACHEDIR.TAG"), encoding="utf-8") as fh:
+        check("tag: write_cargo_tag never replaces another tool's tag", "some-other-tool" in fh.read())
+
+# LEASES. An agent's scratch dir under a sweep prefix is idle between its tool calls: no process
+# holds it, so without a lease only the idle window keeps it, and a window of 0 keeps nothing.
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+        tempfile.TemporaryDirectory() as outside:
+    repo = fresh_repo(outside)
+    registry = os.path.join(outside, "live.json")
+    owner = subprocess.Popen(["/bin/sleep", "300"])
+    try:
+        leased, err = attempt(lambda: reap.lease("hylla-agent-scratch", root=root, owner=owner.pid))
+        check("lease: minting creates the dir and names its owner",
+              err is None and os.path.isdir(leased) and os.path.dirname(leased) == os.path.realpath(root)
+              and f"pid={owner.pid}" in open(os.path.join(leased, reap.LEASE_FILE)).read(), repr(err))
+        mk(leased)
+        unleased = os.path.join(root, "hylla-agent-unleased")
+        garbled = os.path.join(root, "cas-agent-garbled")
+        linked = os.path.join(root, "bage-gate-agent-linked")
+        mk(unleased, garbled, linked)
+        with open(os.path.join(garbled, reap.LEASE_FILE), "w") as fh:
+            fh.write("no owner here\n")
+        os.symlink(os.path.join(leased, reap.LEASE_FILE), os.path.join(linked, reap.LEASE_FILE))
+        for path in (leased, unleased, garbled, linked):
+            age(path, 48)
+
+        def sweep_now():
+            return reap.sweep(root=root, repo=repo, uid=UID, now=NOW, registry=registry,
+                              env={reap.IDLE_VAR: "0"}, lsof=lambda: NOTHING_HELD)
+
+        rep = sweep_now()
+        kept = dict(rep["kept"])
+        check("lease: an idle dir leased to a live pid survives a zero-window sweep",
+              os.path.isdir(leased) and str(owner.pid) in kept.get(leased, ""), str(rep))
+        check("lease: control: the same idle dir with no lease is swept",
+              not os.path.lexists(unleased), str(rep))
+        check("lease: a lease naming no pid keeps its dir as undecidable",
+              os.path.isdir(garbled) and "lease" in kept.get(garbled, ""), str(rep))
+        check("lease: a symlinked lease is never followed and keeps its dir",
+              os.path.isdir(linked) and "lease" in kept.get(linked, ""), str(rep))
+        check("lease: held_refusal names the lease, so every deleter honours it",
+              "lease" in (reap.held_refusal(leased, os.path.realpath(root), set()) or ""))
+
+        _, err = attempt(lambda: reap.lease("hylla-agent-scratch", root=root, owner=os.getpid()))
+        check("lease: another live owner cannot take a held lease",
+              isinstance(err, reap.ReapError) and str(owner.pid) in open(
+                  os.path.join(leased, reap.LEASE_FILE)).read(), repr(err))
+        again, err = attempt(lambda: reap.lease("hylla-agent-scratch", root=root, owner=owner.pid))
+        check("lease: its own owner renews it", err is None and again == leased, repr(err))
+        # The CLI mints under the declared root, which confinement keeps these cases out of: the
+        # parse is checked against a recorder.
+        calls, real_lease = [], reap.lease
+        reap.lease = lambda name, root=None, owner=None: calls.append((name, owner)) or name
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                codes = [reap.main(["lease", "hylla-agent-cli", "--owner-pid", "77"]),
+                         reap.main(["lease", "hylla-agent-cli"])]
+                bad = [reap.main(a) for a in (["lease"], ["lease", "hylla-agent-cli", "--owner-pid"],
+                                              ["lease", "hylla-agent-cli", "--owner-pid", "x"],
+                                              ["lease", "hylla-agent-cli", "--bogus", "7"])]
+        finally:
+            reap.lease = real_lease
+        check("lease: the CLI passes the name and --owner-pid through and refuses malformed forms",
+              codes == [0, 0] and bad == [2, 2, 2, 2]
+              and calls == [("hylla-agent-cli", 77), ("hylla-agent-cli", None)], f"{codes} {bad} {calls}")
+        for bad in ("hylla-gate-lane-x", "hylla-gate-mut-x", "hylla-lanetest-x", "hylla-seeds",
+                    "hylla-gate", "review-x", "mut1-x", "hylla-a/b", "../hylla-up", "hylla-",
+                    "hylla-gate-lane-dev-phone-tauri"):
+            _, err = attempt(lambda b=bad: reap.lease(b, root=root, owner=owner.pid))
+            check(f"lease: {bad!r} is not a name a lease may mint", isinstance(err, reap.ReapError)
+                  and not os.path.lexists(os.path.join(root, bad)), repr(err))
+        target = os.path.join(outside, "elsewhere")
+        os.makedirs(target)
+        os.symlink(target, os.path.join(root, "hylla-agent-link"))
+        _, err = attempt(lambda: reap.lease("hylla-agent-link", root=root, owner=owner.pid))
+        check("lease: a symlink at the name is refused, its target untouched",
+              isinstance(err, reap.ReapError) and os.listdir(target) == [], repr(err))
+        dead = subprocess.Popen(["/bin/sleep", "300"])
+        dead.kill()
+        dead.wait()
+        _, err = attempt(lambda: reap.lease("hylla-agent-other", root=root, owner=dead.pid))
+        check("lease: a dead owner is refused before anything is made",
+              isinstance(err, reap.ReapError)
+              and not os.path.lexists(os.path.join(root, "hylla-agent-other")), repr(err))
+    finally:
+        owner.kill()
+        owner.wait()
+    # The renewal above touched it after NOW; idle again, only the lease can still keep it.
+    age(leased, 48)
+    rep = sweep_now()
+    check("lease: once its owner is gone the idle dir is swept",
+          not os.path.lexists(leased), str(rep))
+
+# CARGO PIN: the app's per-host include is written from the declared root, and only inside it.
+pin_checkout = tempfile.mkdtemp(dir=BOX, prefix="pin-checkout-")
+written = reap.write_cargo_pin(pin_checkout)
+with open(written, encoding="utf-8") as fh:
+    pinned = tomllib.loads(fh.read())
+check("cargo-pin: defaults to the standing Tauri gate dir under the declared root",
+      written == os.path.join(pin_checkout, ".hylla", "cargo-tauri.toml")
+      and pinned == {"build": {"target-dir": os.path.join(os.path.realpath(BOX),
+                                                          "hylla-gate-tauri")}}, str(pinned))
+lane_dir = os.path.join(BOX, "hylla-gate-lane-pin-tauri")
+reap.write_cargo_pin(pin_checkout, lane_dir)
+with open(written, encoding="utf-8") as fh:
+    check("cargo-pin: a lane's own dir is written as given",
+          tomllib.loads(fh.read())["build"]["target-dir"] == lane_dir)
+for bad in ("/private/tmp/hylla-gate-tauri", "relative/dir", BOX + "-evil/x"):
+    _, err = attempt(lambda b=bad: reap.write_cargo_pin(pin_checkout, b))
+    check(f"cargo-pin: {bad!r} outside the root is refused", isinstance(err, reap.ReapError),
+          repr(err))
+with declared(reap.SCRATCH_VAR, None):
+    _, err = attempt(lambda: reap.write_cargo_pin(pin_checkout))
+    check("cargo-pin: an undeclared root refuses rather than guessing",
+          isinstance(err, reap.ReapError), repr(err))
 
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))

@@ -2,6 +2,7 @@ pub mod app_store;
 pub mod cli_install;
 pub mod desktop_settings;
 pub mod hylla;
+pub mod instance;
 pub mod modules;
 pub mod pair_approval;
 pub mod phone_link;
@@ -10,7 +11,7 @@ pub mod settings_cmds;
 pub mod settings_groups;
 pub mod trust;
 
-use modules::{agent, fs, git, history, lsp, net, pty, remote, secrets, shell, theme, workspace};
+use modules::{agent, fs, git, history, lsp, pty, remote, shell, theme, workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -1209,6 +1210,10 @@ async fn remote_paused<R: tauri::Runtime>(
 const LOG_REFUSAL_FILE: &str = "log-refusal.txt";
 const SETTINGS_REFUSAL_FILE: &str = "desktop-settings-refusal.txt";
 const STARTUP_REFUSAL_FILE: &str = "startup-refusal.txt";
+const INSTANCE_REFUSAL_FILE: &str = "instance-refusal.txt";
+
+/// This app's claim on its data directory, held until the process exits.
+static INSTANCE: std::sync::OnceLock<instance::Claim> = std::sync::OnceLock::new();
 
 /// Only the environment can say where the data directory is: the desktop
 /// settings file lives inside it.
@@ -1233,7 +1238,8 @@ fn refuse_launch(rendered: &str, file: &str) -> ! {
 
 /// stderr and the refusal file; returns the dialog's text and mode. A malformed
 /// dialog declaration is reported beside the refusal and never hides it: the
-/// native dialog still shows, since only it reaches a Finder launch.
+/// native dialog still shows, since only it reaches a Finder launch, except in
+/// a test process, where nobody is there to dismiss it.
 fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode) {
     let delivered = hylla_config::resolve_data_dirs(&locating_cascade(), None)
         .map_err(|why| why.to_string())
@@ -1249,7 +1255,7 @@ fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode)
         Ok(mode) => (rendered.to_owned(), mode),
         Err(why) => {
             eprintln!("{why}");
-            (format!("{rendered}\n\n{why}"), refusal::DialogMode::Native)
+            (format!("{rendered}\n\n{why}"), refusal::fallback_mode())
         }
     }
 }
@@ -1377,6 +1383,17 @@ pub fn run() {
         refuse_launch(&refusal.to_string(), LOG_REFUSAL_FILE);
     }
 
+    // Before anything reads or writes the data directory: a second app on it
+    // would take the first one's terminals and share its databases.
+    let data_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
+        Ok(dirs) => dirs.root.path,
+        Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
+    };
+    let claim = match instance::claim(data_root.as_std_path()) {
+        Ok(claim) => claim,
+        Err(refusal) => refuse_launch(&refusal, INSTANCE_REFUSAL_FILE),
+    };
+
     let desktop = match desktop_settings::DesktopSettings::load(&locating_cascade()) {
         Ok(desktop) => desktop,
         Err(refusal) => refuse_launch(&refusal.to_string(), SETTINGS_REFUSAL_FILE),
@@ -1393,7 +1410,7 @@ pub fn run() {
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
 
-    let hylla_state = match hylla::init_state(&desktop) {
+    let hylla_state = match hylla::init_state(&desktop, &claim) {
         Ok(state) => state,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
@@ -1403,6 +1420,19 @@ pub fn run() {
         Ok(dirs) => dirs.root.path,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
+    pty::ids::install(remote_root.as_std_path());
+    // Not a refusal: the app runs without it, and each terminal says why it
+    // cannot open.
+    #[cfg(unix)]
+    pty::daemon::install(
+        &claim,
+        remote_root.as_std_path(),
+        tauri::async_runtime::block_on(hylla_state.settings().terminal_sessions())
+            .map_err(|e| e.to_string()),
+    );
+    if INSTANCE.set(claim).is_err() {
+        log::error!("hylla: the data directory was claimed twice; the first claim is kept");
+    }
 
     let builder = tauri::Builder::default();
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
@@ -1501,7 +1531,6 @@ pub fn run() {
         .manage(phone_link::FanoutBounds::default())
         .manage(pair_approval::PairingPanels::default())
         .manage(shell::ShellState::default())
-        .manage(secrets::SecretsState::default())
         .manage(fs::watch::FsWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -1538,8 +1567,9 @@ pub fn run() {
                     if let Some(state) = app.try_state::<lsp::LspState>() {
                         state.kill_all();
                     }
-                    // A reload keeps shells alive; only a quit ends them.
-                    pty::close_every_session();
+                    // Desktop terminals live in the session daemon and outlive
+                    // the quit; the next launch reattaches them.
+                    pty::quit_sessions();
                     if LAUNCH_REFUSED.load(Ordering::SeqCst) {
                         exit_refused(app);
                     }
@@ -1585,6 +1615,11 @@ fn announce_terminal_owner<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
 /// than inline in the builder. `Wry` and not a runtime parameter: commands
 /// of the vendored shell take a concrete `AppHandle`, which pins the whole list
 /// to the real runtime and is why no mock-runtime test can drive it.
+///
+/// The in-app AI chat's commands (`secrets_*`, `ai_http_*`, `lm_ping`) are
+/// left out: the chat is off in every build, and while the app declares no ACL
+/// manifest this list IS the allowlist, so a hidden button alone would leave
+/// the keychain and a direct model call one `invoke` away.
 fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
 {
     tauri::generate_handler![
@@ -1593,8 +1628,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_resize,
         pty::pty_close,
         pty::pty_detach_all,
+        pty::pty_service_notice,
         pty::pty_reattach,
-        pty::pty_reap_unclaimed,
         pty::pty_idle,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
@@ -1678,13 +1713,6 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_paused,
         agent::agent_enable_hooks,
         agent::agent_hooks_status,
-        secrets::secrets_get,
-        secrets::secrets_set,
-        secrets::secrets_delete,
-        secrets::secrets_get_all,
-        net::lm_ping,
-        net::ai_http_request,
-        net::ai_http_stream,
         history::history_suggest,
         history::history_commands,
         history::history_record,

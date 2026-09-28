@@ -663,10 +663,14 @@ async fn spawn_one(
         // no `Default`), so an empty one is the floor this spawn ran under.
         applied_deny_json: Some(route.deny_tools.audit_json()),
         failure_detail: failure_detail.clone(),
+        workflow_run_id: Some(req.run_id.clone()),
+        output_bytes: Some(output_bytes(outcome.result_text.as_deref())),
     };
 
     // Promote EVERY terminal disposition BEFORE returning — success OR failure.
-    // Contributions are empty here (fusion measures them separately).
+    // No per-agent contribution rows: one spawn cannot see its share of the run.
+    // The run's shares are computed once the run ends, from every agent's
+    // `output_bytes`, into the run's `workflow_audits` report.
     promote_on_completion(&audit, seeded, run_meta, Vec::new(), &outcome.events)
         .await
         .map_err(as_spawn)?;
@@ -704,6 +708,13 @@ async fn spawn_one(
             audit_run_id: child_run_id,
         }),
     }
+}
+
+/// Bytes of the terminal answer an agent returned, `0` when it returned none: the size an
+/// end-of-run audit shares contribution by. Saturates rather than wraps, which no answer a
+/// process can hold reaches.
+fn output_bytes(result_text: Option<&str>) -> i64 {
+    result_text.map_or(0, |text| i64::try_from(text.len()).unwrap_or(i64::MAX))
 }
 
 /// The most of any one source of a failed run's reason that is kept. The END is kept, where a

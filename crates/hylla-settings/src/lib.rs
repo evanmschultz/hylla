@@ -59,6 +59,7 @@ mod settings;
 mod shipped_review;
 mod skills;
 mod skip_list;
+mod terminal_sessions;
 mod trust;
 mod trust_request;
 mod unit_rules;
@@ -114,7 +115,9 @@ pub use phone_link_addresses::{
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
-pub use prompt_profile::{Description, DescriptionError, PromptProfile, PromptProfileError};
+pub use prompt_profile::{
+    BodyOverlap, Description, DescriptionError, ProfileClash, PromptProfile, PromptProfileError,
+};
 pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
     SkippedProfile,
@@ -127,6 +130,9 @@ pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
+pub use terminal_sessions::{
+    TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
+};
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use trust_request::TrustRequest;
 pub use unit_rules::{IngestSeedReport, shipped_language_requirements, shipped_unit_rules};

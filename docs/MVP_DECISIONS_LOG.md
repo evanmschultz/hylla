@@ -15224,3 +15224,59 @@ a `plain-text` node without the label field.
 path refuses it before any write. `.env.example` stays ingestible (DL-386 item 4).
 
 Broken if: any `*.env` file reaches the graph by ingest or GDD; `.env.example` refused.
+
+## DL-409 · WAVE-2 FORKS, RULED BY THE ORCHESTRATOR (2026-09-27, HYLLA §4)
+
+1. **Hidden Terax AI (DL-403 item 8):** the `ai_http_*` and `secrets_*` commands also leave the
+   IPC allowlist for MVP; a UI gate alone is one layer. "Hidden from AI" on private terminals stays:
+   it means any AI reading the terminal, harness agents included.
+2. **Whole-app scaling:** UI zoom is the ONE control for all UI text, like browser and editor
+   window zoom; terminal and editor font sizes stay their own settings and say so.
+3. **No process writes into its launch directory:** the GDD write-ahead log defaults under the
+   data dir like blobs, and upstream servers a run starts get a declared or RunDir working
+   directory, as the harness spawn already does.
+4. **CLI install:** `~/.local/bin` (no admin), with the PATH line shown, never a dotfile edit. A
+   link that points into another Hylla app is replaced; a link to anything else is refused.
+5. **Licences:** the About page ships the deduplicated licence and NOTICE texts, not only a list;
+   MIT and Apache-2.0 attribution in a binary requires them (DL-254). Theme credits are verified
+   against each theme's own source before shipping.
+
+Broken if: an AI command reachable over IPC in an MVP build; a `.hylla/` directory created in a
+launch directory; a dotfile edited by the CLI install; a licence list shipped without its texts.
+
+## DL-410 · WAVE-1 ROUND-2 FORKS, RULED BY THE ORCHESTRATOR (2026-09-27, HYLLA §4)
+
+1. **Phone typing-drop notice:** its own error band that stays until dismissed, so the reader
+   learns what was lost; plain words (no raw key names); a 44pt Dismiss; cleared on re-pair.
+2. **Sessions:** `--open-timeout-ms` and `--input-timeout-ms` are separate REQUIRED declarations;
+   a shell that stops reading ends that client's connection with `InputStalled`, the session lives.
+3. **act lock (amends DL-407 item 3):** it lives under the declared scratch root, so every clone
+   on the host shares it; waiting on it has a declared timeout that fails the job loudly.
+4. **Exact-pin checker:** `.cargo/config` `paths` overrides accepted shape-checked; every
+   `workspace:` form beyond `*`, bare and exact refused; catalogs refuse `workspace:`/`link:`/`file:`;
+   a leading zero in a numeric version part refused.
+5. **Parse routes:** `.env.example` takes a declared `dotenv` route (File + Variable nodes); the
+   shipped `code` type covers `dotenv` AND `jsonl`; the plain-text opt-in is itself the declaration
+   and is honoured under any type; the `.env` refusal ignores case.
+6. **Attachments:** the phone checks the recorded size first and says "open it on the desktop" above
+   the link frame; PDFs open in the system viewer on desktop, never an unsandboxed in-app frame; the
+   size limit is settable on every settings surface (Tauri and MCP), or the message must not name
+   it; `libc` in `hylla-work` at the workspace's existing exact pin is not a new dependency.
+
+Broken if: a raw key name in phone copy; an undeclared sessions timeout; a per-clone act lock;
+`.jsonl` refused in a code repo; an attachment message naming a setting nothing can set.
+
+## DL-411 · LANE BUILDS: SEEDS YES, SCCACHE NO, BUILD ONLY WHAT YOU TOUCH (dev-ruled 2026-09-27, board 5e98ee1a)
+
+Measured: warm seeds share all 598 registry units; every lane still compiles our own 35 crates
+(281 units) because cargo keys them by source path. sccache 0.18.0 gave ZERO cross-lane reuse: its
+Rust key includes the source path and `CARGO_TARGET_DIR`, and `SCCACHE_BASEDIRS` is ignored for
+Rust. The developer chose option A.
+
+1. Lanes are minted from seeds (`lanes.py new`); sccache is removed from the tooling and the host.
+2. Agents build and test only the crates they touch (`-p`), widening to the workspace only when the
+   change requires it; the pre-push gate stays the full check.
+3. A shared build dir across lanes stays rejected (false greens). A same-path trick is not adopted.
+
+Broken if: a lane minted without a seed; sccache reintroduced without new measurements; one target
+dir shared by two lanes.

@@ -5,7 +5,7 @@
 //! Original doc bytes and rendered page images are large and opaque to the
 //! graph — putting them in a graph node predicate is exactly the "bytes in
 //! the graph" prohibition `hylla_model::BlobRef`'s module doc calls out.
-//! `hylla-blob-fs` is the first (filesystem, `.hylla/blobs/<sha256>`)
+//! `hylla-blob-fs` is the first (filesystem, `<root>/blobs/<sha256>`)
 //! implementation of this trait; the trait itself lives here, next to
 //! `Storage`, because both are storage-layer ports a caller typically holds
 //! together (`Arc<dyn Storage>` + `Arc<dyn BlobStore>`).

@@ -822,3 +822,44 @@ async fn a_type_that_does_not_cover_a_walked_format_refuses_naming_files() {
         assert_nothing_written(&w, &format!("github.com/hylla-io/{artifact}"), artifact).await;
     }
 }
+
+/// `.jsonl` routes by default, with no opt-in, so a line that is not one JSON
+/// value reaches every host. It is the caller's to fix (the file, or the
+/// ignore list), exactly like an unparseable file: MCP must answer -32602 and
+/// the FE must not report it as a storage fault, which the desktop shows as a
+/// 500 that sends the user to file a bug.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_jsonl_line_is_the_callers_refusal_on_every_host() {
+    let w = world(&[
+        ("README.md", "# Rows\n\nData.\n"),
+        ("rows.jsonl", "{\"a\":1}\n{\"b\":\n"),
+    ])
+    .await;
+    let refused = |host: &str, text: &str| {
+        for part in ["rows.jsonl line 2", "Nothing was ingested", "ignore list"] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/jsonl-cli"));
+    assert!(!ok, "the CLI ingested a broken .jsonl: {stdout}");
+    refused("cli", &stderr);
+    assert_nothing_written(&w, "github.com/hylla-io/jsonl-cli", "cli").await;
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/jsonl-fe"))
+        .await
+        .expect_err("the FE ingested a broken .jsonl");
+    refused("fe", &error.to_string());
+    assert_nothing_written(&w, "github.com/hylla-io/jsonl-fe", "fe").await;
+    let fe_is_storage = matches!(error, FeError::Storage(_));
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/jsonl-mcp"));
+    assert_nothing_written(&w, "github.com/hylla-io/jsonl-mcp", "mcp").await;
+    let mcp_code = response["error"]["code"].clone();
+
+    assert!(
+        !fe_is_storage && mcp_code == -32602,
+        "a broken .jsonl line is the caller's to fix: FE reported a storage fault = {fe_is_storage} ({error:?}); MCP code = {mcp_code} (want -32602): {response}"
+    );
+    refused("mcp", &mcp_refusal(&response));
+}

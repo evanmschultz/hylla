@@ -110,6 +110,12 @@ def _check_job(job):
         raise WorktreeError(f"job name {job!r} is not a safe branch/path component")
 
 
+def lock_reason(job, pid):
+    """The `git worktree lock` reason `recover` reads the owner from. ONE spelling for every
+    tool that mints a lane, so a lane `lanes.py` made is as recoverable as one `create` made."""
+    return f"{LOCK_LABEL} pid={pid} job={job}"
+
+
 def _ensure_free(repo, paths, env, tmp_root, free, sweep):
     """Below the minimum, sweep finished scratch and re-measure; refuse only if still short.
 
@@ -160,7 +166,7 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     path = os.path.join(root, PREFIX + job)
     if os.path.exists(path):
         raise WorktreeError(f"{path} already exists; a job name is never reused while its lane lives")
-    reason = f"{LOCK_LABEL} pid={pid or os.getpid()} job={job}"
+    reason = lock_reason(job, pid or os.getpid())
     with _locked(repo):
         try:
             _ensure_free(repo, [scratch, common_dir(repo)], env, tmp_root,
@@ -215,6 +221,21 @@ def _alive(pid):
         return True
 
 
+def _unmerged(repo, head, base, base_sha, base_error):
+    """Why the lane at `head` holds commits `base` lacks, or cannot be shown not to; None if merged."""
+    if base_error:
+        return f"merge state unreadable: {base_error}"
+    if not re.fullmatch(r"[0-9a-f]{40,64}", head or ""):
+        return f"lane HEAD {head!r} is not a commit"
+    try:
+        if _yes_no(repo, "merge-base", "--is-ancestor", head, base_sha):
+            return None
+        unique = _git(repo, "rev-list", "--count", f"{base_sha}..{head}").strip()
+    except WorktreeError as e:
+        return f"merge state unreadable: {e}"
+    return f"{unique} commit(s) not in {base}"
+
+
 def list_worktrees(repo):
     """Every worktree git knows about, in git's order (main or bare entry first), as porcelain dicts."""
     out, cur = [], {}
@@ -239,18 +260,29 @@ def recover(repo, remove=False):
     """Clean up after crashed jobs: a lane goes only when its owner is PROVABLY gone and it is clean.
 
     THE KILLED-JOB CASE IS THE ONLY ONE THAT MATTERS HERE — a killed agent runs no handler, so the
-    lock reason's pid is the single piece of evidence left. THREE REFUSALS, each standing alone:
+    lock reason's pid is the single piece of evidence left. FOUR REFUSALS, each standing alone:
     a live pid (pid reuse can only over-keep), a lock reason naming NO pid at all (a lane this
-    tooling did not stamp is a lane it cannot speak for), and any uncommitted change, because
-    `worktree remove --force` deletes the files and a killed job's unpushed edits are work.
+    tooling did not stamp is a lane it cannot speak for), any uncommitted change, because
+    `worktree remove --force` deletes the files and a killed job's unpushed edits are work, and a
+    lane HEAD that is not an ancestor of the default branch.
+
+    A DEAD PID ALONE PROVES NOTHING ABOUT THE WORK. The stamped pid is the Claude session's, and
+    every `claude --resume` restart kills it, so after a restart every lane reads as crashed. Only a
+    lane that is clean AND fully merged (its HEAD reachable from the default branch, the literal
+    test, never a squash heuristic) is reapable; a lane whose merge state cannot be read is kept.
 
     `remove=False` REPORTS. Removing a worktree is not undoable, so the caller says so explicitly.
     Leftover `BRANCH_PREFIX` branches are always report-only: an abandoned branch and an unmerged
     finished one look identical from here.
     """
     report = {"removed": [], "kept_live": [], "kept_unstamped": [], "kept_dirty": [],
-              "orphan_branches": [], "remove": remove}
+              "kept_unmerged": [], "orphan_branches": [], "remove": remove}
     with _locked(repo):
+        try:
+            base = default_branch(repo)
+            base_sha, base_error = _branch_sha(repo, base), None
+        except WorktreeError as e:
+            base, base_sha, base_error = None, None, str(e)
         for lane in list_lanes(repo):
             path = lane["worktree"]
             m = _PID.search(lane.get("locked", ""))
@@ -268,6 +300,10 @@ def recover(repo, remove=False):
                 except WorktreeError:
                     report["kept_dirty"].append(path)
                     continue
+            unmerged = _unmerged(repo, lane.get("HEAD", ""), base, base_sha, base_error)
+            if unmerged:
+                report["kept_unmerged"].append(f"{path}: {unmerged}")
+                continue
             if not remove:
                 report["removed"].append(path)
                 continue
@@ -828,6 +864,8 @@ def format_recover(report):
                      ("kept_unstamped", "lock reason names no pid: not this tooling's to remove"),
                      ("kept_dirty", "uncommitted changes")):
         lines += [f"keep {p}: {why}" for p in report[key]]
+    lines += [f"keep {p} (unmerged work; a dead pid alone never reaps it)"
+              for p in report["kept_unmerged"]]
     lines += [f"orphan branch (never auto-deleted): {b}" for b in report["orphan_branches"]]
     return "\n".join(lines) or "no crashed lanes, no orphan branches"
 

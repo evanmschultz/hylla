@@ -401,6 +401,10 @@ pub struct HyllaServer {
     /// its data root; this server owns no second reading of the cascade.
     /// `None` = undeclared, and an ingest needing a session refuses by name.
     lsp_workspace_root: Option<camino::Utf8PathBuf>,
+    /// Where an ingest that names no `blob_root` stores blobs. The HOST
+    /// resolves it from its data root, like `lsp_workspace_root`. `None` = such
+    /// an ingest refuses by name rather than writing under the working dir.
+    blob_root: Option<camino::Utf8PathBuf>,
     /// Which nodes are summary targets, read from the declared unit rules.
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
@@ -610,13 +614,17 @@ impl HyllaServer {
         .with_pairing_units(crate::testing::pairing_units())
     }
 
-    /// Builds a server whose GDD edit-session WAL lives at the durable
-    /// `wal_dir` (the config-resolved `gdd.wal_dir` home in production). The
-    /// directory need not exist yet — bage creates it lazily on first WAL
-    /// append and [`recover_gdd`](Self::recover_gdd) tolerates its absence.
-    /// The caller owns startup recovery: call `recover_gdd` once before
-    /// serving so any intent a prior crashed process left dangling is
-    /// converged first.
+    /// Builds a server whose GDD edit-session WAL lives at `wal_dir`, a
+    /// directory this server alone writes and recovers. The directory need not
+    /// exist yet — bage creates it lazily on first WAL append and
+    /// [`recover_gdd`](Self::recover_gdd) tolerates its absence. The caller
+    /// owns startup recovery: call `recover_gdd` once before serving so any
+    /// intent a prior crashed process left dangling is converged first.
+    ///
+    /// A WAL root other processes also use (the config-resolved `gdd.wal_dir`
+    /// home of `hylla serve`) takes
+    /// [`claiming_gdd_wal`](Self::claiming_gdd_wal) instead: recovery here
+    /// replays every intent in `wal_dir`, a live writer's included.
     ///
     /// `content_embedding` is a REQUIRED parameter, not a builder step: a
     /// builder would have to leave the field absent between construction and the
@@ -628,15 +636,52 @@ impl HyllaServer {
         wal_dir: impl Into<std::path::PathBuf>,
         content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
     ) -> Self {
+        Self::over_coordinator(
+            scope,
+            storage,
+            hylla_gdd::Coordinator::new(wal_dir.into()),
+            content_embedding,
+        )
+    }
+
+    /// Builds a server whose GDD edit-session WAL is its own locked directory
+    /// under `wal_root`, a root every serve on the same data dir shares.
+    /// [`recover_gdd`](Self::recover_gdd) then replays only the logs of
+    /// processes that are gone, never a live one's.
+    ///
+    /// # Errors
+    /// [`hylla_gdd::CoordinatorError::WalHome`] when the directory cannot be
+    /// claimed.
+    pub fn claiming_gdd_wal(
+        scope: ScopeBinding,
+        storage: std::sync::Arc<dyn hylla_storage::Storage>,
+        wal_root: impl Into<std::path::PathBuf>,
+        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    ) -> Result<Self, hylla_gdd::CoordinatorError> {
+        Ok(Self::over_coordinator(
+            scope,
+            storage,
+            hylla_gdd::Coordinator::claim(wal_root)?,
+            content_embedding,
+        ))
+    }
+
+    fn over_coordinator(
+        scope: ScopeBinding,
+        storage: std::sync::Arc<dyn hylla_storage::Storage>,
+        gdd: hylla_gdd::Coordinator,
+        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    ) -> Self {
         Self {
             scope: std::sync::Arc::new(scope),
             storage,
-            gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
+            gdd: std::sync::Arc::new(gdd),
             trust: None,
             audit: None,
             live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             settings: None,
             lsp_workspace_root: None,
+            blob_root: None,
             eligibility: None,
             pairing_units: None,
             work: None,
@@ -768,6 +813,14 @@ impl HyllaServer {
     #[must_use]
     pub fn with_lsp_workspace_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
         self.lsp_workspace_root = Some(root.into());
+        self
+    }
+
+    /// Takes the host's resolved blob root, used when an ingest call names
+    /// none, so blobs land under the data dir and never the working dir.
+    #[must_use]
+    pub fn with_blob_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
+        self.blob_root = Some(root.into());
         self
     }
 
@@ -942,7 +995,9 @@ impl HyllaServer {
     /// on a clean/empty home, so it is always safe to call once on startup.
     /// A path recovery left as found fails it with
     /// [`hylla_gdd::CoordinatorError::RecoverLeftPaths`], the only record of it.
-    pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
+    /// A replayed log that had to be kept comes back in the [`hylla_gdd::Recovery`]
+    /// for the caller to show.
+    pub fn recover_gdd(&self) -> Result<hylla_gdd::Recovery, hylla_gdd::CoordinatorError> {
         self.gdd.recover()
     }
 
@@ -3977,6 +4032,8 @@ mod tests_conformance {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,

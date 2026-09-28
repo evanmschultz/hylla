@@ -15,6 +15,7 @@ use thiserror::Error;
 use crate::builder::code::{BuildError, CodeBuilder};
 use crate::builder::doc::{DocBuildError, DocBuilder};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
+use crate::builder::plain::{self, TextRouteError};
 use crate::builder::registry::NodeLookup;
 use crate::parser::{FileParser, ParseFileError};
 use crate::plan::MintedKinds;
@@ -55,6 +56,27 @@ where
     #[error("{path} needs a reader and none is set: set `{setting}`, or leave the file out", setting = crate::unparseable::PDF_READER_SETTING)]
     NoReader {
         /// The document with no reader.
+        path: Utf8PathBuf,
+    },
+    /// A text-route file could not be read or built.
+    #[error(transparent)]
+    TextRoute(#[from] TextRouteError),
+    /// A text-route file could not be read from the tree.
+    #[error("read {path}: {source}")]
+    Read {
+        /// The file.
+        path: Utf8PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// A plain-text file reached the build with no declared split size. The
+    /// pipeline refuses such a walk before any write; a direct caller meets
+    /// this.
+    #[error(
+        "{path} is routed to the plain-text split, which needs a declared split size and none is set"
+    )]
+    NoSplitSize {
+        /// The plain-text file.
         path: Utf8PathBuf,
     },
 }
@@ -193,6 +215,31 @@ where
         FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
             run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
         )),
+        text_route @ (FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv) => {
+            let src = source
+                .read(&walked.path)
+                .map_err(|source| RunFileError::Read {
+                    path: walked.path.clone(),
+                    source,
+                })?;
+            let out = match text_route {
+                FileBuilder::Jsonl => plain::build_jsonl(artifact, version, &walked.path, &src)?,
+                FileBuilder::Dotenv => plain::build_dotenv(artifact, version, &walked.path, &src)?,
+                _ => {
+                    let size = split.ok_or_else(|| RunFileError::NoSplitSize {
+                        path: walked.path.clone(),
+                    })?;
+                    plain::build_plain_text(artifact, version, &walked.path, &src, size)?
+                }
+            };
+            Ok(FileOutcome::Built(FileBuildOutput {
+                nodes: out.nodes,
+                edges: out.edges,
+                blobs_stored: 0,
+                // No cross-file linkage is read from a text route.
+                file_raw_hash: None,
+            }))
+        }
     }
 }
 
@@ -206,6 +253,12 @@ pub(crate) enum FileBuilder {
     Code,
     /// A paged document read through the configured `DocLoader`.
     Page,
+    /// The declared plain-text split.
+    PlainText,
+    /// One record per `.jsonl` line.
+    Jsonl,
+    /// One entry per env template variable.
+    Dotenv,
 }
 
 pub(crate) fn builder_for(route: Route) -> FileBuilder {
@@ -213,6 +266,9 @@ pub(crate) fn builder_for(route: Route) -> FileBuilder {
         Route::Bage(Lang::Markdown) => FileBuilder::Section,
         Route::Bage(_) => FileBuilder::Code,
         Route::Doc => FileBuilder::Page,
+        Route::PlainText => FileBuilder::PlainText,
+        Route::Jsonl => FileBuilder::Jsonl,
+        Route::EnvTemplate => FileBuilder::Dotenv,
     }
 }
 
@@ -252,6 +308,18 @@ where
             Ok(crate::builder::code::minted_kinds(&parsed))
         }
         FileBuilder::Page => Ok(crate::builder::docload::planned_kinds()),
+        FileBuilder::PlainText => Ok(plain::minted_kinds(
+            plain::PLAIN_TEXT_FILE_KIND,
+            plain::PLAIN_TEXT_CHUNK_KIND,
+        )),
+        FileBuilder::Jsonl => Ok(plain::minted_kinds(
+            plain::JSONL_FILE_KIND,
+            plain::JSONL_RECORD_KIND,
+        )),
+        FileBuilder::Dotenv => Ok(plain::minted_kinds(
+            plain::DOTENV_FILE_KIND,
+            plain::DOTENV_VARIABLE_KIND,
+        )),
     }
 }
 
@@ -328,9 +396,11 @@ where
                 file_raw_hash,
             })
         }
-        FileBuilder::Page => unreachable!(
-            "run_bage_file only handles Route::Bage; Route::Doc is routed to run_file's serial path"
-        ),
+        FileBuilder::Page | FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv => {
+            unreachable!(
+                "run_bage_file only handles Route::Bage; every other route goes to run_file's serial path"
+            )
+        }
     }
 }
 
