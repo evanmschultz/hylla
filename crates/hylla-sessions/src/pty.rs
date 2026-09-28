@@ -434,23 +434,23 @@ pub fn wait_exited(pid: u32) -> io::Result<()> {
 }
 
 fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut size = libc::winsize {
+    let size = libc::winsize {
         ws_row: rows,
         ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
+    // Apple's openpty takes the terminal settings and size as `*mut`,
+    // glibc's as `*const`; both only read them.
+    #[cfg(target_os = "macos")]
+    let mut size = size;
+    #[cfg(target_os = "macos")]
+    let (termp, winp) = (ptr::null_mut::<libc::termios>(), &mut size);
+    #[cfg(not(target_os = "macos"))]
+    let (termp, winp) = (ptr::null::<libc::termios>(), &size);
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: every pointer is to a live local or null, as openpty(3) allows.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            ptr::null_mut(),
-            ptr::null_mut::<libc::termios>(),
-            &mut size,
-        )
-    };
+    let rc = unsafe { libc::openpty(&mut master, &mut slave, ptr::null_mut(), termp, winp) };
     if rc != 0 {
         return Err(io::Error::last_os_error());
     }
