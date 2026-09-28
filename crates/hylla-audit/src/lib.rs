@@ -35,7 +35,7 @@ pub use model::{
     AdmissionLineage, AdmissionRecord, Contribution, DEFAULT_RETENTION_DAYS, GcReport,
     LifecycleRun, LifecycleToolCall, Listing, LiveRunFinish, LiveRunStart, LiveToolCallFinish,
     LiveToolCallStart, PromoteReport, Retention, RunLifecycle, RunMeta, ToolCallLifecycle,
-    ToolCallRecord,
+    ToolCallRecord, WorkflowAudit,
 };
 
 use std::sync::Arc;
@@ -772,6 +772,25 @@ impl AuditDb {
         .await
     }
 
+    /// Lists the agent runs one WORKFLOW run spawned, oldest-started first,
+    /// cursor-drained. A run of the same definition under another run id is not
+    /// among them.
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn runs_by_workflow_run(
+        &self,
+        workflow_run_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Listing<RunMeta>, AuditError> {
+        let sql = format!("{RUN_SELECT} WHERE workflow_run_id = ?1 ORDER BY started_ms, run_id");
+        let conn = self.acquire().await?;
+        list_drained(&conn, &sql, vec![text(workflow_run_id)], limit, |r| {
+            run_from_row(r)
+        })
+        .await
+    }
+
     /// Lists runs for an agent, newest-started first, cursor-drained.
     ///
     /// # Errors
@@ -829,7 +848,8 @@ impl AuditDb {
     }
 
     /// Prunes runs older than `retention` (measured against caller-supplied
-    /// `now_ms`) together with their tool calls and contributions, then journals
+    /// `now_ms`) together with their tool calls and contributions, and workflow
+    /// audit reports written before the same cutoff, then journals
     /// the pass to `gc_log`. Returns exactly what was removed ([`GcReport`]) —
     /// NO SILENT CAP (SPEC INV-003). [`Retention::Forever`] prunes nothing but
     /// still writes a zero-count `gc_log` row (an auditable "kept all").
@@ -861,11 +881,12 @@ impl AuditDb {
             None => GcReport {
                 pruned_runs: 0,
                 pruned_calls: 0,
+                pruned_workflow_audits: 0,
             },
             Some(cutoff_ms) => {
                 // Count children BEFORE deleting so the report is exact, then
-                // delete children first (contributions counted but not journaled
-                // — gc_log records runs + calls per schema), parent last.
+                // delete children first (contributions are not journaled —
+                // gc_log records runs, calls and reports), parent last.
                 let pruned_calls = count(
                     &tx,
                     "SELECT COUNT(*) FROM tool_calls WHERE run_id IN \
@@ -900,22 +921,39 @@ impl AuditDb {
                 )
                 .await
                 .seal()?;
+                // A report ages from when it was written: the runs it was computed from are
+                // older still, so they are already past the window with it.
+                let pruned_workflow_audits = count(
+                    &tx,
+                    "SELECT COUNT(*) FROM workflow_audits WHERE created_ms < ?1",
+                    cutoff_ms,
+                )
+                .await?;
+                tx.execute(
+                    "DELETE FROM workflow_audits WHERE created_ms < ?1",
+                    [cutoff_ms],
+                )
+                .await
+                .seal()?;
 
                 GcReport {
                     pruned_runs,
                     pruned_calls,
+                    pruned_workflow_audits,
                 }
             }
         };
 
         tx.execute(
-            "INSERT INTO gc_log (ts_ms, retention, pruned_runs, pruned_calls) \
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO gc_log \
+             (ts_ms, retention, pruned_runs, pruned_calls, pruned_workflow_audits) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 now_ms,
                 label,
                 report.pruned_runs as i64,
                 report.pruned_calls as i64,
+                report.pruned_workflow_audits as i64,
             ],
         )
         .await
@@ -1142,6 +1180,93 @@ impl AuditDb {
         Ok(cells)
     }
 
+    /// Durably records ONE finished workflow run's audit report. A run is
+    /// audited once: the existence probe and the INSERT share one `IMMEDIATE`
+    /// transaction and the statement is a plain `INSERT`, so a second report can
+    /// never replace the first.
+    ///
+    /// # Errors
+    /// [`AuditError::EmptyRunId`] on a blank `workflow_run_id`;
+    /// [`AuditError::PaddedRunId`] on a padded one; [`AuditError::EmptyWorkflowId`]
+    /// on a blank `workflow_id`;
+    /// [`AuditError::WorkflowAuditExists`] when the run already has a report
+    /// (the stored row is left untouched); backend failures otherwise, including
+    /// the column's `json_valid(report_json)` CHECK.
+    pub async fn record_workflow_audit(&self, audit: &WorkflowAudit) -> Result<(), AuditError> {
+        if audit.workflow_run_id.trim().is_empty() {
+            return Err(AuditError::EmptyRunId);
+        }
+        if audit.workflow_run_id.trim() != audit.workflow_run_id {
+            return Err(AuditError::PaddedRunId {
+                run_id: audit.workflow_run_id.clone(),
+            });
+        }
+        if audit.workflow_id.trim().is_empty() {
+            return Err(AuditError::EmptyWorkflowId);
+        }
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .seal()?;
+        if count_text(
+            &tx,
+            "SELECT COUNT(*) FROM workflow_audits WHERE workflow_run_id = ?1",
+            &audit.workflow_run_id,
+        )
+        .await?
+            > 0
+        {
+            // Dropping `tx` unread rolls back; the stored row is never touched.
+            return Err(AuditError::WorkflowAuditExists {
+                workflow_run_id: audit.workflow_run_id.clone(),
+            });
+        }
+        tx.execute(
+            "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                audit.workflow_run_id.clone(),
+                audit.workflow_id.clone(),
+                audit.created_ms,
+                audit.report_json.clone(),
+            ],
+        )
+        .await
+        .seal()?;
+        tx.commit().await.seal()?;
+        Ok(())
+    }
+
+    /// The audit report recorded for `workflow_run_id`; miss = `Ok(None)`, which
+    /// is also what a run still waiting at a gate reads as.
+    ///
+    /// # Errors
+    /// Backend failures, or [`AuditError::CorruptRow`].
+    pub async fn workflow_audit(
+        &self,
+        workflow_run_id: &str,
+    ) -> Result<Option<WorkflowAudit>, AuditError> {
+        let conn = self.acquire().await?;
+        let mut rows = conn
+            .query(
+                "SELECT workflow_run_id, workflow_id, created_ms, report_json \
+                 FROM workflow_audits WHERE workflow_run_id = ?1",
+                [text(workflow_run_id)],
+            )
+            .await
+            .seal()?;
+        match rows.next().await.seal()? {
+            Some(row) => Ok(Some(WorkflowAudit {
+                workflow_run_id: row.get(0).seal()?,
+                workflow_id: row.get(1).seal()?,
+                created_ms: row.get(2).seal()?,
+                report_json: row.get(3).seal()?,
+            })),
+            None => Ok(None),
+        }
+    }
+
     /// Borrows the shared in-memory connection (tests only). Memory-substrate
     /// only — the on-disk path has no single long-lived connection to borrow.
     #[cfg(test)]
@@ -1178,7 +1303,7 @@ fn admission_from_row(row: &libsql::Row) -> Result<AdmissionRecord, AuditError> 
 /// The `runs` column list, in [`run_from_row`] order.
 const RUN_SELECT: &str = "SELECT run_id, workflow_id, agent_id, run_kind, step_key, harness, \
      model, started_ms, ended_ms, outcome, usage_json, transcript_xxh64, \
-     applied_deny_json, failure_detail FROM runs";
+     applied_deny_json, failure_detail, workflow_run_id, output_bytes FROM runs";
 
 /// The `tool_calls` column list, in [`tool_call_from_row`] order.
 const CALL_SELECT: &str = "SELECT seq, ts_ms, tool_name, args_json, result_digest, \
@@ -1204,6 +1329,10 @@ fn running_meta(start: &LiveRunStart) -> RunMeta {
         // match, rather than claiming an empty set nobody chose.
         applied_deny_json: None,
         failure_detail: None,
+        // A live MCP session is not an agent a workflow run spawned, and it
+        // returns no terminal answer.
+        workflow_run_id: None,
+        output_bytes: None,
     }
 }
 
@@ -1269,6 +1398,12 @@ fn validate_completed_promotion(
                 seq: None,
             });
         }
+    }
+    if run.output_bytes.is_some_and(|bytes| bytes < 0) {
+        return Err(AuditError::InvalidRunCompletion {
+            run_id: run.run_id.clone(),
+            reason: "output_bytes must be non-negative".to_owned(),
+        });
     }
     for call in tool_calls {
         if call.result_digest == PENDING_RESULT_DIGEST
@@ -1423,8 +1558,8 @@ async fn insert_run_atomic(
         "INSERT INTO runs (
             run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
             started_ms, ended_ms, outcome, usage_json, transcript_xxh64,
-            applied_deny_json, failure_detail
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            applied_deny_json, failure_detail, workflow_run_id, output_bytes
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             run.run_id.clone(),
             opt_text(run.workflow_id.clone()),
@@ -1442,6 +1577,8 @@ async fn insert_run_atomic(
             // declaration must stay readable as a choice.
             opt_text(run.applied_deny_json.clone()),
             opt_text(run.failure_detail.clone()),
+            opt_text(run.workflow_run_id.clone()),
+            opt_int(run.output_bytes),
         ],
     )
     .await
@@ -1593,6 +1730,8 @@ fn run_from_row(row: &libsql::Row) -> Result<RunMeta, AuditError> {
         transcript_xxh64: row.get(11).seal()?,
         applied_deny_json: row.get::<Option<String>>(12).seal()?,
         failure_detail: row.get::<Option<String>>(13).seal()?,
+        workflow_run_id: row.get::<Option<String>>(14).seal()?,
+        output_bytes: row.get::<Option<i64>>(15).seal()?,
     })
 }
 
@@ -1677,6 +1816,8 @@ mod tests {
             transcript_xxh64: "deadbeef".to_owned(),
             applied_deny_json: None,
             failure_detail: None,
+            workflow_run_id: None,
+            output_bytes: None,
         }
     }
 
@@ -2277,6 +2418,7 @@ mod tests {
                 "runs".to_owned(),
                 "tool_calls".to_owned(),
                 "workflow_admissions".to_owned(),
+                "workflow_audits".to_owned(),
             ]
         );
         // A corpus/settings-shaped db has none of the audit tables — proving
@@ -2596,6 +2738,56 @@ mod tests {
         assert!(db.run("nope").await.expect("miss").is_none());
     }
 
+    /// A declared retention window covers the reports audit.db holds too: a report
+    /// written before the cutoff goes with the runs it was computed from, a younger
+    /// one stays, and a Forever pass keeps both.
+    #[tokio::test]
+    async fn gc_prunes_workflow_audits_older_than_the_window() {
+        use std::time::Duration;
+        let db = AuditDb::open_in_memory().await.expect("open");
+        for (run_id, created_ms) in [("wr-old", 1_000), ("wr-young", 9_000)] {
+            db.record_workflow_audit(&WorkflowAudit {
+                created_ms,
+                ..workflow_audit(run_id, "{}")
+            })
+            .await
+            .expect("record");
+        }
+
+        let kept = db.gc(Retention::Forever, 10_000).await.expect("forever");
+        assert_eq!(kept.pruned_workflow_audits, 0);
+        assert!(db.workflow_audit("wr-old").await.expect("read").is_some());
+
+        let report = db
+            .gc(Retention::Window(Duration::from_millis(2_000)), 10_000)
+            .await
+            .expect("gc");
+        assert_eq!(report.pruned_workflow_audits, 1);
+        assert_eq!(db.workflow_audit("wr-old").await.expect("read"), None);
+        assert!(db.workflow_audit("wr-young").await.expect("read").is_some());
+
+        // The journal records what each pass removed, reports included.
+        let mut rows = db
+            .conn()
+            .query(
+                "SELECT retention, pruned_workflow_audits FROM gc_log ORDER BY gc_id",
+                (),
+            )
+            .await
+            .expect("gc_log");
+        let mut journal = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            journal.push((
+                row.get::<String>(0).expect("retention"),
+                row.get::<i64>(1).expect("count"),
+            ));
+        }
+        assert_eq!(
+            journal,
+            vec![("forever".to_owned(), 0), ("window_ms:2000".to_owned(), 1)]
+        );
+    }
+
     /// gc removes runs older than the window (with their calls), reports exact
     /// counts, and journals the pass; younger runs and a Forever pass survive.
     #[tokio::test]
@@ -2654,7 +2846,8 @@ mod tests {
             fr,
             GcReport {
                 pruned_runs: 0,
-                pruned_calls: 0
+                pruned_calls: 0,
+                pruned_workflow_audits: 0,
             }
         );
         assert!(db.run("young").await.expect("q").is_some());
@@ -3150,5 +3343,144 @@ mod tests {
             Retention::default(),
             Retention::Window(Duration::from_secs(30 * 24 * 60 * 60))
         );
+    }
+
+    /// A promoted agent run names the WORKFLOW run that spawned it and the bytes
+    /// it produced; the lookup by workflow run returns exactly that run's agents,
+    /// never another run's, never a standalone one.
+    #[tokio::test]
+    async fn runs_are_found_by_the_workflow_run_that_spawned_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        let db = AuditDb::open(&path).await.expect("open");
+        let spawned = |id: &str, workflow_run: Option<&str>, bytes: Option<i64>, started: i64| {
+            let mut meta = run(id, Some("wf-shared"), &format!("agent-{id}"), started);
+            meta.workflow_run_id = workflow_run.map(str::to_owned);
+            meta.output_bytes = bytes;
+            meta
+        };
+        let first = spawned("r-a", Some("wr-1"), Some(12), 1);
+        let second = spawned("r-b", Some("wr-1"), Some(0), 2);
+        let other_run = spawned("r-c", Some("wr-2"), Some(5), 3);
+        let standalone = spawned("r-d", None, None, 4);
+        for meta in [&first, &second, &other_run, &standalone] {
+            db.promote(meta, &[], &[]).await.expect("promote");
+        }
+
+        let reopened = AuditDb::open(&path).await.expect("reopen");
+        let found = reopened
+            .runs_by_workflow_run("wr-1", None)
+            .await
+            .expect("lookup");
+        assert!(!found.truncated);
+        assert_eq!(found.items, vec![first, second]);
+        assert_eq!(
+            reopened.run("r-d").await.expect("read"),
+            Some(standalone),
+            "a run that names no workflow run reads back with none"
+        );
+    }
+
+    /// Produced bytes are a count: a negative one is refused and nothing lands.
+    #[tokio::test]
+    async fn a_negative_output_byte_count_is_refused() {
+        let db = AuditDb::open_in_memory().await.expect("audit");
+        let mut meta = run("r-neg", Some("wf"), "a", 1);
+        meta.workflow_run_id = Some("wr".to_owned());
+        meta.output_bytes = Some(-1);
+        assert!(matches!(
+            db.promote(&meta, &[], &[]).await,
+            Err(AuditError::InvalidRunCompletion { .. })
+        ));
+        assert_eq!(db.run("r-neg").await.expect("read"), None);
+    }
+
+    fn workflow_audit(run_id: &str, report_json: &str) -> WorkflowAudit {
+        WorkflowAudit {
+            workflow_run_id: run_id.to_owned(),
+            workflow_id: "wf-audited".to_owned(),
+            created_ms: 7_000,
+            report_json: report_json.to_owned(),
+        }
+    }
+
+    /// A finished run's report survives a reopen of the FILE byte for byte, and a
+    /// run with no report reads as absent rather than as an empty one.
+    #[tokio::test]
+    async fn a_workflow_audit_survives_a_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        let report = r#"{"contributions":[{"agent_id":"a","pct":100.0}]}"#;
+        AuditDb::open(&path)
+            .await
+            .expect("open")
+            .record_workflow_audit(&workflow_audit("wf-run-1", report))
+            .await
+            .expect("record");
+
+        let reopened = AuditDb::open(&path).await.expect("reopen");
+        assert_eq!(
+            reopened.workflow_audit("wf-run-1").await.expect("read"),
+            Some(workflow_audit("wf-run-1", report))
+        );
+        assert_eq!(
+            reopened.workflow_audit("wf-run-2").await.expect("read"),
+            None
+        );
+    }
+
+    /// A run is audited once. A second report for it is refused and the first
+    /// stays exactly as written.
+    #[tokio::test]
+    async fn a_second_audit_of_one_run_is_refused_and_the_first_kept() {
+        let db = AuditDb::open_in_memory().await.expect("audit");
+        db.record_workflow_audit(&workflow_audit("wf-run", r#"{"v":1}"#))
+            .await
+            .expect("first");
+        let err = db
+            .record_workflow_audit(&workflow_audit("wf-run", r#"{"v":2}"#))
+            .await
+            .expect_err("a second report for one run");
+        assert!(
+            matches!(&err, AuditError::WorkflowAuditExists { workflow_run_id } if workflow_run_id == "wf-run"),
+            "{err:?}"
+        );
+        assert_eq!(
+            db.workflow_audit("wf-run")
+                .await
+                .expect("read")
+                .map(|a| a.report_json),
+            Some(r#"{"v":1}"#.to_owned())
+        );
+    }
+
+    /// The report column holds JSON only; a blank or padded run id names no run,
+    /// and a blank definition id no definition. Every refusal writes nothing.
+    #[tokio::test]
+    async fn a_workflow_audit_refuses_a_bad_run_id_or_non_json() {
+        let db = AuditDb::open_in_memory().await.expect("audit");
+        assert!(matches!(
+            db.record_workflow_audit(&workflow_audit("  ", "{}")).await,
+            Err(AuditError::EmptyRunId)
+        ));
+        assert!(matches!(
+            db.record_workflow_audit(&workflow_audit(" wf-run", "{}"))
+                .await,
+            Err(AuditError::PaddedRunId { .. })
+        ));
+        assert!(matches!(
+            db.record_workflow_audit(&workflow_audit("wf-run", "not json"))
+                .await,
+            Err(AuditError::Backend(_))
+        ));
+        assert!(matches!(
+            db.record_workflow_audit(&WorkflowAudit {
+                workflow_id: " ".to_owned(),
+                ..workflow_audit("wf-run", "{}")
+            })
+            .await,
+            Err(AuditError::EmptyWorkflowId)
+        ));
+        assert_eq!(db.workflow_audit("wf-run").await.expect("read"), None);
     }
 }

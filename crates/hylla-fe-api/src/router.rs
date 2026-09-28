@@ -600,7 +600,11 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 | DeclaredRunError::Config(_)
                 | DeclaredRunError::BoundOverflow { .. }
                 | DeclaredRunError::Work(_)
-                | DeclaredRunError::Runtime(_) => SettingsHttpError::Internal(e.to_string()),
+                | DeclaredRunError::Runtime(_)
+                | DeclaredRunError::Unaudited { .. }
+                | DeclaredRunError::FailedUnaudited { .. } => {
+                    SettingsHttpError::Internal(e.to_string())
+                }
             },
         }
     }
