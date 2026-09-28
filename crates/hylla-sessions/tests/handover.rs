@@ -34,8 +34,18 @@ impl Daemon {
         Self::start_with(socket, fault, "2000")
     }
 
+    /// With its log, and the log of any daemon it starts, written to `log`.
+    fn start_logged(socket: &Path, fault: Option<&str>, log: &Path) -> Self {
+        let log = std::fs::File::create(log).expect("the log file");
+        Self::spawn(socket, fault, "2000", Stdio::from(log))
+    }
+
     /// With `open_timeout_ms` as the bound on a connection's request.
     fn start_with(socket: &Path, fault: Option<&str>, open_timeout_ms: &str) -> Self {
+        Self::spawn(socket, fault, open_timeout_ms, Stdio::inherit())
+    }
+
+    fn spawn(socket: &Path, fault: Option<&str>, open_timeout_ms: &str, stderr: Stdio) -> Self {
         let mut cmd = Command::new(BIN);
         cmd.args(["serve", "--socket"])
             .arg(socket)
@@ -47,7 +57,8 @@ impl Daemon {
                 "--input-timeout-ms",
                 "2000",
             ])
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            .stderr(stderr);
         if let Some(fault) = fault {
             cmd.env(FAULT_ENV, fault);
         }
@@ -160,6 +171,27 @@ fn served_by_other_than(socket: &Path, old: u32) -> u32 {
             "no daemon other than pid {old} ever served"
         );
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The pid of the new daemon a handover started, from the old daemon's log.
+fn new_daemon_in(log: &Path) -> u32 {
+    const SAID: &str = "handing over to pid ";
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if let Some(pid) = text
+            .lines()
+            .find_map(|l| l.split_once(SAID))
+            .and_then(|(_, pid)| pid.trim().parse().ok())
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no new daemon in the log: {text}"
+        );
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -463,18 +495,31 @@ fn a_counter_runs_through_a_handover_with_no_gap_and_the_new_daemon_serves_every
     );
 
     // Input still reaches the counter's shell through the moved client.
+    // The shell hands its terminal's foreground to each `sleep` and back; on
+    // a loaded machine a ^C the terminal did receive can land mid-change and
+    // leave the loop running, so it is sent again until the loop stops. A ^C
+    // discards any line typed before it, so the line follows each one.
     let mut writer = count.writer;
-    writer.send(b"\x03").expect("interrupt the counter");
-    writer
-        .send(b"echo do$((4+5))ne\n")
-        .expect("type after the move");
+    let typed = |seen: &Mutex<Vec<u8>>| seen.lock().unwrap().windows(4).any(|w| w == b"do9n");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !count.seen.lock().unwrap().windows(4).any(|w| w == b"do9n") {
+    'typing: loop {
+        writer.send(b"\x03").expect("interrupt the counter");
+        writer
+            .send(b"echo do$((4+5))ne\n")
+            .expect("type after the move");
+        let retry = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < retry {
+            if typed(&count.seen) {
+                break 'typing;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         assert!(
             Instant::now() < deadline,
-            "typing after the move reached nothing"
+            "typing after the move reached nothing; ended {:?}, saw {:?}",
+            count.ended.lock().unwrap().clone(),
+            tail(&String::from_utf8_lossy(&count.seen.lock().unwrap()))
         );
-        thread::sleep(Duration::from_millis(10));
     }
     assert!(last >= ticks_before + 150);
     for listed in after {
@@ -534,7 +579,16 @@ fn exit_codes_and_hang_ups_stay_right_across_a_chain_of_handovers() {
         Some(7),
         "the exit code after two handovers"
     );
-    assert!(!alive(seven_pid));
+    // The exit is reported when the kernel says the shell ended; whoever
+    // inherited it once its first daemon exited reaps it a moment later.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(seven_pid) {
+        assert!(
+            Instant::now() < deadline,
+            "pid {seven_pid} outlived its exit"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 
     closing.writer.close().expect("close after two moves");
     let exit = exited(&closing);
@@ -768,7 +822,12 @@ fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     let _new = Adopted(new_pid);
     assert!(alive(pid), "the handover ended a closed shell early");
     listed_until(&socket, "the closed shell gone", <[Listed]>::is_empty);
-    assert!(!alive(pid));
+    // Reaped a moment after its exit is reported, by whoever inherited it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "pid {pid} outlived its exit");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Only the program the daemon started from may be started: anything else
@@ -823,77 +882,200 @@ fn the_old_daemon_exits_even_when_the_asker_left_before_the_answer() {
     close_ends_with_hang_up(&mut closing, pid);
 }
 
-/// Once committed, the new daemon keeps every shell whatever becomes of the
-/// old one: here the old one dies before it hears the new one owns them.
+/// Once the new daemon holds the terminals, it keeps every shell whatever
+/// becomes of the old one: here the old one dies after each step from the
+/// descriptors on. The adopted daemon serves as fully as one started any
+/// other way, down to handing over again.
 #[test]
-fn an_old_daemon_that_dies_after_the_commit_leaves_the_new_one_serving_everything() {
+fn the_new_daemon_serves_everything_whichever_step_the_old_one_dies_after() {
+    for fault in [
+        "old-dies-after-fds",
+        "old-dies-after-restored",
+        "old-dies-after-commit",
+        "old-dies-after-commit,wait-before-owned",
+        "old-dies-after-owned",
+        "old-dies-after-released",
+    ] {
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let mut old = Daemon::start(&socket, Some(fault));
+        let count = counter(&socket, "count");
+        let (mut closing, pid) = prompt(&socket, "closing");
+        let before = list(&socket, TIMEOUT).expect("list");
+        let ticks_before = last_tick(&count.text());
+
+        let asked = hand_over(&socket, 10_000);
+        assert!(
+            asked.is_err(),
+            "{fault}: the old daemon died before answering: {asked:?}"
+        );
+        let status = old
+            .gone_within(Duration::from_secs(5))
+            .unwrap_or_else(|| panic!("{fault}: the old daemon never died"));
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{fault}: {status}");
+        let new_pid = served_by_other_than(&socket, old.pid());
+        let _new = Adopted(new_pid);
+
+        count.wait_for("ticks after the handover", |t| {
+            last_tick(t) > ticks_before + 150
+        });
+        assert_unbroken(&count.text());
+        assert!(count.ended().is_none(), "{fault}: {:?}", count.ended());
+        assert_eq!(list(&socket, TIMEOUT).expect("list"), before, "{fault}");
+        for listed in &before {
+            assert!(alive(listed.pid), "{fault}: {} died", listed.session);
+        }
+
+        // The fault travels to every daemon a handover starts, so the
+        // adopted daemon dies at the same step when it hands on, and a third
+        // adopts from it.
+        let asked = hand_over(&socket, 10_000);
+        assert!(asked.is_err(), "{fault}: the second handover: {asked:?}");
+        let third = served_by_other_than(&socket, new_pid);
+        let _third = Adopted(third);
+        let at = last_tick(&count.text());
+        count.wait_for("ticks after the next handover", |t| last_tick(t) > at + 50);
+        assert_unbroken(&count.text());
+        assert_eq!(list(&socket, TIMEOUT).expect("list"), before, "{fault}");
+        close_ends_with_hang_up(&mut closing, pid);
+    }
+}
+
+/// Before any terminal has reached the new daemon, the old one's death is a
+/// crash like any other: its shells hang up with it, and the new daemon,
+/// holding nothing, exits rather than lingering. The socket is free for the
+/// next daemon.
+#[test]
+fn an_old_daemon_that_dies_before_the_terminals_moved_leaves_no_daemon_behind() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let mut old = Daemon::start(&socket, Some("old-dies-after-commit,wait-before-owned"));
-    let count = counter(&socket, "count");
-    let (mut closing, pid) = prompt(&socket, "closing");
-    let before = list(&socket, TIMEOUT).expect("list");
-    let ticks_before = last_tick(&count.text());
-
+    let log = dir.path().join("old.log");
+    let mut old = Daemon::start_logged(&socket, Some("old-dies-before-fds"), &log);
+    let (_shell, shell_pid) = prompt(&socket, "kept");
     let asked = hand_over(&socket, 10_000);
-    assert!(
-        asked.is_err(),
-        "the old daemon died before answering: {asked:?}"
-    );
+    assert!(asked.is_err(), "{asked:?}");
     let status = old
         .gone_within(Duration::from_secs(5))
         .expect("the old daemon died");
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
-    let new_pid = served_by_other_than(&socket, old.pid());
-    let _new = Adopted(new_pid);
-
-    count.wait_for("ticks after the handover", |t| {
-        last_tick(t) > ticks_before + 150
-    });
-    assert_unbroken(&count.text());
-    assert!(count.ended().is_none(), "{:?}", count.ended());
-    assert_eq!(list(&socket, TIMEOUT).expect("list"), before);
-    for listed in &before {
-        assert!(alive(listed.pid), "{} died", listed.session);
+    let new_pid = new_daemon_in(&log);
+    let new = Adopted(new_pid);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(new_pid) || alive(shell_pid) {
+        assert!(
+            Instant::now() < deadline,
+            "the new daemon (alive: {}) or the shell (alive: {}) outlived the old daemon",
+            alive(new_pid),
+            alive(shell_pid)
+        );
+        thread::sleep(Duration::from_millis(10));
     }
-    close_ends_with_hang_up(&mut closing, pid);
+    // Gone by itself; its pid may already be someone else's.
+    std::mem::forget(new);
+    let _next = Daemon::start(&socket, None);
+    Client::open(&socket, &shell("fresh"), TIMEOUT).expect("a fresh daemon serves");
 }
 
-/// A new daemon that dies after the commit, before it says it owns the
-/// sessions, is rolled back from; nothing a shell printed meanwhile may have
-/// been read by it and lost with it. The counter has no client, so nothing
-/// holds its output back.
+/// More sessions than one descriptor message carries, and the old daemon
+/// dies between two messages: the new daemon keeps every session whose
+/// terminal arrived. The rest were hung up with the old daemon.
 #[test]
-fn a_new_daemon_that_dies_after_the_commit_leaves_no_gap_in_the_output() {
+fn an_old_daemon_that_dies_between_descriptor_batches_leaves_every_arrived_session_served() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let mut old = Daemon::start(&socket, Some("exit-before-owned"));
-    let mut client = Client::open(&socket, &shell("count"), TIMEOUT).expect("open");
-    client
-        .send(b"i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); echo tick-$i; sleep 0.005; done\n")
-        .expect("start the counter");
-    read_until(&mut client, "tick-20\r");
-    drop(client);
-
-    match hand_over(&socket, 10_000) {
-        Err(ClientError::HandoverFailed(why)) => assert!(!why.is_empty(), "no reason"),
-        other => panic!("{other:?}"),
+    let mut old = Daemon::start(&socket, Some("old-dies-between-fd-batches"));
+    let names: Vec<String> = (0..70).map(|i| format!("s{i:02}")).collect();
+    for name in &names {
+        Client::open(&socket, &shell(name), TIMEOUT).expect("open");
     }
-    assert!(
-        old.gone_within(Duration::from_millis(200)).is_none(),
-        "the old daemon exited"
-    );
-    let at = last_tick(&String::from_utf8_lossy(&replay_of(&socket, "count")));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let replay = loop {
-        let replay = String::from_utf8_lossy(&replay_of(&socket, "count")).into_owned();
-        if last_tick(&replay) > at + 50 {
-            break replay;
+    let before = list(&socket, TIMEOUT).expect("list");
+    assert_eq!(before.len(), 70);
+    assert!(hand_over(&socket, 20_000).is_err());
+    old.gone_within(Duration::from_secs(5))
+        .expect("the old daemon died");
+    let new_pid = served_by_other_than(&socket, old.pid());
+    let _new = Adopted(new_pid);
+    // The first message carries the socket, its lock and the first 62
+    // terminals, in the order of the sessions' names.
+    let (arrived, lost) = before.split_at(62);
+    assert_eq!(list(&socket, TIMEOUT).expect("list"), arrived);
+    for listed in arrived {
+        assert!(alive(listed.pid), "{} died", listed.session);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lost.iter().any(|l| alive(l.pid)) {
+        assert!(
+            Instant::now() < deadline,
+            "a shell whose terminal never arrived outlived the old daemon"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut last = Client::attach(&socket, "s61", TIMEOUT).expect("attach");
+    last.send(b"echo al$((1+1))ive\n").expect("send");
+    read_until(&mut last, "al2ive");
+}
+
+/// Every way a handover can be taken back after the commit, while the new
+/// daemon may already hold the terminals: nothing a shell printed meanwhile
+/// may have been read by the new daemon and lost with it, and the old daemon
+/// serves on. The new daemon exits before it says it owns everything; dies
+/// once it has, which the old daemon learns when it cannot tell it to start;
+/// or is let go of only after a pause, past its own deadline too, then
+/// killed. The counter has no client, so nothing holds its output back.
+#[test]
+fn every_rollback_after_the_commit_leaves_no_gap_in_the_output() {
+    for (fault, timeout_ms) in [
+        ("exit-before-owned", 10_000),
+        ("new-dies-after-owned,wait-before-released", 10_000),
+        ("old-rolls-back-after-owned", 10_000),
+        ("old-rolls-back-past-the-deadline", 2000),
+    ] {
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let mut old = Daemon::start(&socket, Some(fault));
+        let mut client = Client::open(&socket, &shell("count"), TIMEOUT).expect("open");
+        client
+            .send(
+                b"i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); echo tick-$i; sleep 0.005; done\n",
+            )
+            .expect("start the counter");
+        read_until(&mut client, "tick-20\r");
+        drop(client);
+
+        match hand_over(&socket, timeout_ms) {
+            Err(ClientError::HandoverFailed(why)) => {
+                assert!(!why.is_empty(), "{fault}: no reason");
+            }
+            other => panic!("{fault}: {other:?}"),
         }
-        assert!(Instant::now() < deadline, "the counter stopped at {at}");
-        thread::sleep(Duration::from_millis(50));
-    };
-    assert_unbroken(&replay);
+        assert!(
+            old.gone_within(Duration::from_millis(200)).is_none(),
+            "{fault}: the old daemon exited"
+        );
+        assert_eq!(
+            identify(&socket, TIMEOUT).expect("identify").pid,
+            old.pid(),
+            "{fault}"
+        );
+        assert!(
+            imports_of(old.pid()).is_empty(),
+            "{fault}: a new daemon was left running"
+        );
+        let at = last_tick(&String::from_utf8_lossy(&replay_of(&socket, "count")));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let replay = loop {
+            let replay = String::from_utf8_lossy(&replay_of(&socket, "count")).into_owned();
+            if last_tick(&replay) > at + 50 {
+                break replay;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{fault}: the counter stopped at {at}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        };
+        assert_unbroken(&replay);
+    }
 }
 
 /// A handover that fails leaves the daemon free to try again.

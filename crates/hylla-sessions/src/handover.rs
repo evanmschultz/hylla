@@ -2,14 +2,16 @@
 //! ends a shell. The old daemon starts the new one from its own executable,
 //! passes it every PTY master, the listening socket and the lock over a
 //! private socket pair, and exits only once the new one says it owns them.
-//! The new daemon reads no terminal until the old one has heard that, so a
-//! failure anywhere before it leaves the old daemon serving exactly as
-//! before, and once it the new daemon keeps every shell whatever becomes of
-//! the old one.
+//! The new daemon reads no terminal until the old one has let go, so the old
+//! daemon can take everything back up to that point without losing a byte.
+//! Once the new daemon holds the terminals, the old one's death leaves it
+//! serving them: either daemon may die at any step and every shell that was
+//! handed over lives on in one of them.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -58,6 +60,58 @@ pub(crate) fn fault(point: &str) -> bool {
 #[cfg(not(debug_assertions))]
 pub(crate) fn fault(_point: &str) -> bool {
     false
+}
+
+/// Ends this process as a crash would, for a fault that stands for a death.
+/// The kernel may let the calling thread run on for a moment after a signal
+/// to its own process, so it blocks: a dead daemon takes no further step.
+pub(crate) fn die() -> ! {
+    // SAFETY: kill(2) on this process's own pid.
+    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    loop {
+        thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// Why a step could not cross the channel.
+#[derive(Debug)]
+enum ChannelError {
+    /// The other end is gone: closed, reset, or cut off partway through a
+    /// frame. A daemon's end closes only when it exits, or, for the old
+    /// daemon, once the new one has been let go or killed.
+    Gone(String),
+    /// Out of time, or something neither daemon could read.
+    Failed(String),
+}
+
+impl From<ChannelError> for String {
+    fn from(e: ChannelError) -> Self {
+        match e {
+            ChannelError::Gone(why) | ChannelError::Failed(why) => why,
+        }
+    }
+}
+
+/// Whether an I/O error on the channel means the other end has gone.
+fn gone(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::NotConnected
+    )
+}
+
+/// A socket timeout, set. macOS refuses to configure a socket whose peer has
+/// closed; the call that follows then cannot block and reports the close
+/// itself, which is what the caller must hear.
+fn bounded(set: io::Result<()>) -> io::Result<()> {
+    match set {
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        other => other,
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -184,33 +238,75 @@ fn give_to_new(core: &Arc<Core>, request: &Handover) -> Result<u32, String> {
         request.open_timeout_ms.unwrap_or(ms(core.timeouts.open)),
         request.input_timeout_ms.unwrap_or(ms(core.timeouts.input)),
     ];
-    let (channel, mut child) = spawn_new(relaunch, request.timeout_ms, bounds)
+    let (channel, child) = spawn_new(relaunch, request.timeout_ms, bounds)
         .map_err(|e| format!("the new terminal service did not start: {e}"))?;
     log!("hylla-sessions: handing over to pid {}", child.id());
-    let mut paused = Paused::default();
-    let outcome = run_give(
+    let mut handing = Handing {
         core,
         host,
-        &channel,
-        &mut child,
-        deadline,
         timeout,
-        &mut paused,
-    );
-    match outcome {
-        Ok(pid) => Ok(pid),
-        Err(reason) => {
-            // The new daemon never read a terminal, accepted a connection or
-            // signalled anything before the commit, and after it the old
-            // daemon still holds every master: ending it loses no shell.
-            if let Err(e) = child.kill() {
-                log!("hylla-sessions: stopping the new daemon: {e}");
-            }
-            if let Err(e) = child.wait() {
-                log!("hylla-sessions: reaping the new daemon: {e}");
-            }
-            paused.undo(core, host, timeout);
-            Err(reason)
+        channel: ManuallyDrop::new(channel),
+        child,
+        paused: Paused::default(),
+        kept: false,
+    };
+    // An error, or a panic, drops `handing` unkept, which rolls back.
+    let pid = run_give(core, host, &mut handing, deadline, timeout)?;
+    handing.kept = true;
+    Ok(pid)
+}
+
+/// A handover this daemon can still take back. Dropped unkept, on an error
+/// or a panic alike, it kills the new daemon and starts again whatever this
+/// one stopped. The new daemon never read a terminal, accepted a connection
+/// or signalled anything before this one let go, and this one still holds
+/// every master: ending it loses no shell.
+struct Handing<'a> {
+    core: &'a Arc<Core>,
+    host: &'a Host,
+    timeout: Duration,
+    /// Closed only once the new daemon is known dead or has been let go: the
+    /// new daemon reads this end closing as this daemon's death and adopts
+    /// every session it holds, so it must never see it while this daemon
+    /// still serves them.
+    channel: ManuallyDrop<UnixStream>,
+    child: Child,
+    paused: Paused,
+    kept: bool,
+}
+
+impl Drop for Handing<'_> {
+    fn drop(&mut self) {
+        let closable = self.kept
+            || match self.child.kill() {
+                // Only a reaped child is past running another instruction.
+                Ok(()) => match self.child.wait() {
+                    Ok(_) => true,
+                    Err(e) => {
+                        log!("hylla-sessions: reaping the new daemon: {e}");
+                        false
+                    }
+                },
+                // Not waited on: a child still running would never end.
+                Err(e) => {
+                    log!("hylla-sessions: stopping the new daemon: {e}");
+                    false
+                }
+            };
+        if closable {
+            // SAFETY: dropped once, here, and never used after.
+            unsafe { ManuallyDrop::drop(&mut self.channel) };
+        } else {
+            // A new daemon that may still run keeps waiting on an open
+            // channel, and times out or waits on its own; a closed one would
+            // tell it to adopt sessions this daemon goes on serving.
+            log!(
+                "hylla-sessions: pid {} may still be running; its channel stays open",
+                self.child.id()
+            );
+        }
+        if !self.kept {
+            self.paused.undo(self.core, self.host, self.timeout);
         }
     }
 }
@@ -243,16 +339,16 @@ impl Paused {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_give(
     core: &Arc<Core>,
     host: &Host,
-    channel: &UnixStream,
-    child: &mut Child,
+    handing: &mut Handing<'_>,
     deadline: Instant,
     timeout: Duration,
-    paused: &mut Paused,
 ) -> Result<u32, String> {
+    let channel: &UnixStream = &handing.channel;
+    let child = &mut handing.child;
+    let paused = &mut handing.paused;
     let ready = read_step(channel, deadline, child)?;
     let Step::Ready { versions, pid, .. } = ready else {
         return Err(unexpected("ready", &ready));
@@ -391,21 +487,32 @@ fn run_give(
         }
     }
     drop(rings);
+    if fault("old-dies-before-fds") {
+        die();
+    }
     let mut fds = vec![host.listener.as_raw_fd(), host.lock.as_raw_fd()];
     fds.extend(sessions.iter().map(|(_, s)| s.control.as_raw_fd()));
-    for batch in fds.chunks(FDS_PER_MESSAGE) {
+    for (i, batch) in fds.chunks(FDS_PER_MESSAGE).enumerate() {
+        if i == 1 && fault("old-dies-between-fd-batches") {
+            die();
+        }
         send(channel, &Step::Fds { count: batch.len() }, deadline)?;
         send_fds(channel, batch, deadline)
             .map_err(|e| format!("passing terminals to the new terminal service: {e}"))?;
+    }
+    if fault("old-dies-after-fds") {
+        die();
     }
     let restored = read_step(channel, deadline, child)?;
     if !matches!(restored, Step::Restored) {
         return Err(unexpected("restored", &restored));
     }
+    if fault("old-dies-after-restored") {
+        die();
+    }
     send(channel, &Step::Commit, deadline)?;
     if fault("old-dies-after-commit") {
-        // SAFETY: kill(2) on this process's own pid.
-        unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        die();
     }
     // Until the new daemon says it owns everything, this one keeps its
     // copies: a new daemon that dies here is rolled back, not trusted. It has
@@ -414,9 +521,38 @@ fn run_give(
     if !matches!(owned, Step::Owned) {
         return Err(unexpected("owned", &owned));
     }
+    if fault("old-dies-after-owned") {
+        die();
+    }
+    if fault("old-rolls-back-after-owned") {
+        // Long enough for a new daemon that read before it was let go to
+        // take output this rollback would then lose.
+        thread::sleep(Duration::from_millis(300));
+        return Err("a test fault rolled back after the new daemon owned everything".into());
+    }
+    if fault("old-rolls-back-past-the-deadline") {
+        // Past the new daemon's own deadline, which comes a moment after
+        // this one's: it must go on waiting rather than start reading.
+        thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_secs(1));
+        return Err("a test fault rolled back past the handover's deadline".into());
+    }
+    if fault("wait-before-released") {
+        thread::sleep(Duration::from_millis(300));
+    }
     // Its own bound: an answer that came at the deadline still needs this.
-    if let Err(e) = send(channel, &Step::Released, Instant::now() + timeout) {
-        log!("hylla-sessions: telling pid {pid} to start reading: {e}; it starts once this exits");
+    // The new daemon holds its end open until it hears this, unless it dies,
+    // so a send that fails means it is dead and read nothing; exiting now as
+    // if it had worked would take every shell down with both daemons, while
+    // rolling back loses nothing.
+    send(channel, &Step::Released, Instant::now() + timeout).map_err(|e| {
+        format!(
+            "the new terminal service died before it could start reading ({}); every \
+             session stays here",
+            String::from(e)
+        )
+    })?;
+    if fault("old-dies-after-released") {
+        die();
     }
     log!("hylla-sessions: pid {pid} owns every session now");
     Ok(pid)
@@ -491,22 +627,32 @@ fn spawn_new(
     Ok((ours, child))
 }
 
-fn send(channel: &UnixStream, step: &Step, deadline: Instant) -> Result<(), String> {
-    let body = serde_json::to_vec(step).map_err(|e| format!("encoding {step:?}: {e}"))?;
+fn send(channel: &UnixStream, step: &Step, deadline: Instant) -> Result<(), ChannelError> {
+    let body = serde_json::to_vec(step)
+        .map_err(|e| ChannelError::Failed(format!("encoding {step:?}: {e}")))?;
     write(channel, Tag::Step, &body, deadline)
 }
 
-fn write(channel: &UnixStream, tag: Tag, payload: &[u8], deadline: Instant) -> Result<(), String> {
+fn write(
+    channel: &UnixStream,
+    tag: Tag,
+    payload: &[u8],
+    deadline: Instant,
+) -> Result<(), ChannelError> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
-        return Err("the handover ran out of time".into());
+        return Err(ChannelError::Failed("the handover ran out of time".into()));
     }
     let mut stream = channel;
-    stream
-        .set_write_timeout(Some(left))
-        .map_err(|e| format!("the handover channel: {e}"))?;
-    proto::write_frame(&mut stream, tag, payload)
-        .map_err(|e| format!("writing to the other terminal service: {e}"))
+    bounded(stream.set_write_timeout(Some(left)))
+        .map_err(|e| ChannelError::Failed(format!("the handover channel: {e}")))?;
+    proto::write_frame(&mut stream, tag, payload).map_err(|e| {
+        let why = format!("writing to the other terminal service: {e}");
+        match e {
+            ProtoError::Io(e) if gone(&e) => ChannelError::Gone(why),
+            _ => ChannelError::Failed(why),
+        }
+    })
 }
 
 /// The next step, within `deadline`. With `child`, a new daemon that exits
@@ -514,31 +660,48 @@ fn write(channel: &UnixStream, tag: Tag, payload: &[u8], deadline: Instant) -> R
 fn read_step(channel: &UnixStream, deadline: Instant, child: &mut Child) -> Result<Step, String> {
     match read_step_raw(channel, deadline) {
         Ok(step) => Ok(step),
-        Err(e) => match child.try_wait() {
-            Ok(Some(status)) => Err(format!("the new terminal service exited ({status}): {e}")),
-            _ => Err(e),
-        },
+        Err(e) => {
+            let e = String::from(e);
+            match child.try_wait() {
+                Ok(Some(status)) => Err(format!("the new terminal service exited ({status}): {e}")),
+                _ => Err(e),
+            }
+        }
     }
 }
 
-fn read_step_raw(channel: &UnixStream, deadline: Instant) -> Result<Step, String> {
+fn read_step_raw(channel: &UnixStream, deadline: Instant) -> Result<Step, ChannelError> {
     let mut reader = crate::daemon::Deadline {
         stream: channel,
         at: deadline,
     };
+    let failed = ChannelError::Failed;
     match proto::read_frame(&mut reader) {
-        Ok(Some((Tag::Step, body))) => proto::parse(Tag::Step, &body).map_err(|e| e.to_string()),
-        Ok(Some((tag, _))) => Err(format!("a {tag:?} frame where a handover step was due")),
-        Ok(None) => Err("the other terminal service closed the channel".into()),
+        Ok(Some((Tag::Step, body))) => {
+            proto::parse(Tag::Step, &body).map_err(|e| failed(e.to_string()))
+        }
+        Ok(Some((tag, _))) => Err(failed(format!(
+            "a {tag:?} frame where a handover step was due"
+        ))),
+        Ok(None) => Err(ChannelError::Gone(
+            "the other terminal service closed the channel".into(),
+        )),
         Err(ProtoError::Io(e))
             if matches!(
                 e.kind(),
                 io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
             ) =>
         {
-            Err("the handover ran out of time".into())
+            Err(failed("the handover ran out of time".into()))
         }
-        Err(e) => Err(format!("reading from the other terminal service: {e}")),
+        Err(e) => {
+            let why = format!("reading from the other terminal service: {e}");
+            match e {
+                ProtoError::Truncated => Err(ChannelError::Gone(why)),
+                ProtoError::Io(e) if gone(&e) => Err(ChannelError::Gone(why)),
+                _ => Err(failed(why)),
+            }
+        }
     }
 }
 
@@ -548,7 +711,7 @@ fn send_fds(channel: &UnixStream, fds: &[RawFd], deadline: Instant) -> io::Resul
     if left.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    channel.set_write_timeout(Some(left))?;
+    bounded(channel.set_write_timeout(Some(left)))?;
     let bytes = std::mem::size_of_val(fds);
     // SAFETY: CMSG_SPACE and CMSG_LEN only compute sizes.
     let (space, len) = unsafe {
@@ -608,7 +771,9 @@ fn recv_fds(channel: &UnixStream, count: usize, deadline: Instant) -> io::Result
     if left.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    channel.set_read_timeout(Some(left))?;
+    // The descriptors are read even from a channel whose sender has since
+    // closed it: they arrived before the close.
+    bounded(channel.set_read_timeout(Some(left)))?;
     let bytes = count * std::mem::size_of::<RawFd>();
     // SAFETY: CMSG_SPACE only computes a size.
     let space = unsafe { libc::CMSG_SPACE(bytes as libc::c_uint) } as usize;
@@ -640,7 +805,8 @@ fn recv_fds(channel: &UnixStream, count: usize, deadline: Instant) -> io::Result
             return Err(io::Error::last_os_error());
         }
         if n == 0 {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
                 "the channel closed before the descriptors came",
             ));
         }
@@ -687,8 +853,9 @@ pub struct Import {
 }
 
 /// The new daemon's side: takes every session over, then returns the daemon
-/// to serve them. Any failure before the commit returns having touched no
-/// terminal, and the old daemon keeps everything.
+/// to serve them. A failure while the old daemon lives returns having read
+/// no terminal, and the old daemon keeps everything; the old daemon's death
+/// once terminals have arrived leaves this one serving them.
 pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     let Import {
         channel,
@@ -701,7 +868,9 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     let timeouts = Timeouts::checked(client_write_timeout, open_timeout, input_timeout)?;
     let channel = UnixStream::from(channel);
     let deadline = Instant::now() + timeout;
-    let fail = |e: String| DaemonError::Import(e);
+    fn fail(e: impl Into<String>) -> DaemonError {
+        DaemonError::Import(e.into())
+    }
     if fault("exit-at-start") {
         std::process::exit(3);
     }
@@ -783,10 +952,31 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     for carried in &sessions {
         rings.push(read_ring(&channel, carried.ring_len, deadline).map_err(fail)?);
     }
+    // WHY the new daemon adopts on the old one's death from the first batch
+    // of descriptors on, and never before: the old daemon closes its end of
+    // the channel only by dying, by letting this daemon go, or by rolling
+    // back, and it kills this daemon, and reaps it, before a rollback closes
+    // anything. So a channel that closes while this daemon lives means the
+    // old daemon is dead and can serve nothing again. From the first batch,
+    // this daemon holds the socket, its lock and terminals; exiting then
+    // would hang up every shell whose master arrived, with nobody left to
+    // hold them. Before it, it holds no terminal and no socket: the old
+    // daemon's death ends its shells exactly as it would with no handover
+    // under way, and this daemon exits. A death between batches leaves the
+    // shells whose masters had not arrived already hung up, so only the
+    // arrived ones are kept.
+    let mut old_gone: Option<String> = None;
     let want = 2 + sessions.len();
     let mut fds: Vec<OwnedFd> = Vec::with_capacity(want);
     while fds.len() < want {
-        let step = read_step_raw(&channel, deadline).map_err(fail)?;
+        let step = match read_step_raw(&channel, deadline) {
+            Ok(step) => step,
+            Err(ChannelError::Gone(why)) if fds.len() >= 2 => {
+                old_gone = Some(why);
+                break;
+            }
+            Err(e) => return Err(fail(e)),
+        };
         let Step::Fds { count } = step else {
             return Err(fail(unexpected("fds", &step)));
         };
@@ -795,11 +985,18 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         }
         // Room for one fewer than sent makes the kernel cut the message.
         let room = if fault("cut-fds") { count - 1 } else { count };
-        fds.extend(recv_fds(&channel, room, deadline).map_err(|e| fail(e.to_string()))?);
+        match recv_fds(&channel, room, deadline) {
+            Ok(batch) => fds.extend(batch),
+            Err(e) if gone(&e) && fds.len() >= 2 => {
+                old_gone = Some(e.to_string());
+                break;
+            }
+            Err(e) => return Err(fail(e.to_string())),
+        }
     }
     let mut fds = fds.into_iter();
     let (Some(listener), Some(lock_fd)) = (fds.next(), fds.next()) else {
-        return Err(fail("the socket and its lock did not arrive".into()));
+        return Err(fail("the socket and its lock did not arrive"));
     };
     let host = Host::new(
         socket.clone(),
@@ -811,7 +1008,16 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     let core = Arc::new(Core::new(timeouts, Some(host)));
     let unwatched: HashMap<u32, i32> = failed.into_iter().collect();
     let mut built = Vec::with_capacity(sessions.len());
-    for ((carried, ring), master) in sessions.into_iter().zip(rings).zip(fds) {
+    for (carried, ring) in sessions.into_iter().zip(rings) {
+        let Some(master) = fds.next() else {
+            log!(
+                "hylla-sessions: {}: the old daemon died before its terminal arrived; pid {} \
+                 was hung up with it",
+                carried.name,
+                carried.pid
+            );
+            continue;
+        };
         let source = match (carried.status, unwatched.get(&carried.pid)) {
             (Some(status), _) => {
                 core.board.post(carried.pid, status);
@@ -836,37 +1042,60 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         lock(&core.sessions).insert(carried.name.clone(), session.clone());
         built.push((carried.name, session, output));
     }
-    send(&channel, &Step::Restored, deadline).map_err(fail)?;
+    if old_gone.is_none() {
+        match send(&channel, &Step::Restored, deadline) {
+            Ok(()) => {}
+            Err(ChannelError::Gone(why)) => old_gone = Some(why),
+            Err(e) => return Err(fail(e)),
+        }
+    }
     if fault("exit-after-restored") {
         std::process::exit(3);
     }
-    let commit = read_step_raw(&channel, deadline).map_err(fail)?;
-    if !matches!(commit, Step::Commit) {
-        return Err(fail(unexpected("commit", &commit)));
+    if old_gone.is_none() {
+        match read_step_raw(&channel, deadline) {
+            Ok(Step::Commit) => {}
+            Ok(other) => return Err(fail(unexpected("commit", &other))),
+            Err(ChannelError::Gone(why)) => old_gone = Some(why),
+            Err(e) => return Err(fail(e)),
+        }
     }
-    if fault("exit-after-commit") {
-        std::process::exit(3);
+    if let Some(why) = old_gone {
+        log!(
+            "hylla-sessions: the old daemon died mid-handover ({why}); keeping every session \
+             it handed over"
+        );
+    } else {
+        if fault("exit-after-commit") {
+            std::process::exit(3);
+        }
+        if fault("exit-before-owned") {
+            // Where the output a shell prints meanwhile would be lost, had
+            // this daemon started reading before the old one let go.
+            thread::sleep(Duration::from_millis(300));
+            std::process::exit(3);
+        }
+        if fault("wait-before-owned") {
+            thread::sleep(Duration::from_millis(300));
+        }
+        // Committed. The order below keeps both deaths safe: the old daemon
+        // rolls back if it never hears `Owned`, and a rollback kills this
+        // daemon, so any byte this one had read from a terminal by then would
+        // be lost with it. So it reads nothing until the old one has heard
+        // `Owned` and said so, or is gone, which is final either way. An
+        // `Owned` it cannot deliver means the old daemon died, and exiting
+        // too would hang up every shell.
+        if let Err(e) = send(&channel, &Step::Owned, deadline) {
+            log!(
+                "hylla-sessions: telling the old daemon every session is here: {}; carrying on",
+                String::from(e)
+            );
+        }
+        if fault("new-dies-after-owned") {
+            die();
+        }
+        await_release(&channel, deadline, timeout).map_err(fail)?;
     }
-    if fault("exit-before-owned") {
-        // Where the output a shell prints meanwhile would be lost, had this
-        // daemon started reading before the old one let go.
-        thread::sleep(Duration::from_millis(300));
-        std::process::exit(3);
-    }
-    if fault("wait-before-owned") {
-        thread::sleep(Duration::from_millis(300));
-    }
-    // Committed. The order below keeps both deaths safe: the old daemon rolls back if it never hears
-    // `Owned`, and a rollback kills this daemon, so any byte this one had read
-    // from a terminal by then would be lost with it. So it reads nothing until
-    // the old one has heard `Owned` and said so, or is gone, which is final
-    // either way. From `Owned` on this daemon keeps every shell whatever
-    // becomes of the old one: an `Owned` it cannot deliver means the old
-    // daemon died, and exiting too would hang up every shell.
-    if let Err(e) = send(&channel, &Step::Owned, deadline) {
-        log!("hylla-sessions: telling the old daemon every session is here: {e}; carrying on");
-    }
-    await_release(&channel, deadline, timeout).map_err(fail)?;
     let board = core.board.clone();
     if let Err(e) = watcher.run(board) {
         log!("hylla-sessions: cannot watch adopted shells: {e}; their exits will have no code");
