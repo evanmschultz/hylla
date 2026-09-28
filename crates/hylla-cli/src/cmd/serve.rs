@@ -357,6 +357,12 @@ async fn build_server(
         .seed_default_enrichment_claim_policy()
         .await
         .context("seed the shipped enrichment claim policy")?;
+    // A question push reads the developer's phone choice, which the desktop
+    // app also seeds; either one may open this settings.db first.
+    settings
+        .seed_default_notices()
+        .await
+        .context("seed the shipped notice choices")?;
     // Unit rules were seeded by `open_settings_db`; eligibility and the tier-2
     // pairing scopes read whatever rows the user holds, edits included.
     let unit_rules = settings
