@@ -80,7 +80,9 @@ use crate::rundir::SeededRunDir;
 use crate::seed::{SensitiveCopy, SpawnCredentials};
 use crate::spawn::SpawnRequest;
 
-pub use claude::ClaudeAdapter;
+pub use claude::{
+    CROSS_SESSION_INBOUND, CROSS_SESSION_INBOUND_REFUSE, ClaudeAdapter, PEER_MESSAGING_TOOLS,
+};
 pub use codex::CodexAdapter;
 pub use omp::OmpAdapter;
 
@@ -682,9 +684,11 @@ pub trait HarnessAdapter {
     /// [`HarnessProfile::validate`]d by the caller.
     ///
     /// `deny` is the route's DECLARED builtin-tool deny set (DL-304 item 1),
-    /// stamped into the generated config VERBATIM. No adapter may substitute,
-    /// widen or narrow it: a compiled deny value a user cannot override is the
-    /// HYLLA.md §1 violation this argument exists to remove. An adapter with no
+    /// stamped into the generated config as [`applied_floor`](Self::applied_floor)
+    /// returns it. No adapter may substitute or widen it: a compiled deny value a
+    /// user cannot override is the HYLLA.md §1 violation this argument exists to
+    /// remove. The one narrowing is Hylla's own enforcement, never a user policy
+    /// — see [`applied_floor`](Self::applied_floor). An adapter with no
     /// per-tool deny surface refuses a non-empty set
     /// ([`AdapterError::DenySetUnsupported`]) rather than drop it silently, and
     /// one that cannot honour the floor's other fields refuses them
@@ -713,6 +717,20 @@ pub trait HarnessAdapter {
         credentials: &SpawnCredentials,
         effort: Option<&str>,
     ) -> Result<PreparedSpawn, AdapterError>;
+
+    /// The floor this adapter actually applies for a declared one: the declaration plus what
+    /// Hylla enforces on every spawn of this harness. The audit row records THIS, so it
+    /// describes the spawn that ran rather than the declaration alone.
+    ///
+    /// It may only refuse MORE than the declaration, and a declared value contradicting an
+    /// enforced one is refused by name rather than overridden. Idempotent, so a floor that
+    /// already carries the enforcement passes through unchanged.
+    ///
+    /// # Errors
+    /// [`AdapterError::FloorSettingsCollision`] when the declaration contradicts an enforced key.
+    fn applied_floor(&self, declared: &BuiltinDenySet) -> Result<BuiltinDenySet, AdapterError> {
+        Ok(declared.clone())
+    }
 }
 
 /// Construct the adapter for `kind` as a boxed trait object (the runner holds
