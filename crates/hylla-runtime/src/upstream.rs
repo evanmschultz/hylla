@@ -9,11 +9,13 @@
 //! definitions must come from the server that actually advertises them.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use hylla_harness::{RunDir, SeededRunDir};
 /// Re-exported so a caller can DECLARE an upstream and read the definitions back without taking
 /// its own `hylla-harness` edge: this crate is the producer, so the produced types belong on its
 /// surface. Both are lagom's own shapes, re-exported by harness at `gate.rs:42`.
@@ -75,12 +77,29 @@ pub enum UpstreamProbeFault {
     Decode(#[source] serde_json::Error),
 }
 
+/// Mints the RunDir a server Hylla starts for itself runs in, under `run_root`: its workspace is
+/// the server's working dir, as an agent's is. The tree is removed when the handle drops, so the
+/// caller holds it for as long as the server lives.
+///
+/// # Errors
+/// [`RuntimeError::UpstreamRunDir`] when the tree cannot be made.
+pub async fn upstream_run_dir(run_root: &str) -> Result<SeededRunDir, RuntimeError> {
+    RunDir::new(run_root, format!("upstream-{}", uuid::Uuid::new_v4()))
+        .seed()
+        .await
+        .map_err(RuntimeError::UpstreamRunDir)
+}
+
 /// Spawn a DECLARED upstream, run the MCP `initialize` → `tools/list` exchange over its stdio,
 /// and return the tool definitions it actually advertises, schemas intact.
 ///
 /// HARDCODES NOTHING: the program, arguments and environment are whatever the [`UpstreamCommand`]
 /// declares — nothing is inherited — and `ceiling` is the caller's; no compiled wait is imposed
 /// on a user's server.
+///
+/// `cwd` is the working dir the server starts in, and the caller must name one: inheriting this
+/// process's would start the server in whatever checkout the run was launched from, and anything
+/// the server writes relative to its working dir would land in that tree.
 ///
 /// The child is killed and reaped before returning on EVERY path, so a probe leaves no orphan
 /// even when the exchange fails.
@@ -91,6 +110,7 @@ pub enum UpstreamProbeFault {
 /// failure — a silently empty pin set would open the authority the pins exist to narrow.
 pub fn probe_upstream_tools(
     upstream: &UpstreamCommand,
+    cwd: &Path,
     ceiling: Duration,
 ) -> Result<Vec<ToolDef>, RuntimeError> {
     // Cleared, then exactly the declared pairs: the gated upstream runs inside a harness spawned
@@ -99,6 +119,7 @@ pub fn probe_upstream_tools(
     // through an inherited `PATH` must declare `PATH` or be named absolutely.
     let mut child = Command::new(&upstream.command)
         .args(&upstream.args)
+        .current_dir(cwd)
         .env_clear()
         .envs(upstream.env.iter().map(|(key, value)| (key, value)))
         // Drained on its own thread: an undrained pipe wedges the child at 64 KiB, and a server
@@ -334,13 +355,20 @@ pub struct UpstreamSession {
 }
 
 impl UpstreamSession {
-    /// Spawns `upstream` with exactly its declared environment and runs the MCP handshake.
+    /// Spawns `upstream` in `cwd` with exactly its declared environment and runs the MCP
+    /// handshake. The working dir is the caller's to name, for the reason
+    /// [`probe_upstream_tools`] gives.
     ///
     /// # Errors
     /// [`UpstreamProbeFault`] naming the stage that broke.
-    pub fn open(upstream: &UpstreamCommand, ceiling: Duration) -> Result<Self, UpstreamProbeFault> {
+    pub fn open(
+        upstream: &UpstreamCommand,
+        cwd: &Path,
+        ceiling: Duration,
+    ) -> Result<Self, UpstreamProbeFault> {
         let mut child = Command::new(&upstream.command)
             .args(&upstream.args)
+            .current_dir(cwd)
             .env_clear()
             .envs(upstream.env.iter().map(|(key, value)| (key, value)))
             .stderr(Stdio::piped())
@@ -544,12 +572,82 @@ mod tests {
         }
     }
 
+    /// A working dir for an upstream whose cwd these tests do not look at.
+    fn scratch() -> std::path::PathBuf {
+        std::env::temp_dir()
+    }
+
+    /// A shell upstream that writes its working dir to `record`, then runs `rest`.
+    fn records_its_cwd(record: &Path, rest: &str) -> UpstreamCommand {
+        declared(
+            "/bin/sh",
+            &["-c", &format!("pwd -P > '{}'; {rest}", record.display())],
+        )
+    }
+
+    /// The working dir `record` holds, and `dir`, both resolved, so a symlinked temp root reads
+    /// the same on both sides.
+    fn recorded_and_expected(
+        record: &Path,
+        dir: &Path,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let written = std::fs::read_to_string(record).expect("the upstream recorded its cwd");
+        (
+            std::path::PathBuf::from(written.trim_end()),
+            dir.canonicalize().expect("canonical dir"),
+        )
+    }
+
+    /// A probed server starts in the dir its caller names, never in this process's own, which
+    /// is whatever checkout the run was launched from.
+    #[test]
+    fn a_probed_upstream_starts_in_the_named_dir() {
+        let record_dir = tempfile::tempdir().expect("tempdir");
+        let record = record_dir.path().join("cwd");
+        let named = tempfile::tempdir().expect("tempdir");
+        probe_upstream_tools(
+            &records_its_cwd(&record, "exit 3"),
+            named.path(),
+            Duration::from_secs(30),
+        )
+        .expect_err("the upstream exits before answering");
+        let (seen, want) = recorded_and_expected(&record, named.path());
+        assert_eq!(seen, want);
+        let own = std::env::current_dir()
+            .expect("cwd")
+            .canonicalize()
+            .expect("canonical");
+        assert_ne!(seen, own, "the probe inherited this process's working dir");
+    }
+
+    /// A driven session's server starts in the dir its caller names too.
+    #[test]
+    fn a_session_upstream_starts_in_the_named_dir() {
+        let record_dir = tempfile::tempdir().expect("tempdir");
+        let record = record_dir.path().join("cwd");
+        let named = tempfile::tempdir().expect("tempdir");
+        let answers = format!(
+            "read line; echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             cat >/dev/null"
+        );
+        let session = UpstreamSession::open(
+            &records_its_cwd(&record, &answers),
+            named.path(),
+            Duration::from_secs(30),
+        )
+        .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
+        drop(session);
+        let (seen, want) = recorded_and_expected(&record, named.path());
+        assert_eq!(seen, want);
+    }
+
     /// An undeclarable program fails LOUD at the spawn stage rather than yielding an empty pin
     /// set — an empty set would leave the authority the pins narrow wide open.
     #[test]
     fn upstream_probe_refuses_a_program_that_cannot_be_executed() {
         let err = probe_upstream_tools(
             &declared("hylla-no-such-upstream-binary", &[]),
+            &scratch(),
             Duration::from_secs(1),
         )
         .expect_err("a missing program cannot be probed");
@@ -576,6 +674,7 @@ mod tests {
                 "/bin/sh",
                 &["-c", "echo 'api key variable KEY_X is unset' >&2; exit 3"],
             ),
+            &scratch(),
             Duration::from_secs(60),
         )
         .expect_err("a dead upstream cannot be probed");
@@ -609,6 +708,7 @@ mod tests {
                 "/bin/sh",
                 &["-c", "sleep 30 >/dev/null & echo 'the reason' >&2; exit 3"],
             ),
+            &scratch(),
             Duration::from_millis(500),
         )
         .expect_err("a dead upstream cannot be probed");
@@ -644,6 +744,7 @@ mod tests {
     fn a_write_to_a_closed_stdin_reports_the_exit_and_its_stderr() {
         let err = probe_upstream_tools(
             &declared("/bin/sh", &["-c", &closes_stdin_then_answers()]),
+            &scratch(),
             Duration::from_secs(5),
         )
         .expect_err("an upstream that closed stdin cannot be probed");
@@ -662,6 +763,7 @@ mod tests {
     fn a_session_whose_upstream_closed_stdin_reports_the_exit_and_its_stderr() {
         let err = UpstreamSession::open(
             &declared("/bin/sh", &["-c", &closes_stdin_then_answers()]),
+            &scratch(),
             Duration::from_secs(5),
         )
         .err()
@@ -683,6 +785,7 @@ mod tests {
         );
         let session = UpstreamSession::open(
             &declared("/bin/sh", &["-c", &server]),
+            &scratch(),
             Duration::from_millis(500),
         )
         .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
@@ -707,6 +810,7 @@ mod tests {
                      echo 'the real reason' >&2; exit 1",
                 ],
             ),
+            &scratch(),
             Duration::from_secs(60),
         )
         .expect_err("a dead upstream cannot be probed");
@@ -729,6 +833,7 @@ mod tests {
         let started = std::time::Instant::now();
         let err = probe_upstream_tools(
             &declared("sh", &["-c", "exec sleep 30"]),
+            &scratch(),
             Duration::from_millis(200),
         )
         .expect_err("a silent upstream cannot be probed");

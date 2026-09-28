@@ -1185,7 +1185,8 @@ impl From<CoordinatorError> for GddToolError {
             | CoordinatorError::LeftBehind { .. }
             | CoordinatorError::RecoverLeftPaths { .. }
             | CoordinatorError::PostEditRead { .. }
-            | CoordinatorError::PostEditDrift { .. }) => GddToolError::Session(other.to_string()),
+            | CoordinatorError::PostEditDrift { .. }
+            | CoordinatorError::WalHome(_)) => GddToolError::Session(other.to_string()),
         }
     }
 }
@@ -1215,6 +1216,7 @@ fn applied_landed_disk(applied: &Result<AppliedEdit, CoordinatorError>) -> bool 
         }),
         CoordinatorError::Resolve(_)
         | CoordinatorError::RecoverLeftPaths { .. }
+        | CoordinatorError::WalHome(_)
         | CoordinatorError::RegionConflict { .. }
         | CoordinatorError::Drift { .. }
         | CoordinatorError::Exists { .. }

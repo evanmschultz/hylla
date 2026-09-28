@@ -54,8 +54,8 @@ fn upstream_tools_probe_returns_every_input_schema_intact() {
         env: Vec::new(),
     };
 
-    let tools =
-        probe_upstream_tools(&upstream, CEILING).expect("the real binary answers the probe");
+    let tools = probe_upstream_tools(&upstream, config_dir.path(), CEILING)
+        .expect("the real binary answers the probe");
 
     assert!(
         !tools.is_empty(),

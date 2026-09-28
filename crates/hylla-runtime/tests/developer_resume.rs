@@ -48,7 +48,13 @@ fn write_script(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
 }
 
-/// Answers `initialize` and `tools/list` with the sealed enrichment ceiling's tools.
+/// Where [`stub_upstream`] appends the working dir of every start.
+fn upstream_starts(dir: &Path) -> PathBuf {
+    dir.join("upstream-cwds.txt")
+}
+
+/// Answers `initialize` and `tools/list` with the sealed enrichment ceiling's tools, after
+/// appending its own working dir to [`upstream_starts`].
 fn stub_upstream(dir: &Path) -> PathBuf {
     let tools: Vec<Value> = [
         "hylla_enrichment_context",
@@ -81,12 +87,14 @@ fn stub_upstream(dir: &Path) -> PathBuf {
     write_script(
         &path,
         &format!(
-            "while IFS= read -r line; do\n\
+            "pwd -P >> '{starts}'\n\
+             while IFS= read -r line; do\n\
              case \"$line\" in\n\
              *'\"method\":\"initialize\"'*) printf '%s\\n' '{initialize}' ;;\n\
              *'\"method\":\"tools/list\"'*) printf '%s\\n' '{listing}' ;;\n\
              esac\n\
-             done\n"
+             done\n",
+            starts = upstream_starts(dir).display()
         ),
     );
     path
@@ -412,6 +420,41 @@ async fn developer_resumes_a_run_suspended_by_another_process_by_run_id_alone() 
         .filter(|e| e.name.wire() == "step_started" && e.step_key.as_deref() == Some(GATED))
         .count();
     assert_eq!(gated_starts, 1, "the gated step never re-ran");
+}
+
+/// Every upstream a declared run starts for itself, on the first drive and on the resume, runs
+/// in a RunDir under the host's `agent-runs`, never under this process's working dir: that dir is
+/// whatever checkout the host was launched from.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_upstream_a_declared_run_starts_runs_under_the_hosts_run_root() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    fixture.suspend(RUN_ID).await;
+    let report = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
+        .await
+        .expect("the developer resume runs");
+    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+    let runs = fixture
+        .dirs
+        .agent_runs()
+        .path
+        .as_std_path()
+        .join("runs")
+        .canonicalize()
+        .expect("the runs made their RunDir tree");
+    let starts = std::fs::read_to_string(upstream_starts(fixture.tmp.path()))
+        .expect("the runs started the upstream");
+    assert!(
+        starts.lines().count() >= 2,
+        "the drive and the resume each probe the route: {starts:?}"
+    );
+    for start in starts.lines() {
+        assert!(
+            Path::new(start).starts_with(&runs),
+            "an upstream ran in {start}, not a RunDir under {}",
+            runs.display()
+        );
+    }
 }
 
 /// A run whose definition was removed after it suspended has nothing to resume under.

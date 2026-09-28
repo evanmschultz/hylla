@@ -349,6 +349,49 @@ async fn mint_pins_every_kept_read_to_one_branch_and_drops_writes() {
     );
 }
 
+/// The probed server runs in the session's own workspace, never in the dir the mint was typed
+/// in. The probe kills its server, so nothing the server writes on exit can show this; what
+/// shows it is a path the server opens relative to its working dir. Here that is the corpus:
+/// the config names it relatively, the mint resolves it against its own dir (the seeded one),
+/// and the probed server opening it creates a fresh file wherever it was started.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mint_probes_its_server_in_the_session_workspace() {
+    const SESSION: &str = "orch-probe-cwd";
+    let fixture = Fixture::new().await;
+    let config = fixture.dir.path().join("hylla-relative-corpus.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \"hylla.sqlite3\"\n{}",
+            fixture.dir.path().join("state").to_str().expect("utf8"),
+            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
+        ),
+    )
+    .expect("write config");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .arg("--config")
+        .arg(&config)
+        .args(["policy", "mint", "--ceiling", CEILING])
+        .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
+        .args(["--version-pin", "@LATEST", "--serve", "unbound"])
+        .args(["--session", SESSION])
+        .current_dir(fixture.dir.path())
+        .output()
+        .expect("run hylla policy mint");
+    entry_of(&out);
+
+    let workspace = fixture
+        .dir
+        .path()
+        .join(format!("state/agent-runs/runs/session-{SESSION}/workspace"));
+    assert!(
+        workspace.join("hylla.sqlite3").is_file(),
+        "the probed server did not start in the session workspace {}",
+        workspace.display()
+    );
+}
+
 /// A bound serve refuses every orchestrator-only call, so minting one over a ceiling that
 /// keeps the board is refused before anything is claimed.
 #[tokio::test(flavor = "multi_thread")]

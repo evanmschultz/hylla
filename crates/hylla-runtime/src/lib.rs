@@ -871,11 +871,13 @@ pub mod run {
             host.gate.clone(),
         )
         .await?;
+        let run_root = host.dirs.agent_runs().path.into_string();
         let route_inputs = crate::step::probe_route_inputs(
             &host.settings,
             admitted.definition(),
             std::time::Duration::from_millis(bounds.upstream_probe_ms.value),
             &serve,
+            &run_root,
         )
         .await?;
         let spawner = resolve_spawner(
@@ -884,7 +886,7 @@ pub mod run {
                 settings: host.settings.clone(),
                 prompts,
                 audit: host.audit.clone(),
-                run_root: host.dirs.agent_runs().path.into_string(),
+                run_root,
                 route_inputs,
                 spawn_concurrency: bound(bounds.spawn_concurrency.value, "spawn_concurrency")?,
                 serve,
@@ -1781,6 +1783,10 @@ pub enum RuntimeError {
         #[source]
         fault: crate::upstream::UpstreamProbeFault,
     },
+    /// The RunDir a server Hylla starts for itself runs in could not be made, so no server was
+    /// started: one started anyway would run in this process's working dir.
+    #[error("make the run dir an upstream server runs in")]
+    UpstreamRunDir(#[source] hylla_harness::RunDirError),
 }
 
 /// The fix for a route that still names a bare `hylla` no `PATH` holds: a route edited before the

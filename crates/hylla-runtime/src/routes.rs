@@ -492,6 +492,9 @@ pub struct RouteDriver {
     pub upstream: hylla_harness::UpstreamCommand,
     /// The ceiling on each call.
     pub ceiling: std::time::Duration,
+    /// Run-tree base the driven server's own RunDir is minted under; its workspace is the
+    /// server's working dir, as an agent's is.
+    pub run_root: String,
 }
 
 /// Resolves EVERY persisted `agent_routes` row into the spawn table a workflow run keys by
