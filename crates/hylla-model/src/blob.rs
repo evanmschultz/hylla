@@ -4,7 +4,7 @@
 //! in the graph itself — the same "no bytes in the graph" prohibition that
 //! rules out a JSON-blob `enrichment_metadata` predicate. Graph nodes carry
 //! only `{hash, content_type, byte_len}`; the actual bytes live in a
-//! `BlobStore` (content-addressed, `.hylla/blobs/<hash>`) that `hylla-blob-fs`
+//! `BlobStore` (content-addressed, `<root>/blobs/<hash>`) that `hylla-blob-fs`
 //! implements. This type is the pure reference shape shared by every crate
 //! that needs to point at a blob without depending on the blob store itself.
 
@@ -30,7 +30,7 @@ pub enum BlobError {
 /// A reference to content-addressed bytes stored outside the graph.
 ///
 /// `hash` is the content-addressing key (sha256 hex per `hylla-blob-fs`'s
-/// `.hylla/blobs/<sha256>` layout); `byte_len` is reported so a consumer can
+/// `<root>/blobs/<sha256>` layout); `byte_len` is reported so a consumer can
 /// budget a fetch without a round trip, matching the no-silent-caps
 /// discipline applied to blob reads elsewhere in the system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

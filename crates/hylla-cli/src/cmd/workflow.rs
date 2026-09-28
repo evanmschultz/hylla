@@ -265,11 +265,13 @@ pub async fn run(
     )
     .await
     .context("resolve what this run binds on every server it starts")?;
+    let run_root = dirs.agent_runs().path.into_string();
     let route_inputs = probe_route_inputs(
         &db,
         admitted.definition(),
         Duration::from_millis(bounds.upstream_probe_ms.value),
         &serve,
+        &run_root,
     )
     .await
     .context("probe the declared routes' upstream tool schemas")?;
@@ -279,7 +281,7 @@ pub async fn run(
             settings: db.clone(),
             prompts,
             audit,
-            run_root: dirs.agent_runs().path.into_string(),
+            run_root,
             route_inputs,
             spawn_concurrency: bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
             serve,

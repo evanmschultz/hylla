@@ -28,6 +28,7 @@ use hylla_model::NodeId;
 use thiserror::Error;
 
 use crate::resolve::{NodeLocatorResolver, ResolveNodeError, locator_to_anchor, locator_to_region};
+use crate::wal_home::{KeptLog, WalHome};
 
 /// Errors from [`Coordinator::apply_edit`].
 #[derive(Debug, Error)]
@@ -130,6 +131,10 @@ pub enum CoordinatorError {
         /// The just-edited file.
         path: String,
     },
+    /// The shared WAL root could not be scanned for dead processes' logs, or a
+    /// replayed log could not be removed.
+    #[error(transparent)]
+    WalHome(#[from] crate::wal_home::WalHomeError),
 }
 
 /// A committed region edit plus the VERIFIED live post-edit file bytes: the
@@ -145,6 +150,15 @@ pub struct AppliedEdit {
     /// The live post-edit file bytes, verified against
     /// `result.new_file_raw_hash`.
     pub post_bytes: Vec<u8>,
+}
+
+/// What a successful [`Coordinator::recover`] has to tell its caller.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    /// Dead processes' logs that were replayed but not removed, because
+    /// they hold files this build does not read. Each needs a person to
+    /// delete it; until then every start replays and reports it again.
+    pub kept: Vec<KeptLog>,
 }
 
 /// Reclassifies a raw [`SessionError`] from an op on `path` into
@@ -178,6 +192,10 @@ fn classify(err: SessionError, path: &str) -> CoordinatorError {
         | SessionError::RecoverMissingOriginal { .. }
         | SessionError::Io { .. }) => CoordinatorError::Session(other),
     }
+}
+
+fn session_over(wal_dir: PathBuf) -> Session {
+    Session::new(Box::new(Adapter::new()), Box::new(XxHasher), wal_dir)
 }
 
 /// Refuses the op when any path it touches is an env file (DL-405, DL-408). Every
@@ -224,6 +242,7 @@ fn left_list(left: &[LeftPath]) -> String {
 /// holds the node it fetched) while the WAL-backed `Session` is not.
 pub struct Coordinator {
     session: Session,
+    home: Option<WalHome>,
 }
 
 impl Coordinator {
@@ -233,10 +252,29 @@ impl Coordinator {
     /// coordinator resolves edits against, so region hashes always agree. The
     /// directory need not exist: bage's WAL append creates it lazily and
     /// [`recover`](Self::recover) tolerates its absence.
+    ///
+    /// `wal_dir` must belong to this coordinator alone: recovery replays every
+    /// intent in it as a crash. A root other processes also use takes
+    /// [`claim`](Self::claim).
     pub fn new(wal_dir: impl Into<PathBuf>) -> Self {
         Self {
-            session: Session::new(Box::new(Adapter::new()), Box::new(XxHasher), wal_dir.into()),
+            session: session_over(wal_dir.into()),
+            home: None,
         }
+    }
+
+    /// Builds a coordinator whose log is its own locked directory under
+    /// `root`, a root other processes on the same data dir share. Its
+    /// [`recover`](Self::recover) replays only logs whose writers are gone.
+    ///
+    /// # Errors
+    /// [`CoordinatorError::WalHome`] when the directory cannot be claimed.
+    pub fn claim(root: impl Into<PathBuf>) -> Result<Self, CoordinatorError> {
+        let home = WalHome::claim(root)?;
+        Ok(Self {
+            session: session_over(home.dir().to_path_buf()),
+            home: Some(home),
+        })
     }
 
     /// Startup crash-recovery (G2, SPEC §6.7.6 step 5): replays every WAL
@@ -244,20 +282,43 @@ impl Coordinator {
     /// ones, and clearing the WAL so no intent replays twice. A no-op on an
     /// empty or absent WAL home, so it is safe to call once before serving.
     ///
+    /// A [`claim`](Self::claim)ed coordinator replays its own directory, the
+    /// intents an older build left loose in the root, and each other process's
+    /// directory it can lock, which only a gone process's can be; a live
+    /// process's log is never read.
+    ///
     /// # Errors
     /// [`CoordinatorError::RecoverLeftPaths`] when bage left any path as
     /// found — the intents are gone, so this error is the only report of
-    /// them; [`CoordinatorError::Session`] when recovery could not run.
-    pub fn recover(&self) -> Result<(), CoordinatorError> {
-        let report = self
-            .session
-            .recover(&self.session.wal_dir)
-            .map_err(CoordinatorError::Session)?;
-        if report.left.is_empty() {
-            Ok(())
-        } else {
-            Err(CoordinatorError::RecoverLeftPaths { left: report.left })
+    /// them; [`CoordinatorError::Session`] when recovery could not run;
+    /// [`CoordinatorError::WalHome`] when the shared root cannot be scanned
+    /// or a replayed log cannot be removed.
+    ///
+    /// A replayed log kept only because it holds other files is not an
+    /// error: its intents are replayed and nothing is deleted. It comes back
+    /// in [`Recovery::kept`] for the caller to show.
+    pub fn recover(&self) -> Result<Recovery, CoordinatorError> {
+        let mut left = self.recover_dir(&self.session.wal_dir)?;
+        let mut kept = Vec::new();
+        if let Some(home) = &self.home {
+            left.extend(self.recover_dir(home.root())?);
+            for orphan in home.orphans()? {
+                left.extend(self.recover_dir(orphan.dir())?);
+                kept.extend(orphan.release()?);
+            }
         }
+        if left.is_empty() {
+            Ok(Recovery { kept })
+        } else {
+            Err(CoordinatorError::RecoverLeftPaths { left })
+        }
+    }
+
+    fn recover_dir(&self, dir: &std::path::Path) -> Result<Vec<LeftPath>, CoordinatorError> {
+        self.session
+            .recover(dir)
+            .map(|report| report.left)
+            .map_err(CoordinatorError::Session)
     }
 
     /// Applies a single region-anchored edit to `node_id`'s current
@@ -556,6 +617,110 @@ mod tests {
             "no dangling intent survives recovery"
         );
         restarted.recover().unwrap();
+        assert_eq!(read(&path), GO_SRC);
+    }
+
+    /// Intent files in `dir`, leaving out the claim's lock.
+    fn intents(dir: &std::path::Path) -> usize {
+        wal_files(dir)
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n != "lock"))
+            .count()
+    }
+
+    /// Two coordinators claimed on one root: the one starting later replays
+    /// nothing of the live one's log; once the live one is gone, the next
+    /// start replays it and removes its directory.
+    #[test]
+    fn a_claimed_coordinator_replays_only_a_gone_writers_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+        let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
+
+        let live = Coordinator::claim(root.path()).unwrap();
+        let live_dir = live.session.wal_dir.clone();
+        let _plan = prepare(&live, &locator, "func a() { return }");
+        assert_eq!(intents(&live_dir), 1, "precondition: the live intent");
+
+        let starting = Coordinator::claim(root.path()).unwrap();
+        starting.recover().unwrap();
+        assert_eq!(
+            intents(&live_dir),
+            1,
+            "a live writer's intent is not replayed"
+        );
+
+        drop(live);
+        let next = Coordinator::claim(root.path()).unwrap();
+        next.recover().unwrap();
+        assert!(
+            !live_dir.exists(),
+            "a gone writer's log is replayed and removed"
+        );
+        assert_eq!(read(&path), GO_SRC);
+        assert!(
+            starting.session.wal_dir.exists(),
+            "a live writer's empty log stays"
+        );
+    }
+
+    /// Intents an older build wrote straight into the root are still replayed.
+    #[test]
+    fn a_claimed_coordinator_replays_intents_loose_in_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+        let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
+        {
+            let older = Coordinator::new(root.path().to_path_buf());
+            let _plan = prepare(&older, &locator, "func a() { return }");
+        }
+        assert_eq!(intents(root.path()), 1, "precondition: a loose intent");
+        let claimed = Coordinator::claim(root.path()).unwrap();
+        claimed.recover().unwrap();
+        assert_eq!(
+            wal_files(root.path()),
+            vec![claimed.session.wal_dir.clone()],
+            "only the claimed dir is left"
+        );
+    }
+
+    /// A gone writer's log that also holds a stray file is still replayed,
+    /// and every start after it succeeds and names the folder it kept.
+    #[test]
+    fn a_gone_writers_log_with_a_stray_file_is_replayed_and_reported_every_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+        let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
+
+        let dead_dir = {
+            let dead = Coordinator::claim(root.path()).unwrap();
+            let _plan = prepare(&dead, &locator, "func a() { return }");
+            fs::write(dead.session.wal_dir.join(".DS_Store"), b"").unwrap();
+            dead.session.wal_dir.clone()
+        };
+        assert_eq!(intents(&dead_dir), 2, "precondition: intent plus stray");
+
+        for start in 0..3 {
+            let next = Coordinator::claim(root.path()).unwrap();
+            let recovery = next.recover().unwrap();
+            assert_eq!(
+                recovery
+                    .kept
+                    .iter()
+                    .map(|k| (k.dir.clone(), k.files.clone()))
+                    .collect::<Vec<_>>(),
+                vec![(dead_dir.clone(), vec![".DS_Store".to_owned()])],
+                "start {start}"
+            );
+            assert_eq!(intents(&dead_dir), 1, "only the stray file is left");
+            assert!(dead_dir.join("lock").is_file(), "the lock stays");
+        }
         assert_eq!(read(&path), GO_SRC);
     }
 

@@ -236,6 +236,23 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// The root the GDD write-ahead logs live under when `gdd.wal_dir` is not
+    /// declared (`gdd-wal/` beneath [`DataDirs::root`]); each serve keeps its
+    /// own locked directory inside it.
+    ///
+    /// Under the root like `blobs/`, never under the process's working dir: a
+    /// server started from a checkout must not write into it, and a crash
+    /// recovers from the same place whichever dir the next server starts in.
+    ///
+    /// A method rather than a struct field for the additive reason spelled out
+    /// on [`DataDirs::audit_db`].
+    pub fn gdd_wal(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("gdd-wal"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
 
 /// Resolve all Hylla data paths from a config cascade plus an optional
@@ -741,6 +758,25 @@ mod tests {
         assert!(runs.path.starts_with(&dirs.root.path));
         assert!(!runs.path.starts_with("/elsewhere"));
         assert_ne!(runs.path, dirs.blobs.path);
+    }
+
+    /// The GDD write-ahead log lands under the resolved root, never under a
+    /// relative path the process's working dir would resolve, and a corpus
+    /// override does not move it.
+    #[test]
+    fn gdd_wal_is_under_root_and_ignores_corpus_db_override() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let wal = resolve_data_dirs(&cascade, None).expect("ok").gdd_wal();
+        assert_eq!(
+            (wal.path, wal.provenance),
+            (
+                Utf8PathBuf::from("/root/gdd-wal"),
+                PathProvenance::UnderRoot
+            )
+        );
     }
 
     /// The step-cache root lands under the resolved root and is NOT moved by a

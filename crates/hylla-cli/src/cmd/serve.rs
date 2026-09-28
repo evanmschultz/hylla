@@ -323,10 +323,10 @@ async fn build_server(
     let content_embedding =
         hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
             .context("resolve the content-embedding runtime the served surface ingests through")?;
-    // The durable, config-resolved WAL home the GDD edit-session recovers
-    // from — one home for the whole process, unlike the retired per-call
-    // scratch dir (SPEC §6.7.6, G2).
-    let wal_dir = common::resolve_gdd_wal_dir(config_path)?;
+    // The durable, config-resolved WAL root. Every serve on this data dir
+    // shares it, so this one claims its own locked directory under it and
+    // recovery replays only the logs of serves that are gone (SPEC §6.7.6, G2).
+    let wal_root = common::resolve_gdd_wal_dir(config_path)?;
     // Resolve the weighted-graph rerank tuning (INV-117) through the ONE
     // config cascade and inject it — WITHOUT this the served rank silently
     // falls back to `HyllaServer`'s compiled-in defaults and the operator's
@@ -414,7 +414,10 @@ async fn build_server(
         hylla_work::Author::new(PROJECTION_AUTHOR).context("name the projection's author")?,
         common::own_gate()?,
     );
-    let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
+    let server =
+        HyllaServer::claiming_gdd_wal(scope, Arc::new(storage), &wal_root, content_embedding)
+            .with_context(|| format!("claim this serve's GDD write-ahead log under {wal_root}"))?;
+    let server = server
         .with_weights(weights)
         .with_vector_search(vector_search.mode)
         .with_eligibility(eligibility)
@@ -430,6 +433,9 @@ async fn build_server(
         // never at the repository: a server writes into the tree it is rooted
         // at, and ingest must leave the checkout exactly as it found it.
         .with_lsp_workspace_root(common::resolve_dirs(config_path)?.lsp_workspaces().path)
+        // The blob root `hylla ingest` writes, so an MCP ingest naming none
+        // lands its blobs under the data dir, never under this process's cwd.
+        .with_blob_root(common::resolve_dirs(config_path)?.blobs.path)
         // Wire the orch-only settings-admin family (EM4B/DL-89) so the
         // `hylla_settings_model_*` tools this surface ADVERTISES actually reach
         // a real store rather than fail-loud `SettingsNotConfigured`. Only an
@@ -472,9 +478,13 @@ async fn build_server(
     // process's `gdd_adopted_bands` starts EMPTY, so the first GDD edit against a
     // stranded band is refused (`StaleWorkingBand` → resume|abandon) rather than
     // silently continued (HYLLA.md universal crash-recovery).
-    server
+    let recovery = server
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;
+    // stdout carries the MCP protocol, so a kept log is shown on stderr, once per start.
+    for kept in &recovery.kept {
+        eprintln!("hylla serve: {kept}");
+    }
     Ok(server)
 }
 

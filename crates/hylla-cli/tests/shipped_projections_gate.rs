@@ -523,9 +523,12 @@ async fn prove(fixture: &Fixture, name: &str, ceiling: &Policy, tools: &[ToolDef
 #[tokio::test(flavor = "multi_thread")]
 async fn every_shipped_projection_holds_through_the_built_in_gate() {
     let fixture = Fixture::new().await;
-    let tools =
-        hylla_runtime::upstream::probe_upstream_tools(&fixture.serve(), Duration::from_secs(60))
-            .expect("probe the served tools/list");
+    let tools = hylla_runtime::upstream::probe_upstream_tools(
+        &fixture.serve(),
+        fixture.dir.path(),
+        Duration::from_secs(60),
+    )
+    .expect("probe the served tools/list");
     assert!(!tools.is_empty(), "the server serves no tools");
 
     let shipped = hylla_settings::shipped_lagom_policies().expect("shipped ceilings");
