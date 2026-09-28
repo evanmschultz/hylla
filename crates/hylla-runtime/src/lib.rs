@@ -65,6 +65,12 @@ pub mod step;
 /// ONE node with its grounding in its prompt and a write pinned to that node (DL-387 item 1).
 mod node_dispatch;
 
+/// Run audit: a finished run's agents → the deterministic audit report, recorded in `audit.db`.
+///
+/// Called by the hosts that hold `audit.db` once a drive returns a terminal disposition; the drive
+/// leg itself is handed no route to `audit.db`.
+pub mod run_audit;
+
 /// Work projection: a run's events → run and card nodes in `work.db`.
 ///
 /// The board is a projection of the work graph; the event log stays the causal record. Columns
@@ -89,7 +95,7 @@ pub mod run {
     use hylla_work::Author;
     use hylla_workflow::engine::RunAdmission;
     use hylla_workflow::{
-        CancelToken, Engine, EventEmitter, RetryPolicy, RunReport, RunSpec, StepCache,
+        CancelToken, Engine, EventEmitter, RetryPolicy, RunReport, RunSpec, RunStart, StepCache,
         WorkflowDefinition,
     };
 
@@ -511,7 +517,16 @@ pub mod run {
         composition: RunComposition,
         cancel: CancelToken,
     ) -> Result<RunReport, RuntimeError> {
-        bind_replay(
+        run_admitted_started(admitted, composition, cancel).await.1
+    }
+
+    /// [`run_admitted`], also reporting whether the drive logged the run's `run_started`.
+    async fn run_admitted_started(
+        admitted: &AdmittedRun,
+        composition: RunComposition,
+        cancel: CancelToken,
+    ) -> (RunStart, Result<RunReport, RuntimeError>) {
+        if let Err(refused) = bind_replay(
             composition.emitter.settings(),
             admitted.run_id(),
             &admitted.definition().id,
@@ -520,7 +535,10 @@ pub mod run {
                 definition_hash: definition_hash(admitted.definition()),
             },
         )
-        .await?;
+        .await
+        {
+            return (RunStart::NotStarted, Err(refused));
+        }
         let engine = Engine::new(
             composition.spawner,
             StepCache::new(composition.step_cache_root),
@@ -530,7 +548,8 @@ pub mod run {
         );
 
         let spec = RunSpec::admitted(admitted, composition.hook_seed);
-        Ok(engine.run(spec, cancel).await?)
+        let driven = engine.drive(spec, cancel).await;
+        (driven.start, driven.result.map_err(RuntimeError::from))
     }
 
     /// [`run_admitted`], with the run projected into the work graph as its events arrive.
@@ -546,30 +565,89 @@ pub mod run {
     pub async fn run_admitted_projected(
         admitted: &AdmittedRun,
         composition: RunComposition,
-        mut projection: WorkProjection,
+        projection: WorkProjection,
         cancel: CancelToken,
     ) -> Result<(RunReport, WorkProjection), RuntimeError> {
+        drive_projected(admitted, composition, projection, cancel)
+            .await
+            .into_result()
+    }
+
+    /// Both legs of a projected drive, kept apart: a run that finished is audited even when its
+    /// board projection failed, and an error the drive ended on is audited when it ended the run.
+    pub struct ProjectedDrive {
+        /// The run's disposition, or the error the drive ended on.
+        pub report: Result<RunReport, RuntimeError>,
+        /// The board the drive left, or why projecting it failed.
+        pub projection: Result<WorkProjection, RuntimeError>,
+        /// Whether this drive logged the run's `run_started`, which decides whether an error it
+        /// ended on ended the run.
+        pub start: RunStart,
+    }
+
+    impl ProjectedDrive {
+        /// A drive refused before anything ran: the projection comes back as it was handed in.
+        fn refused(err: RuntimeError, projection: WorkProjection) -> Self {
+            Self {
+                report: Err(err),
+                projection: Ok(projection),
+                start: RunStart::NotStarted,
+            }
+        }
+
+        /// How the drive ended, as the end-of-run audit reads it.
+        pub fn end<'a>(&'a self, run_id: &'a str) -> crate::run_audit::DriveEnd<'a> {
+            match &self.report {
+                Ok(report) => crate::run_audit::DriveEnd::Returned(report),
+                Err(_) => crate::run_audit::DriveEnd::Errored {
+                    run_id,
+                    start: &self.start,
+                },
+            }
+        }
+
+        /// One result, as [`run_admitted_projected`] documents: the drive's error wins over the
+        /// projection's.
+        ///
+        /// # Errors
+        /// The drive's error, else the projection's.
+        pub fn into_result(self) -> Result<(RunReport, WorkProjection), RuntimeError> {
+            let report = self.report?;
+            Ok((report, self.projection?))
+        }
+    }
+
+    /// [`run_admitted_projected`], handing back both legs rather than one result.
+    pub async fn drive_projected(
+        admitted: &AdmittedRun,
+        composition: RunComposition,
+        mut projection: WorkProjection,
+        cancel: CancelToken,
+    ) -> ProjectedDrive {
         let driven = admitted.run_id();
         if projection.run_id() != driven {
-            return Err(ProjectionError::ForeignRun {
+            let foreign = ProjectionError::ForeignRun {
                 projection: projection.run_id().to_owned(),
                 driven: driven.to_owned(),
-            }
-            .into());
+            };
+            return ProjectedDrive::refused(foreign.into(), projection);
         }
         let emitter = composition.emitter.clone();
         let rx = emitter.subscribe();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let drive = async {
-            let report = run_admitted(admitted, composition, cancel).await;
+            let driven = run_admitted_started(admitted, composition, cancel).await;
             // A closed receiver means the projection already failed; that error is returned below.
             let _ = done_tx.send(());
-            report
+            driven
         };
-        let (report, projected) = tokio::join!(drive, projection.follow(&emitter, rx, done_rx));
-        let report = report?;
-        projected?;
-        Ok((report, projection))
+        let ((start, report), projected) =
+            tokio::join!(drive, projection.follow(&emitter, rx, done_rx));
+        ProjectedDrive {
+            report,
+            projection: projected.map(|_| projection).map_err(RuntimeError::from),
+            start,
+        }
     }
 
     /// Spend a capability token on RESUMING `run_id` under `definition`, yielding the assembly
@@ -671,10 +749,9 @@ pub mod run {
     /// Private: reached only through [`resume_run`], whose checks against the run's replay
     /// binding a direct caller would skip.
     ///
-    /// # Errors
-    /// [`RuntimeError::Engine`] carrying `GateNotWaiting`, `GateExpired` or
+    /// The report leg carries [`RuntimeError::Engine`] with `GateNotWaiting`, `GateExpired` or
     /// `GateWorkflowMismatch` when the gate cannot take this answer — refused before the answer
-    /// is recorded; otherwise as [`run_admitted_projected`].
+    /// is recorded; otherwise as [`drive_projected`].
     async fn resume_admitted_projected(
         admitted: &AdmittedRun,
         composition: RunComposition,
@@ -682,20 +759,22 @@ pub mod run {
         gate: &str,
         answer: serde_json::Value,
         cancel: CancelToken,
-    ) -> Result<(RunReport, WorkProjection), RuntimeError> {
+    ) -> ProjectedDrive {
         let driven = admitted.run_id();
         if projection.run_id() != driven {
-            return Err(ProjectionError::ForeignRun {
+            let foreign = ProjectionError::ForeignRun {
                 projection: projection.run_id().to_owned(),
                 driven: driven.to_owned(),
-            }
-            .into());
+            };
+            return ProjectedDrive::refused(foreign.into(), projection);
         }
         let emitter = composition.emitter.clone();
         // Subscribed BEFORE the log is read, so an event landing between the two is either in the
         // read (and skipped as applied) or on the channel — never neither.
         let rx = emitter.subscribe();
-        projection.continue_logged(&emitter).await?;
+        if let Err(err) = projection.continue_logged(&emitter).await {
+            return ProjectedDrive::refused(err.into(), projection);
+        }
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let drive = async {
             let engine = Engine::new(
@@ -706,18 +785,17 @@ pub mod run {
                 composition.retry,
             );
             let spec = RunSpec::admitted(admitted, composition.hook_seed);
-            let report = engine
-                .resume(spec, gate, answer, cancel)
-                .await
-                .map_err(RuntimeError::from);
+            let driven = engine.drive_resume(spec, gate, answer, cancel).await;
             // A closed receiver means the projection already failed; that error is returned below.
             let _ = done_tx.send(());
-            report
+            driven
         };
-        let (report, projected) = tokio::join!(drive, projection.follow(&emitter, rx, done_rx));
-        let report = report?;
-        projected?;
-        Ok((report, projection))
+        let (driven, projected) = tokio::join!(drive, projection.follow(&emitter, rx, done_rx));
+        ProjectedDrive {
+            report: driven.result.map_err(RuntimeError::from),
+            projection: projected.map(|_| projection).map_err(RuntimeError::from),
+            start: driven.start,
+        }
     }
 
     /// A serving process's standing handles for driving DECLARED workflows: the stores, the one
@@ -815,6 +893,36 @@ pub mod run {
         /// Composing or driving the run failed, including a gate that cannot take the answer.
         #[error(transparent)]
         Runtime(Box<RuntimeError>),
+        /// The run FINISHED, but its audit report was not recorded. The run's own report is
+        /// carried here: the drive is over, and a caller told only "failed" could re-run work
+        /// that already completed.
+        #[error(
+            "workflow run {} finished {:?} but its audit report was not recorded",
+            .report.run_id,
+            .report.status
+        )]
+        Unaudited {
+            /// What the drive returned.
+            report: Box<RunReport>,
+            /// Why the audit was not recorded.
+            #[source]
+            source: crate::run_audit::RunAuditError,
+        },
+        /// The drive, or its board projection, ended on an error AND the run's audit report was
+        /// not recorded. Both are carried: neither failure may hide the other.
+        #[error(
+            "workflow run {run_id} ended in error ({drive}) and its audit report was not recorded"
+        )]
+        FailedUnaudited {
+            /// The run that ended.
+            run_id: String,
+            /// The error the drive ended on.
+            drive: Box<RuntimeError>,
+            /// Why the audit was not recorded. Boxed so this variant does not size every
+            /// `Result`.
+            #[source]
+            source: Box<crate::run_audit::RunAuditError>,
+        },
     }
 
     impl From<RuntimeError> for DeclaredRunError {
@@ -928,7 +1036,10 @@ pub mod run {
     ///
     /// # Errors
     /// [`DeclaredRunError`] naming the refusal. A run that was driven and FAILED is an `Ok` report
-    /// carrying that disposition.
+    /// carrying that disposition. A run that finished but could not be audited is
+    /// [`DeclaredRunError::Unaudited`], which carries the report. A drive that ends on an error
+    /// after starting the run is audited too, and that error is returned; when its audit also
+    /// fails, [`DeclaredRunError::FailedUnaudited`] carries both.
     pub async fn run_declared(
         host: &DeclaredRunHost,
         token: &str,
@@ -959,9 +1070,46 @@ pub mod run {
         )
         .await?;
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
-        let (report, _) =
-            run_admitted_projected(&admitted, composition, projection, CancelToken::new()).await?;
-        Ok(report)
+        let drive = drive_projected(&admitted, composition, projection, CancelToken::new()).await;
+        audit_drive(host, &admitted, drive).await
+    }
+
+    /// Audit the run a drive just ended — on a disposition, or on an error once the drive had
+    /// started the run — then hand back what the drive returned. See [`crate::run_audit`].
+    ///
+    /// # Errors
+    /// The drive's own error, else the projection's; [`DeclaredRunError::Unaudited`], carrying
+    /// the report, for a returned run whose audit was not recorded;
+    /// [`DeclaredRunError::FailedUnaudited`] for an error whose run's audit was not recorded or
+    /// could not be decided.
+    async fn audit_drive(
+        host: &DeclaredRunHost,
+        admitted: &AdmittedRun,
+        drive: ProjectedDrive,
+    ) -> Result<RunReport, DeclaredRunError> {
+        let run_id = admitted.run_id();
+        let audited = crate::run_audit::audit_drive_end(
+            &host.audit,
+            drive.end(run_id),
+            &admitted.definition().id,
+            now_unix_ms(),
+        )
+        .await;
+        match (drive.report, drive.projection, audited) {
+            (Ok(report), Ok(_), Ok(_)) => Ok(report),
+            (Ok(report), Ok(_), Err(source)) => Err(DeclaredRunError::Unaudited {
+                report: Box::new(report),
+                source,
+            }),
+            (Err(err), _, Ok(_)) | (Ok(_), Err(err), Ok(_)) => Err(err.into()),
+            (Err(err), _, Err(source)) | (Ok(_), Err(err), Err(source)) => {
+                Err(DeclaredRunError::FailedUnaudited {
+                    run_id: run_id.to_owned(),
+                    drive: Box::new(err),
+                    source: Box::new(source),
+                })
+            }
+        }
     }
 
     /// Answer the gate `gate` of the suspended run `run_id` with a CAPABILITY minted for that
@@ -1035,7 +1183,9 @@ pub mod run {
     /// workflow the grant never admitted; [`DeclaredRunError::UnknownDefinition`];
     /// [`DeclaredRunError::Runtime`] carrying `GateNotWaiting` (absent, answered, expired),
     /// `GateExpired`, [`RuntimeError::ReplayUnbound`], [`RuntimeError::DefinitionChanged`] or
-    /// [`RuntimeError::SeedMismatch`]; otherwise the refusal named.
+    /// [`RuntimeError::SeedMismatch`]; [`DeclaredRunError::Unaudited`], carrying the report, for a
+    /// run that finished but could not be audited; [`DeclaredRunError::FailedUnaudited`] as
+    /// [`run_declared`]; otherwise the refusal named.
     async fn resume_run(
         host: &DeclaredRunHost,
         run_id: &str,
@@ -1071,7 +1221,7 @@ pub mod run {
             }
         };
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
-        let (report, _) = resume_admitted_projected(
+        let drive = resume_admitted_projected(
             &admitted,
             composition,
             projection,
@@ -1079,8 +1229,8 @@ pub mod run {
             answer,
             CancelToken::new(),
         )
-        .await?;
-        Ok(report)
+        .await;
+        audit_drive(host, &admitted, drive).await
     }
 
     /// Every pre-admission check of [`resume_run`] past the grant. Read-only, so a refusal costs

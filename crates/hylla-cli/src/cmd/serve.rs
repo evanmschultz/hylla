@@ -63,7 +63,14 @@ impl RuntimeWorkflowControl {
         use hylla_runtime::admission::AdmissionError;
         use hylla_runtime::run::DeclaredRunError;
         use hylla_workflow::EngineError;
+        let run = match &err {
+            DeclaredRunError::Unaudited { report, .. } => Some(Self::output((**report).clone())),
+            _ => None,
+        };
         let refusal = match &err {
+            DeclaredRunError::Unaudited { .. } | DeclaredRunError::FailedUnaudited { .. } => {
+                WorkflowRefusal::Unaudited
+            }
             DeclaredRunError::Admission(AdmissionError::Audit(_)) => WorkflowRefusal::Failed,
             DeclaredRunError::Admission(_) => WorkflowRefusal::NotAdmitted,
             DeclaredRunError::UnknownDefinition { .. } => WorkflowRefusal::UnknownDefinition,
@@ -84,6 +91,7 @@ impl RuntimeWorkflowControl {
         WorkflowControlError {
             refusal,
             message: format!("{:#}", anyhow::Error::new(err)),
+            run,
         }
     }
 }
@@ -614,6 +622,58 @@ mod tests {
         )
         .expect_err("a contradicting author refuses");
         assert!(err.to_string().contains("contradicts"), "{err}");
+    }
+
+    /// Both unaudited ends reach an MCP caller as `Unaudited`, never as a plain failure it could
+    /// retry: a run that finished hands back its disposition, and one that ended in error names
+    /// the run and both failures.
+    #[test]
+    fn an_unaudited_run_is_refused_as_unaudited_over_mcp() {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::run::DeclaredRunError;
+        use hylla_runtime::run_audit::RunAuditError;
+        const RUN: &str = "wf-run-unaudited-mcp";
+        let overflow = || RunAuditError::ByteOverflow {
+            workflow_run_id: RUN.to_owned(),
+        };
+
+        let finished = RuntimeWorkflowControl::refusal(DeclaredRunError::Unaudited {
+            report: Box::new(hylla_workflow::RunReport {
+                run_id: RUN.to_owned(),
+                status: hylla_workflow::RunStatus::Completed,
+                output: serde_json::json!({}),
+                content_hash: "0123456789abcdef".to_owned(),
+                error: None,
+                suspended: None,
+            }),
+            source: overflow(),
+        });
+        assert_eq!(finished.refusal, WorkflowRefusal::Unaudited);
+        let run = finished
+            .run
+            .expect("the finished run's disposition is handed back");
+        assert_eq!(
+            (run.run_id.as_str(), run.status.as_str()),
+            (RUN, "completed")
+        );
+
+        let errored = RuntimeWorkflowControl::refusal(DeclaredRunError::FailedUnaudited {
+            run_id: RUN.to_owned(),
+            drive: Box::new(RuntimeError::Engine(
+                hylla_workflow::EngineError::EmptyRunField { field: "branch" },
+            )),
+            source: Box::new(overflow()),
+        });
+        assert_eq!(errored.refusal, WorkflowRefusal::Unaudited);
+        assert!(
+            errored.run.is_none(),
+            "an errored drive returned no disposition"
+        );
+        assert!(
+            errored.message.contains(RUN) && errored.message.contains("branch"),
+            "the message names the run and the drive's error: {}",
+            errored.message
+        );
     }
 
     #[test]
