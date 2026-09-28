@@ -253,7 +253,7 @@ mod tests {
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
-        let (out, _queued) = super::super::Outbound::new(1);
+        let (out, _queued) = super::super::Outbound::new(1, crate::modules::pty::PhoneKey([0; 32]));
         let got = arm(super::super::Args::Json(serde_json::Map::new()), out).await;
         assert!(
             matches!(&got, Err(m) if m.contains("graph backend is not running")),

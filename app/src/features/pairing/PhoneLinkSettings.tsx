@@ -187,6 +187,7 @@ export function PhoneLinkSettingsForm({
   client = tauriPhoneLinkSettingsClient,
   onSaved,
   refresh = 0,
+  showCommands = 0,
   onProblem,
   onStatus,
   children,
@@ -198,6 +199,8 @@ export function PhoneLinkSettingsForm({
   /** A change re-reads the row and whether the link listens: another window,
    * MCP or the watcher can change either. */
   refresh?: number;
+  /** A change opens More settings at what the phone may start. */
+  showCommands?: number;
   /** The reason shown under the switch, so the page does not repeat it. */
   onProblem?: (problem: string | null) => void;
   /** Where the switch stands, for the header dot; `null` until read. */
@@ -227,6 +230,7 @@ export function PhoneLinkSettingsForm({
   const filled = useRef<Filled>({ listen: "", commands: "" });
   const addressRef = useRef<HTMLInputElement>(null);
   const switchRef = useRef<HTMLButtonElement>(null);
+  const commandsRef = useRef<HTMLFieldSetElement>(null);
   const addressId = useId();
   const commandsId = useId();
   const hintId = useId();
@@ -309,6 +313,18 @@ export function PhoneLinkSettingsForm({
     // After the open renders, or the focus lands on a hidden field.
     setTimeout(() => addressRef.current?.focus(), 0);
   };
+
+  /** Opens More settings at what the phone may start. */
+  const openCommands = useCallback(() => {
+    setMoreOpen(true);
+    setTimeout(() => {
+      commandsRef.current?.focus();
+      commandsRef.current?.scrollIntoView?.({ block: "nearest" });
+    }, 0);
+  }, []);
+  useEffect(() => {
+    if (showCommands > 0) openCommands();
+  }, [showCommands, openCommands]);
 
   /** `keep` leaves on/off as the row has it now, wherever it was last set.
    * `picked` is an address chosen from the list, saved alone with no second step. */
@@ -425,6 +441,9 @@ export function PhoneLinkSettingsForm({
           value: `${c.ip}:${portOf(listen, view.suggestedPort)}`,
         }));
   const serving = view?.settings?.listen ?? null;
+  // The saved row, not the typed list: an unsaved edit changes nothing yet.
+  const startsNothingNow =
+    listening && (view?.settings?.commands.length ?? 0) === 0;
 
   return (
     <section
@@ -508,6 +527,22 @@ export function PhoneLinkSettingsForm({
           </div>
         ) : null}
       </div>
+      {startsNothingNow ? (
+        <div
+          data-testid="phone-link-starts-nothing"
+          className="flex flex-col items-start gap-2 rounded-md border px-3 py-2 text-[12px]"
+        >
+          <p className="flex flex-col">
+            <span className="font-medium">A phone may start nothing yet.</span>
+            <span className="text-muted-foreground">
+              It can only watch and type in terminals opened here.
+            </span>
+          </p>
+          <Button variant="outline" size="sm" onClick={openCommands}>
+            Choose what it may start
+          </Button>
+        </div>
+      ) : null}
       {view?.unreadable ? (
         <div
           role="alert"
@@ -635,7 +670,12 @@ export function PhoneLinkSettingsForm({
             )}
           </div>
 
-          <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
+          <fieldset
+            ref={commandsRef}
+            tabIndex={-1}
+            data-testid="phone-link-commands"
+            className="m-0 flex min-w-0 flex-col gap-1.5 rounded-sm border-0 p-0 focus-visible:outline-2 focus-visible:outline-ring"
+          >
             <legend className="mb-1.5 p-0 text-[12px] font-medium">
               What the phone may start
             </legend>

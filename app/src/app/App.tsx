@@ -5,6 +5,7 @@ import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { getLaunchDir } from "@/lib/launchDir";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
+import { sayLinkNotice } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { mirrorTabs, useOpenLinkedTerminal } from "@/lib/terminalLink";
 import { usePresence } from "@/lib/usePresence";
@@ -101,6 +102,7 @@ import {
   hasLeaf,
   leafIds,
   navigateFocusedBlocks,
+  subscribePtyGone,
   type TerminalPaneHandle,
   useTerminalFileDrop,
   writeToSession,
@@ -182,7 +184,11 @@ function focusedMainView(): string | null {
 /** Only the phone mirrors desktop sessions, so only it can bring one back. */
 const REATTACH_DESKTOP_SESSION: ReattachDesktopSession | undefined =
   isPhoneBuild()
-    ? (sessionId) => ({ ...desktopSession(thisDevice()), sessionId })
+    ? (sessionId, shellPid) => ({
+        ...desktopSession(thisDevice()),
+        sessionId,
+        shellPid,
+      })
     : undefined;
 
 export default function App() {
@@ -318,11 +324,53 @@ export default function App() {
     enabled: spacesHydrated,
   });
 
+  // Tabs for terminals the desktop no longer has are closed and said so where
+  // the link is.
   usePhoneLaunchMirror(
     isPhoneBuild() && spacesHydrated,
     tabsRef,
     attachDesktopSessionTab,
+    (gone) => {
+      const now = tabsRef.current;
+      const closing = now.find((t) => t.id === gone.tabId);
+      // A space is never left empty, and the board needs no terminal.
+      if (
+        closing !== undefined &&
+        !now.some((t) => t.id !== gone.tabId && t.spaceId === closing.spaceId)
+      ) {
+        openFeatureTab("kanban");
+      }
+      closeTab(gone.tabId);
+      sayLinkNotice(
+        `gone:${gone.tabId}`,
+        `Closed “${gone.name}”: the desktop no longer has that terminal.`,
+      );
+    },
   );
+
+  // A shell the phone opened itself ends with the desktop that ran it, and
+  // its number is never handed out again. Its pane closes as a mirrored tab
+  // does, with the same words, wherever the phone learns it: a keystroke, or
+  // the ask each returning link makes.
+  useEffect(() => {
+    if (!isPhoneBuild()) return;
+    return subscribePtyGone((leafId) => {
+      const now = tabsRef.current;
+      const tab = now.find(
+        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+      );
+      if (tab?.kind !== "terminal") return;
+      const lastInSpace =
+        leafIds(tab.paneTree).length === 1 &&
+        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
+      if (lastInSpace) openFeatureTab("kanban");
+      closePaneByLeaf(leafId);
+      sayLinkNotice(
+        `gone-leaf:${leafId}`,
+        `Closed “${tab.customTitle ?? tab.title}”: the desktop no longer has that terminal.`,
+      );
+    });
+  }, [closePaneByLeaf, openFeatureTab]);
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {
@@ -597,9 +645,19 @@ export default function App() {
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
   // A tapped question push lands on the board; the board opens the question.
+  // On the phone the board is a tab, and closing the question goes back to the
+  // tab the push took the reader from, if it is still there.
   useOpenBoardOnLinkedQuestion(
     () => openHyllaFeature("kanban"),
     activeTab?.kind === "kanban",
+    compact
+      ? () => {
+          const from = activeId;
+          return () => {
+            if (tabsRef.current.some((t) => t.id === from)) setActiveId(from);
+          };
+        }
+      : undefined,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
@@ -1197,6 +1255,9 @@ export default function App() {
         attachDesktopSessionTab({
           ...desktopSession(thisDevice()),
           sessionId,
+          // Checked against the listing before attaching, so a desktop that
+          // later hands this number to another shell closes the tab.
+          shellPid: pid,
         }),
       back: () => showTab(back),
     });

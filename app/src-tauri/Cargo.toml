@@ -129,10 +129,12 @@ keyring = { version = "=3.6.3", default-features = false, features = [
 ] }
 objc2 = "=0.6.4"
 # NSUserNotification: a notice's click reaches our own delegate, which the notification plugin
-# drops (src/notices/macos.rs).
+# drops (src/notices/macos.rs). NSProcessInfo: App Nap activity
+# (src/modules/remote/awake.rs).
 objc2-foundation = { version = "=0.3.2", features = [
 	"NSArray",
 	"NSBundle",
+	"NSProcessInfo",
 	"NSString",
 	"NSUserDefaults",
 	"NSUserNotification",

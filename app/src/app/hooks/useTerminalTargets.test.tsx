@@ -148,7 +148,7 @@ function Mirror(props: {
   tabsRef: RefObject<Tab[]>;
   attach: (remote: RemoteTarget) => void;
 }) {
-  usePhoneLaunchMirror(props.enabled, props.tabsRef, props.attach);
+  usePhoneLaunchMirror(props.enabled, props.tabsRef, props.attach, () => {});
   return null;
 }
 

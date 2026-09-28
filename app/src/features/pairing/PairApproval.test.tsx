@@ -2,13 +2,18 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type AnsweredIn,
-  type PairApprovalClient,
   PairApproval,
+  type PairApprovalClient,
 } from "./PairApproval";
 import type { PairRequest } from "./PairingPanel";
+import type {
+  PhoneLinkSettings,
+  PhoneLinkSettingsClient,
+  PhoneLinkSettingsView,
+} from "./PhoneLinkSettings";
 
 afterEach(cleanup);
 
@@ -72,10 +77,205 @@ class Fake implements PairApprovalClient {
   }
 }
 
-async function mounted(fake: Fake): Promise<void> {
-  render(<PairApproval client={fake} />);
+const FULL_APP = ["pty_open", "shell_run_command"];
+
+/** The phone link row, saved as the backend saves it. */
+function row(commands: string[]) {
+  let saved: PhoneLinkSettings = {
+    enabled: true,
+    listen: "100.101.102.103:4960",
+    commands,
+    tuning: {},
+  };
+  const view = (): PhoneLinkSettingsView => ({
+    settings: saved,
+    unreadable: null,
+    listening: true,
+    stopped: false,
+    problem: null,
+    shipped: { ...saved, enabled: false, listen: null, commands: [] },
+    fullAppCommands: FULL_APP,
+    suggestedPort: 4960,
+    alwaysAllowed: [],
+  });
+  return {
+    settings: vi.fn(async () => view()),
+    saveSettings: vi.fn(async (s: PhoneLinkSettings) => {
+      saved = s;
+      return view();
+    }),
+    addresses: vi.fn(async () => []),
+    commands: () => saved.commands,
+  };
+}
+
+async function mounted(
+  fake: Fake,
+  scope: PhoneLinkSettingsClient = row(["pty_open"]),
+  openPairing: () => void = () => {},
+): Promise<void> {
+  render(
+    <PairApproval client={fake} scope={scope} openPairing={openPairing} />,
+  );
   await act(async () => {});
 }
+
+async function allow(fake: Fake): Promise<void> {
+  await fake.change([ASKING]);
+  await act(async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+  });
+}
+
+describe("allowing a phone that may start nothing", () => {
+  it("asks right then whether it may use the whole app, and Allow saves that", async () => {
+    const fake = new Fake();
+    const scope = row([]);
+    await mounted(fake, scope);
+
+    await allow(fake);
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).toContain(
+      "Let “Evan's iPhone” use the whole app?",
+    );
+    expect(document.activeElement?.textContent).toBe("Allow");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    });
+    expect({
+      decided: fake.decided,
+      commands: scope.commands(),
+      dialog: screen.queryByRole("alertdialog"),
+    }).toEqual({ decided: [["7", true]], commands: FULL_APP, dialog: null });
+  });
+
+  it("Choose less opens the pairing settings and saves nothing", async () => {
+    const fake = new Fake();
+    const scope = row([]);
+    const openPairing = vi.fn();
+    await mounted(fake, scope, openPairing);
+    await allow(fake);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Choose less" }));
+    });
+
+    expect({
+      opened: openPairing.mock.calls.length,
+      saves: scope.saveSettings.mock.calls.length,
+      dialog: screen.queryByRole("alertdialog"),
+    }).toEqual({ opened: 1, saves: 0, dialog: null });
+  });
+
+  it("a save that fails says why and keeps the question", async () => {
+    const fake = new Fake();
+    const scope = row([]);
+    scope.saveSettings.mockRejectedValueOnce({
+      errors: ["settings.db locked"],
+    });
+    await mounted(fake, scope);
+    await allow(fake);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    });
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "settings.db locked",
+    );
+    expect(screen.getByTestId("phone-scope-ask")).toBeTruthy();
+  });
+
+  it("a phone that may already start something is not asked", async () => {
+    const fake = new Fake();
+    const scope = row(["pty_open"]);
+    await mounted(fake, scope);
+
+    await allow(fake);
+
+    expect(screen.queryByRole("alertdialog")).toBe(null);
+    expect(scope.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("Deny never asks", async () => {
+    const fake = new Fake();
+    const scope = row([]);
+    await mounted(fake, scope);
+    await fake.change([ASKING]);
+
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Deny" }));
+    });
+
+    expect(screen.queryByRole("alertdialog")).toBe(null);
+    expect(scope.settings).not.toHaveBeenCalled();
+  });
+});
+
+// The dialog fades out, and it stays on screen while it does: whatever it
+// shows then is read. jsdom computes no animation, so the dialog is given its
+// enter and exit animations here, and jsdom never ending one holds the closing
+// dialog where the test can read it.
+describe("a closing dialog keeps saying what it said", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  function animated(): void {
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const style = real(el, pseudo);
+      if (el.getAttribute("role") !== "alertdialog") return style;
+      // Read when asked, as a live computed style is.
+      return new Proxy(style, {
+        get: (target, key) =>
+          key === "animationName"
+            ? el.getAttribute("data-state") === "open"
+              ? "enter"
+              : "exit"
+            : Reflect.get(target, key),
+      });
+    });
+  }
+
+  it("after the whole app is allowed", async () => {
+    animated();
+    const fake = new Fake();
+    await mounted(fake, row([]));
+    await allow(fake);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    });
+
+    const closing = document.querySelector(
+      '[role="alertdialog"][data-state="closed"]',
+    );
+    expect(closing?.textContent).toContain(
+      "Let “Evan's iPhone” use the whole app?",
+    );
+    expect(closing?.textContent).not.toContain("A phone");
+  });
+
+  it("after Deny", async () => {
+    animated();
+    const fake = new Fake();
+    await mounted(fake, row([]));
+    await fake.change([ASKING]);
+
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Deny" }));
+    });
+
+    const closing = document.querySelector(
+      '[role="alertdialog"][data-state="closed"]',
+    );
+    expect(closing?.textContent).toContain(
+      "Allow “Evan's iPhone” to use this computer?",
+    );
+    expect(closing?.textContent).toContain("482 913");
+  });
+});
 
 describe("a phone asking to pair is asked about in front, at once", () => {
   it("shows the phone's code large with Allow and Deny, and Allow answers that phone", async () => {

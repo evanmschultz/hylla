@@ -36,6 +36,11 @@ impl Drop for Present {
     fn drop(&mut self) {
         let mut all = present();
         all.retain(|c| c.connection != self.0);
+        // Under the list's lock, so a phone joining meanwhile never finds the
+        // hold let go after it took it.
+        if all.is_empty() {
+            super::awake::let_nap();
+        }
         let live = all.clone();
         drop(all);
         announce(&live);
@@ -46,6 +51,7 @@ pub(super) fn join(connection: LiveConnection) -> Present {
     let token = connection.connection;
     let mut all = present();
     all.push(connection);
+    super::awake::keep_awake();
     let live = all.clone();
     drop(all);
     announce(&live);
@@ -102,6 +108,26 @@ mod tests {
                 seen.lock().unwrap().clone(),
             ),
             (vec![1, 2], vec![1], Vec::new(), vec![1, 2, 1, 0]),
+        );
+    }
+
+    /// App Nap throttles a window nobody is looking at, and a phone on the
+    /// link is exactly that case. The hold starts with the first phone and
+    /// ends with the last, not with each.
+    #[test]
+    fn the_app_is_kept_awake_while_any_phone_is_on_the_link() {
+        let before = super::super::awake::held();
+        let first = join(one(1, "iphone"));
+        let one_on = super::super::awake::held();
+        let second = join(one(2, "ipad"));
+        drop(first);
+        let second_still_on = super::super::awake::held();
+        drop(second);
+        let none_on = super::super::awake::held();
+
+        assert_eq!(
+            (before, one_on, second_still_on, none_on),
+            (false, true, true, false)
         );
     }
 }

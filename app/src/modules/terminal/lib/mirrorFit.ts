@@ -38,6 +38,28 @@ function cellRatio(term: Terminal): CellRatio | null {
 }
 
 /**
+ * How long a view's size must hold before it is said. A keyboard sliding in,
+ * a rotation or a layout settling after control changes hands passes through
+ * sizes on the way, and each one said is a resize of the PTY this phone may
+ * control. Longer than iOS's keyboard animation.
+ */
+export const SCREEN_SETTLE_MS = 300;
+
+type FontPrefs = Parameters<typeof terminalBaseFontSize>[0] & {
+  terminalFontFamily: string;
+  terminalLetterSpacing: number;
+};
+
+/**
+ * Every reader setting that changes how many cells this screen holds. The
+ * cell a renderer measures is left out on purpose: it moves with the grid
+ * the screen asked for, so keying on it chases its own echo.
+ */
+function fontMetrics(p: FontPrefs): string {
+  return `${terminalBaseFontSize(p)}|${p.terminalFontFamily}|${p.terminalLetterSpacing}`;
+}
+
+/**
  * Presentation for a grid sized by whichever device has control: the font
  * shrinks until its columns fit, pans below a legible size, and the view is
  * pinned to the cursor row so a growing prompt stays on screen. The grid is
@@ -47,7 +69,9 @@ function cellRatio(term: Terminal): CellRatio | null {
  * It also tells the desktop what this screen holds, from here rather than
  * through a caller's callback: a screen measured and never reported would leave
  * this phone taking control at the other device's size, and a seam a caller can
- * forget to wire is one no test of this hook can hold.
+ * forget to wire is one no test of this hook can hold. It is said again only
+ * when the view's box or the reader's font size, face or spacing changes, never
+ * on the grid moving, so taking control resizes the terminal once.
  *
  * The pinch is a look, not a setting: it lasts while the fingers are down and
  * lets go of the fit on release.
@@ -72,6 +96,29 @@ export function useMirrorFit(
     let subs: { dispose(): void }[] = [];
     let lastHeight = 0;
     let following = true;
+    // The box and font the screen was last measured for. The cell a renderer
+    // measures moves with the font drawn at, because it rounds to device
+    // pixels, and the font drawn at moves with the grid the screen asked for:
+    // measuring again on every layout makes the screen chase its own echo, and
+    // while this phone has control each echo is another resize of the PTY.
+    let measured = "";
+    // The view's size once it last held still for `SCREEN_SETTLE_MS`, and the
+    // size it is moving to now. Only a settled size is said.
+    let settled: string | null = null;
+    let pending: string | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const keyboardOpen = () =>
+      document.documentElement.dataset.keyboard === "open";
+
+    const settle = (): void => {
+      settleTimer = null;
+      const height = view.clientHeight;
+      settled = `${view.clientWidth}x${height}`;
+      pending = null;
+      if (height > 0 && !keyboardOpen()) restHeightRef.current = height;
+      schedule();
+    };
 
     const apply = (): void => {
       frame = 0;
@@ -87,20 +134,44 @@ export function useMirrorFit(
 
       const width = view.clientWidth;
       const height = view.clientHeight;
-      if (height > 0 && document.documentElement.dataset.keyboard !== "open") {
-        restHeightRef.current = height;
+      const shape = `${width}x${height}`;
+      if (settled === null) {
+        // The first measure has nothing to settle from.
+        settled = shape;
+        if (height > 0 && !keyboardOpen()) restHeightRef.current = height;
+      } else if (shape !== settled && shape !== pending) {
+        // Re-armed only by a new size, so output streaming through a size
+        // that is holding still cannot hold the settle off forever.
+        pending = shape;
+        if (settleTimer !== null) clearTimeout(settleTimer);
+        settleTimer = setTimeout(settle, SCREEN_SETTLE_MS);
+      } else if (shape === settled && settleTimer !== null) {
+        // Back where it was: nothing to settle.
+        clearTimeout(settleTimer);
+        settleTimer = null;
+        pending = null;
       }
-      // Said on every layout, owner or not, so the desktop already knows this
-      // screen the moment this phone takes the terminal.
-      const screen = screenGrid(
-        { width, height: restHeightRef.current || height },
-        ratio,
-        terminalBaseFontSize(usePreferencesStore.getState()),
-      );
-      if (screen) reportRemoteScreen(leafId, screen.cols, screen.rows);
+      // Said before it is needed, owner or not, so the desktop already knows
+      // this screen the moment this phone takes the terminal.
+      const box = { width, height: restHeightRef.current || height };
+      const prefs = usePreferencesStore.getState();
+      const font = terminalBaseFontSize(prefs);
+      const key = `${box.width}x${box.height}@${fontMetrics(prefs)}`;
+      if (shape === settled && key !== measured) {
+        const screen = screenGrid(box, ratio, font);
+        if (screen) {
+          measured = key;
+          reportRemoteScreen(leafId, screen.cols, screen.rows);
+        }
+      }
+      // The font follows the view at once; only what the desktop is told
+      // waits. The keyboard takes height only, so it never reflows the text.
       const base = gridFontSize(
         "read",
-        { width, height: restHeightRef.current || height },
+        {
+          width,
+          height: keyboardOpen() ? restHeightRef.current || height : height,
+        },
         term.cols,
         term.rows,
         ratio,
@@ -154,12 +225,19 @@ export function useMirrorFit(
 
     const observer = new ResizeObserver(schedule);
     observer.observe(view);
+    // A mirrored grid is never refit, so a new face or spacing moves nothing
+    // this hook listens to; the reader's setting itself is the signal.
+    const unprefs = usePreferencesStore.subscribe((now, before) => {
+      if (fontMetrics(now) !== fontMetrics(before)) schedule();
+    });
     apply();
 
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame);
+      if (settleTimer !== null) clearTimeout(settleTimer);
       for (const s of subs) s.dispose();
       observer.disconnect();
+      unprefs();
       unpinch();
     };
   }, [leafId, active, scrollRef]);

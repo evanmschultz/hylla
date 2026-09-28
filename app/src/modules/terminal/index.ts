@@ -18,8 +18,10 @@ export {
   leafHasForegroundProcess,
   leafIdForPty,
   navigateFocusedBlocks,
+  probeOwnTerminals,
   ptyIdForLeaf,
   respawnSession,
+  subscribePtyGone,
   whenSessionReady,
   writeToSession,
 } from "./lib/useTerminalSession";

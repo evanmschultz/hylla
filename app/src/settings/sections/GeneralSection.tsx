@@ -14,6 +14,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { UnlockWithSetting } from "@/mobile/UnlockWithSetting";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { ThemePref } from "@/modules/settings/store";
@@ -192,6 +193,13 @@ export function GeneralSection() {
           />
         </div>
       </div>
+
+      {phone && (
+        <div className="flex flex-col gap-2">
+          <Label>Phone lock</Label>
+          <UnlockWithSetting />
+        </div>
+      )}
 
       <div className="flex flex-col gap-2">
         <Label>Explorer</Label>

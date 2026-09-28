@@ -464,7 +464,13 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         }
         let mut slot = self.server.lock().await;
         slot.applied = Some(Applied::Row(link.cloned().map(Box::new)));
-        slot.server = None;
+        // A link still on is served again at once, so a phone on it is told
+        // to dial back; one turned off is refused, as it always was.
+        if let Some(running) = slot.server.take() {
+            if link.is_some_and(|l| l.enabled) {
+                running.stop_to_restart();
+            }
+        }
         slot.recheck = None;
         slot.refused = None;
         slot.listened = false;
@@ -2972,6 +2978,30 @@ mod phone_link_host_tests {
         watcher.abort();
 
         assert_eq!((ended, released), (rejected(), true));
+    }
+
+    /// Allowing the whole app saves the settings right after the owner lets a
+    /// phone in. The listener restarts under it; the phone is still paired, so
+    /// it is told to dial again, never that it was refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saving_with_the_link_on_tells_a_connected_phone_to_dial_again() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
+        let mut phone = paired_phone(&host).await;
+
+        host.save_settings(link(true, port, 7200))
+            .await
+            .expect("saved");
+        let ended = closed_within(&mut phone, CLOSE_BOUND).await;
+
+        assert_eq!(
+            (ended, state(&host.view().await)),
+            (
+                Some((4010, "desktop_restarting".to_owned())),
+                "on".to_owned()
+            )
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
