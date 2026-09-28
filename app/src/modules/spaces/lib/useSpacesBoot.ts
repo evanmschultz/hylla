@@ -7,10 +7,10 @@ import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
 import {
   claimLiveShells,
   liveAtBoot,
-  reapUnclaimed,
   restoredLaunches,
 } from "@/modules/terminal/lib/reattach";
 import {
+  claimGoneShell,
   claimRestoredPty,
   claimRestoreLaunch,
 } from "@/modules/terminal/lib/useTerminalSession";
@@ -36,6 +36,34 @@ type Params = {
   adoptWorkspaceEnv: (env: WorkspaceEnv) => Promise<string | null>;
   reattachDesktopSession?: ReattachDesktopSession;
 };
+
+/**
+ * A tab for each live shell no restored leaf took, so a shell is never lost:
+ * one opened moments before a crash has no saved tab yet. Each leaf takes
+ * its shell over when first shown.
+ */
+function recoveredTabs(
+  spaceId: string,
+  claimed: Iterable<number>,
+  allocId: () => number,
+): Tab[] {
+  // The phone holds no desktop shells.
+  if (isPhoneBuild()) return [];
+  const taken = new Set(claimed);
+  const out: Tab[] = [];
+  for (const pty of [...liveAtBoot()].sort((a, b) => a - b)) {
+    if (taken.has(pty)) continue;
+    const tab = freshTerminalTab(spaceId, null, allocId);
+    const leafId = tab.activeLeafId;
+    claimRestoredPty(leafId, pty);
+    out.push({
+      ...tab,
+      title: "Recovered shell",
+      paneTree: { kind: "leaf", id: leafId, pty },
+    });
+  }
+  return out;
+}
 
 function uniqueCwds(tabs: Tab[]): string[] {
   const set = new Set<string>();
@@ -68,9 +96,6 @@ export function useSpacesBoot({
     done.current = true;
 
     void (async () => {
-      // Shells a restored leaf takes over; every other desktop shell left by a
-      // reload is ended once the restore settles, whether or not it succeeded.
-      let keep: Iterable<number> = [];
       try {
         const { spaces, activeId, states } = await loadAll();
 
@@ -95,6 +120,8 @@ export function useSpacesBoot({
           await saveActiveId(DEFAULT_SPACE_ID);
           setActiveSpaceForNewTabs(DEFAULT_SPACE_ID);
           useSpaces.getState().hydrate([meta], DEFAULT_SPACE_ID);
+          const recovered = recoveredTabs(DEFAULT_SPACE_ID, [], allocId);
+          if (recovered.length > 0) replaceTabs(recovered, recovered[0].id);
           return;
         }
 
@@ -106,21 +133,23 @@ export function useSpacesBoot({
             ...hydrateTabs(st.tabs, space.id, allocId, reattachDesktopSession),
           );
         }
-        const { tabs: restored, claims } = claimLiveShells(
-          hydrated,
-          liveAtBoot(),
-        );
+        const {
+          tabs: restored,
+          claims,
+          gone,
+        } = claimLiveShells(hydrated, liveAtBoot());
         for (const [leafId, ptyId] of claims) claimRestoredPty(leafId, ptyId);
+        for (const leafId of gone) claimGoneShell(leafId);
         for (const [leafId, cmd] of restoredLaunches(restored)) {
           claimRestoreLaunch(leafId, cmd);
         }
-        keep = claims.values();
 
         const active =
           activeId && spaces.some((s) => s.id === activeId)
             ? activeId
             : spaces[0].id;
         setActiveSpaceForNewTabs(active);
+        restored.push(...recoveredTabs(active, claims.values(), allocId));
 
         // Apply the space's env+home before the fresh-tab fallback and spawns
         // below; env is set synchronously so cwd resolution picks WSL vs local.
@@ -149,12 +178,6 @@ export function useSpacesBoot({
       } catch (e) {
         console.error("[hylla] spaces boot failed:", e);
       } finally {
-        // The phone holds no desktop shells, and may not end them.
-        if (!isPhoneBuild()) {
-          await reapUnclaimed(keep).catch((e: unknown) =>
-            console.error("[hylla] closing unclaimed shells failed:", e),
-          );
-        }
         markBooted();
       }
     })();

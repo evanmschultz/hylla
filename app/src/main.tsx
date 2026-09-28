@@ -2,7 +2,10 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles/globals.css";
 
 import { installPageMenuGuard } from "@/lib/pageMenuGuard";
-import { detachForReload } from "@/modules/terminal/lib/reattach";
+import {
+  detachForReload,
+  sayTerminalServiceNotice,
+} from "@/modules/terminal/lib/reattach";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ReactDOM from "react-dom/client";
 import App from "./app/App";
@@ -41,6 +44,14 @@ await initWorkbench({ persist: !isPhoneBuild() });
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <App />,
 );
+
+// After the render, so the toast has somewhere to show. The phone holds no
+// desktop terminals.
+if (!isPhoneBuild()) {
+  void sayTerminalServiceNotice().catch((e: unknown) =>
+    console.error("[hylla] reading the terminal service notice failed:", e),
+  );
+}
 
 // Window starts hidden (per tauri.conf.json) so users never see a transparent
 // shadow-only frame before React paints. Use setTimeout — rAF is throttled

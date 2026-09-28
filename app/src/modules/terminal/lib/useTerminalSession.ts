@@ -4,6 +4,7 @@ import type { CloseInfo } from "@/lib/remote/frames";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { terminalBaseFontSize } from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
 import type { Terminal } from "@xterm/xterm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +27,7 @@ import {
   openPty,
   type PtyHandlers,
   type PtySession,
+  type Reattached,
   type ReattachReply,
   type Replayed,
   reattachPty,
@@ -460,11 +462,19 @@ configureRendererPool({
         if (s.remote || s.takenElsewhere) return;
         s.cols = cols;
         s.rows = rows;
-        s.pty?.resize(cols, rows);
+        // A pane kept for a gone shell holds its session, which has no size.
+        if (!s.shellExited) s.pty?.resize(cols, rows);
       },
       kickPty: (cols, rows) => {
         const pty = s.pty;
-        if (!pty || s.remote || s.takenElsewhere || cols <= 0 || rows <= 0) {
+        if (
+          !pty ||
+          s.shellExited ||
+          s.remote ||
+          s.takenElsewhere ||
+          cols <= 0 ||
+          rows <= 0
+        ) {
           return;
         }
         // Linux only emits SIGWINCH when the winsize ioctl actually
@@ -611,6 +621,61 @@ function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
 
 const SPAWN_RETRY_DELAY_MS = 250;
 
+/**
+ * A restored shell that is gone: it ended while no window held it, or its
+ * terminal service stopped. Not a failure to start, and never retried: a
+ * retry would start a new shell in its place. Its session is kept, so the
+ * pane stays bound to it until the user starts a new shell or closes it.
+ */
+class ShellGone extends Error {
+  constructor(
+    readonly session: PtySession,
+    readonly why: string,
+    /** Runs a callback once the shell's replay is drawn, which may be later. */
+    readonly whenReplayed: (fn: () => void) => void,
+  ) {
+    super(why);
+  }
+}
+
+/** What to tell the reader about a reattached shell that is gone, if it is. */
+function goneWords(got: Reattached): string | null {
+  if (got.lost) return got.lost;
+  if (got.exited !== null && got.exited !== undefined) {
+    return `This shell has ended (exit code ${got.exited}).`;
+  }
+  return null;
+}
+
+/**
+ * The desktop's word that a shown terminal's shell was lost without an exit;
+ * `LOST_EVENT` in `src-tauri/src/modules/pty/session.rs` must match.
+ */
+export const PTY_LOST_EVENT = "hylla:pty-lost";
+
+let lostListening = false;
+
+function ensureLostListener(): void {
+  if (lostListening || typeof window === "undefined") return;
+  lostListening = true;
+  void listen<{ id: number; message: string }>(PTY_LOST_EVENT, (e) =>
+    markPtyLost(e.payload.id, e.payload.message),
+  );
+}
+
+/**
+ * The shell behind `ptyId` was lost without an exit. Its pane stays with
+ * the words, where an exit would close it, and Enter starts a new shell.
+ */
+export function markPtyLost(ptyId: number, message: string): void {
+  const leafId = leafIdForPty(ptyId);
+  if (leafId === null) return;
+  const s = sessions.get(leafId);
+  if (!s || s.remote || s.disposed) return;
+  // Desktop-supplied text: control bytes stripped so it cannot drive the grid.
+  sayGone(leafId, s, message.replace(/[\x00-\x1f\x7f]/g, " "));
+}
+
 async function openPtyWithRetry(
   leafId: number,
   s: Session,
@@ -621,6 +686,7 @@ async function openPtyWithRetry(
   try {
     return await openPtyForSession(leafId, s, cwd);
   } catch (e) {
+    if (e instanceof ShellGone) throw e;
     console.error("[hylla] openPty failed, retrying once:", e);
     await new Promise((r) => setTimeout(r, SPAWN_RETRY_DELAY_MS));
     if (s.disposed) throw e;
@@ -632,6 +698,19 @@ async function openPtyWithRetry(
 // (or respawns the last one, which would loop). Show the error in the pane
 // and let Enter retry instead of leaving a dead black grid.
 function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
+  if (e instanceof ShellGone) {
+    // Held, so the saved tab keeps naming it and closing the pane ends it.
+    s.pty = e.session;
+    notifyPtyId(leafId);
+    // The replay can arrive after the reply that said the shell is gone;
+    // the words belong under the screen they explain.
+    s.shellExited = true;
+    s.spawnFailed = true;
+    e.whenReplayed(() => {
+      if (!s.disposed) sayGone(leafId, s, e.why);
+    });
+    return;
+  }
   console.error("[hylla] shell spawn failed:", e);
   s.shellExited = true;
   s.spawnFailed = true;
@@ -644,6 +723,23 @@ function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
       `\r\n\x1b[31m[hylla] failed to start shell: ${detail}\x1b[0m\r\n\x1b[2mpress Enter to retry\x1b[0m\r\n`,
     ),
   );
+}
+
+// Not through onExit either: that closes the pane, and this shell's screen is
+// what the reader came back to see. It stays, the shell is marked gone, and
+// Enter starts a new one.
+function sayGone(leafId: number, s: Session, why: string): void {
+  s.shellExited = true;
+  s.spawnFailed = true;
+  s.pendingInput = "";
+  s.commandRunning = false;
+  const words = new TextEncoder().encode(
+    `\r\n\x1b[33m[hylla] ${why}\x1b[0m\r\n\x1b[2mPress Enter for a new shell.\x1b[0m\r\n`,
+  );
+  // A replay parked in the ring is drawn when the slot binds; the words go
+  // after it, or they would sit above the screen they explain.
+  if (s.replayInRing) s.dormantRing.push(words);
+  else deliverPtyBytes(leafId, words);
 }
 
 const QUEUE_MARK = new Uint8Array(0);
@@ -734,11 +830,15 @@ const REPLAY_NOTE: Record<Replayed, string | null> = {
 function replayGate(leafId: number, s: Session) {
   let held: Uint8Array[] | null = [];
   let replay: ReattachReply | null = null;
+  let afterReplay: (() => void)[] = [];
   const route = (bytes: Uint8Array) => {
     if (replay) {
       const got = replay;
       replay = null;
       writeReplay(leafId, s, bytes, got);
+      const next = afterReplay;
+      afterReplay = [];
+      for (const fn of next) fn();
       return;
     }
     deliverPtyBytes(leafId, bytes);
@@ -754,6 +854,11 @@ function replayGate(leafId: number, s: Session) {
       const early = held ?? [];
       held = null;
       for (const bytes of early) route(bytes);
+    },
+    /** Runs `fn` once the replay is drawn: now, if it already is. */
+    whenReplayed: (fn: () => void) => {
+      if (replay) afterReplay.push(fn);
+      else fn();
     },
   };
 }
@@ -797,6 +902,22 @@ const restoredPty = new Map<number, number>();
 export function claimRestoredPty(leafId: number, ptyId: number): void {
   restoredPty.set(leafId, ptyId);
 }
+
+/** Restored leaves whose saved shell was gone when this page loaded. */
+const goneAtBoot = new Set<number>();
+
+/**
+ * The leaf's saved shell is gone, such as when the terminal service ended
+ * while Hylla was closed. Its first new shell says so, so a fresh prompt is
+ * never mistaken for the old one.
+ */
+export function claimGoneShell(leafId: number): void {
+  goneAtBoot.add(leafId);
+}
+
+const GONE_AT_BOOT_WORDS = textEncoder.encode(
+  "\x1b[33m[hylla] The shell this tab had ended while Hylla was closed. This is a new shell.\x1b[0m\r\n",
+);
 
 /** Restored leaves' declared launch commands, not yet run. */
 const restoreLaunch = new Map<number, string>();
@@ -849,10 +970,21 @@ async function openPtyForSession(
   const handlers: PtyHandlers = {
     onData: (bytes) => deliverPtyBytes(leafId, bytes),
     onExit: (code) => {
+      releaseOwnerWatch(s);
+      // A tab out of sight keeps its pane, marked ended, until the user
+      // looks, closes it or starts a new shell; its session is held, so a
+      // relaunch still shows it ended and closing the pane ends it.
+      if (!s.visibleNow) {
+        sayGone(leafId, s, `This shell has ended (exit code ${code}).`);
+        scheduleHiddenRelease(leafId, s);
+        return;
+      }
       s.shellExited = true;
+      const ended = s.pty;
       s.pty = null;
       notifyPtyId(leafId);
-      releaseOwnerWatch(s);
+      // The pane closes, so its session goes with it.
+      void ended?.close();
       s.pendingInput = "";
       s.commandRunning = false;
       const slot = getSlotForLeaf(leafId);
@@ -867,15 +999,23 @@ async function openPtyForSession(
     // Once: a respawn after this shell exits must start a new one.
     restoredPty.delete(leafId);
     const gate = replayGate(leafId, s);
+    let got: Reattached | null = null;
     try {
-      const got = await reattachPty(live, { ...handlers, onData: gate.onData });
-      gate.open(got);
-      restoreLaunch.delete(leafId);
-      return got.session;
+      got = await reattachPty(live, { ...handlers, onData: gate.onData });
     } catch (e) {
       console.warn("[hylla] reattach failed, starting a new shell:", e);
     }
+    if (got) {
+      gate.open(got);
+      restoreLaunch.delete(leafId);
+      const why = goneWords(got);
+      if (why !== null)
+        throw new ShellGone(got.session, why, gate.whenReplayed);
+      return got.session;
+    }
   }
+  // Once, and before the new shell's first output.
+  if (goneAtBoot.delete(leafId)) deliverPtyBytes(leafId, GONE_AT_BOOT_WORDS);
   const startCols = s.cols > 0 ? s.cols : 80;
   const startRows = s.rows > 0 ? s.rows : 24;
   const pty = await openPty(
@@ -1112,6 +1252,7 @@ function attachSession(
   s.container = container;
 
   if (s.visibleNow) bindLeafToSlot(leafId, s);
+  if (!s.remote) ensureLostListener();
 
   if (!s.pty && !s.ptyOpening && !s.shellExited) {
     s.ptyOpening = true;
@@ -1136,7 +1277,10 @@ function attachSession(
       })
       .catch((e) => {
         s.ptyOpening = false;
-        if (s.disposed) return;
+        if (s.disposed) {
+          if (e instanceof ShellGone) void e.session.close();
+          return;
+        }
         if (s.remote) surfaceAttachFailure(leafId, s, e);
         else surfaceSpawnFailure(leafId, s, e);
       });
@@ -1188,6 +1332,7 @@ export async function respawnSession(
   } catch (e) {
     s.ptyOpening = false;
     if (!s.disposed) surfaceSpawnFailure(leafId, s, e);
+    else if (e instanceof ShellGone) void e.session.close();
     return;
   }
   s.ptyOpening = false;

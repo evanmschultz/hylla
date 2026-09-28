@@ -1,6 +1,7 @@
 pub mod app_store;
 pub mod desktop_settings;
 pub mod hylla;
+pub mod instance;
 pub mod modules;
 pub mod pair_approval;
 pub mod phone_link;
@@ -1208,6 +1209,10 @@ async fn remote_paused<R: tauri::Runtime>(
 const LOG_REFUSAL_FILE: &str = "log-refusal.txt";
 const SETTINGS_REFUSAL_FILE: &str = "desktop-settings-refusal.txt";
 const STARTUP_REFUSAL_FILE: &str = "startup-refusal.txt";
+const INSTANCE_REFUSAL_FILE: &str = "instance-refusal.txt";
+
+/// This app's claim on its data directory, held until the process exits.
+static INSTANCE: std::sync::OnceLock<instance::Claim> = std::sync::OnceLock::new();
 
 /// Only the environment can say where the data directory is: the desktop
 /// settings file lives inside it.
@@ -1376,6 +1381,17 @@ pub fn run() {
         refuse_launch(&refusal.to_string(), LOG_REFUSAL_FILE);
     }
 
+    // Before anything reads or writes the data directory: a second app on it
+    // would take the first one's terminals and share its databases.
+    let data_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
+        Ok(dirs) => dirs.root.path,
+        Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
+    };
+    let claim = match instance::claim(data_root.as_std_path()) {
+        Ok(claim) => claim,
+        Err(refusal) => refuse_launch(&refusal, INSTANCE_REFUSAL_FILE),
+    };
+
     let desktop = match desktop_settings::DesktopSettings::load(&locating_cascade()) {
         Ok(desktop) => desktop,
         Err(refusal) => refuse_launch(&refusal.to_string(), SETTINGS_REFUSAL_FILE),
@@ -1392,7 +1408,7 @@ pub fn run() {
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
 
-    let hylla_state = match hylla::init_state(&desktop) {
+    let hylla_state = match hylla::init_state(&desktop, &claim) {
         Ok(state) => state,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
@@ -1402,6 +1418,19 @@ pub fn run() {
         Ok(dirs) => dirs.root.path,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
+    pty::ids::install(remote_root.as_std_path());
+    // Not a refusal: the app runs without it, and each terminal says why it
+    // cannot open.
+    #[cfg(unix)]
+    pty::daemon::install(
+        &claim,
+        remote_root.as_std_path(),
+        tauri::async_runtime::block_on(hylla_state.settings().terminal_sessions())
+            .map_err(|e| e.to_string()),
+    );
+    if INSTANCE.set(claim).is_err() {
+        log::error!("hylla: the data directory was claimed twice; the first claim is kept");
+    }
 
     let builder = tauri::Builder::default();
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
@@ -1537,8 +1566,9 @@ pub fn run() {
                     if let Some(state) = app.try_state::<lsp::LspState>() {
                         state.kill_all();
                     }
-                    // A reload keeps shells alive; only a quit ends them.
-                    pty::close_every_session();
+                    // Desktop terminals live in the session daemon and outlive
+                    // the quit; the next launch reattaches them.
+                    pty::quit_sessions();
                     if LAUNCH_REFUSED.load(Ordering::SeqCst) {
                         exit_refused(app);
                     }
@@ -1592,8 +1622,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_resize,
         pty::pty_close,
         pty::pty_detach_all,
+        pty::pty_service_notice,
         pty::pty_reattach,
-        pty::pty_reap_unclaimed,
         pty::pty_idle,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,

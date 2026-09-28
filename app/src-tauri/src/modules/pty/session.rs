@@ -1,10 +1,12 @@
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+#[cfg(any(not(unix), test))]
+use portable_pty::native_pty_system;
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -14,6 +16,9 @@ use super::fanout::{Fanout, FanoutLimits, ReplayRing};
 use super::shell_init;
 use super::Owner;
 use crate::modules::workspace::WorkspaceEnv;
+
+#[cfg(unix)]
+use super::daemon;
 
 const AGENT_EVENT: &str = "hylla:agent-signal";
 
@@ -45,18 +50,16 @@ pub struct Session {
     //      pipe drops. Without this, ClosePseudoConsole in `master`'s Drop
     //      can block waiting for conhost to drain pending output, freezing
     //      the Tauri worker thread that triggered the close.
-    //   2. `killer` — best-effort kill (redundant on Windows once Job
-    //      closed, but harmless and required on Unix where there is no Job).
-    //   3. `writer` — closes the input side of the master pipe.
-    //   4. `master` — last; ClosePseudoConsole on Windows. By now the child
-    //      is dead and conhost has nothing left to drain.
+    //   2. `writer` — closes the input side of the master pipe.
+    //   3. `control` — the killer, then the master last; ClosePseudoConsole
+    //      on Windows. By now the child is dead (Drop killed it) and conhost
+    //      has nothing left to drain.
     #[cfg(windows)]
     _job: Option<crate::modules::proc::job::ProcessJob>,
     /// PID of the shell process. 0 means unknown; callers must skip checks when 0.
     pub shell_pid: u32,
-    pub killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pub writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    pub master: Mutex<Box<dyn MasterPty + Send>>,
+    pub(super) control: Control,
     // Set by the waiter once the child exits, so pty_open can reap a shell
     // that died before it was registered.
     pub(super) exited: Arc<AtomicBool>,
@@ -67,6 +70,207 @@ pub struct Session {
     /// across publish and send, so a reattach's replay and its first live
     /// chunk can neither overlap nor leave a gap.
     pub(super) sink: Arc<Mutex<Sink>>,
+}
+
+/// Who holds the shell's terminal.
+pub(super) enum Control {
+    /// This process: the shell dies with the app. On unix every terminal the
+    /// app opens goes to the daemon, so only the tests build this one there,
+    /// for what every session shares.
+    #[cfg_attr(all(unix, not(test)), allow(dead_code))]
+    Local {
+        killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+        master: Mutex<Box<dyn MasterPty + Send>>,
+    },
+    /// The session daemon: the shell outlives the app, which holds only a
+    /// connection to it.
+    #[cfg(unix)]
+    Daemon {
+        conn: Arc<Mutex<hylla_sessions::client::Writer>>,
+        /// The daemon does not report later resizes, so the last one sent
+        /// is the size.
+        size: Mutex<(u16, u16)>,
+        /// Set before this process disconnects on purpose, so the reader
+        /// takes the close for what it is and not for a lost daemon.
+        let_go: Arc<AtomicBool>,
+        link: &'static daemon::Link,
+        name: String,
+    },
+    /// A shell that had already ended when this app found it: only its
+    /// replay and exit code are left, and the daemon keeps it listed until
+    /// the user closes it.
+    #[cfg(unix)]
+    Ended {
+        size: (u16, u16),
+        link: &'static daemon::Link,
+        name: String,
+    },
+}
+
+/// Why a desktop shell is gone while its session is kept for a page to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Gone {
+    /// The shell exited with this code.
+    Exit(i32),
+    /// This terminal lost its shell without an exit, in plain words for the
+    /// page to show: no exit code exists, and a made-up one would read as
+    /// the shell's own.
+    Lost(String),
+}
+
+/// Plain words for a desktop terminal whose daemon connection ended without
+/// the shell's exit. A bare close reads the same whether the daemon died or
+/// dropped this one client, so the daemon is asked whether it still runs
+/// the shell.
+#[cfg(unix)]
+fn lost_words(e: &hylla_sessions::ClientError, link: &daemon::Link, name: &str) -> String {
+    if link.running(name) {
+        format!(
+            "This terminal lost its connection to its shell ({}). The shell is still running, \
+             and comes back as its own tab when Hylla next starts.",
+            e.to_string().replace(|c: char| c.is_control(), " ")
+        )
+    } else {
+        "The terminal service stopped, so this shell has ended.".to_owned()
+    }
+}
+
+impl Session {
+    /// Ends the shell, wherever it runs. For a daemon session this is the
+    /// user closing it: an ended one is forgotten in the daemon too.
+    pub(super) fn kill(&self) -> Result<(), String> {
+        match &self.control {
+            Control::Local { killer, .. } => lock(killer).kill().map_err(|e| e.to_string()),
+            // By name, not over this session's own connection, which the
+            // daemon may already have ended (a takeover, a stalled input)
+            // without a write to it failing. A connection still attached
+            // hears the exit.
+            #[cfg(unix)]
+            Control::Daemon { link, name, .. } | Control::Ended { link, name, .. } => {
+                link.dismiss(name)
+            }
+        }
+    }
+
+    /// Whether the shell keeps running once this process lets go of it.
+    pub(super) fn outlives_app(&self) -> bool {
+        match &self.control {
+            Control::Local { .. } => false,
+            #[cfg(unix)]
+            Control::Daemon { .. } | Control::Ended { .. } => true,
+        }
+    }
+
+    /// Ends this process's hold on the session. A local shell dies; a daemon
+    /// session keeps running for the next launch to find.
+    pub(super) fn release(&self) {
+        match &self.control {
+            Control::Local { killer, .. } => {
+                // The child may already have exited; nothing is left to end.
+                let _ = lock(killer).kill();
+            }
+            #[cfg(unix)]
+            Control::Daemon { conn, let_go, .. } => {
+                let_go.store(true, Ordering::Release);
+                if let Err(e) = lock(conn).disconnect() {
+                    log::debug!("pty release: disconnecting pid {}: {e}", self.shell_pid);
+                }
+            }
+            #[cfg(unix)]
+            Control::Ended { .. } => {}
+        }
+    }
+
+    pub(super) fn size(&self) -> Option<(u16, u16)> {
+        match &self.control {
+            Control::Local { master, .. } => {
+                let size = master.lock().ok()?.get_size().ok()?;
+                Some((size.cols, size.rows))
+            }
+            #[cfg(unix)]
+            Control::Daemon { size, .. } => Some(*lock(size)),
+            #[cfg(unix)]
+            Control::Ended { size, .. } => Some(*size),
+        }
+    }
+
+    pub(super) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        match &self.control {
+            Control::Local { master, .. } => lock(master)
+                .resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| e.to_string()),
+            #[cfg(unix)]
+            Control::Daemon { conn, size, .. } => {
+                lock(conn).resize(cols, rows).map_err(|e| e.to_string())?;
+                *lock(size) = (cols, rows);
+                Ok(())
+            }
+            #[cfg(unix)]
+            Control::Ended { .. } => Err("the shell has ended".into()),
+        }
+    }
+
+    /// The process group that owns the terminal's foreground, when known.
+    #[cfg(unix)]
+    pub(super) fn foreground_group(&self) -> Option<i32> {
+        match &self.control {
+            Control::Local { master, .. } => lock(master).process_group_leader(),
+            Control::Daemon { .. } => foreground_group_of(self.shell_pid),
+            Control::Ended { .. } => None,
+        }
+    }
+}
+
+/// The terminal foreground group of `pid`'s controlling terminal, as `ps`
+/// reports it: the daemon holds the terminal, so this process cannot ask it.
+#[cfg(unix)]
+fn foreground_group_of(pid: u32) -> Option<i32> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "tpgid=", "-p", &pid.to_string()])
+        .output()
+        .map_err(|e| log::debug!("ps for pid {pid}: {e}"))
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+fn lock<T: ?Sized>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Input for a daemon session: each write is one input frame.
+#[cfg(unix)]
+struct DaemonInput(Arc<Mutex<hylla_sessions::client::Writer>>);
+
+#[cfg(unix)]
+impl Write for DaemonInput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        lock(&self.0).send(buf).map_err(io::Error::other)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Input for a shell that has ended: every write fails as a closed pipe does.
+#[cfg(unix)]
+struct EndedInput;
+
+#[cfg(unix)]
+impl Write for EndedInput {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A page's two channels, plus what a reloaded page gets back. The channels
@@ -80,6 +284,10 @@ pub(crate) struct Sink {
     /// The terminal's own replay, apart from the phone link's fanout, so a
     /// reload restores the screen whether or not a phone was ever paired.
     pub reload: Option<ReplayRing>,
+    /// Why a desktop shell is gone, when no page heard it go. The session
+    /// stays until the user closes it, so a shell never vanishes without a
+    /// word.
+    pub ended: Option<Gone>,
 }
 
 impl Sink {
@@ -117,11 +325,10 @@ impl Drop for Session {
     fn drop(&mut self) {
         // If the session Arc is dropped without an explicit pty_close (e.g.
         // frontend disconnected, window crashed, dev HMR), the reader/flusher
-        // threads would otherwise stay alive forever holding the child. Kill
-        // the child here so the reader hits EOF and the threads unwind.
-        if let Ok(mut k) = self.killer.lock() {
-            let _ = k.kill();
-        }
+        // threads would otherwise stay alive forever holding the child. A
+        // local child is killed so the reader hits EOF; a daemon session is
+        // only disconnected, since outliving this process is its purpose.
+        self.release();
     }
 }
 // Serializes ConPTY create and close: overlapping pseudoconsole lifecycle
@@ -135,10 +342,12 @@ pub(super) fn drop_session(session: Arc<Session>) {
     drop(session);
 }
 
+#[cfg(any(not(unix), test))]
 struct ChildKillGuard {
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
 }
 
+#[cfg(any(not(unix), test))]
 impl ChildKillGuard {
     fn new(killer: Box<dyn ChildKiller + Send + Sync>) -> Self {
         Self {
@@ -151,6 +360,7 @@ impl ChildKillGuard {
     }
 }
 
+#[cfg(any(not(unix), test))]
 impl Drop for ChildKillGuard {
     fn drop(&mut self) {
         if let Some(mut k) = self.killer.take() {
@@ -170,6 +380,20 @@ pub(super) struct SessionHost {
     pub on_agent: Box<dyn Fn(AgentSignal) + Send>,
     /// Runs once the child has exited and its last output is delivered.
     pub on_reaped: Box<dyn FnOnce() + Send>,
+    /// Runs with plain words when a desktop shell whose page is bound was
+    /// lost without an exit: the page keeps the pane and says so, where an
+    /// exit would close it.
+    pub on_lost: Box<dyn FnOnce(String) + Send>,
+}
+
+/// What the page hears when its shell was lost without an exit.
+pub(crate) const LOST_EVENT: &str = "hylla:pty-lost";
+
+/// [`LOST_EVENT`]'s payload.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct LostShell {
+    pub id: u32,
+    pub message: String,
 }
 
 type Pending = (Mutex<Vec<u8>>, Condvar);
@@ -224,17 +448,66 @@ pub fn spawn<R: Runtime>(
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
-    // Per spawn, so a phone-link edit reaches the next terminal opened.
-    let cascade = app
+    let cascade = fanout_cascade(&app)?;
+    let cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
+    let host = app_host(app, id);
+    let size = PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    #[cfg(unix)]
+    {
+        let link = daemon::link()?;
+        let session = spawn_daemon(
+            link,
+            id,
+            &cascade,
+            &cmd,
+            owner,
+            size,
+            host,
+            reload_ring_bytes,
+            on_data,
+            on_exit,
+        )?;
+        Ok((session, size))
+    }
+    #[cfg(not(unix))]
+    spawn_command(
+        id,
+        &cascade,
+        cmd,
+        owner,
+        size,
+        host,
+        reload_ring_bytes,
+        on_data,
+        on_exit,
+    )
+}
+
+/// Per spawn, so a phone-link edit reaches the next terminal opened.
+fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascade, String> {
+    Ok(app
         .try_state::<crate::phone_link::FanoutBounds>()
         .ok_or("phone link settings are not loaded")?
-        .cascade();
-    let cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
+        .cascade())
+}
+
+fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     let app_agent = app.clone();
-    let host = SessionHost {
+    let app_lost = app.clone();
+    SessionHost {
         // Emit fails only once the app is shutting down; nothing listens then.
         on_agent: Box::new(move |signal| {
             let _ = app_agent.emit(AGENT_EVENT, signal);
+        }),
+        on_lost: Box::new(move |message| {
+            if let Err(e) = app_lost.emit(LOST_EVENT, LostShell { id, message }) {
+                log::warn!("pty id={id}: telling the page its terminal service stopped: {e}");
+            }
         }),
         on_reaped: Box::new(move || {
             if let Some(state) = app.try_state::<super::PtyState>() {
@@ -243,25 +516,275 @@ pub fn spawn<R: Runtime>(
                 }
             }
         }),
-    };
-    spawn_command(
+    }
+}
+
+fn ring_floor(reload_ring_bytes: Option<usize>) -> Result<(), String> {
+    match reload_ring_bytes.filter(|&n| n < MIN_RELOAD_RING_BYTES) {
+        Some(n) => Err(format!(
+            "{} = {n} is too small; it must be at least {MIN_RELOAD_RING_BYTES}",
+            super::RELOAD_RING_KEY
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Starts the shell in the session daemon, so it outlives this app.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_daemon(
+    link: &'static daemon::Link,
+    id: u32,
+    cascade: &hylla_config::Cascade,
+    cmd: &CommandBuilder,
+    owner: Owner,
+    size: PtySize,
+    host: SessionHost,
+    reload_ring_bytes: Option<usize>,
+    on_data: Channel<Response>,
+    on_exit: Channel<i32>,
+) -> Result<Arc<Session>, String> {
+    // Before the shell exists, so a malformed declaration starts nothing.
+    let fanout = declared_fanout(cascade)?;
+    ring_floor(reload_ring_bytes)?;
+    let name = daemon::session_name(owner, id);
+    // A phone's own terminal is never reattached by a page; the daemon still
+    // keeps the least any desktop terminal may.
+    let ring = reload_ring_bytes.unwrap_or(MIN_RELOAD_RING_BYTES);
+    let open = daemon::open_request(name.clone(), cmd, size.cols, size.rows, ring)?;
+    let client = link.open(&open)?;
+    if !client.attached().created {
+        // Attaching already took it over; saying so is all that is left.
+        return Err(format!(
+            "terminal sessions: {name} was already running in the daemon; ids must never repeat"
+        ));
+    }
+    start_daemon_session(
+        link,
+        name,
         id,
-        &cascade,
-        cmd,
+        client,
         owner,
-        PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        },
+        fanout,
         host,
         reload_ring_bytes,
-        on_data,
-        on_exit,
+        Some((on_data, on_exit)),
     )
 }
 
+/// Takes over a desktop session a previous launch of this app left in the
+/// daemon, with no page yet: the page that restores it reattaches.
+#[cfg(unix)]
+pub(super) fn adopt<R: Runtime>(
+    app: &AppHandle<R>,
+    link: &'static daemon::Link,
+    id: u32,
+    client: hylla_sessions::Client,
+    ring_bytes: usize,
+) -> Result<Arc<Session>, String> {
+    let fanout = declared_fanout(&fanout_cascade(app)?)?;
+    let host = app_host(app.clone(), id);
+    adopt_with(link, id, client, fanout, host, ring_bytes)
+}
+
+#[cfg(unix)]
+pub(super) fn adopt_with(
+    link: &'static daemon::Link,
+    id: u32,
+    client: hylla_sessions::Client,
+    fanout: Option<Arc<Fanout>>,
+    host: SessionHost,
+    ring_bytes: usize,
+) -> Result<Arc<Session>, String> {
+    start_daemon_session(
+        link,
+        daemon::session_name(Owner::Desktop, id),
+        id,
+        client,
+        Owner::Desktop,
+        fanout,
+        host,
+        Some(ring_bytes),
+        None,
+    )
+}
+
+/// A desktop session whose shell ended while no app held it: its replay and
+/// exit code, kept until the user closes it.
+#[cfg(unix)]
+pub(super) fn ended(
+    link: &'static daemon::Link,
+    name: String,
+    client: hylla_sessions::Client,
+    code: i32,
+    ring_bytes: usize,
+) -> Arc<Session> {
+    let attached = client.attached();
+    let mut reload = ReplayRing::new(ring_bytes);
+    reload.seed(client.replay(), attached.truncated);
+    Arc::new(Session {
+        shell_pid: attached.pid,
+        writer: Arc::new(Mutex::new(Box::new(EndedInput))),
+        control: Control::Ended {
+            size: (attached.cols, attached.rows),
+            link,
+            name,
+        },
+        exited: Arc::new(AtomicBool::new(true)),
+        fanout: None,
+        owner: Owner::Desktop,
+        sink: Arc::new(Mutex::new(Sink {
+            reload: Some(reload),
+            ended: Some(Gone::Exit(code)),
+            ..Sink::default()
+        })),
+    })
+}
+
+/// A daemon exit as the page's exit code: a shell a signal ended reports
+/// 128 plus the signal, as shells do.
+#[cfg(unix)]
+pub(super) fn exit_code(exit: hylla_sessions::Exited) -> i32 {
+    exit.code
+        .or(exit.signal.map(|signal| 128 + signal))
+        .unwrap_or(-1)
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn start_daemon_session(
+    link: &'static daemon::Link,
+    name: String,
+    id: u32,
+    client: hylla_sessions::Client,
+    owner: Owner,
+    fanout: Option<Arc<Fanout>>,
+    host: SessionHost,
+    reload_ring_bytes: Option<usize>,
+    page: Option<(Channel<Response>, Channel<i32>)>,
+) -> Result<Arc<Session>, String> {
+    let hylla_sessions::Parts {
+        attached,
+        replay,
+        reader,
+        writer,
+    } = client.into_parts().map_err(|e| e.to_string())?;
+    let mut reload = reload_ring_bytes.map(ReplayRing::new);
+    if let Some(ring) = &mut reload {
+        ring.seed(&replay, attached.truncated);
+    }
+    if let Some(fanout) = &fanout {
+        fanout.seed(&replay, attached.truncated);
+    }
+    let (data, exit) = match page {
+        Some((data, exit)) => (Some(data), Some(exit)),
+        None => (None, None),
+    };
+    let conn = Arc::new(Mutex::new(writer));
+    let input: Arc<Mutex<Box<dyn Write + Send>>> =
+        Arc::new(Mutex::new(Box::new(DaemonInput(conn.clone()))));
+    let let_go = Arc::new(AtomicBool::new(false));
+    let forget_name = name.clone();
+    let feed_name = name.clone();
+    // Once the page heard the exit, or for a phone's shell, which nothing
+    // restores: the daemon keeps every other ended session for the user.
+    let forget: Forget = Box::new(move || {
+        if let Err(e) = link.dismiss(&forget_name) {
+            log::warn!("pty: {forget_name} ended but the daemon still lists it: {e}");
+        }
+    });
+    let session = Arc::new(Session {
+        shell_pid: attached.pid,
+        writer: input,
+        control: Control::Daemon {
+            conn,
+            size: Mutex::new((attached.cols, attached.rows)),
+            let_go: let_go.clone(),
+            link,
+            name,
+        },
+        exited: Arc::new(AtomicBool::new(false)),
+        fanout,
+        owner,
+        sink: Arc::new(Mutex::new(Sink {
+            data,
+            exit,
+            reload,
+            ended: None,
+        })),
+    });
+    start_threads(
+        id,
+        &session,
+        host,
+        Feed::Daemon {
+            reader,
+            let_go,
+            link,
+            name: feed_name,
+        },
+        Exit::Daemon(forget),
+    );
+    Ok(session)
+}
+
+/// Where a session's output comes from.
+enum Feed {
+    /// This process's own PTY; on unix, the tests' only.
+    #[cfg_attr(all(unix, not(test)), allow(dead_code))]
+    Local(Box<dyn Read + Send>),
+    /// The daemon's connection; the shell's exit arrives on it.
+    #[cfg(unix)]
+    Daemon {
+        reader: hylla_sessions::client::Reader,
+        /// The session's `let_go`.
+        let_go: Arc<AtomicBool>,
+        link: &'static daemon::Link,
+        name: String,
+    },
+}
+
+/// What ends a session in the daemon once nobody needs it kept.
+type Forget = Box<dyn FnOnce() + Send>;
+
+/// How a session's feed ended.
+enum Ended {
+    /// The shell exited with this code.
+    Exit(i32),
+    /// The feed closed with no code of its own, so it carries the one the
+    /// page is told: a local PTY's EOF, whose real code the child wait gives,
+    /// or a phone's daemon connection lost without the exit.
+    Closed(i32),
+    /// This process let go of a daemon session on purpose; the shell runs
+    /// on, so nobody is told of an exit.
+    LetGo,
+    /// A desktop shell's daemon connection ended without its exit, in plain
+    /// words for its page.
+    Lost(String),
+}
+
+/// Where a session's exit comes from, and what follows it.
+enum Exit {
+    /// This process's own shell, waited on here.
+    #[cfg_attr(all(unix, not(test)), allow(dead_code))]
+    Child(Box<dyn portable_pty::Child + Send + Sync>),
+    /// The daemon's: the exit arrives on the feed, and the session is ended
+    /// in the daemon too once nobody needs it kept.
+    #[cfg(unix)]
+    Daemon(Forget),
+}
+
+/// Notice written into a phone's terminal whose daemon connection ended
+/// without the shell's exit: the reader must know why this terminal stopped.
+#[cfg(unix)]
+fn lost_notice(e: &hylla_sessions::ClientError) -> Vec<u8> {
+    let why = e.to_string().replace(|c: char| c.is_control(), " ");
+    format!("\r\n\x1b[31m[hylla] this terminal lost its session: {why}\x1b[0m\r\n").into_bytes()
+}
+
+/// A shell on this process's own PTY: Windows' path, since the daemon serves
+/// a unix socket, and the tests' on unix.
+#[cfg(any(not(unix), test))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_command(
     id: u32,
@@ -276,12 +799,7 @@ pub(super) fn spawn_command(
 ) -> Result<(Arc<Session>, PtySize), String> {
     // Before the child exists, so a malformed declaration spawns nothing.
     let fanout = declared_fanout(cascade)?;
-    if let Some(n) = reload_ring_bytes.filter(|&n| n < MIN_RELOAD_RING_BYTES) {
-        return Err(format!(
-            "{} = {n} is too small; it must be at least {MIN_RELOAD_RING_BYTES}",
-            super::RELOAD_RING_KEY
-        ));
-    }
+    ring_floor(reload_ring_bytes)?;
 
     #[cfg(windows)]
     let _spawn_guard = CONPTY_LIFECYCLE_LOCK.lock().unwrap();
@@ -289,14 +807,14 @@ pub(super) fn spawn_command(
     let pty_system = native_pty_system();
     let pair = pty_system.openpty(size).map_err(|e| e.to_string())?;
 
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
 
     // Kill the child if any of the pipe setup below fails so the spawned shell
     // can't outlive an aborted pty_open.
     let mut guard = ChildKillGuard::new(child.clone_killer());
     let killer = child.clone_killer();
-    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(
         pair.master.take_writer().map_err(|e| e.to_string())?,
     ));
@@ -316,25 +834,37 @@ pub(super) fn spawn_command(
         None => None,
     };
 
-    let exited = Arc::new(AtomicBool::new(false));
-    let sink = Arc::new(Mutex::new(Sink {
-        data: Some(on_data),
-        exit: Some(on_exit),
-        reload: reload_ring_bytes.map(ReplayRing::new),
-    }));
-
     let session = Arc::new(Session {
         #[cfg(windows)]
         _job: job,
         shell_pid,
-        killer: Mutex::new(killer),
-        writer: writer.clone(),
-        master: Mutex::new(pair.master),
-        exited: exited.clone(),
-        fanout: fanout.clone(),
+        writer,
+        control: Control::Local {
+            killer: Mutex::new(killer),
+            master: Mutex::new(pair.master),
+        },
+        exited: Arc::new(AtomicBool::new(false)),
+        fanout,
         owner,
-        sink: sink.clone(),
+        sink: Arc::new(Mutex::new(Sink {
+            data: Some(on_data),
+            exit: Some(on_exit),
+            reload: reload_ring_bytes.map(ReplayRing::new),
+            ended: None,
+        })),
     });
+    start_threads(id, &session, host, Feed::Local(reader), Exit::Child(child));
+    Ok((session, size))
+}
+
+/// The reader, flusher and exit waiter every session runs, whoever holds
+/// its terminal.
+fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: Feed, exit: Exit) {
+    let sink = session.sink.clone();
+    let exited = session.exited.clone();
+    let fanout = session.fanout.clone();
+    let writer = session.writer.clone();
+    let owner = session.owner;
 
     let pending: Arc<Pending> =
         Arc::new((Mutex::new(Vec::with_capacity(READ_BUF)), Condvar::new()));
@@ -344,62 +874,98 @@ pub(super) fn spawn_command(
     let first_byte = Arc::new(AtomicBool::new(false));
 
     let pending_r = pending.clone();
-    let writer_for_da = writer.clone();
+    let writer_for_da = writer;
     let SessionHost {
         on_agent,
         on_reaped,
+        on_lost,
     } = host;
     let first_byte_r = first_byte;
     let reader_thread = thread::Builder::new()
         .name("hylla-pty-reader".into())
-        .spawn(move || {
-            let mut buf = [0u8; READ_BUF];
+        .spawn(move || -> Ended {
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::new();
             let mut agent_detect = AgentDetector::new();
             let mut dropped_bytes: u64 = 0;
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if !first_byte_r.load(Ordering::Relaxed) {
-                            first_byte_r.store(true, Ordering::Release);
-                            log::debug!(
-                                "pty first byte after {}ms",
-                                spawn_at.elapsed().as_millis()
-                            );
-                        }
-                        agent_detect.process(&buf[..n], |t| on_agent(t.into_signal(id)));
-                        filtered.clear();
-                        da_filter.process(&buf[..n], &mut filtered, |reply| {
-                            if let Ok(mut w) = writer_for_da.lock() {
-                                let _ = w.write_all(reply);
-                            }
-                        });
-                        if filtered.is_empty() {
-                            continue;
-                        }
-                        let (lock, cv) = &*pending_r;
-                        let mut g = lock.lock().unwrap();
-                        if g.len() + filtered.len() > MAX_PENDING {
-                            dropped_bytes += g.len() as u64;
-                            g.clear();
-                            g.extend_from_slice(OVERFLOW_NOTICE);
-                        }
-                        g.extend_from_slice(&filtered);
-                        cv.notify_one();
+            let mut take = |bytes: &[u8]| {
+                if !first_byte_r.load(Ordering::Relaxed) {
+                    first_byte_r.store(true, Ordering::Release);
+                    log::debug!("pty first byte after {}ms", spawn_at.elapsed().as_millis());
+                }
+                agent_detect.process(bytes, |t| on_agent(t.into_signal(id)));
+                filtered.clear();
+                da_filter.process(bytes, &mut filtered, |reply| {
+                    if let Ok(mut w) = writer_for_da.lock() {
+                        let _ = w.write_all(reply);
                     }
-                    Err(e) => {
-                        log::debug!("pty reader ended: {e}");
-                        break;
+                });
+                if filtered.is_empty() {
+                    return;
+                }
+                let (lock, cv) = &*pending_r;
+                let mut g = lock.lock().unwrap();
+                if g.len() + filtered.len() > MAX_PENDING {
+                    dropped_bytes += g.len() as u64;
+                    g.clear();
+                    g.extend_from_slice(OVERFLOW_NOTICE);
+                }
+                g.extend_from_slice(&filtered);
+                cv.notify_one();
+            };
+            let ended = match &mut feed {
+                Feed::Local(reader) => {
+                    let mut buf = [0u8; READ_BUF];
+                    loop {
+                        match reader.read(&mut buf) {
+                            Ok(0) => break Ended::Closed(-1),
+                            Ok(n) => take(&buf[..n]),
+                            Err(e) => {
+                                log::debug!("pty reader ended: {e}");
+                                break Ended::Closed(-1);
+                            }
+                        }
                     }
                 }
-            }
+                #[cfg(unix)]
+                Feed::Daemon {
+                    reader,
+                    let_go,
+                    link,
+                    name,
+                } => loop {
+                    match reader.next_event() {
+                        Ok(hylla_sessions::Event::Output(bytes)) => take(&bytes),
+                        Ok(hylla_sessions::Event::Exit(exit)) => {
+                            break Ended::Exit(exit_code(exit))
+                        }
+                        Err(e) if let_go.load(Ordering::Acquire) => {
+                            log::debug!("pty id={id}: let go of its session: {e}");
+                            break Ended::LetGo;
+                        }
+                        // The page says so in its own words and keeps the pane.
+                        Err(e) if owner == Owner::Desktop => {
+                            log::warn!("pty id={id}: the session connection ended: {e}");
+                            break Ended::Lost(lost_words(&e, link, name));
+                        }
+                        Err(e) => {
+                            log::warn!("pty id={id}: the session connection ended: {e}");
+                            // Straight to the phone, past the terminal-reply
+                            // filter: this text is ours, not the shell's.
+                            let (lock, cv) = &*pending_r;
+                            lock.lock().unwrap().extend_from_slice(&lost_notice(&e));
+                            cv.notify_one();
+                            break Ended::Closed(-1);
+                        }
+                    }
+                },
+            };
             agent_detect.finish(|t| on_agent(t.into_signal(id)));
             pending_r.1.notify_one();
             if dropped_bytes > 0 {
                 log::warn!("pty backpressure: dropped {dropped_bytes} bytes (cap {MAX_PENDING})");
             }
+            ended
         })
         .expect("spawn pty reader thread");
 
@@ -428,29 +994,45 @@ pub(super) fn spawn_command(
     thread::Builder::new()
         .name("hylla-pty-waiter".into())
         .spawn(move || {
-            let code = match child.wait() {
-                Ok(status) => status.exit_code() as i32,
-                Err(e) => {
-                    log::warn!("pty child wait failed: {e}");
-                    -1
+            let (ended, forget) = match exit {
+                Exit::Child(mut child) => {
+                    let code = match child.wait() {
+                        Ok(status) => status.exit_code() as i32,
+                        Err(e) => {
+                            log::warn!("pty child wait failed: {e}");
+                            -1
+                        }
+                    };
+                    exited_w.store(true, Ordering::Release);
+                    // Wait for the reader to hit EOF before taking a final snapshot of
+                    // `pending`, so the last line of output never races the Exit event.
+                    #[cfg(windows)]
+                    {
+                        let deadline = Instant::now() + Duration::from_millis(50);
+                        while Instant::now() < deadline && !reader_thread.is_finished() {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    if let Err(e) = reader_thread.join() {
+                        log::error!("pty reader thread panicked: {e:?}");
+                    }
+                    (Ended::Exit(code), None)
+                }
+                // The feed carries the exit, after the last output.
+                #[cfg(unix)]
+                Exit::Daemon(forget) => {
+                    let ended = reader_thread.join().unwrap_or_else(|e| {
+                        log::error!("pty reader thread panicked: {e:?}");
+                        Ended::Closed(-1)
+                    });
+                    exited_w.store(true, Ordering::Release);
+                    (ended, Some(forget))
                 }
             };
-            exited_w.store(true, Ordering::Release);
-            // Wait for the reader to hit EOF before taking a final snapshot of
-            // `pending`, so the last line of output never races the Exit event.
-            #[cfg(windows)]
-            {
-                let deadline = Instant::now() + Duration::from_millis(50);
-                while Instant::now() < deadline && !reader_thread.is_finished() {
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-            #[cfg(not(windows))]
-            if let Err(e) = reader_thread.join() {
-                log::error!("pty reader thread panicked: {e:?}");
-            }
+            let let_go = matches!(ended, Ended::LetGo);
             let (lock, cv) = &*pending_e;
-            {
+            let (reaped, lost) = {
                 let mut sink = lock_sink(&sink_e);
                 let tail = std::mem::take(&mut *lock.lock().unwrap());
                 if !tail.is_empty() {
@@ -461,17 +1043,46 @@ pub(super) fn spawn_command(
                 }
                 done_e.store(true, Ordering::Release);
                 cv.notify_all();
-                if let Some(exit) = &sink.exit {
-                    if let Err(e) = exit.send(code) {
-                        log::debug!("pty exit send failed (channel closed): {e}");
+                match ended {
+                    // Let go of, the shell runs on in the daemon: no exit to tell.
+                    Ended::LetGo => (true, None),
+                    // Kept, with the words, until the user closes the pane: the
+                    // page never hears an exit, which would close it.
+                    Ended::Lost(words) => {
+                        let bound = sink.exit.is_some();
+                        sink.ended = Some(Gone::Lost(words.clone()));
+                        (false, bound.then_some(words))
+                    }
+                    Ended::Exit(code) | Ended::Closed(code) => {
+                        if let Some(Err(e)) = sink.exit.as_ref().map(|exit| exit.send(code)) {
+                            log::debug!("pty exit send failed (channel closed): {e}");
+                        }
+                        // A desktop shell stays, ended, until the user closes
+                        // its pane: a page that heard the exit may keep the
+                        // pane for a tab in the background, and one that did
+                        // not hear it tells the next page. A phone's has
+                        // nobody coming.
+                        if owner == Owner::Desktop {
+                            sink.ended = Some(Gone::Exit(code));
+                            (false, None)
+                        } else {
+                            (true, None)
+                        }
                     }
                 }
+            };
+            if reaped {
+                // A session let go of is the next launch's, never forgotten.
+                if let (Some(forget), false) = (forget, let_go) {
+                    forget();
+                }
+                on_reaped();
             }
-            on_reaped();
+            if let Some(words) = lost {
+                on_lost(words);
+            }
         })
         .expect("spawn pty waiter thread");
-
-    Ok((session, size))
 }
 
 #[cfg(test)]
@@ -548,6 +1159,21 @@ mod ring_tests {
         }
     }
 
+    /// A page listening under another name would never hear its shell was
+    /// lost, and would sit on a dead pane saying nothing.
+    #[test]
+    fn ts_lost_event_matches_the_rust_name() {
+        let src = include_str!("../../../../src/modules/terminal/lib/useTerminalSession.ts");
+        let declared = src
+            .lines()
+            .find_map(|l| l.strip_prefix("export const PTY_LOST_EVENT = "))
+            .expect("PTY_LOST_EVENT declared in useTerminalSession.ts");
+        assert_eq!(
+            declared.trim().trim_end_matches(';'),
+            format!("{LOST_EVENT:?}")
+        );
+    }
+
     /// The settings page refuses what the desktop would refuse at spawn only
     /// while both sides agree on the floor.
     #[test]
@@ -595,9 +1221,11 @@ mod tests {
 
         let session = Arc::new(Session {
             shell_pid: child.process_id().unwrap_or(0),
-            killer: Mutex::new(killer),
             writer,
-            master: Mutex::new(pair.master),
+            control: Control::Local {
+                killer: Mutex::new(killer),
+                master: Mutex::new(pair.master),
+            },
             exited: Arc::new(AtomicBool::new(false)),
             fanout: None,
             owner: Owner::Desktop,
@@ -647,9 +1275,11 @@ mod tests {
 
         let session = Arc::new(Session {
             shell_pid: 0,
-            killer: Mutex::new(killer),
             writer,
-            master: Mutex::new(pair.master),
+            control: Control::Local {
+                killer: Mutex::new(killer),
+                master: Mutex::new(pair.master),
+            },
             exited: Arc::new(AtomicBool::new(false)),
             fanout: None,
             owner: Owner::Desktop,
@@ -686,6 +1316,7 @@ mod tests {
         let host = SessionHost {
             on_agent: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
+            on_lost: Box::new(|_| {}),
         };
         let (session, _) = spawn_command(
             7001,

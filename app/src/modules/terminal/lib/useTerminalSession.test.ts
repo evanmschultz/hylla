@@ -894,6 +894,255 @@ describe("useTerminalSession desktop leaf", () => {
     }
   });
 
+  it("a restored shell that ended while no window held it keeps its screen, says so, and starts none", async () => {
+    const leafId = nextLeaf++;
+    const exits: number[] = [];
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        send((args as { onData: unknown }).onData, "LASTOUT");
+        return {
+          cols: 80,
+          rows: 24,
+          replayed: "full",
+          replayBytes: 7,
+          exited: 9,
+          lost: null,
+        };
+      }
+      if (cmd === "pty_open") return 41;
+      return null;
+    });
+    session.claimRestoredPty(leafId, 57);
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container,
+        visible: true,
+        onExit: (code: number) => exits.push(code),
+      }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    await waitFor(() => {
+      term.flush();
+      expect(term.events.join("")).toContain("has ended");
+    });
+    const shown = term.events.join("|");
+    expect(shown.indexOf("LASTOUT")).toBeLessThan(shown.indexOf("has ended"));
+    expect(shown).toContain("exit code 9");
+    // Closing the pane is what an exit does; this shell's screen must stay.
+    expect(exits).toEqual([]);
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_open");
+    // Kept until the user is done with it: a quit now must find it again.
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+    expect(session.ptyIdForLeaf(leafId)).toBe(57);
+
+    // Enter asks for a new shell, as after any shell that could not start,
+    // and only then lets the ended one go.
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
+    expect(
+      calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+    ).toEqual([57]);
+  });
+
+  it("a restored shell whose terminal service stopped says so in plain words and is kept", async () => {
+    const leafId = nextLeaf++;
+    const exits: number[] = [];
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        // After the reply, as a channel message may be: the words must still
+        // land under the screen, never above it.
+        const onData = (args as { onData: unknown }).onData;
+        setTimeout(() => send(onData, "BEFORE"), 30);
+        return {
+          cols: 80,
+          rows: 24,
+          replayed: "full",
+          replayBytes: 6,
+          exited: null,
+          lost: "The terminal service stopped, so this shell has ended.",
+        };
+      }
+      return null;
+    });
+    session.claimRestoredPty(leafId, 58);
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container,
+        visible: true,
+        onExit: (code: number) => exits.push(code),
+      }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    await waitFor(() => {
+      term.flush();
+      expect(term.events.join("")).toContain("terminal service stopped");
+    });
+    const shown = term.events.join("");
+    expect(shown).toContain("Press Enter for a new shell.");
+    expect(shown).not.toContain("exit code");
+    expect(shown.indexOf("BEFORE")).toBeGreaterThan(-1);
+    expect(shown.indexOf("BEFORE")).toBeLessThan(
+      shown.indexOf("terminal service stopped"),
+    );
+    expect(exits).toEqual([]);
+    expect(session.ptyIdForLeaf(leafId)).toBe(58);
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+  });
+
+  it("a shown shell lost to a stopped service keeps its pane, says so, and Enter starts a new one", async () => {
+    const leafId = nextLeaf++;
+    const exits: number[] = [];
+    let opened = 0;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") {
+        opened += 1;
+        return opened === 1 ? 61 : 62;
+      }
+      return null;
+    });
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container,
+        visible: true,
+        onExit: (code: number) => exits.push(code),
+      }),
+    );
+    await waitFor(() => expect(session.leafIdForPty(61)).toBe(leafId));
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    session.markPtyLost(
+      61,
+      "The terminal service stopped, so this shell has ended.\x1b[2J",
+    );
+    term.flush();
+    const shown = term.events.join("");
+    expect(shown).toContain("The terminal service stopped");
+    expect(shown).not.toContain("\x1b[2J");
+    expect(exits).toEqual([]);
+    expect(session.ptyIdForLeaf(leafId)).toBe(61);
+
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    await waitFor(() => expect(session.leafIdForPty(62)).toBe(leafId));
+    expect(
+      calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+    ).toEqual([61]);
+  });
+
+  /** Mounts a desktop leaf whose `pty_open` hands back its exit channel. */
+  async function mountWithExit(visible: boolean) {
+    const leafId = nextLeaf++;
+    const exits: number[] = [];
+    let exitChannel: unknown = null;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") {
+        exitChannel = (args as { onExit: unknown }).onExit;
+        return 41;
+      }
+      return null;
+    });
+    const container = { current: document.createElement("div") };
+    const hook = renderHook(
+      ({ shown }: { shown: boolean }) =>
+        session.useTerminalSession({
+          leafId,
+          container,
+          visible: shown,
+          onExit: (code: number) => exits.push(code),
+        }),
+      { initialProps: { shown: visible } },
+    );
+    await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
+    const exit = (code: number) =>
+      (exitChannel as { onmessage: (c: number) => void }).onmessage(code);
+    return { leafId, exits, exit, hook };
+  }
+
+  it("a shell that ends in a tab out of sight keeps its tab, marked ended, and its session", async () => {
+    const { leafId, exits, exit, hook } = await mountWithExit(false);
+    exit(3);
+    await microtasks();
+    // Closing the pane is what an exit in the tab being looked at does.
+    expect(exits).toEqual([]);
+    expect(session.ptyIdForLeaf(leafId)).toBe(41);
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    term.flush();
+    const shown = term.events.join("");
+    expect(shown).toContain("This shell has ended (exit code 3).");
+    expect(shown).toContain("Press Enter for a new shell.");
+    expect(exits).toEqual([]);
+
+    // Enter starts a new shell, and only then lets the ended one go.
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+      ).toEqual([41]),
+    );
+  });
+
+  it("a shell that ends in the tab being looked at closes its pane and its session", async () => {
+    const { leafId, exits, exit } = await mountWithExit(true);
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    exit(0);
+    await waitFor(() => expect(exits).toEqual([0]));
+    await waitFor(() =>
+      expect(calls).toContainEqual({ cmd: "pty_close", args: { id: 41 } }),
+    );
+    expect(termOf(leafId).events.join("")).not.toContain("has ended");
+  });
+
+  it("a tab whose shell was gone at launch says its new shell is new, before anything else", async () => {
+    let opened: unknown = null;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") {
+        opened = (args as { onData: unknown }).onData;
+        return 41;
+      }
+      return null;
+    });
+    const leafId = nextLeaf;
+    session.claimGoneShell(leafId);
+    await mount();
+    await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
+    send(opened, "fresh$ ");
+    const term = termOf(leafId);
+    term.flush();
+    const shown = term.events.join("");
+    const said = shown.indexOf(
+      "The shell this tab had ended while Hylla was closed. This is a new shell.",
+    );
+    expect(said).toBeGreaterThan(-1);
+    expect(said).toBeLessThan(shown.indexOf("fresh$ "));
+
+    // Once: a later new shell in the same leaf says nothing of the kind.
+    await session.respawnSession(leafId);
+    expect(
+      termOf(leafId).events.join("").split("This is a new shell").length,
+    ).toBe(2);
+  });
+
   it("closing a restored leaf never shown still ends its shell", async () => {
     session.claimRestoredPty(999_001, 58);
     session.disposeSession(999_001);

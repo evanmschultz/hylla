@@ -1,0 +1,1827 @@
+//! The daemon: owns every session's PTY, so a shell keeps running while no
+//! client is connected, and hands the next client what it missed.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::exits::Board;
+use crate::proto::{
+    self, AttachOnly, Attached, Dismiss, Exited, Handover, Hello, Identity, InputStalled, Listed,
+    Mismatch, NoSession, Open, PROTOCOL, ProtoError, Refused, Resize, Tag,
+};
+use crate::pty::{self, InputError, Wake, Woke};
+use crate::ring::Ring;
+
+/// One line to stderr, never `eprintln!`: that panics when stderr cannot be
+/// written, and stderr's reader (the app that launched the daemon) may have
+/// quit. The panic would cost whichever thread logged: the accept loop, or a
+/// session's only output reader.
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        $crate::daemon::log_line(&format!($($arg)*));
+    }};
+}
+pub(crate) use log;
+
+pub(crate) fn log_line(line: &str) {
+    let mut line = line.to_owned();
+    line.push('\n');
+    // A log line that cannot be written has nowhere left to be reported.
+    let _ = io::stderr().write_all(line.as_bytes());
+}
+
+pub struct Config {
+    pub socket: PathBuf,
+    /// A client that stops reading is dropped after this long, so one stuck
+    /// window never stalls its session's output.
+    pub client_write_timeout: Duration,
+    /// A connection must deliver its whole `Open` frame within this long, so
+    /// a peer that connects and says nothing cannot hold a descriptor and a
+    /// thread for good.
+    pub open_timeout: Duration,
+    /// A shell that takes none of its pending input for this long ends the
+    /// writing client's connection with [`Tag::InputStalled`], so no client
+    /// waits on it for good. The session keeps running.
+    pub input_timeout: Duration,
+    /// The command line that starts this daemon's own executable as a
+    /// daemon, up to its subcommand. `None` for a daemon served inside
+    /// another program, which cannot hand its sessions over.
+    pub relaunch: Option<Vec<OsString>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Timeouts {
+    pub(crate) client_write: Duration,
+    pub(crate) open: Duration,
+    pub(crate) input: Duration,
+}
+
+impl Timeouts {
+    pub(crate) fn checked(
+        client_write: Duration,
+        open: Duration,
+        input: Duration,
+    ) -> Result<Self, DaemonError> {
+        if client_write.is_zero() {
+            return Err(DaemonError::ZeroWriteTimeout);
+        }
+        if open.is_zero() {
+            return Err(DaemonError::ZeroOpenTimeout);
+        }
+        if input.is_zero() {
+            return Err(DaemonError::ZeroInputTimeout);
+        }
+        Ok(Self {
+            client_write,
+            open,
+            input,
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DaemonError {
+    #[error("a session daemon is already serving {0}")]
+    AlreadyRunning(PathBuf),
+    #[error("{0} exists and is not a socket; refusing to replace it")]
+    NotASocket(PathBuf),
+    #[error("the client write timeout must be above zero")]
+    ZeroWriteTimeout,
+    #[error("the open timeout must be above zero")]
+    ZeroOpenTimeout,
+    #[error("the input timeout must be above zero")]
+    ZeroInputTimeout,
+    #[error("cannot serve on {path}: {source}")]
+    Socket { path: PathBuf, source: io::Error },
+    #[error("cannot lock {path}: {source}")]
+    Lock { path: PathBuf, source: io::Error },
+    #[error(
+        "cannot leave the launcher's session ({0}); a daemon that stays in it dies with the \
+         launcher's terminal or process group. Start it as an ordinary child, not as a \
+         process-group leader"
+    )]
+    Detach(io::Error),
+    /// Taking the sessions over from the old daemon failed; it keeps them.
+    #[error("taking the sessions over failed: {0}")]
+    Import(String),
+}
+
+/// Makes the daemon its own session and process group, so a signal to the
+/// app's group or a hangup of the app's terminal never reaches it or the
+/// shells it holds. Process-wide, so it belongs to the binary's startup and
+/// never to [`Daemon::bind`], which an in-process caller could use.
+pub fn leave_launcher_session() -> Result<(), DaemonError> {
+    // SAFETY: setsid, getsid and getpid take no pointers.
+    unsafe {
+        if libc::setsid() != -1 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        // EPERM also covers a process that already leads its own session,
+        // which is the state this function exists to reach.
+        if libc::getsid(0) == libc::getpid() {
+            return Ok(());
+        }
+        Err(DaemonError::Detach(err))
+    }
+}
+
+pub(crate) type Sessions = Mutex<HashMap<String, Arc<Session>>>;
+
+/// The pause after a failed accept, so a condition that persists (out of
+/// descriptors) costs a log line per pause, not a busy core.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// A worker thread's gate: paused or held, it parks between units of work,
+/// where nothing it has taken is half done; stopped, it ends there.
+pub(crate) struct Gate {
+    pub(crate) wake: Wake,
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    /// A handover is taking a consistent picture.
+    paused: bool,
+    /// Held for a moved client: nothing it has not seen may be read past
+    /// until it attaches again.
+    held: bool,
+    stopped: bool,
+    parked: bool,
+    finished: bool,
+}
+
+impl Gate {
+    pub(crate) fn new() -> io::Result<Self> {
+        Ok(Self {
+            wake: Wake::new()?,
+            state: Mutex::default(),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// The worker, between units: false once it must stop.
+    pub(crate) fn checkpoint(&self) -> bool {
+        let mut state = lock(&self.state);
+        loop {
+            if state.stopped {
+                return false;
+            }
+            if !state.paused && !state.held {
+                state.parked = false;
+                return true;
+            }
+            if !state.parked {
+                state.parked = true;
+                self.changed.notify_all();
+            }
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    pub(crate) fn finish(&self) {
+        lock(&self.state).finished = true;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn pause(&self) {
+        lock(&self.state).paused = true;
+        self.wake.ring();
+    }
+
+    /// Whether the worker is parked or gone, waiting until `deadline`.
+    pub(crate) fn wait_parked(&self, deadline: Instant) -> bool {
+        let mut state = lock(&self.state);
+        loop {
+            if state.parked || state.finished {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    pub(crate) fn resume(&self) {
+        lock(&self.state).paused = false;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn hold(&self) {
+        lock(&self.state).held = true;
+        self.wake.ring();
+    }
+
+    pub(crate) fn release(&self) {
+        lock(&self.state).held = false;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn held(&self) -> bool {
+        lock(&self.state).held
+    }
+
+    pub(crate) fn stop(&self) {
+        lock(&self.state).stopped = true;
+        self.changed.notify_all();
+        self.wake.ring();
+    }
+}
+
+/// The file this daemon's executable was when it started.
+#[derive(Debug, Clone)]
+pub(crate) struct Exe {
+    pub(crate) path: PathBuf,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+}
+
+impl Exe {
+    pub(crate) fn current() -> Option<Self> {
+        let path = std::env::current_exe().ok()?;
+        let meta = fs::metadata(&path).ok()?;
+        Some(Self {
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+}
+
+/// What only a daemon serving its own socket has.
+pub(crate) struct Host {
+    pub(crate) socket: PathBuf,
+    pub(crate) listener: UnixListener,
+    /// Held for the daemon's whole life: only its holder may unlink or bind
+    /// the socket, so a live daemon's socket is never replaced.
+    pub(crate) lock: File,
+    pub(crate) accept: Gate,
+    pub(crate) relaunch: Option<Vec<OsString>>,
+    pub(crate) exe: Option<Exe>,
+}
+
+pub(crate) struct Core {
+    pub(crate) sessions: Sessions,
+    pub(crate) timeouts: Timeouts,
+    uid: libc::uid_t,
+    /// Exit statuses of shells a handover brought in.
+    pub(crate) board: Arc<Board>,
+    /// Connections told their session is moving, until each has sent the
+    /// rest of its input and closed its side.
+    moving: Mutex<HashMap<u64, UnixStream>>,
+    moved: Condvar,
+    pub(crate) handing_over: AtomicBool,
+    /// Set by a handover once it has counted the sessions: nothing may open,
+    /// end or attach to one until it is over, or the new daemon would not
+    /// get it.
+    pub(crate) frozen: AtomicBool,
+    pub(crate) host: Option<Host>,
+}
+
+/// What a client asking for something a handover would miss is told.
+const MOVING_WORDS: &str =
+    "the terminal service is moving to a newer version; try again in a moment";
+
+impl Core {
+    pub(crate) fn new(timeouts: Timeouts, host: Option<Host>) -> Self {
+        Self {
+            sessions: Mutex::default(),
+            timeouts,
+            // SAFETY: geteuid takes no arguments and cannot fail.
+            uid: unsafe { libc::geteuid() },
+            board: Arc::default(),
+            moving: Mutex::default(),
+            moved: Condvar::new(),
+            handing_over: AtomicBool::new(false),
+            frozen: AtomicBool::new(false),
+            host,
+        }
+    }
+
+    fn frozen(&self) -> bool {
+        self.frozen.load(Ordering::Acquire)
+    }
+
+    /// Tells `session`'s client, if any, that the session is moving, and
+    /// holds its output until that client attaches again. Returns the offset
+    /// it was told.
+    pub(crate) fn move_client(&self, session: &Session, wait: Duration) -> Option<u64> {
+        let mut sink = lock(&session.sink);
+        let (id, mut stream) = sink.client.take()?;
+        let offset = sink.ring.written();
+        let moving = proto::Moving {
+            offset,
+            wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+        };
+        if let Err(e) = proto::write_json(&mut stream, Tag::Moving, &moving) {
+            log!("hylla-sessions: client {id} dropped instead of moved: {e}");
+            shutdown(&stream);
+            return None;
+        }
+        // Its reading side sees the end now; the loop that serves it reads
+        // on until the client closes its own side.
+        if let Err(e) = stream.shutdown(Shutdown::Write)
+            && e.kind() != io::ErrorKind::NotConnected
+        {
+            log!("hylla-sessions: client {id}: closing its reading side: {e}");
+        }
+        session.reader.hold();
+        lock(&self.moving).insert(id, stream);
+        Some(offset)
+    }
+
+    /// Waits until every moved connection has delivered the rest of its
+    /// input, or `deadline`; any still open then is cut off.
+    pub(crate) fn wait_moved(&self, deadline: Instant) {
+        let mut moving = lock(&self.moving);
+        while !moving.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                for (id, stream) in moving.drain() {
+                    log!("hylla-sessions: client {id} did not finish moving in time; cut off");
+                    shutdown(&stream);
+                }
+                return;
+            }
+            moving = self
+                .moved
+                .wait_timeout(moving, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    fn done_moving(&self, id: u64) {
+        if lock(&self.moving).remove(&id).is_some() {
+            self.moved.notify_all();
+        }
+    }
+
+    /// Releases, at `deadline`, every session still held for a moved client
+    /// that never came back, so a shell is never stopped for good.
+    pub(crate) fn release_held_at(self: &Arc<Self>, deadline: Instant) {
+        let core = Arc::downgrade(self);
+        let spawned = thread::Builder::new()
+            .name("hylla-sessions-release".into())
+            .spawn(move || {
+                thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                let Some(core) = core.upgrade() else { return };
+                let held: Vec<(String, Arc<Session>)> = lock(&core.sessions)
+                    .iter()
+                    .map(|(n, s)| (n.clone(), s.clone()))
+                    .collect();
+                for (name, session) in held {
+                    if session.reader.held() {
+                        log!("hylla-sessions: {name}: its moved client never came back");
+                        session.reader.release();
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            // Without the timer a held session would wait for its client
+            // for good; letting it run now costs that client its resume.
+            log!("hylla-sessions: cannot time the release of held sessions ({e}); released now");
+            for session in lock(&self.sessions).values() {
+                session.reader.release();
+            }
+        }
+    }
+}
+
+pub struct Daemon {
+    core: Arc<Core>,
+}
+
+impl Daemon {
+    /// A socket file left by a daemon that died is replaced; one a live
+    /// daemon answers on, or one whose `<socket>.lock` another daemon holds,
+    /// is refused, so two daemons never split the sessions.
+    pub fn bind(config: Config) -> Result<Self, DaemonError> {
+        let Config {
+            socket,
+            client_write_timeout,
+            open_timeout,
+            input_timeout,
+            relaunch,
+        } = config;
+        let timeouts = Timeouts::checked(client_write_timeout, open_timeout, input_timeout)?;
+        let io_err = |source| DaemonError::Socket {
+            path: socket.clone(),
+            source,
+        };
+        // Check, unlink and bind are three steps; two daemons starting at once
+        // can interleave them and each delete the other's live socket. Only
+        // the lock's holder runs them, and the lock dies with its holder, so a
+        // crashed daemon never blocks the next one.
+        let lock_path = PathBuf::from({
+            let mut p = OsString::from(socket.as_os_str());
+            p.push(".lock");
+            p
+        });
+        let lock_err = |source| DaemonError::Lock {
+            path: lock_path.clone(),
+            source,
+        };
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+            .map_err(lock_err)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(DaemonError::AlreadyRunning(socket)),
+            Err(TryLockError::Error(e)) => return Err(lock_err(e)),
+        }
+        match fs::symlink_metadata(&socket) {
+            Ok(meta) if !meta.file_type().is_socket() => {
+                return Err(DaemonError::NotASocket(socket));
+            }
+            Ok(_) => match UnixStream::connect(&socket) {
+                Ok(_) => return Err(DaemonError::AlreadyRunning(socket)),
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    fs::remove_file(&socket).map_err(io_err)?;
+                }
+                Err(e) => return Err(io_err(e)),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(e)),
+        }
+        let listener = UnixListener::bind(&socket).map_err(io_err)?;
+        // Whoever can connect can type into every shell.
+        fs::set_permissions(&socket, Permissions::from_mode(0o600)).map_err(io_err)?;
+        let host = Host::new(socket.clone(), listener, lock, relaunch).map_err(io_err)?;
+        Ok(Self {
+            core: Arc::new(Core::new(timeouts, Some(host))),
+        })
+    }
+
+    /// A daemon a handover built: its sessions and socket came from the old one.
+    pub(crate) fn from_core(core: Arc<Core>) -> Self {
+        Self { core }
+    }
+
+    /// Runs until killed or handed over. A failure to accept or to start
+    /// one connection's thread costs that one connection, never the daemon:
+    /// exiting here would take every shell it holds down with it.
+    pub fn serve(self) -> Result<(), DaemonError> {
+        let core = self.core;
+        let Some(host) = &core.host else {
+            return Ok(());
+        };
+        let mut next_id: u64 = 1;
+        loop {
+            // Paused by a handover, connections wait in the kernel's queue
+            // for whichever daemon serves next.
+            if !host.accept.checkpoint() {
+                return Ok(());
+            }
+            match pty::wait_output(host.listener.as_fd(), host.accept.wake.fd()) {
+                Ok(Woke::Told) => {
+                    host.accept.wake.drain();
+                    continue;
+                }
+                Ok(Woke::Output) => {}
+                Err(e) => {
+                    log!("hylla-sessions: waiting on {}: {e}", host.socket.display());
+                    thread::sleep(ACCEPT_BACKOFF);
+                    continue;
+                }
+            }
+            let stream = match host.listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => {
+                    log!(
+                        "hylla-sessions: accept on {} failed, sessions kept: {e}",
+                        host.socket.display()
+                    );
+                    if !matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                    ) {
+                        thread::sleep(ACCEPT_BACKOFF);
+                    }
+                    continue;
+                }
+            };
+            // The listener is non-blocking so a handover can wake this loop;
+            // on macOS an accepted socket inherits that, and a client's
+            // connection must block.
+            if let Err(e) = stream.set_nonblocking(false) {
+                log!("hylla-sessions: a connection could not be made blocking: {e}");
+                continue;
+            }
+            let id = next_id;
+            next_id += 1;
+            let for_client = core.clone();
+            let builder = thread::Builder::new().name(format!("hylla-sessions-conn-{id}"));
+            spawn_or_refuse(
+                id,
+                stream,
+                |job| builder.spawn(job).map(drop),
+                move |stream| {
+                    if let Err(e) = serve_client(id, stream, &for_client) {
+                        log!("hylla-sessions: client {id}: {e}");
+                    }
+                },
+            );
+        }
+    }
+}
+
+impl Host {
+    pub(crate) fn new(
+        socket: PathBuf,
+        listener: UnixListener,
+        lock: File,
+        relaunch: Option<Vec<OsString>>,
+    ) -> io::Result<Self> {
+        // So a handover can wake the accept loop; see `Daemon::serve`.
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            socket,
+            listener,
+            lock,
+            accept: Gate::new()?,
+            exe: relaunch.as_ref().and_then(|_| Exe::current()),
+            relaunch,
+        })
+    }
+}
+
+/// When the thread cannot start, its closure and the stream inside it are
+/// dropped unseen; the stream waits in a slot instead, so the client is told
+/// why rather than left to guess from a bare close.
+fn spawn_or_refuse(
+    id: u64,
+    stream: UnixStream,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    work: impl FnOnce(UnixStream) + Send + 'static,
+) {
+    let slot = Arc::new(Mutex::new(Some(stream)));
+    let for_thread = slot.clone();
+    let spawned = spawn(Box::new(move || {
+        let taken = lock(&for_thread).take();
+        if let Some(stream) = taken {
+            work(stream);
+        }
+    }));
+    if let Err(e) = spawned {
+        log!("hylla-sessions: client {id}: cannot start its thread: {e}");
+        let taken = lock(&slot).take();
+        if let Some(stream) = taken {
+            refuse(
+                id,
+                stream,
+                format!("the session daemon cannot start a thread for this connection: {e}"),
+            );
+        }
+    }
+}
+
+/// Never blocks the caller: a refusal is small enough for an empty socket
+/// buffer, and a peer that cannot take it has already gone.
+fn refuse(id: u64, mut stream: UnixStream, message: String) {
+    if let Err(e) = stream.set_nonblocking(true) {
+        log!("hylla-sessions: client {id}: refusing: {e}");
+        return;
+    }
+    if let Err(e) = proto::write_json(&mut stream, Tag::Refused, &Refused { message }) {
+        log!("hylla-sessions: client {id}: refusing: {e}");
+    }
+}
+
+/// Reads from `stream` until `at`, however the bytes trickle in: a per-read
+/// timeout alone lets a peer that sends one byte inside each timeout hold the
+/// connection for good.
+pub(crate) struct Deadline<'a> {
+    pub(crate) stream: &'a UnixStream,
+    pub(crate) at: Instant,
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.at.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let mut stream = self.stream;
+        match self.stream.set_read_timeout(Some(left)) {
+            Ok(()) => stream.read(buf),
+            // macOS refuses to configure a socket its peer already closed. A
+            // read then cannot block: it returns what the peer sent before
+            // closing, then the end.
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => stream.read(buf),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// The effective uid of the process on the other end of `stream`.
+fn peer_uid(stream: &UnixStream) -> io::Result<libc::uid_t> {
+    let fd = stream.as_raw_fd();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: getsockopt writes at most `len` bytes into a live local.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len,
+            )
+        };
+        if rc == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(cred.uid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: both pointers are to live locals, as getpeereid(3) needs.
+        if unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(uid)
+    }
+}
+
+/// Whoever can connect can type into every shell, so only the daemon's own
+/// user may; the socket's mode is the first guard and this is the second.
+fn check_peer(stream: &UnixStream, allowed: libc::uid_t) -> Result<(), String> {
+    match peer_uid(stream) {
+        Ok(uid) if uid == allowed => Ok(()),
+        Ok(uid) => Err(format!(
+            "the session daemon serves only uid {allowed}; this connection is from uid {uid}"
+        )),
+        Err(e) => Err(format!(
+            "the session daemon cannot tell who is connecting: {e}"
+        )),
+    }
+}
+
+/// Where a session's exit status comes from.
+pub(crate) enum ExitSource {
+    /// This daemon started the shell: its status once reaped here.
+    Child(Mutex<Option<Exited>>),
+    /// A handover brought it in, and the kernel reports its exit to the
+    /// board.
+    Watched,
+    /// A handover brought it in but the kernel refused to report its exit
+    /// (it runs as another user): only the end of its output is known.
+    Unwatched,
+}
+
+pub(crate) struct Session {
+    pub(crate) pid: u32,
+    pub(crate) input: Mutex<File>,
+    /// The PTY for sizing only. Apart from `input`, so a write stalled on a
+    /// shell that stopped reading never holds up a resize or an attach.
+    pub(crate) control: File,
+    /// The descriptors of `input` and `control`, both the PTY master, so a
+    /// hang-up can let go of them; the reader drops its own copy as it stops.
+    masters: [RawFd; 2],
+    /// Held across every publish and every attach, so a client's replay and
+    /// its first live chunk can neither overlap nor leave a gap.
+    pub(crate) sink: Mutex<Sink>,
+    pub(crate) exit: ExitSource,
+    /// A client asked for the shell to end, or dismissed it. Its exit is then
+    /// nobody's news: the session goes when the shell does, even with no
+    /// client to tell.
+    pub(crate) closed: AtomicBool,
+    hung_up: AtomicBool,
+    pub(crate) reader: Gate,
+}
+
+impl Session {
+    pub(crate) fn new(
+        pid: u32,
+        master: File,
+        ring: Ring,
+        exit: ExitSource,
+        exited: Option<Exited>,
+    ) -> io::Result<(Arc<Self>, File)> {
+        let input = master.try_clone()?;
+        let control = master.try_clone()?;
+        let masters = [input.as_raw_fd(), control.as_raw_fd()];
+        let session = Arc::new(Self {
+            pid,
+            input: Mutex::new(input),
+            control,
+            masters,
+            sink: Mutex::new(Sink {
+                ring,
+                client: None,
+                exited,
+            }),
+            exit,
+            closed: AtomicBool::new(false),
+            hung_up: AtomicBool::new(false),
+            reader: Gate::new()?,
+        });
+        Ok((session, master))
+    }
+
+    /// Hangs the shell's terminal up, as closing a terminal window does: every
+    /// descriptor this daemon holds on the PTY master lets go, so the kernel
+    /// sends the shell SIGHUP. No pid is ever signalled, so no stranger that
+    /// reused a reaped shell's pid can be reached.
+    pub(crate) fn hang_up(&self) -> io::Result<()> {
+        self.closed.store(true, Ordering::Release);
+        if self.hung_up.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let [input, control] = self.masters;
+        let result = pty::let_go_of_master(input).and(pty::let_go_of_master(control));
+        // The reader drops its own copy as it stops.
+        self.reader.stop();
+        result
+    }
+
+    /// The shell's exit status, if already known here.
+    pub(crate) fn known_exit(&self, board: &Board) -> Option<Exited> {
+        match &self.exit {
+            ExitSource::Child(status) => *lock(status),
+            ExitSource::Watched => board.get(self.pid),
+            ExitSource::Unwatched => None,
+        }
+    }
+}
+
+pub(crate) struct Sink {
+    pub(crate) ring: Ring,
+    pub(crate) client: Option<(u64, UnixStream)>,
+    /// Set once the shell is gone, so a client that attached in the moment
+    /// before the exit, or any time after it, still hears of it rather than
+    /// waiting forever or finding the session gone without a word.
+    pub(crate) exited: Option<Exited>,
+}
+
+/// What a connection asks for, after its `Hello`.
+enum Request {
+    Open(Open),
+    Attach(AttachOnly),
+    List,
+    Dismiss(String),
+}
+
+impl Sink {
+    /// A client that cannot take a frame is dropped, never waited on; the
+    /// ring still has the output for its next attach.
+    fn send(&mut self, tag: Tag, payload: &[u8]) {
+        if let Some((id, stream)) = &mut self.client
+            && let Err(e) = proto::write_frame(stream, tag, payload)
+        {
+            log!("hylla-sessions: client {id} dropped: {e}");
+            shutdown(stream);
+            self.client = None;
+        }
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn shutdown(stream: &UnixStream) {
+    // NotConnected here means the peer already went, which is the goal.
+    if let Err(e) = stream.shutdown(Shutdown::Both)
+        && e.kind() != io::ErrorKind::NotConnected
+    {
+        log!("hylla-sessions: shutting a client down: {e}");
+    }
+}
+
+/// Ends a connection with a frame that says why. The caller has already
+/// taken the stream out of the sink, so no output frame can interleave.
+fn end_with(id: u64, mut stream: UnixStream, tag: Tag, payload: &[u8]) {
+    if let Err(e) = proto::write_frame(&mut stream, tag, payload) {
+        log!("hylla-sessions: client {id}: telling it {tag:?}: {e}");
+    }
+    shutdown(&stream);
+}
+
+/// The first frame of a connection.
+enum Greeting {
+    Hello(Hello),
+    Identify,
+    Handover(Handover),
+}
+
+fn serve_client(id: u64, stream: UnixStream, core: &Arc<Core>) -> Result<(), ProtoError> {
+    let served = serve_connection(id, stream, core);
+    // However the loop ended, a moved connection has now sent all it will.
+    core.done_moving(id);
+    served
+}
+
+fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result<(), ProtoError> {
+    // Before a single byte is read: another user's request is never parsed.
+    if let Err(message) = check_peer(&stream, core.uid) {
+        log!("hylla-sessions: client {id}: refused: {message}");
+        refuse(id, stream, message);
+        return Ok(());
+    }
+    let timeouts = core.timeouts;
+    // One deadline for the whole handshake, however its frames trickle in.
+    let mut handshake = Deadline {
+        stream: &stream,
+        at: Instant::now() + timeouts.open,
+    };
+    let greeting = proto::read_frame(&mut handshake).and_then(|frame| match frame {
+        None => Ok(None),
+        Some((Tag::Hello, body)) => proto::parse::<Hello>(Tag::Hello, &body)
+            .map(Greeting::Hello)
+            .map(Some),
+        Some((Tag::Identify, _)) => Ok(Some(Greeting::Identify)),
+        Some((Tag::Handover, body)) => proto::parse::<Handover>(Tag::Handover, &body)
+            .map(Greeting::Handover)
+            .map(Some),
+        Some((got, _)) => Err(ProtoError::Unexpected {
+            expected: Tag::Hello,
+            got,
+        }),
+    });
+    match greeting {
+        Ok(Some(Greeting::Hello(hello))) if hello.protocol == PROTOCOL => {}
+        Ok(Some(Greeting::Hello(hello))) => {
+            log!(
+                "hylla-sessions: client {id} speaks protocol {}, this daemon {PROTOCOL}; \
+                 nothing more is read from it",
+                hello.protocol
+            );
+            mismatch(id, stream);
+            return Ok(());
+        }
+        Ok(Some(Greeting::Identify)) => {
+            stream.set_write_timeout(Some(timeouts.client_write))?;
+            return proto::write_json(&mut stream, Tag::Identity, &identity(core));
+        }
+        Ok(Some(Greeting::Handover(request))) => {
+            stream.set_write_timeout(Some(timeouts.client_write))?;
+            let result = crate::handover::give(core, &request);
+            let told = proto::write_json(&mut stream, Tag::HandoverResult, &result);
+            if let Some(pid) = result.new_pid {
+                // Every session now lives in the new daemon, which owns the
+                // socket. Whether or not the asker is still there to hear it,
+                // this one must go: the copies of the terminals it still holds
+                // would keep a shell the new daemon closes from ever ending.
+                if let Err(e) = &told {
+                    log!("hylla-sessions: telling the asker the handover worked: {e}");
+                }
+                log!("hylla-sessions: handed over to pid {pid}; exiting");
+                std::process::exit(0);
+            }
+            return told;
+        }
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            if unreadable(&e) {
+                refuse(id, stream, cannot_read(&e));
+            }
+            return Err(e);
+        }
+    }
+    let request = proto::read_frame(&mut handshake).and_then(|frame| match frame {
+        None => Ok(None),
+        Some((Tag::Open, body)) => proto::parse::<Open>(Tag::Open, &body)
+            .map(Request::Open)
+            .map(Some),
+        Some((Tag::Attach, body)) => proto::parse::<AttachOnly>(Tag::Attach, &body)
+            .map(Request::Attach)
+            .map(Some),
+        Some((Tag::List, _)) => Ok(Some(Request::List)),
+        Some((Tag::Dismiss, body)) => proto::parse::<Dismiss>(Tag::Dismiss, &body)
+            .map(|d| Request::Dismiss(d.session))
+            .map(Some),
+        Some((got, _)) => Err(ProtoError::Unexpected {
+            expected: Tag::Open,
+            got,
+        }),
+    });
+    let request = match request {
+        Ok(Some(request)) => request,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            if unreadable(&e) {
+                refuse(id, stream, cannot_read(&e));
+            }
+            return Err(e);
+        }
+    };
+    // An attached window may type nothing for hours; only the handshake is
+    // on a clock.
+    stream.set_read_timeout(None)?;
+    stream.set_write_timeout(Some(timeouts.client_write))?;
+    let mut from = None;
+    let found = match request {
+        Request::List => {
+            return proto::write_json(&mut stream, Tag::Listing, &listing(&core.sessions));
+        }
+        Request::Dismiss(name) => {
+            if core.frozen() {
+                let message = MOVING_WORDS.to_owned();
+                return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+            }
+            return if dismiss(&core.sessions, &name) {
+                proto::write_frame(&mut stream, Tag::Dismissed, &[])
+            } else {
+                proto::write_json(&mut stream, Tag::NoSession, &NoSession { session: name })
+            };
+        }
+        Request::Open(open) => open_session(core, &open),
+        Request::Attach(attach) => {
+            from = attach.from;
+            let held = lock(&core.sessions).get(&attach.session).cloned();
+            match held {
+                Some(session) => Ok((session, false)),
+                None => {
+                    return proto::write_json(
+                        &mut stream,
+                        Tag::NoSession,
+                        &NoSession {
+                            session: attach.session,
+                        },
+                    );
+                }
+            }
+        }
+    };
+    let (session, created) = match found {
+        Ok(found) => found,
+        Err(message) => {
+            return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+        }
+    };
+    let (cols, rows) = pty::get_size(&session.control).unwrap_or_else(|e| {
+        // An ended or hung-up session's terminal may no longer answer; its
+        // replay then parses at the client's own size.
+        log!(
+            "hylla-sessions: client {id}: size of pid {}: {e}",
+            session.pid
+        );
+        (0, 0)
+    });
+    let previous = {
+        let mut sink = lock(&session.sink);
+        // Under the sink lock, which a handover takes to move this session's
+        // client: an attach either lands before and is moved, or is refused.
+        if core.frozen() {
+            drop(sink);
+            let message = MOVING_WORDS.to_owned();
+            return proto::write_json(&mut stream, Tag::Refused, &Refused { message });
+        }
+        let truncated = sink.ring.truncated();
+        let offset = sink.ring.written();
+        let resumed = from.and_then(|from| sink.ring.since(from)).is_some();
+        let replay = match from {
+            Some(from) if resumed => sink.ring.since(from).unwrap_or_default(),
+            _ => sink.ring.contents(),
+        };
+        let attached = Attached {
+            pid: session.pid,
+            created,
+            truncated,
+            replay_bytes: replay.len() as u64,
+            cols,
+            rows,
+            offset,
+            resumed,
+        };
+        proto::write_json(&mut stream, Tag::Attached, &attached)?;
+        proto::write_replay(&mut stream, replay)?;
+        // Nothing was read past this client's offset while it was away, so
+        // the session may run on now that it holds it.
+        session.reader.release();
+        // Told, and still kept: a client that hears this may go away before
+        // its user sees it, so only a dismissal ends an ended session.
+        if let Some(exit) = sink.exited {
+            return proto::write_json(&mut stream, Tag::Exit, &exit);
+        }
+        // One client per session: a second window takes the session over.
+        sink.client.replace((id, stream.try_clone()?))
+    };
+    // Outside the sink lock: a previous client that stopped reading costs
+    // this attach its write timeout, never the session's output.
+    if let Some((previous_id, previous)) = previous {
+        end_with(previous_id, previous, Tag::TakenOver, &[]);
+    }
+    let mut told_terminal_closed = false;
+    let ended = loop {
+        match proto::read_frame(&mut stream) {
+            Ok(Some((Tag::Input, bytes))) => {
+                let written = pty::write_input(&mut lock(&session.input), &bytes, timeouts.input);
+                match written {
+                    Ok(()) => {}
+                    Err(InputError::Stalled { undelivered }) => {
+                        end_stalled(id, &session, undelivered, timeouts.input);
+                        break Ok(());
+                    }
+                    Err(InputError::Io(e)) => {
+                        if terminal_failed(id, &session, "writing input to", &e) {
+                            break Ok(());
+                        }
+                        if !told_terminal_closed {
+                            told_terminal_closed = true;
+                            log!(
+                                "hylla-sessions: client {id}: input for pid {} discarded: its \
+                                 terminal has closed, and the exit goes to this client",
+                                session.pid
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(Some((Tag::Close, _))) => {
+                if let Err(e) = session.hang_up()
+                    && terminal_failed(id, &session, "hanging up", &e)
+                {
+                    break Ok(());
+                }
+            }
+            Ok(Some((Tag::Resize, body))) => {
+                let size: Resize = match proto::parse(Tag::Resize, &body) {
+                    Ok(size) => size,
+                    Err(e) => break refuse_frame(id, &session, e),
+                };
+                if let Err(e) = pty::set_size(&session.control, size.cols, size.rows)
+                    && terminal_failed(id, &session, "resizing", &e)
+                {
+                    break Ok(());
+                }
+            }
+            Ok(Some((got, _))) => {
+                let e = ProtoError::Unexpected {
+                    expected: Tag::Input,
+                    got,
+                };
+                break refuse_frame(id, &session, e);
+            }
+            Ok(None) => break Ok(()),
+            Err(e) => break refuse_frame(id, &session, e),
+        }
+    };
+    // Detach only if this client still holds the session; the session keeps
+    // running either way.
+    let mut sink = lock(&session.sink);
+    if sink.client.as_ref().is_some_and(|(held, _)| *held == id) {
+        sink.client = None;
+    }
+    ended
+}
+
+fn identity(core: &Core) -> Identity {
+    let exe = core.host.as_ref().and_then(|h| h.exe.clone());
+    Identity {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+        exe: exe.as_ref().map(|e| e.path.display().to_string()),
+        exe_dev: exe.as_ref().map(|e| e.dev),
+        exe_ino: exe.as_ref().map(|e| e.ino),
+        can_hand_over: core.host.as_ref().is_some_and(|h| h.relaunch.is_some()),
+    }
+}
+
+/// Ends this client's connection with a frame that says why, if it still
+/// holds the session; a client already taken over has been told that instead.
+fn end_mine<T: serde::Serialize>(id: u64, session: &Session, tag: Tag, why: &T) {
+    let mine = {
+        let mut sink = lock(&session.sink);
+        if sink.client.as_ref().is_some_and(|(held, _)| *held == id) {
+            sink.client.take()
+        } else {
+            None
+        }
+    };
+    let Some((_, stream)) = mine else { return };
+    match serde_json::to_vec(why) {
+        Ok(body) => end_with(id, stream, tag, &body),
+        Err(e) => {
+            log!("hylla-sessions: client {id}: encoding a {tag:?} notice: {e}");
+            shutdown(&stream);
+        }
+    }
+}
+
+fn end_stalled(id: u64, session: &Session, undelivered: usize, waited: Duration) {
+    let stalled = InputStalled {
+        undelivered: undelivered as u64,
+        waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+    };
+    end_mine(id, session, Tag::InputStalled, &stalled);
+}
+
+/// Whether a failed call on the session's terminal ends this client. EIO is
+/// the terminal's last slave closing: the shell is gone or going, and the
+/// waiter's `Exit` must still reach this client, so it stays attached. Any
+/// other failure ends it with a `Refused` naming the error, never a bare
+/// close, which the app reads as a dead daemon; the session keeps running.
+fn terminal_failed(id: u64, session: &Session, doing: &str, e: &io::Error) -> bool {
+    if e.raw_os_error() == Some(libc::EIO) {
+        return false;
+    }
+    let message = format!(
+        "{doing} the terminal of pid {} failed: {e}; the session is still running",
+        session.pid
+    );
+    log!("hylla-sessions: client {id}: {message}");
+    end_mine(id, session, Tag::Refused, &Refused { message });
+    true
+}
+
+/// The daemon outlives the app by design, so a frame it cannot read most
+/// often comes from an app updated past it. A bare close would read as a dead
+/// daemon, so a client still attached is told which frame and why.
+fn refuse_frame(id: u64, session: &Session, e: ProtoError) -> Result<(), ProtoError> {
+    if unreadable(&e) {
+        let message = cannot_read(&e);
+        end_mine(id, session, Tag::Refused, &Refused { message });
+    }
+    Err(e)
+}
+
+/// Whether the peer is still there and sent something this daemon cannot
+/// read. A socket that failed or closed partway through a frame has nobody
+/// left to tell. Exhaustive, so a new error decides which side it is on.
+fn unreadable(e: &ProtoError) -> bool {
+    match e {
+        ProtoError::UnknownTag(_)
+        | ProtoError::TooLarge(_)
+        | ProtoError::Json { .. }
+        | ProtoError::Unexpected { .. } => true,
+        ProtoError::Io(_) | ProtoError::Truncated | ProtoError::ReplayOverrun { .. } => false,
+    }
+}
+
+fn cannot_read(e: &ProtoError) -> String {
+    format!(
+        "the session daemon cannot read a frame on this connection: {e}; any session keeps \
+         running"
+    )
+}
+
+/// Registry before sink, the order the exit waiter takes them in.
+fn listing(sessions: &Sessions) -> Vec<Listed> {
+    let map = lock(sessions);
+    let mut listed: Vec<Listed> = map
+        .iter()
+        .map(|(name, session)| {
+            let sink = lock(&session.sink);
+            Listed {
+                session: name.clone(),
+                pid: session.pid,
+                ring_bytes: sink.ring.cap(),
+                exited: sink.exited,
+            }
+        })
+        .collect();
+    listed.sort_by(|a, b| a.session.cmp(&b.session));
+    listed
+}
+
+/// Never blocks the caller, as [`refuse`]; the frame is the same in every
+/// version, so whatever speaks to this daemon can read it.
+fn mismatch(id: u64, mut stream: UnixStream) {
+    let ours = Mismatch {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+    };
+    if let Err(e) = stream
+        .set_nonblocking(true)
+        .map_err(ProtoError::from)
+        .and_then(|()| proto::write_json(&mut stream, Tag::Mismatch, &ours))
+    {
+        log!("hylla-sessions: client {id}: telling it the protocols differ: {e}");
+    }
+}
+
+/// Ends `name` for good: an ended session is forgotten now, a running one is
+/// hung up and forgotten when its shell goes. False when no such session.
+fn dismiss(sessions: &Sessions, name: &str) -> bool {
+    let Some(session) = lock(sessions).get(name).cloned() else {
+        return false;
+    };
+    // Before the check below, which the exit waiter makes in the same locks:
+    // whichever of the two sees the other's mark removes the session.
+    session.closed.store(true, Ordering::Release);
+    {
+        let mut map = lock(sessions);
+        let ended = lock(&session.sink).exited.is_some();
+        if ended {
+            if map.get(name).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                map.remove(name);
+            }
+            return true;
+        }
+    }
+    if let Err(e) = session.hang_up() {
+        log!(
+            "hylla-sessions: dismissing {name}: hanging up pid {}: {e}",
+            session.pid
+        );
+    }
+    true
+}
+
+fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), String> {
+    let mut map = lock(&core.sessions);
+    if core.frozen() {
+        return Err(MOVING_WORDS.to_owned());
+    }
+    if let Some(found) = map.get(&open.session) {
+        return Ok((found.clone(), false));
+    }
+    if open.ring_bytes == 0 {
+        return Err("ring_bytes must be above zero".into());
+    }
+    let pty::Pty { master, mut child } =
+        pty::spawn(open).map_err(|e| format!("cannot start {:?}: {e}", open.argv))?;
+    let (session, output) = match Session::new(
+        child.id(),
+        master,
+        Ring::new(open.ring_bytes),
+        ExitSource::Child(Mutex::new(None)),
+        None,
+    ) {
+        Ok(made) => made,
+        Err(e) => {
+            kill(&mut child);
+            return Err(format!("cannot set up the PTY: {e}"));
+        }
+    };
+    let reader = match start_reader(&session, output) {
+        Ok(r) => r,
+        Err(e) => {
+            kill(&mut child);
+            return Err(format!("cannot start the output reader: {e}"));
+        }
+    };
+    let pid = session.pid;
+    if let Err(e) = start_waiter(core, &open.session, &session, reader, Waiter::Child(child)) {
+        // The child moved into the failed closure and was dropped unreaped;
+        // killing by pid is all that is left.
+        // SAFETY: kill(2) on a pid this daemon spawned and has not reaped.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        return Err(format!("cannot start the exit waiter: {e}"));
+    }
+    map.insert(open.session.clone(), session.clone());
+    Ok((session, true))
+}
+
+/// Reads the shell's output into the ring and to the attached client, until
+/// the terminal closes or the session is hung up. Parks between reads while
+/// paused or held, so a handover sees every byte read in the ring.
+pub(crate) fn start_reader(session: &Arc<Session>, mut output: File) -> io::Result<JoinHandle<()>> {
+    let session = session.clone();
+    thread::Builder::new()
+        .name(format!("hylla-sessions-read-{}", session.pid))
+        .spawn(move || {
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                if !session.reader.checkpoint() {
+                    break;
+                }
+                match pty::wait_output(output.as_fd(), session.reader.wake.fd()) {
+                    Ok(Woke::Told) => {
+                        session.reader.wake.drain();
+                        continue;
+                    }
+                    Ok(Woke::Output) => {}
+                    Err(e) => {
+                        log!("hylla-sessions: reading pid {}: {e}", session.pid);
+                        break;
+                    }
+                }
+                match output.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut sink = lock(&session.sink);
+                        sink.ring.push(&buf[..n]);
+                        sink.send(Tag::Output, &buf[..n]);
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                        ) => {}
+                    // EIO is how the last slave closing is reported.
+                    Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                    Err(e) => {
+                        log!("hylla-sessions: reading pid {}: {e}", session.pid);
+                        break;
+                    }
+                }
+            }
+            session.reader.finish();
+        })
+}
+
+/// How a session's waiter learns its shell's exit.
+pub(crate) enum Waiter {
+    Child(std::process::Child),
+    /// A shell a handover brought in: the board, or only the end of its
+    /// output when it cannot be watched.
+    Adopted,
+}
+
+pub(crate) fn start_waiter(
+    core: &Arc<Core>,
+    name: &str,
+    session: &Arc<Session>,
+    reader: JoinHandle<()>,
+    waiter: Waiter,
+) -> io::Result<()> {
+    let for_waiter = session.clone();
+    let core = core.clone();
+    let name = name.to_owned();
+    thread::Builder::new()
+        .name(format!("hylla-sessions-wait-{}", session.pid))
+        .spawn(move || {
+            let pid = for_waiter.pid;
+            let exited = match (waiter, &for_waiter.exit) {
+                (Waiter::Child(mut child), ExitSource::Child(status)) => {
+                    if let Err(e) = pty::wait_exited(pid) {
+                        log!("hylla-sessions: waiting on pid {pid}: {e}");
+                    }
+                    if crate::handover::fault("slow-reap") {
+                        // Gone but not reaped: no one can watch it, and its
+                        // status is not known here yet.
+                        thread::sleep(Duration::from_secs(2));
+                    }
+                    // Held across the reap, so a handover that asks for the
+                    // status sees either none or the one reaped.
+                    let mut known = lock(status);
+                    let exited = match child.wait() {
+                        Ok(status) => Exited {
+                            code: status.code(),
+                            signal: status.signal(),
+                        },
+                        Err(e) => {
+                            log!("hylla-sessions: waiting on pid {pid}: {e}");
+                            Exited {
+                                code: None,
+                                signal: None,
+                            }
+                        }
+                    };
+                    *known = Some(exited);
+                    drop(known);
+                    if crate::handover::fault("slow-record") {
+                        // Known but not yet recorded: the state a handover
+                        // must carry the status across.
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                    exited
+                }
+                (_, ExitSource::Watched) => core.board.wait(pid, None).unwrap_or(Exited {
+                    code: None,
+                    signal: None,
+                }),
+                _ => {
+                    if reader.join().is_err() {
+                        log!("hylla-sessions: reader for pid {pid} panicked");
+                    }
+                    log!("hylla-sessions: pid {pid} ended; its exit code cannot be known here");
+                    record_exit(
+                        &core,
+                        &name,
+                        &for_waiter,
+                        Exited {
+                            code: None,
+                            signal: None,
+                        },
+                    );
+                    return;
+                }
+            };
+            // The last output reaches the client before the exit does.
+            if reader.join().is_err() {
+                log!("hylla-sessions: reader for pid {pid} panicked");
+            }
+            record_exit(&core, &name, &for_waiter, exited);
+        })
+        .map(drop)
+}
+
+fn record_exit(core: &Core, name: &str, session: &Arc<Session>, exited: Exited) {
+    // Registry before sink, as a dismissal takes them, so exactly one of
+    // the two sees the other's mark. The session stays, listed as ended,
+    // until it is dismissed: a client told of the exit may go away before
+    // its user sees it. One dismissed while running goes now.
+    let mut map = lock(&core.sessions);
+    let mut sink = lock(&session.sink);
+    match serde_json::to_vec(&exited) {
+        Ok(body) => sink.send(Tag::Exit, &body),
+        Err(e) => log!("hylla-sessions: encoding exit of {}: {e}", session.pid),
+    }
+    sink.exited = Some(exited);
+    let closed = session.closed.load(Ordering::Acquire);
+    if closed && map.get(name).is_some_and(|s| Arc::ptr_eq(s, session)) {
+        map.remove(name);
+    }
+    drop(map);
+    if let Some((_, stream)) = sink.client.take() {
+        shutdown(&stream);
+    }
+}
+
+fn kill(child: &mut std::process::Child) {
+    if let Err(e) = child.kill() {
+        log!("hylla-sessions: killing pid {}: {e}", child.id());
+    }
+    if let Err(e) = child.wait() {
+        log!("hylla-sessions: reaping pid {}: {e}", child.id());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello(stream: &mut UnixStream) {
+        proto::write_json(stream, Tag::Hello, &Hello { protocol: PROTOCOL }).unwrap();
+    }
+
+    fn second() -> Timeouts {
+        Timeouts {
+            client_write: Duration::from_secs(1),
+            open: Duration::from_secs(1),
+            input: Duration::from_secs(1),
+        }
+    }
+
+    /// A core with one session, "s", whose "terminal" is `/dev/null` opened
+    /// for reading only: every write fails with EBADF and every resize with
+    /// ENOTTY, terminal errors that are not EIO. No socket of its own.
+    fn null_session() -> (Arc<Core>, Arc<Session>) {
+        let core = Arc::new(Core::new(second(), None));
+        let (session, _output) = Session::new(
+            0,
+            File::open("/dev/null").unwrap(),
+            Ring::new(1024),
+            ExitSource::Child(Mutex::new(None)),
+            None,
+        )
+        .unwrap();
+        lock(&core.sessions).insert("s".into(), session.clone());
+        (core, session)
+    }
+
+    fn open_s() -> Open {
+        Open {
+            session: "s".into(),
+            argv: vec!["/bin/sh".into()],
+            cwd: None,
+            env: vec![],
+            cols: 80,
+            rows: 24,
+            ring_bytes: 1024,
+        }
+    }
+
+    /// A zero open timeout drops every connection before its first byte, and a
+    /// zero input timeout ends a client at the first full input queue; both
+    /// are refused before anything is bound.
+    #[test]
+    fn a_zero_timeout_of_any_kind_is_refused_before_binding() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let second = Duration::from_secs(1);
+        let config = |write, open, input| Config {
+            socket: socket.clone(),
+            client_write_timeout: write,
+            open_timeout: open,
+            input_timeout: input,
+            relaunch: None,
+        };
+        assert!(matches!(
+            Daemon::bind(config(Duration::ZERO, second, second)),
+            Err(DaemonError::ZeroWriteTimeout)
+        ));
+        assert!(matches!(
+            Daemon::bind(config(second, Duration::ZERO, second)),
+            Err(DaemonError::ZeroOpenTimeout)
+        ));
+        assert!(matches!(
+            Daemon::bind(config(second, second, Duration::ZERO)),
+            Err(DaemonError::ZeroInputTimeout)
+        ));
+        assert!(!socket.exists(), "a refused config still bound {socket:?}");
+    }
+
+    /// A terminal failure that is not the shell going away ends the client
+    /// with the reason; a bare close would read as a dead daemon.
+    #[test]
+    fn a_terminal_write_that_fails_ends_the_client_with_the_reason_not_a_bare_close() {
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        // Before the daemon end closes: macOS refuses setsockopt after that.
+        client_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        // Opened for reading only, so every write fails with EBADF: a
+        // terminal error that is not EIO.
+        let (core, session) = null_session();
+        hello(&mut client_end);
+        proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+        proto::write_frame(&mut client_end, Tag::Input, b"x").unwrap();
+        let server = thread::spawn(move || serve_client(1, daemon_end, &core));
+        let mut tags = Vec::new();
+        let refused = loop {
+            match proto::read_frame(&mut client_end).unwrap() {
+                Some((Tag::Refused, body)) => {
+                    break proto::parse::<Refused>(Tag::Refused, &body).unwrap();
+                }
+                Some((tag, _)) => tags.push(tag),
+                None => panic!("a bare close after {tags:?}"),
+            }
+        };
+        assert_eq!(tags, [Tag::Attached, Tag::Replay]);
+        assert!(
+            refused
+                .message
+                .contains("writing input to the terminal of pid 0"),
+            "{refused:?}"
+        );
+        server.join().unwrap().unwrap();
+        assert!(
+            lock(&session.sink).client.is_none(),
+            "the client still holds the session"
+        );
+    }
+
+    /// The resize path's own terminal failure takes the same route as input:
+    /// a reason, never a bare close.
+    #[test]
+    fn a_terminal_resize_that_fails_ends_the_client_with_the_reason_not_a_bare_close() {
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        // Before the daemon end closes: macOS refuses setsockopt after that.
+        client_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        // Not a terminal, so TIOCSWINSZ fails with ENOTTY: not EIO.
+        let (core, session) = null_session();
+        hello(&mut client_end);
+        proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+        proto::write_json(&mut client_end, Tag::Resize, &Resize { cols: 90, rows: 30 }).unwrap();
+        let server = thread::spawn(move || serve_client(1, daemon_end, &core));
+        let mut tags = Vec::new();
+        let refused = loop {
+            match proto::read_frame(&mut client_end).unwrap() {
+                Some((Tag::Refused, body)) => {
+                    break proto::parse::<Refused>(Tag::Refused, &body).unwrap();
+                }
+                Some((tag, _)) => tags.push(tag),
+                None => panic!("a bare close after {tags:?}"),
+            }
+        };
+        assert_eq!(tags, [Tag::Attached, Tag::Replay]);
+        assert!(
+            refused.message.contains("resizing the terminal of pid 0"),
+            "{refused:?}"
+        );
+        server.join().unwrap().unwrap();
+        assert!(
+            lock(&session.sink).client.is_none(),
+            "the client still holds the session"
+        );
+    }
+
+    /// Where in a connection a bad frame arrives.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Stage {
+        /// As the first frame, in place of `Hello`.
+        Hello,
+        /// After `Hello`, in place of the request.
+        Request,
+        /// After `Hello` and an `Open` that attached.
+        Attached,
+    }
+
+    /// Serves one connection that sends `bad` at `stage`, and returns the
+    /// frames it got before the refusal that ended it.
+    fn refused_for(stage: Stage, bad: &[u8]) -> (Vec<Tag>, Refused, Arc<Session>) {
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        // Before the daemon end closes: macOS refuses setsockopt after that.
+        client_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (core, session) = null_session();
+        if stage != Stage::Hello {
+            hello(&mut client_end);
+        }
+        if stage == Stage::Attached {
+            proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+        }
+        client_end.write_all(bad).unwrap();
+        let server = thread::spawn(move || serve_client(1, daemon_end, &core));
+        let mut tags = Vec::new();
+        let refused = loop {
+            match proto::read_frame(&mut client_end).unwrap() {
+                Some((Tag::Refused, body)) => {
+                    break proto::parse::<Refused>(Tag::Refused, &body).unwrap();
+                }
+                Some((tag, _)) => tags.push(tag),
+                None => panic!("a bare close after {tags:?} for {bad:?}"),
+            }
+        };
+        // The daemon still logs what it could not read.
+        assert!(server.join().unwrap().is_err(), "{refused:?}");
+        (tags, refused, session)
+    }
+
+    fn frame(tag: Tag, payload: &[u8]) -> Vec<u8> {
+        let mut wire = Vec::new();
+        proto::write_frame(&mut wire, tag, payload).unwrap();
+        wire
+    }
+
+    /// The daemon outlives the app, so a newer app's frames reach an older
+    /// daemon; each way a frame can be unreadable ends with the reason.
+    #[test]
+    fn a_frame_the_daemon_cannot_read_is_refused_with_the_reason_before_and_after_attaching() {
+        let too_large = [Tag::Input as u8, 0xff, 0xff, 0xff, 0xff];
+        let attached = [
+            (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
+            (frame(Tag::Open, b"{}"), "expected a Input frame, got Open"),
+            (frame(Tag::Resize, b"{"), "Resize frame is not valid JSON"),
+            (too_large.to_vec(), "exceeds the"),
+        ];
+        for (bad, why) in attached {
+            let (tags, refused, session) = refused_for(Stage::Attached, &bad);
+            assert_eq!(tags, [Tag::Attached, Tag::Replay], "{why}");
+            assert!(
+                refused.message.contains(why) && refused.message.contains("keeps running"),
+                "{why}: {refused:?}"
+            );
+            assert!(
+                lock(&session.sink).client.is_none(),
+                "{why}: the client still holds the session"
+            );
+        }
+        let request = [
+            (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
+            (frame(Tag::Input, b"x"), "expected a Open frame, got Input"),
+            (frame(Tag::Open, b"{"), "Open frame is not valid JSON"),
+            (frame(Tag::Dismiss, b"{"), "Dismiss frame is not valid JSON"),
+            (too_large.to_vec(), "exceeds the"),
+        ];
+        for (bad, why) in request {
+            let (tags, refused, _) = refused_for(Stage::Request, &bad);
+            assert_eq!(tags, [], "{why}");
+            assert!(refused.message.contains(why), "{why}: {refused:?}");
+        }
+        let greeting = [
+            (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
+            (frame(Tag::Open, b"{}"), "expected a Hello frame, got Open"),
+            (frame(Tag::Hello, b"{"), "Hello frame is not valid JSON"),
+            (too_large.to_vec(), "exceeds the"),
+        ];
+        for (bad, why) in greeting {
+            let (tags, refused, _) = refused_for(Stage::Hello, &bad);
+            assert_eq!(tags, [], "{why}");
+            assert!(refused.message.contains(why), "{why}: {refused:?}");
+        }
+    }
+
+    /// A client of another protocol is told the daemon's own and its pid,
+    /// and nothing it sends after its `Hello` is read: a request whose shape
+    /// changed between versions must never be half understood.
+    #[test]
+    fn a_client_of_another_protocol_gets_a_mismatch_and_nothing_else_is_read() {
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        // Before the daemon end closes: macOS refuses setsockopt after that.
+        client_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        proto::write_json(
+            &mut client_end,
+            Tag::Hello,
+            &Hello {
+                protocol: PROTOCOL + 1,
+            },
+        )
+        .unwrap();
+        proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+        // A daemon that wrongly served this request waits for input once
+        // attached; the end of input ends its loop instead.
+        client_end.shutdown(Shutdown::Write).unwrap();
+        let core = Arc::new(Core::new(second(), None));
+        serve_client(1, daemon_end, &core).unwrap();
+        assert!(
+            lock(&core.sessions).is_empty(),
+            "the request after it was read"
+        );
+        let (tag, body) = proto::read_frame(&mut client_end).unwrap().unwrap();
+        assert_eq!(tag, Tag::Mismatch);
+        let theirs: Mismatch = proto::parse(tag, &body).unwrap();
+        assert_eq!(
+            theirs,
+            Mismatch {
+                protocol: PROTOCOL,
+                pid: std::process::id(),
+            }
+        );
+        assert!(proto::read_frame(&mut client_end).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_thread_that_cannot_start_refuses_its_one_client_by_name() {
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        // Before the daemon end closes: macOS refuses setsockopt after that.
+        client_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        // What std does when the OS will not start a thread: the job is
+        // dropped unrun and the error comes back.
+        spawn_or_refuse(
+            7,
+            daemon_end,
+            |job| {
+                drop(job);
+                Err(io::Error::from_raw_os_error(libc::EAGAIN))
+            },
+            |_| panic!("the work was not supposed to run"),
+        );
+        let (tag, body) = proto::read_frame(&mut client_end).unwrap().unwrap();
+        assert_eq!(tag, Tag::Refused);
+        let refused: Refused = proto::parse(tag, &body).unwrap();
+        assert!(
+            refused.message.contains("cannot start a thread"),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_peer_is_served_only_when_it_runs_as_the_daemons_own_user() {
+        let (daemon_end, _client_end) = UnixStream::pair().unwrap();
+        // SAFETY: geteuid takes no arguments and cannot fail.
+        let own = unsafe { libc::geteuid() };
+        assert_eq!(peer_uid(&daemon_end).unwrap(), own);
+        assert_eq!(check_peer(&daemon_end, own), Ok(()));
+        let other = own.wrapping_add(1);
+        let refused = check_peer(&daemon_end, other).unwrap_err();
+        assert!(
+            refused.contains(&format!("serves only uid {other}"))
+                && refused.contains(&format!("from uid {own}")),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn another_users_connection_gets_a_refusal_and_its_request_is_never_read() {
+        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+        // Before the daemon end closes: macOS refuses setsockopt after that.
+        client_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        // A daemon that wrongly serves this peer then waits for input; the
+        // timeout turns that into a failure instead of a hang.
+        daemon_end
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+        // A daemon that wrongly served this peer clears the read timeout once
+        // attached; the end of input ends its loop instead.
+        client_end.shutdown(Shutdown::Write).unwrap();
+        let mut core = Core::new(second(), None);
+        core.uid = core.uid.wrapping_add(1);
+        let core = Arc::new(core);
+        serve_client(1, daemon_end, &core).unwrap();
+        assert!(lock(&core.sessions).is_empty(), "a session was opened");
+        let (tag, _) = proto::read_frame(&mut client_end).unwrap().unwrap();
+        assert_eq!(tag, Tag::Refused);
+    }
+}
