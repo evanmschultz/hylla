@@ -784,6 +784,7 @@ fn render_from_tools(root: &Path) -> Result<[(&'static str, String); 2]> {
         &standard,
         &mut texts,
     )?;
+    stale_undeclared(&npm)?;
     let hylla = HYLLA_FILES
         .iter()
         .map(|f| own_text(root, f, f, &mut texts))
@@ -1037,6 +1038,59 @@ fn npm_items(listing: &Value) -> Result<Vec<(&str, &Value)>> {
     Ok(out)
 }
 
+/// npm packages whose manifest names no licence: `(name, version, SPDX id, where it was read)`.
+/// Each licence is the one the package's own shipped licence file grants, read at that version.
+///
+/// pnpm guesses such a licence from a file it looks up by upper-case names. A case-insensitive
+/// disk (macOS) finds khroma's `license` that way and a case-sensitive one (Linux) does not, so
+/// its guess, and the page with it, would differ by host. Whether a package belongs here is
+/// decided by its manifest instead, which reads the same everywhere.
+const UNDECLARED_NPM: [(&str, &str, &str, &str); 1] = [(
+    "khroma",
+    "2.1.0",
+    "MIT",
+    "https://github.com/fabiospampinato/khroma/blob/v2.1.0/license",
+)];
+
+/// Whether an npm manifest names its licence, in the current `license` form or the old
+/// `licenses` list.
+fn manifest_names_licence(manifest: &Value) -> bool {
+    str_field(manifest, "license").is_some()
+        || manifest.get("license").is_some_and(Value::is_object)
+        || manifest["licenses"]
+            .as_array()
+            .is_some_and(|l| !l.is_empty())
+}
+
+/// The licence [`UNDECLARED_NPM`] records for a package whose manifest names none.
+fn undeclared_npm_licence(name: &str, version: &str) -> Result<&'static str> {
+    UNDECLARED_NPM
+        .iter()
+        .find(|(n, v, ..)| *n == name && *v == version)
+        .map(|(.., spdx, _)| *spdx)
+        .with_context(|| {
+            format!(
+                "npm package {name} {version} declares no licence in its package.json; read the \
+                 licence file it ships and record it in UNDECLARED_NPM with where it was read"
+            )
+        })
+}
+
+/// An [`UNDECLARED_NPM`] row the app no longer ships fails the run: a licence read for one
+/// version must be read again before it stands for another.
+fn stale_undeclared(npm: &[Entry]) -> Result<()> {
+    match UNDECLARED_NPM
+        .iter()
+        .find(|(n, v, ..)| !npm.iter().any(|e| e.name == *n && e.version == *v))
+    {
+        Some((name, version, ..)) => bail!(
+            "UNDECLARED_NPM records {name} {version}, which the app no longer ships; remove the \
+             row, and read the licence file of any version that replaced it"
+        ),
+        None => Ok(()),
+    }
+}
+
 /// One entry for an installed package at `path`, whose own `package.json` gives its version.
 fn npm_entry(
     group: &str,
@@ -1046,14 +1100,18 @@ fn npm_entry(
     texts: &mut Texts,
 ) -> Result<Entry> {
     let name = str_field(item, "name").context("an npm package with no name")?;
-    let license = str_field(item, "license").unwrap_or(group);
-    if license.eq_ignore_ascii_case("unknown") {
-        bail!("npm package {name} declares no licence; the page cannot state its terms");
-    }
     let manifest: Value = serde_json::from_str(&read_text(&path.join("package.json"))?)
         .with_context(|| format!("npm package {name}: parsing its package.json"))?;
     let version = str_field(&manifest, "version")
         .with_context(|| format!("npm package {name} at {} has no version", path.display()))?;
+    let license = if manifest_names_licence(&manifest) {
+        str_field(item, "license").unwrap_or(group)
+    } else {
+        undeclared_npm_licence(name, version)?
+    };
+    if license.eq_ignore_ascii_case("unknown") {
+        bail!("npm package {name} declares no licence; the page cannot state its terms");
+    }
     let who = format!("{name} {version}");
     let declared = npm_declared_file(&manifest);
     let (refs, standard_text) = texts_of(
@@ -1781,7 +1839,7 @@ mod tests {
         ] {
             let dir = nm.path().join(name);
             std::fs::create_dir_all(&dir).unwrap();
-            let mut manifest = json!({"name": name, "version": "1.0.0"});
+            let mut manifest = json!({"name": name, "version": "1.0.0", "license": "MIT"});
             manifest
                 .as_object_mut()
                 .unwrap()
@@ -2218,13 +2276,14 @@ mod tests {
         );
     }
 
-    /// An installed npm package: `node_modules/<name>` with a package.json and `files`.
+    /// An installed npm package: `node_modules/<name>` with a package.json naming the MIT licence
+    /// [`listing`] reports for it, and `files`.
     fn installed(nm: &Path, name: &str, version: &str, files: &[(&str, &str)]) -> PathBuf {
         let dir = nm.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("package.json"),
-            json!({"name": name, "version": version}).to_string(),
+            json!({"name": name, "version": version, "license": "MIT"}).to_string(),
         )
         .unwrap();
         for (f, body) in files {
@@ -2303,6 +2362,70 @@ mod tests {
         let versions: Vec<&str> = got.iter().map(|e| e.version.as_str()).collect();
         assert_eq!(versions, ["18.3.1", "19.0.0"]);
         assert!(got.iter().all(|e| e.license == "MIT" && !e.has_standard()));
+    }
+
+    /// A package whose manifest names no licence, shipping a lower-case `license` file: pnpm
+    /// reports it unknown on a case-sensitive disk and guesses it on a case-insensitive one. The
+    /// entry is the recorded licence either way, with the package's own file as its text.
+    #[test]
+    fn a_manifest_naming_no_licence_takes_the_recorded_one_whatever_pnpm_guessed() {
+        let (_d, standard, mut texts) = standard();
+        let nm = tempfile::tempdir().unwrap();
+        let dir = nm.path().join("khroma");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            json!({"name": "khroma", "version": "2.1.0"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("license"), MIT_BODY).unwrap();
+        for guessed in ["Unknown", "MIT"] {
+            let item = json!({"name": "khroma", "license": guessed});
+            let e = npm_entry(guessed, &item, &dir, &standard, &mut texts).unwrap();
+            assert_eq!(e.license, "MIT", "pnpm said {guessed}");
+            assert_eq!(
+                e.texts.iter().map(|t| t.file.as_str()).collect::<Vec<_>>(),
+                ["license"],
+                "pnpm said {guessed}"
+            );
+        }
+    }
+
+    /// No record, no guess: an unread licence never reaches the page.
+    #[test]
+    fn a_manifest_naming_no_licence_with_no_record_fails_naming_the_table() {
+        let (_d, standard, mut texts) = standard();
+        let nm = tempfile::tempdir().unwrap();
+        let dir = installed(nm.path(), "nameless", "1.0.0", &[("LICENSE", MIT_BODY)]);
+        std::fs::write(
+            dir.join("package.json"),
+            json!({"name": "nameless", "version": "1.0.0"}).to_string(),
+        )
+        .unwrap();
+        let item = json!({"name": "nameless", "license": "MIT"});
+        let err = npm_entry("MIT", &item, &dir, &standard, &mut texts)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("nameless 1.0.0") && err.contains("UNDECLARED_NPM"),
+            "{err}"
+        );
+    }
+
+    /// A record whose version the app stopped shipping fails: it was read for that version only.
+    #[test]
+    fn a_record_for_a_version_the_app_no_longer_ships_fails() {
+        let entry = |version: &str| Entry {
+            name: "khroma".to_owned(),
+            version: version.to_owned(),
+            license: "MIT".to_owned(),
+            url: None,
+            texts: vec![],
+            authors: vec![],
+        };
+        stale_undeclared(&[entry("2.1.0")]).unwrap();
+        let err = stale_undeclared(&[entry("2.2.0")]).unwrap_err().to_string();
+        assert!(err.contains("khroma 2.1.0"), "{err}");
     }
 
     #[test]

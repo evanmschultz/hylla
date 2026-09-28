@@ -104,11 +104,27 @@ impl Conn {
     }
 
     fn write(&mut self, tag: Tag, payload: &[u8]) -> Result<(), ClientError> {
-        proto::write_frame(&mut self.stream, tag, payload).map_err(|e| classify(e, self.timeout))
+        proto::write_frame(&mut self.stream, tag, payload).map_err(|e| self.unsent(e))
     }
 
     fn write_json<T: serde::Serialize>(&mut self, tag: Tag, value: &T) -> Result<(), ClientError> {
-        proto::write_json(&mut self.stream, tag, value).map_err(|e| classify(e, self.timeout))
+        proto::write_json(&mut self.stream, tag, value).map_err(|e| self.unsent(e))
+    }
+
+    /// A daemon that answers before reading the whole request — one of another
+    /// protocol, or one refusing this peer — closes straight after, so the rest
+    /// of the request can meet a closed socket while that answer already waits
+    /// to be read. The answer is the reason; a bare close is only what is left
+    /// when there is none.
+    fn unsent(&mut self, e: ProtoError) -> ClientError {
+        match classify(e, self.timeout) {
+            ClientError::DaemonGone => match self.frame() {
+                Err(mismatch @ ClientError::ProtocolMismatch { .. }) => mismatch,
+                Ok((Tag::Refused, body)) => refused(&body),
+                _ => ClientError::DaemonGone,
+            },
+            other => other,
+        }
     }
 }
 
@@ -685,6 +701,59 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    /// A daemon that answers the greeting and closes before the request is
+    /// written: the request meets a closed socket, and the answer already
+    /// waiting is still what the caller is told.
+    #[test]
+    fn an_answer_that_closed_the_socket_before_the_request_is_still_reported() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (closed, gone) = std::sync::mpsc::channel();
+        let daemon = thread::spawn(move || {
+            let theirs = Mismatch {
+                protocol: PROTOCOL + 1,
+                pid: 4242,
+            };
+            let why = Refused {
+                message: "another user's client".into(),
+            };
+            let answers = [
+                (Tag::Mismatch, serde_json::to_vec(&theirs).unwrap()),
+                (Tag::Refused, serde_json::to_vec(&why).unwrap()),
+            ];
+            for (tag, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (hello, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                assert_eq!(hello, Tag::Hello);
+                proto::write_frame(&mut stream, tag, &body).unwrap();
+                drop(stream);
+                closed.send(()).unwrap();
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        let request = || {
+            let mut conn = Conn::connect(&socket, timeout).unwrap();
+            gone.recv_timeout(timeout).unwrap();
+            conn.write_json(Tag::Open, &shell())
+                .and_then(|()| conn.frame())
+                .map(drop)
+        };
+        match request() {
+            Err(ClientError::ProtocolMismatch {
+                daemon,
+                client,
+                pid,
+            }) => assert_eq!((daemon, client, pid), (PROTOCOL + 1, PROTOCOL, 4242)),
+            other => panic!("{other:?}"),
+        }
+        match request() {
+            Err(ClientError::Refused(message)) => assert_eq!(message, "another user's client"),
+            other => panic!("{other:?}"),
+        }
+        daemon.join().unwrap();
     }
 
     /// A moved client sends the rest of its input and closes its side on the
