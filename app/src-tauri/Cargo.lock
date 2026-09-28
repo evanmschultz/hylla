@@ -4168,7 +4168,9 @@ dependencies = [
  "futures",
  "hylla-model",
  "hylla-storage",
+ "mapeq",
  "serde",
+ "serde_json",
  "thiserror 2.0.20",
  "tokio",
 ]
@@ -5237,6 +5239,10 @@ dependencies = [
  "time",
  "uuid",
 ]
+
+[[package]]
+name = "mapeq"
+version = "0.0.1"
 
 [[package]]
 name = "markup5ever"
