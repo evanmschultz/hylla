@@ -15265,3 +15265,18 @@ launch directory; a dotfile edited by the CLI install; a licence list shipped wi
 
 Broken if: a raw key name in phone copy; an undeclared sessions timeout; a per-clone act lock;
 `.jsonl` refused in a code repo; an attachment message naming a setting nothing can set.
+
+## DL-411 · LANE BUILDS: SEEDS YES, SCCACHE NO, BUILD ONLY WHAT YOU TOUCH (dev-ruled 2026-09-27, board 5e98ee1a)
+
+Measured: warm seeds share all 598 registry units; every lane still compiles our own 35 crates
+(281 units) because cargo keys them by source path. sccache 0.18.0 gave ZERO cross-lane reuse: its
+Rust key includes the source path and `CARGO_TARGET_DIR`, and `SCCACHE_BASEDIRS` is ignored for
+Rust. The developer chose option A.
+
+1. Lanes are minted from seeds (`lanes.py new`); sccache is removed from the tooling and the host.
+2. Agents build and test only the crates they touch (`-p`), widening to the workspace only when the
+   change requires it; the pre-push gate stays the full check.
+3. A shared build dir across lanes stays rejected (false greens). A same-path trick is not adopted.
+
+Broken if: a lane minted without a seed; sccache reintroduced without new measurements; one target
+dir shared by two lanes.
