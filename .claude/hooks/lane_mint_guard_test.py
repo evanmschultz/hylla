@@ -32,6 +32,10 @@ DENIED = [
     "true&&git worktree add x",
     "bash -c 'git worktree add x'",
     "sh -c \"cd /r && git -C . worktree add x\"",
+    "python3 -B .claude/tools/lanes.py new x --allow-stale-seed",
+    "CASCADE_MIN_FREE_GIB=8 python3 -B .claude/tools/lanes.py new x --allow-stale-seed > log 2>&1",
+    "for j in a b; do python3 -B lanes.py new $j --allow-stale-seed; done",
+    "bash -c 'python3 -B lanes.py new x --allow-stale-seed'",
 ]
 
 ALLOWED = [
@@ -43,6 +47,10 @@ ALLOWED = [
     "git log --oneline -1",
     "board.py comment abc --body \"lanes made with a bare 'git worktree add' built cold\"",
     "git commit -m 'refuse git worktree add'",
+    "python3 -B .claude/tools/lanes.py seed refresh",
+    "rg -n 'allow.stale' .claude/tools/lanes.py",
+    "board.py comment abc --body \"never pass --allow-stale-seed\"",
+    "git commit -m 'refuse --allow-stale-seed'",
 ]
 
 
