@@ -502,7 +502,7 @@ pub struct CardWriteOutput {
 /// already on the board.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NotifyOutcome {
-    /// `sent`, `disabled` or `failed`.
+    /// `sent`, `disabled`, `off` or `failed`.
     pub status: NotifyStatus,
     /// Why it failed; present only for `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -517,6 +517,8 @@ pub enum NotifyStatus {
     Sent,
     /// The declaration turns pushes off; nothing was sent.
     Disabled,
+    /// The developer turned phone notices for questions off; nothing was sent.
+    Off,
     /// The push failed; `error` says why.
     Failed,
 }
@@ -1052,6 +1054,44 @@ impl HyllaServer {
             .ok_or(CardToolError::NotifyNotConfigured { tool })
     }
 
+    /// Pushes `question` unless the developer's declared notices turn phone
+    /// questions off. Read per push, so a change in the app applies to the
+    /// next question. A serve holding no `settings.db` has no such choice and
+    /// pushes as its sink declares.
+    async fn push_question_if_wanted(
+        &self,
+        notify: &hylla_config::NotifyConfig,
+        question: &WorkNode,
+    ) -> NotifyOutcome {
+        if let Some(settings) = self.settings.as_ref() {
+            match settings.notices().await {
+                Ok(Some(notices)) if !notices.phone.question => {
+                    return NotifyOutcome {
+                        status: NotifyStatus::Off,
+                        error: None,
+                    };
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return NotifyOutcome {
+                        status: NotifyStatus::Failed,
+                        error: Some(format!(
+                            "the `{}` setting is missing, so nothing was sent; set Notices again in the app's Settings",
+                            hylla_settings::NOTICES_KEY
+                        )),
+                    };
+                }
+                Err(e) => {
+                    return NotifyOutcome {
+                        status: NotifyStatus::Failed,
+                        error: Some(e.to_string()),
+                    };
+                }
+            }
+        }
+        push_question(notify, self.question_link(), question).await
+    }
+
     pub(crate) async fn run_question_ask(
         &self,
         params: QuestionAskParams,
@@ -1082,7 +1122,7 @@ impl HyllaServer {
             )
             .await
             .map_err(refuse)?;
-        let pushed = push_question(notify, self.question_link(), &question).await;
+        let pushed = self.push_question_if_wanted(notify, &question).await;
         Ok(CardWriteOutput {
             node_id: question.id.to_string(),
             key,
@@ -1143,7 +1183,7 @@ impl HyllaServer {
                     )
                     .await
                     .map_err(refuse)?;
-                let pushed = push_question(notify, self.question_link(), &asked).await;
+                let pushed = self.push_question_if_wanted(notify, &asked).await;
                 (asked, Some(pushed))
             }
         };

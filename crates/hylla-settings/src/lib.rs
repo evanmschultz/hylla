@@ -43,6 +43,7 @@ mod lsp;
 mod lsp_session;
 mod migrate;
 mod node_type;
+mod notices;
 mod phone_link;
 mod phone_link_addresses;
 mod profile_name;
@@ -104,6 +105,7 @@ pub use lsp_session::{
 };
 pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
+pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
     InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning, TailscaleLookup,
     is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
