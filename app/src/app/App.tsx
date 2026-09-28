@@ -608,9 +608,19 @@ export default function App() {
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
   // A tapped question push lands on the board; the board opens the question.
+  // On the phone the board is a tab, and closing the question goes back to the
+  // tab the push took the reader from, if it is still there.
   useOpenBoardOnLinkedQuestion(
     () => openHyllaFeature("kanban"),
     activeTab?.kind === "kanban",
+    compact
+      ? () => {
+          const from = activeId;
+          return () => {
+            if (tabsRef.current.some((t) => t.id === from)) setActiveId(from);
+          };
+        }
+      : undefined,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });

@@ -5,20 +5,24 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const pool = vi.hoisted(() => {
+  const resized = new Set<() => void>();
   const term = {
     cols: 80,
     rows: 24,
     options: { fontSize: 14 } as { fontSize: number },
     buffer: { active: { cursorX: 0, cursorY: 0 } },
     onCursorMove: () => ({ dispose: () => {} }),
-    onResize: () => ({ dispose: () => {} }),
+    onResize: (fn: () => void) => {
+      resized.add(fn);
+      return { dispose: () => resized.delete(fn) };
+    },
     _core: {
       _renderService: {
         dimensions: { css: { cell: { width: 8.4, height: 17.5 } } },
       },
     },
   };
-  return { term };
+  return { term, resized };
 });
 
 vi.mock("./rendererPool", () => ({
@@ -33,9 +37,38 @@ vi.mock("./useTerminalSession", () => ({
   },
 }));
 
+const prefs = vi.hoisted(() => {
+  const base = {
+    terminalFontSize: 13,
+    phoneTerminalFontSize: 13,
+    terminalFontFamily: "",
+    terminalLetterSpacing: 0,
+  };
+  const listeners = new Set<
+    (now: Record<string, unknown>, before: Record<string, unknown>) => void
+  >();
+  return { base, now: { ...base } as Record<string, unknown>, listeners };
+});
+
+/** A settings write, as the store makes one: subscribers hear it at once. */
+function setPrefs(patch: Record<string, unknown>): void {
+  const before = prefs.now;
+  prefs.now = { ...before, ...patch };
+  for (const fn of [...prefs.listeners]) fn(prefs.now, before);
+}
+
 vi.mock("@/modules/settings/preferences", () => ({
   usePreferencesStore: {
-    getState: () => ({ terminalFontSize: 13, phoneTerminalFontSize: 13 }),
+    getState: () => prefs.now,
+    subscribe: (
+      fn: (
+        now: Record<string, unknown>,
+        before: Record<string, unknown>,
+      ) => void,
+    ) => {
+      prefs.listeners.add(fn);
+      return () => prefs.listeners.delete(fn);
+    },
   },
 }));
 
@@ -55,8 +88,27 @@ beforeAll(async () => {
 
 afterEach(() => {
   pool.term.options.fontSize = 14;
+  pool.term.cols = 80;
+  pool.term.rows = 24;
+  pool.term._core._renderService.dimensions.css.cell = {
+    width: 8.4,
+    height: 17.5,
+  };
   said.screens.length = 0;
+  prefs.now = { ...prefs.base };
 });
+
+const frame = () =>
+  act(async () => {
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+  });
+
+/** Every screen said for `leaf`, once each, in the order first said. */
+const distinct = (leaf: number) => [
+  ...new Set(
+    said.screens.filter(([l]) => l === leaf).map(([, c, r]) => `${c}x${r}`),
+  ),
+];
 
 const two = (gap: number) => [
   { clientX: 0, clientY: 0 },
@@ -100,6 +152,121 @@ describe("useMirrorFit screen", () => {
     });
 
     expect(said.screens[said.screens.length - 1]).toEqual([7, 51, 43]);
+  });
+
+  /**
+   * Taking control resizes the terminal to this screen, the grid redraws at a
+   * new font, and the renderer's cell rounds differently at that font. A screen
+   * measured again from that cell differs by a column, and while this phone has
+   * control every such echo resizes the PTY again: a storm, not one resize.
+   */
+  it("says one screen through the grid moving and the cell re-measuring", async () => {
+    await mount();
+    expect(distinct(1)).toHaveLength(1);
+    const [cols, rows] = distinct(1)[0].split("x").map(Number);
+
+    for (const cell of [
+      { width: 8.0, height: 16.9 },
+      { width: 8.7, height: 18.1 },
+    ]) {
+      pool.term.cols = cols;
+      pool.term.rows = rows;
+      pool.term._core._renderService.dimensions.css.cell = cell;
+      for (const fn of [...pool.resized]) fn();
+      await frame();
+    }
+
+    expect(distinct(1)).toHaveLength(1);
+  });
+
+  it("says the screen again when the view itself changes size", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const box = { width: 390, height: 700 };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "clientWidth", { get: () => box.width });
+    Object.defineProperty(el, "clientHeight", { get: () => box.height });
+    document.body.append(el);
+    renderHook(() => useMirrorFit(2, true, { current: el }));
+    await frame();
+
+    box.width = 844;
+    box.height = 350;
+    for (const fn of [...pool.resized]) fn();
+    await frame();
+
+    expect(distinct(2)).toHaveLength(2);
+  });
+
+  /**
+   * A new font family or letter spacing changes how many columns this screen
+   * holds at the same size and box. The desktop takes the screen said last the
+   * moment this phone takes control, so a screen measured at the old face
+   * leaves the take-over at a width this phone cannot show.
+   */
+  it("says the screen again when the reader's font face or spacing changes", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    renderHook(() => useMirrorFit(3, true, { current: view(390, 700) }));
+    await frame();
+    expect(distinct(3)).toHaveLength(1);
+
+    for (const [pref, value, width] of [
+      ["terminalFontFamily", "Wide Mono", 11.2],
+      ["terminalLetterSpacing", 2, 13.5],
+    ] as const) {
+      prefs.now = { ...prefs.now, [pref]: value };
+      const at = pool.term.options.fontSize;
+      pool.term._core._renderService.dimensions.css.cell = {
+        width: (width / 14) * at,
+        height: (17.5 / 14) * at,
+      };
+      for (const fn of [...pool.resized]) fn();
+      await frame();
+    }
+
+    expect(distinct(3)).toHaveLength(3);
+  });
+
+  /**
+   * A mirrored grid is never refit, so a new face or spacing resizes nothing and
+   * fires none of the grid's own events: the setting is the only signal there
+   * is. Each change is said once, on the next frame.
+   */
+  it("re-measures on the setting itself, with no grid event to prompt it", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    renderHook(() => useMirrorFit(4, true, { current: view(390, 700) }));
+    await frame();
+    expect(distinct(4)).toHaveLength(1);
+
+    for (const [pref, value, width] of [
+      ["terminalFontFamily", "Wide Mono", 11.2],
+      ["terminalLetterSpacing", 2, 13.5],
+    ] as const) {
+      const at = pool.term.options.fontSize;
+      pool.term._core._renderService.dimensions.css.cell = {
+        width: (width / 14) * at,
+        height: (17.5 / 14) * at,
+      };
+      setPrefs({ [pref]: value });
+      await frame();
+    }
+
+    expect(distinct(4)).toHaveLength(3);
+    expect(said.screens.filter(([l]) => l === 4)).toHaveLength(3);
+  });
+
+  it("does not re-measure for a setting that leaves the cell alone", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    renderHook(() => useMirrorFit(5, true, { current: view(390, 700) }));
+    await frame();
+    pool.term._core._renderService.dimensions.css.cell = {
+      width: 8.0,
+      height: 16.9,
+    };
+
+    setPrefs({ terminalScrollback: 5000 });
+    await frame();
+
+    expect(distinct(5)).toHaveLength(1);
   });
 });
 

@@ -424,6 +424,73 @@ describe("mobile entry", () => {
     expect(screen.queryByRole("textbox", { name: /pairing link/i })).toBe(null);
   });
 
+  // Typing the old link lost belongs to the old pairing: under a new desktop it
+  // would read as that desktop's.
+  it("clears the typing band when the desktop is forgotten and when a phone pairs again", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    // After the reset, so it is the same module the fresh app reads.
+    const notices = await import("@/lib/remote/linkStatus");
+
+    // Every session attached under a pairing ends through this signal.
+    let ended = 0;
+    notices.onPairingEnd(() => {
+      ended += 1;
+    });
+
+    render(<MobileApp />);
+    await screen.findByText(/connecting to desktop/i);
+    const lost = "Typing in desktop 7 was not sent.";
+    act(() => notices.sayLinkNotice("pty:7", lost));
+    const shownBeforeForget = screen.queryByText(lost) !== null;
+
+    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /forget desktop/i }));
+    await screen.findByRole("textbox", { name: /pairing link/i });
+    const afterForget = [notices.linkNotices(), ended];
+
+    // One more line lands late, from the session the forget tore down.
+    act(() => notices.sayLinkNotice("pty:7", lost));
+    await pairWith(LINK);
+    await screen.findByText(/connecting to desktop/i);
+
+    expect([
+      shownBeforeForget,
+      afterForget,
+      notices.linkNotices(),
+      ended,
+      screen.queryByText(lost),
+    ]).toEqual([true, [[], 1], [], 2, null]);
+  });
+
+  // The pairing is still there when the forget fails, so what it lost is still
+  // the reader's to see, and nothing attached under it may end.
+  it("keeps the typing band and every session when the forget fails", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.refuseForget = "the phone's keystore is unreachable";
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    const notices = await import("@/lib/remote/linkStatus");
+    let ended = 0;
+    notices.onPairingEnd(() => {
+      ended += 1;
+    });
+
+    render(<MobileApp />);
+    await screen.findByText(/connecting to desktop/i);
+    const lost = "Typing in desktop 7 was not sent.";
+    act(() => notices.sayLinkNotice("pty:7", lost));
+
+    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /forget desktop/i }));
+    await screen.findByText(/didn't work either/i);
+
+    expect([notices.linkNotices(), ended]).toEqual([[lost], 0]);
+  });
+
   it("removes a pairing link an older build left in the store", async () => {
     const disk: Record<string, unknown> = { pairing: { link: V1_LINK } };
     mockPhone(disk);
@@ -981,18 +1048,20 @@ describe("phone boot", () => {
     expect(unlocks()).toBe(3);
   }, 90_000);
 
-  it("an unusable lock declaration keeps the phone locked and names the key", async () => {
+  it("an unusable lock declaration keeps the phone locked and names the setting in plain words", async () => {
     desktop.link.paired = PINNED;
     desktop.link.lock = { locked: true, enabled: true };
-    desktop.link.refuseLockState =
-      "phone lock declaration `lock.enabled` is missing from hylla-mobile.json; the phone stays locked";
+    // The native text for a missing `lock.enabled`, as phone_lock.rs writes it.
+    const native =
+      "The phone lock is not set up: its on/off setting is missing. The phone stays locked.";
+    desktop.link.refuseLockState = native;
     mockPhoneLocal({});
     const MobileApp = await freshMobileApp();
     render(<MobileApp />);
 
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "`lock.enabled`",
-    );
+    const shown = (await screen.findByRole("alert")).textContent ?? "";
+    expect(shown).toContain(native);
+    expect(shown).not.toMatch(/`|lock\.enabled/);
     expect(screen.getByRole("button", { name: /^unlock$/i })).toBeTruthy();
     expect(desktop.link.opened).toEqual([]);
     expect(document.querySelector("[data-phone-frame]")).toBe(null);

@@ -5,6 +5,7 @@ import {
   pendingQuestion,
   requestQuestion,
   settleQuestion,
+  useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
 import {
   act,
@@ -304,6 +305,61 @@ describe("KanbanPage linked question", () => {
       { timeout: POLL_INTERVAL_MS / 4 },
     );
     expect(screen.queryByTestId("kanban-link-missed")).toBeNull();
+  });
+
+  /**
+   * Closing what a push opened is going back: to the screen the push took the
+   * reader from. A card the reader opened from the board goes nowhere.
+   */
+  it("closing the card a tap opened goes back; closing one opened by hand does not", async () => {
+    const back = vi.fn();
+    function Shell() {
+      useOpenBoardOnLinkedQuestion(
+        () => {},
+        false,
+        () => back,
+      );
+      return <KanbanPage client={linkClient(async () => twoQuestions())} />;
+    }
+    render(<Shell />);
+    act(() => requestQuestion(BOARD_Q2));
+    await screen.findByRole("dialog", { name: "Release name" });
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(back).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open Release name/ }));
+    await screen.findByRole("dialog", { name: "Release name" });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * A tap for a question the board lacks opens nothing, so nothing consumes the
+   * way back it recorded. A card the reader then opens by hand is theirs, and
+   * closing it must not jump to the screen the tap came from.
+   */
+  it("a missed tap leaves no way back for a card opened by hand", async () => {
+    const back = vi.fn();
+    function Shell() {
+      useOpenBoardOnLinkedQuestion(
+        () => {},
+        false,
+        () => back,
+      );
+      return <KanbanPage client={linkClient(async () => boardOnly(false))} />;
+    }
+    render(<Shell />);
+    act(() => requestQuestion("hylla.work@main/question/gone"));
+    await screen.findByTestId("kanban-link-missed");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open Release name/ }));
+    await screen.findByRole("dialog", { name: "Release name" });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(back).not.toHaveBeenCalled();
   });
 
   it("says so when a board read after the tap lacks the question", async () => {

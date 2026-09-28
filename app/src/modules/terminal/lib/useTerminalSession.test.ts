@@ -517,6 +517,112 @@ describe("useTerminalSession remote leaf", () => {
     );
   });
 
+  /**
+   * A link that is away is the link dot's to say. Grid text about it stays in
+   * the scrollback after the link is back, reading as a fault; and the screen
+   * the phone measured meanwhile still has to reach the desktop, once.
+   */
+  it("holds a screen measured with the link away and says it once on the next attach", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
+    let linkUp = false;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      if (!linkUp) throw new RemoteNotConnected(cmd);
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      return null;
+    });
+
+    mod.reportRemoteScreen(leafId, 51, 43);
+    mod.reportRemoteScreen(leafId, 40, 30);
+    await microtasks();
+    await microtasks();
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events.join("")).not.toContain("[hylla]");
+    expect(calls).toEqual([]);
+
+    linkUp = true;
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    await microtasks();
+
+    expect(calls).toEqual([
+      { cmd: "pty_resize", args: { id: 3, cols: 40, rows: 30 } },
+    ]);
+  });
+
+  /**
+   * A resize already in flight when the link closes is rejected by the rpc
+   * client as `disconnected`, not by the shim: the same drop, in the other shape.
+   */
+  it("keeps a resize the closing link rejected in flight out of the grid", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    let linkUp = false;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      if (!linkUp) {
+        throw new RemoteError(
+          "disconnected",
+          "link to the desktop closed (1006)",
+        );
+      }
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      return null;
+    });
+
+    mod.reportRemoteScreen(leafId, 44, 33);
+    await microtasks();
+    await microtasks();
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events.join("")).not.toContain("[hylla]");
+
+    linkUp = true;
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    await microtasks();
+    expect(calls).toEqual([
+      { cmd: "pty_resize", args: { id: 3, cols: 44, rows: 33 } },
+    ]);
+  });
+
+  /**
+   * A desktop that breaks the protocol ends the link, and the rpc client rejects
+   * every call in flight with that reason. It is the link's fault, said on the
+   * link dot, never this terminal's: grid text would blame the pane for it.
+   */
+  it("keeps a resize a protocol failure ended out of the grid, and says it on the next attach", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    let linkUp = false;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      if (!linkUp) {
+        throw new RemoteError(
+          "protocol",
+          "desktop sent OK_JSON for id 9, which has no call in flight",
+        );
+      }
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      return null;
+    });
+
+    mod.reportRemoteScreen(leafId, 46, 31);
+    await microtasks();
+    await microtasks();
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events.join("")).not.toContain("[hylla]");
+    expect(term.events.join("")).not.toContain("no call in flight");
+
+    linkUp = true;
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    await microtasks();
+    expect(calls).toEqual([
+      { cmd: "pty_resize", args: { id: 3, cols: 46, rows: 31 } },
+    ]);
+  });
+
   it("a remote leaf never respawns", async () => {
     const { mod, leafId, conn } = await mountRemote();
     conn.emit("close", { kind: "session-ended", code: 1001, reason: "" });

@@ -1,6 +1,7 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { terminalBaseFontSize } from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
@@ -59,6 +60,7 @@ import {
   setLeafOwnsSize,
   setSlotFocused,
 } from "./rendererPool";
+import { applySoftKeyboard, subscribeSoftKeyboard } from "./softKeyboard";
 import { ownedByAnother, type Screen, watchOwnership } from "./terminalOwner";
 
 type Callbacks = {
@@ -130,6 +132,16 @@ type Session = {
 };
 
 const sessions = new Map<number, Session>();
+
+// The reader's keyboard choice is one choice for every terminal on screen. A
+// split leaf beside the active one is focused by the very tap that would make
+// it active, so it must carry the choice before that tap, not after. A leaf
+// off screen gets it when it binds again.
+subscribeSoftKeyboard(() => {
+  for (const [leafId, s] of sessions) {
+    if (s.hasSlot) applySoftKeyboard(getLiveSlotForLeaf(leafId)?.term.textarea);
+  }
+});
 
 // Block-overlay viewport listeners, keyed by leafId at module scope so the
 // overlay (a child) can subscribe before the parent effect creates the session.
@@ -583,11 +595,17 @@ export function reportRemoteScreen(
 /**
  * Each attach is a new connection to the desktop, which forgot the screen the
  * last one said; a replay starts every attach, so the screen goes again there.
+ * That is also where a screen measured while the link was away goes: held in
+ * `s.screen`, said once by the attach that brings the link back.
  */
 function sayScreen(leafId: number, s: Session): void {
   const { pty, screen } = s;
   if (!pty || !screen) return;
   pty.resize(screen.cols, screen.rows).catch((e: unknown) => {
+    // The link dot already says why the link failed; grid text about it would
+    // outlive the link in the scrollback, blamed on this terminal. The screen
+    // stays in `s.screen` for the attach that brings the link back.
+    if (isLinkFailure(e)) return;
     // A screen the desktop refused leaves this phone's take-over at the
     // desktop's size, so it is said in the grid rather than swallowed.
     deliverPtyBytes(
@@ -929,6 +947,10 @@ function bindLeafToSlot(leafId: number, s: Session): void {
   s.altScreenAtRelease = false;
   const replayInRing = s.replayInRing;
   s.replayInRing = false;
+  // A leaf binds after its fonts load, which can be after its key row mounted,
+  // so the keyboard the reader put away must be kept away here too. Twice: a
+  // retained slot is focused inside the acquire, a fresh one only after it.
+  applySoftKeyboard(getLiveSlotForLeaf(leafId)?.term.textarea);
   const slot = acquireSlot({
     leafId,
     container: s.container,
@@ -1003,6 +1025,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     },
     onSearchReady: (addon) => s.callbacks.onSearchReady?.(addon),
   });
+  applySoftKeyboard(slot.term.textarea);
   if (replayInRing) {
     // The drain above queued the replay; replies stay muted until it parses.
     slot.term.write(QUEUE_MARK, () => {

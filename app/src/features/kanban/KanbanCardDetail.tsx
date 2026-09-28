@@ -426,7 +426,7 @@ export function KanbanCardDetail({
           }}
           onCloseAutoFocus={onCloseAutoFocus}
         >
-          <SheetHeader className="pr-12">
+          <SheetHeader className="pr-16">
             {isBoardCard(card) ? (
               <>
                 <SheetTitle className="text-lg break-words">

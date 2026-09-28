@@ -28,7 +28,11 @@ import {
   type HyllaClient,
   type KanbanBoard,
 } from "@/lib/hylla";
-import { settleQuestion, useLinkedQuestion } from "@/lib/questionLink";
+import {
+  leaveLinkedQuestion,
+  settleQuestion,
+  useLinkedQuestion,
+} from "@/lib/questionLink";
 import { VIEW_NAME } from "@/lib/viewNames";
 import {
   type ReactElement,
@@ -414,6 +418,9 @@ export default function KanbanPage({
             onClose={() => {
               setOpenCardId(null);
               setFocusQuestionId(null);
+              // A tap brought the reader here from another screen; closing
+              // what it opened is going back, as a back swipe says.
+              if (focusQuestionId !== null) leaveLinkedQuestion();
             }}
             onAnswered={refresh}
             onCloseAutoFocus={(e) => {
