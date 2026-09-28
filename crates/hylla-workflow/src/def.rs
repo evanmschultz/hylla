@@ -676,9 +676,10 @@ pub(crate) fn pointer_label(path: &str) -> &str {
 
 /// Our default compositions: SEED data copied into `settings.db` as ordinary
 /// editable rows, never consulted by a run.
-const SHIPPED_COMPOSITES: [&str; 2] = [
+const SHIPPED_COMPOSITES: [&str; 3] = [
     include_str!("../definitions/composites/judge.json"),
     include_str!("../definitions/composites/fusion.json"),
+    include_str!("../definitions/composites/bage-fusion.json"),
 ];
 
 impl CompositeLibrary {
@@ -708,7 +709,8 @@ impl CompositeLibrary {
         Ok(())
     }
 
-    /// The shipped `judge`/`fusion` assets — the seed for `settings.db`.
+    /// The shipped `judge`, `fusion` and `bage-fusion` assets — the seed for
+    /// `settings.db`.
     ///
     /// # Errors
     /// [`CompositeError`] if a shipped asset stops parsing/validating.

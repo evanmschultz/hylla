@@ -746,6 +746,8 @@ where
                         veracity: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
+                        split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(effective),
                     enrichment: None,
@@ -1205,6 +1207,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -2307,6 +2311,8 @@ mod tests {
                     veracity: None,
                     embedding_rejected: false,
                     external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
@@ -2430,6 +2436,8 @@ mod tests {
                 veracity: Some(0.0),
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
             enrichment: None,
@@ -2482,6 +2490,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
             enrichment: None,
@@ -2568,6 +2578,8 @@ mod tests {
             &ArtifactMeta {
                 display_name: "A Paper".to_string(),
                 latest_version: Snapshot::committed(1).unwrap(),
+                split_label: None,
+                structural_only: false,
             },
         )
         .await
@@ -2678,6 +2690,8 @@ mod tests {
             &ArtifactMeta {
                 display_name: "A Paper".to_string(),
                 latest_version: Snapshot::committed(1).unwrap(),
+                split_label: None,
+                structural_only: false,
             },
         )
         .await
@@ -2847,6 +2861,8 @@ mod tests {
                             veracity: None,
                             embedding_rejected: false,
                             external_calls: Vec::new(),
+                            split_label: None,
+                            structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
                         enrichment: None,
@@ -3078,6 +3094,8 @@ mod tests {
                         veracity: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
+                        split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                     enrichment: None,
@@ -3146,6 +3164,8 @@ mod tests {
                             veracity: None,
                             embedding_rejected: false,
                             external_calls: Vec::new(),
+                            split_label: None,
+                            structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                         enrichment: None,
@@ -3231,6 +3251,8 @@ mod tests {
             &ArtifactMeta {
                 display_name: "A Paper".to_string(),
                 latest_version: Snapshot::committed(1).unwrap(),
+                split_label: None,
+                structural_only: false,
             },
         )
         .await
@@ -3435,6 +3457,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -3521,6 +3545,8 @@ mod tests {
                         veracity: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
+                        split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                     enrichment: None,
@@ -3627,6 +3653,8 @@ mod tests {
                             veracity: None,
                             embedding_rejected: false,
                             external_calls: Vec::new(),
+                            split_label: None,
+                            structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                         enrichment: None,
@@ -3643,6 +3671,8 @@ mod tests {
             &ArtifactMeta {
                 display_name: "A Paper".to_string(),
                 latest_version: Snapshot::committed(1).unwrap(),
+                split_label: None,
+                structural_only: false,
             },
         )
         .await

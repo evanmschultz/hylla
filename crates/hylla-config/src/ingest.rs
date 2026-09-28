@@ -17,7 +17,7 @@ use crate::provenance::Resolved;
 /// wins over this layer.
 pub const INGEST_DEFAULTS_TOML: &str = "\
 [ingest]
-file_root_kinds = [\"file.Source\", \"doc.File\", \"doc.Doc\"]
+file_root_kinds = [\"file.Source\", \"doc.File\", \"doc.Doc\", \"plain-text.File\", \"jsonl.File\", \"dotenv.File\"]
 ";
 
 /// Dotted cascade key for the file-root inventory.
@@ -57,22 +57,41 @@ mod tests {
     fn defaults_declare_the_path_named_kinds_with_default_provenance() {
         let kinds = resolve_file_root_kinds(&defaults_cascade()).expect("defaults resolve");
 
-        assert_eq!(kinds.value, vec!["file.Source", "doc.File", "doc.Doc"]);
+        assert_eq!(
+            kinds.value,
+            vec![
+                "file.Source",
+                "doc.File",
+                "doc.Doc",
+                "plain-text.File",
+                "jsonl.File",
+                "dotenv.File"
+            ]
+        );
         assert_eq!(kinds.provenance, Provenance::Default);
     }
 
     /// Lockstep guard against the mint sites: `file.Source`
     /// (`hylla-ingest/src/builder/code.rs` `file_node`), `doc.File`
-    /// (`builder/doc.rs` `file_node`) and `doc.Doc` (`builder/docload.rs`
-    /// `doc_node`) all set `name: file_segment`. The excluded kinds do not —
-    /// `doc.Page` is `page-{index}`, `doc.Chunk` a chunk ordinal,
+    /// (`builder/doc.rs` `file_node`), `doc.Doc` (`builder/docload.rs`
+    /// `doc_node`) and the three text-route file kinds (`builder/plain.rs`
+    /// `build_pieces`) all set `name: file_segment`. The excluded kinds do
+    /// not — `doc.Page` is `page-{index}`, `doc.Chunk` and `plain-text.Chunk` a
+    /// chunk ordinal, `jsonl.Record` a line, `dotenv.Variable` a variable name,
     /// `registry.SlotAnchor` a stable slug — so admitting one would key the
     /// inventory on a name no walked path can equal.
     #[test]
     fn defaults_exclude_kinds_whose_name_is_not_the_walked_path() {
         let kinds = resolve_file_root_kinds(&defaults_cascade()).unwrap().value;
 
-        for excluded in ["doc.Page", "doc.Chunk", "registry.SlotAnchor"] {
+        for excluded in [
+            "doc.Page",
+            "doc.Chunk",
+            "plain-text.Chunk",
+            "jsonl.Record",
+            "dotenv.Variable",
+            "registry.SlotAnchor",
+        ] {
             assert!(
                 !kinds.contains(&excluded.to_owned()),
                 "{excluded} does not name its walked path"

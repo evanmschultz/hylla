@@ -25,7 +25,6 @@ import {
   useChatStore,
   useSelectionAskAi,
 } from "@/modules/ai";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
 import { native } from "@/modules/ai/lib/native";
 import { CommandPalette, createCommandItems } from "@/modules/command-palette";
@@ -987,20 +986,17 @@ export default function App() {
         if (editor) editor.openSearch();
         else searchInlineRef.current?.focus();
       },
-      // Phone build has no AI chat: its keys must stay unbound, not open settings.
-      ...(AI_CHAT_ON_THIS_BUILD
-        ? {
-            "ai.toggle": togglePanelAndFocus,
-            "ai.toggleMini": () => {
-              if (!hasComposer) {
-                void openSettingsWindow("models");
-                return;
-              }
-              toggleMini();
-            },
-            "ai.askSelection": askFromSelection,
-          }
-        : {}),
+      // The dispatcher binds these only on a build with the in-app chat
+      // (`shortcutOnThisBuild`), so no build without it reaches them by key.
+      "ai.toggle": togglePanelAndFocus,
+      "ai.toggleMini": () => {
+        if (!hasComposer) {
+          void openSettingsWindow("models");
+          return;
+        }
+        toggleMini();
+      },
+      "ai.askSelection": askFromSelection,
       "agent.focusAttention": () => {
         const t = nextAttentionTarget();
         if (t) activateAgentTarget(t.tabId, t.leafId);

@@ -60,12 +60,12 @@ struct ResolvedConcept<'a> {
 }
 
 /// The edge kind minted for an accepted pairwise analogy verdict.
-const ANALOGOUS_TO: &str = "analogous-to";
+pub const ANALOGOUS_TO: &str = "analogous-to";
 /// The edge kind a demoted (human-curated-lost) candidate is persisted
 /// under — a DIFFERENT kind than [`ANALOGOUS_TO`] so it never collides with
 /// the canonical edge's `(from, to, kind)` identity triple, matching
 /// [`crate::mint::MintedEdges`]'s "retained, never discarded" contract.
-const ANALOGOUS_TO_CANDIDATE: &str = "analogous-to-candidate";
+pub const ANALOGOUS_TO_CANDIDATE: &str = "analogous-to-candidate";
 /// The fixed corpus-scope version every analogy edge is written at — COMMITTED
 /// band 1 (`1 * SCALE`), same idempotent-re-run rationale as
 /// `handlers::submit::CONCEPT_VERSION`.

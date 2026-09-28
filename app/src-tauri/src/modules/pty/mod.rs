@@ -1,16 +1,18 @@
 mod agent_detect;
 mod da_filter;
+#[cfg(unix)]
+pub(crate) mod daemon;
 pub mod fanout;
+pub(crate) mod ids;
 mod session;
 pub(crate) mod shell_init;
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, RwLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 use std::thread;
 
-use portable_pty::PtySize;
 use tauri::ipc::{Channel, Response};
 
 use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
@@ -26,15 +28,21 @@ static LIVE: LazyLock<Sessions> = LazyLock::new(Sessions::default);
 pub struct PtyState {
     sessions: Sessions,
     // Starts at 1 so freshly-handed-out ids are never 0, which the frontend
-    // sometimes treats as "unset". Increments monotonically; never reused.
-    next_id: AtomicU32,
+    // sometimes treats as "unset". Increments monotonically; never reused,
+    // including across launches: it starts above every id this data
+    // directory ever handed out and every id the session daemon holds.
+    next_id: Arc<AtomicU32>,
+    /// Held while the daemon's sessions are brought into this process, and
+    /// true once that has run, so no id is handed out before it.
+    adopted: Arc<Mutex<bool>>,
 }
 
 impl Default for PtyState {
     fn default() -> Self {
         Self {
             sessions: LIVE.clone(),
-            next_id: AtomicU32::new(1),
+            next_id: Arc::new(AtomicU32::new(1)),
+            adopted: Arc::new(Mutex::new(false)),
         }
     }
 }
@@ -122,8 +130,13 @@ pub(crate) async fn open<R: tauri::Runtime>(
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
     let cwd = user_spawn_cwd_or_home(registry, cwd.as_deref(), &workspace);
-    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    let session = tauri::async_runtime::spawn_blocking(move || {
+    let sessions = state.sessions.clone();
+    let next_id = state.next_id.clone();
+    let adopted = state.adopted.clone();
+    let (id, session) = tauri::async_runtime::spawn_blocking(move || {
+        // Before an id is chosen: it must clear every id the daemon holds.
+        adopt_once(&app, &sessions, &next_id, &adopted);
+        let id = ids::store().and_then(|store| ids::allocate(&next_id, store))?;
         session::spawn(
             id,
             app,
@@ -138,7 +151,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
             on_data,
             on_exit,
         )
-        .map(|(s, _)| s)
+        .map(|(s, _)| (id, s))
     })
     .await
     .map_err(|e| {
@@ -152,13 +165,14 @@ pub(crate) async fn open<R: tauri::Runtime>(
     state.sessions.write().unwrap().insert(id, session);
     // The shell can exit before this insert (instant failure, `exit` in an rc
     // file); the waiter's reap then ran with the id absent. Re-check and reap
-    // so the pseudoconsole isn't stranded.
+    // so the pseudoconsole isn't stranded. A shell kept as ended waits for
+    // its pane to close it instead.
     let exited = state
         .sessions
         .read()
         .unwrap()
         .get(&id)
-        .map(|s| s.exited.load(Ordering::Acquire))
+        .map(|s| s.exited.load(Ordering::Acquire) && session::lock_sink(&s.sink).ended.is_none())
         .unwrap_or(false);
     if exited {
         if let Some(s) = state.take(id) {
@@ -227,8 +241,102 @@ fn write_input(session: &Session, bytes: &[u8], typed: bool) -> std::io::Result<
 }
 
 fn size_of(session: &Session) -> Option<(u16, u16)> {
-    let size = session.master.lock().ok()?.get_size().ok()?;
-    Some((size.cols, size.rows))
+    session.size()
+}
+
+/// Brings the daemon's sessions into this process once per launch, before
+/// the first id is handed out. A failure is logged and left for the next
+/// terminal to report: the daemon may simply not be reachable yet.
+fn adopt_once<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    sessions: &Sessions,
+    next_id: &AtomicU32,
+    adopted: &Mutex<bool>,
+) {
+    let mut done = adopted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *done {
+        return;
+    }
+    #[cfg(unix)]
+    match daemon::link().and_then(|link| {
+        adopt_from(link, sessions, next_id, |id, client, ring| {
+            session::adopt(app, link, id, client, ring)
+        })
+    }) {
+        Ok(()) => *done = true,
+        Err(e) => log::error!("terminal sessions: restoring the daemon's sessions: {e}"),
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (app, sessions, next_id);
+        *done = true;
+    }
+}
+
+/// Every session the daemon holds that this process does not: a desktop one
+/// is taken in for a page to reattach, ended or not, and never closed here;
+/// a phone's is ended, since no phone can reattach after a restart. Also
+/// lifts `next_id` above every id the daemon holds.
+#[cfg(unix)]
+fn adopt_from(
+    link: &'static daemon::Link,
+    sessions: &Sessions,
+    next_id: &AtomicU32,
+    adopt: impl Fn(u32, hylla_sessions::Client, usize) -> Result<Arc<Session>, String>,
+) -> Result<(), String> {
+    for listed in link.list()? {
+        let Some((owner, id)) = daemon::parse_name(&listed.session) else {
+            log::warn!(
+                "terminal sessions: {:?} is not a name this app gives; left running",
+                listed.session
+            );
+            continue;
+        };
+        next_id.fetch_max(id.saturating_add(1), Ordering::Relaxed);
+        if sessions.read().unwrap().contains_key(&id) {
+            continue;
+        }
+        if owner == Owner::Remote {
+            // By name, never by attaching: nothing is taken over. A live one
+            // is hung up, and the daemon drops it when its shell goes.
+            link.dismiss(&listed.session)?;
+            log::info!(
+                "pty ended phone session {} left by a previous launch",
+                listed.session
+            );
+            continue;
+        }
+        // Gone between the listing and now: nothing left to restore.
+        let Some(mut client) = link.attach(&listed.session)? else {
+            continue;
+        };
+        let session = match listed.exited {
+            Some(_) => {
+                let code = match client.next_event() {
+                    Ok(hylla_sessions::Event::Exit(exit)) => session::exit_code(exit),
+                    other => {
+                        return Err(format!(
+                            "terminal sessions: {} was listed as ended but answered {other:?}",
+                            listed.session
+                        ))
+                    }
+                };
+                session::ended(
+                    link,
+                    listed.session.clone(),
+                    client,
+                    code,
+                    listed.ring_bytes,
+                )
+            }
+            None => adopt(id, client, listed.ring_bytes)?,
+        };
+        sessions.write().unwrap().insert(id, session);
+        log::info!("pty adopted id={id} from the session daemon");
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -454,21 +562,10 @@ fn resize(session: &Session, id: u32, cols: u16, rows: u16) -> Result<(), String
         log::warn!("{refusal}");
         return Err(refusal);
     }
-    let result = session
-        .master
-        .lock()
-        .unwrap()
-        .resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| {
-            log::warn!("pty_resize id={id} failed: {e}");
-            e.to_string()
-        });
-    result
+    session.resize(cols, rows).map_err(|e| {
+        log::warn!("pty_resize id={id} failed: {e}");
+        e
+    })
 }
 
 #[tauri::command]
@@ -483,7 +580,7 @@ pub fn pty_close(state: tauri::State<PtyState>, id: u32) -> Result<(), String> {
 }
 
 fn close_session(id: u32, s: Arc<Session>) {
-    if let Err(e) = s.killer.lock().unwrap().kill() {
+    if let Err(e) = s.kill() {
         // Non-fatal: the child may already have exited on its own (e.g. the
         // user ran `exit`). Log so this isn't invisible during debugging.
         log::debug!("pty_close: kill id={id} returned {e}");
@@ -538,7 +635,7 @@ fn foreground_job(session: &Session) -> bool {
     }
     #[cfg(unix)]
     {
-        let leader = session.master.lock().unwrap().process_group_leader();
+        let leader = session.foreground_group();
         matches!(leader, Some(pid) if pid > 0 && pid as u32 != shell_pid)
     }
     #[cfg(windows)]
@@ -602,10 +699,37 @@ fn shell_has_children(shell_pid: u32) -> bool {
 
 /// A page loading: every desktop session it may re-bind, each detached from
 /// the page that went away. Their shells keep running and their output keeps
-/// filling the replay ring until a tab reattaches or the page reaps them.
+/// filling the replay ring until a tab reattaches; the page gives any that no
+/// saved tab claims a tab of its own, and closes none. On a fresh launch
+/// these are the sessions the daemon kept from the last one.
 #[tauri::command]
-pub fn pty_detach_all(state: tauri::State<PtyState>) -> Vec<u32> {
-    detach_all(&state.sessions)
+pub async fn pty_detach_all(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PtyState>,
+) -> Result<Vec<u32>, String> {
+    let sessions = state.sessions.clone();
+    let next_id = state.next_id.clone();
+    let adopted = state.adopted.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        adopt_once(&app, &sessions, &next_id, &adopted);
+        detach_all(&sessions)
+    })
+    .await
+    .map_err(|e| format!("pty_detach_all: {e}"))
+}
+
+/// Plain words about the terminal service the person should read once, such
+/// as a move to this version's service that did not happen.
+#[tauri::command]
+pub fn pty_service_notice() -> Option<String> {
+    #[cfg(unix)]
+    {
+        daemon::link().ok().and_then(daemon::Link::take_notice)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 fn detach_all(sessions: &Sessions) -> Vec<u32> {
@@ -637,7 +761,7 @@ pub enum Replayed {
 }
 
 /// The FE reads these names; `reattached_is_the_shape_the_page_reads` locks them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reattached {
     /// The size the replay was recorded at, so the page parses it there.
@@ -648,6 +772,13 @@ pub struct Reattached {
     /// cannot otherwise tell it from live output, and must not answer the
     /// terminal queries inside it.
     pub replay_bytes: usize,
+    /// The exit code of a shell that ended while no page held it. The page
+    /// shows the replay and says the shell ended; no exit is sent, since the
+    /// page did not see it happen.
+    pub exited: Option<i32>,
+    /// Plain words for a shell lost without an exit, such as when the
+    /// terminal service stopped. Shown in place of an exit code.
+    pub lost: Option<String>,
 }
 
 /// Binds a live desktop session to the page's channels. The replay goes down
@@ -683,9 +814,6 @@ fn reattach(
     let (cols, rows) =
         size_of(&session).ok_or_else(|| format!("pty_reattach: pty {id} size unreadable"))?;
     let mut sink = session::lock_sink(&session.sink);
-    if session.exited.load(Ordering::Acquire) {
-        return Err(format!("pty_reattach: pty {id} has exited"));
-    }
     let (replayed, replay_bytes) = match sink.reload.as_ref().map(|r| r.snapshot()) {
         None => (Replayed::None, 0),
         Some(replay) => {
@@ -703,6 +831,26 @@ fn reattach(
             (replayed, len)
         }
     };
+    // Gone with nobody to tell: this page is told now, and the session stays
+    // until the user closes it, so a page that goes away before its user
+    // sees it leaves it for the next. A shell still ending when the page
+    // binds tells it through `on_exit`.
+    if let Some(gone) = sink.ended.clone() {
+        drop(sink);
+        let (exited, lost) = match gone {
+            session::Gone::Exit(code) => (Some(code), None),
+            session::Gone::Lost(words) => (None, Some(words)),
+        };
+        log::info!("pty reattached id={id} as ended: exit {exited:?}, lost {lost:?}");
+        return Ok(Reattached {
+            cols,
+            rows,
+            replayed,
+            replay_bytes,
+            exited,
+            lost,
+        });
+    }
     sink.bind(on_data, on_exit);
     log::info!("pty reattached id={id} replayed={replayed:?} bytes={replay_bytes}");
     Ok(Reattached {
@@ -710,53 +858,32 @@ fn reattach(
         rows,
         replayed,
         replay_bytes,
+        exited: None,
+        lost: None,
     })
 }
 
-/// Kills every desktop session the loaded page did not claim. Ids are never
-/// reused within a process, so a claim can only name the session it meant.
-#[tauri::command]
-pub fn pty_reap_unclaimed(state: tauri::State<PtyState>, keep: Vec<u32>) -> usize {
-    reap_unclaimed(&state.sessions, &keep)
+/// Quitting keeps every desktop terminal the daemon holds running for the
+/// next launch, and ends the rest: a phone's own terminal, which nothing can
+/// reattach, and any shell this process holds itself. Returns how many ended.
+pub fn quit_sessions() -> usize {
+    quit(&LIVE)
 }
 
-fn reap_unclaimed(sessions: &Sessions, keep: &[u32]) -> usize {
-    let drained: Vec<(u32, Arc<Session>)> = {
-        let mut sessions = sessions.write().unwrap();
-        sessions
-            .extract_if(|id, s| s.owner == Owner::Desktop && !keep.contains(id))
-            .collect()
-    };
-    let count = drained.len();
-    for (id, s) in drained {
-        if let Err(e) = s.killer.lock().unwrap().kill() {
-            log::debug!("pty reap: kill id={id} returned {e}");
-        }
-        thread::Builder::new()
-            .name(format!("hylla-pty-drop-{id}"))
-            .spawn(move || session::drop_session(s))
-            .expect("spawn pty drop thread");
-    }
-    if count > 0 {
-        log::info!("pty reap: closed {count} unclaimed session(s)");
-    }
-    count
-}
-
-/// Quitting ends every shell, phone-owned included: nothing outlives the app.
-pub fn close_every_session() -> usize {
-    close_every(&LIVE)
-}
-
-fn close_every(sessions: &Sessions) -> usize {
+fn quit(sessions: &Sessions) -> usize {
     let drained: Vec<(u32, Arc<Session>)> = sessions.write().unwrap().drain().collect();
-    let count = drained.len();
+    let mut ended = 0;
     for (id, s) in drained {
-        if let Err(e) = s.killer.lock().unwrap().kill() {
+        if s.owner == Owner::Desktop && s.outlives_app() {
+            s.release();
+            continue;
+        }
+        ended += 1;
+        if let Err(e) = s.kill() {
             log::debug!("pty quit: kill id={id} returned {e}");
         }
     }
-    count
+    ended
 }
 
 /// Spawns through the production `spawn_command` and registers the session
@@ -764,7 +891,7 @@ fn close_every(sessions: &Sessions) -> usize {
 /// flusher produced. Only the Tauri shell around it is left out.
 #[cfg(all(test, unix))]
 pub(crate) mod test_support {
-    use portable_pty::CommandBuilder;
+    use portable_pty::{CommandBuilder, PtySize};
 
     use super::session::{spawn_command, SessionHost};
     use super::*;
@@ -796,7 +923,7 @@ pub(crate) mod test_support {
         fn drop(&mut self) {
             self.map.write().unwrap().remove(&self.id);
             // An already-exited child has nothing left to kill.
-            let _ = self.session.killer.lock().unwrap().kill();
+            let _ = self.session.kill();
         }
     }
 
@@ -853,6 +980,7 @@ pub(crate) mod test_support {
             on_reaped: Box::new(move || {
                 reaped.write().unwrap().remove(&id);
             }),
+            on_lost: Box::new(|_| {}),
         };
         let (session, _) = spawn_command(
             id,
@@ -894,13 +1022,19 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use portable_pty::CommandBuilder;
+    use portable_pty::{CommandBuilder, PtySize};
 
     use super::test_support::{spawn_in, spawn_rings};
     use super::*;
 
     fn cat() -> CommandBuilder {
         CommandBuilder::new("cat")
+    }
+
+    fn sh() -> CommandBuilder {
+        let mut sh = CommandBuilder::new("/bin/sh");
+        sh.env("PS1", "$ ");
+        sh
     }
 
     fn quiet() -> (Channel<Response>, Channel<i32>) {
@@ -1106,6 +1240,7 @@ mod tests {
             let host = session::SessionHost {
                 on_agent: Box::new(|_| {}),
                 on_reaped: Box::new(|| {}),
+                on_lost: Box::new(|_| {}),
             };
             let (data, exit) = quiet();
             let err = match session::spawn_command(
@@ -1148,39 +1283,100 @@ mod tests {
         wait_for("the phone's echo", || has(&phone_page, "phone-still-hears"));
     }
 
-    /// Between the waiter recording an exit and the reap unregistering it, a
-    /// shell is still in the map; binding a page to it would wait forever for
-    /// an exit already sent to nobody.
+    /// A shell that ended during a reload, with no page to tell, stays until
+    /// the user closes it: every page that reattaches gets its screen and its
+    /// exit code, never a silent new shell in its place.
     #[test]
-    fn a_reattach_refuses_a_shell_that_has_exited() {
+    fn a_shell_that_ended_with_no_page_is_reported_ended_until_it_is_closed() {
         let map = Sessions::default();
         let (data, exit) = quiet();
-        let shell = spawn_in(map.clone(), 76, Owner::Desktop, cat(), data, exit);
-        shell.mark_exited();
+        let _shell = spawn_in(map.clone(), 76, Owner::Desktop, sh(), data, exit);
+        type_into(&map, 76, "echo bye-$((6*7))\n");
+        thread::sleep(Duration::from_millis(300));
+        detach_all(&map);
+        type_into(&map, 76, "exit 5\n");
+        wait_for("the shell to be held as ended", || {
+            map.read()
+                .unwrap()
+                .get(&76)
+                .is_some_and(|s| session::lock_sink(&s.sink).ended.is_some())
+        });
+
+        // A page that saw it and then went away (a reload, a quit) leaves it
+        // for the next.
+        for page_no in 0..2 {
+            let (page, data) = recording();
+            let (exits, exit) = exits();
+            let got = reattach(&map, 76, data, exit).expect("reattach");
+            assert_eq!(
+                (got.exited, got.lost.as_deref()),
+                (Some(5), None),
+                "page {page_no}"
+            );
+            assert!(
+                has(&page, "bye-42"),
+                "page {page_no}: the screen comes back"
+            );
+            assert!(
+                exits.lock().unwrap().is_empty(),
+                "page {page_no}: no exit the page never saw"
+            );
+            assert_eq!(detach_all(&map), vec![76], "page {page_no}: it went");
+        }
+    }
+
+    /// A shell ending while its page is being bound tells that page through
+    /// its exit channel; either order ends in the page hearing it once.
+    #[test]
+    fn a_page_bound_as_the_shell_ends_hears_the_exit() {
+        let map = Sessions::default();
         let (data, exit) = quiet();
-        let err = reattach(&map, 76, data, exit).expect_err("an exited shell");
-        assert!(err.contains("has exited"), "{err}");
+        let shell = spawn_in(map.clone(), 77, Owner::Desktop, cat(), data, exit);
+        detach_all(&map);
+        shell.mark_exited();
+        let (_, data) = recording();
+        let (exits, exit) = exits();
+        let got = reattach(&map, 77, data, exit).expect("reattach");
+        assert_eq!(got.exited, None, "not ended yet, so bound");
+        type_into(&map, 77, "\x04");
+        wait_for("the exit", || !exits.lock().unwrap().is_empty());
     }
 
     #[test]
     fn reattached_is_the_shape_the_page_reads() {
-        let shape = |replayed| {
+        let shape = |(replayed, exited, lost): (Replayed, Option<i32>, Option<&str>)| {
             serde_json::to_value(Reattached {
                 cols: 80,
                 rows: 24,
                 replayed,
                 replay_bytes: 5,
+                exited,
+                lost: lost.map(str::to_owned),
             })
             .expect("serializes")
         };
         assert_eq!(
-            [Replayed::Full, Replayed::Truncated, Replayed::None].map(shape),
-            ["full", "truncated", "none"].map(|word| serde_json::json!({
-                "cols": 80,
-                "rows": 24,
-                "replayed": word,
-                "replayBytes": 5,
-            }))
+            [
+                (Replayed::Full, None, None),
+                (Replayed::Truncated, None, Some("gone")),
+                (Replayed::None, Some(3), None),
+            ]
+            .map(shape),
+            [
+                ("full", None, None),
+                ("truncated", None, Some("gone")),
+                ("none", Some(3), None)
+            ]
+            .map(|(word, exited, lost)| {
+                serde_json::json!({
+                    "cols": 80,
+                    "rows": 24,
+                    "replayed": word,
+                    "replayBytes": 5,
+                    "exited": exited,
+                    "lost": lost,
+                })
+            })
         );
     }
 
@@ -1220,32 +1416,15 @@ mod tests {
         assert!(err.contains("no session 99"), "{err}");
     }
 
+    /// Shells this process holds itself die with it, desktop or phone.
     #[test]
-    fn reaping_after_a_reload_keeps_claimed_shells_and_phone_shells() {
-        let map = Sessions::default();
-        let (data, exit) = quiet();
-        let claimed = spawn_in(map.clone(), 31, Owner::Desktop, cat(), data, exit);
-        let (data, exit) = quiet();
-        let orphan = spawn_in(map.clone(), 32, Owner::Desktop, cat(), data, exit);
-        let (data, exit) = quiet();
-        let phone = spawn_in(map.clone(), 33, Owner::Remote, cat(), data, exit);
-
-        assert_eq!(reap_unclaimed(&map, &[31]), 1);
-        let mut live: Vec<u32> = map.read().unwrap().keys().copied().collect();
-        live.sort_unstable();
-        assert_eq!(live, vec![31, 33]);
-        wait_for("the orphan's death", || !orphan.alive());
-        assert!(claimed.alive() && phone.alive());
-    }
-
-    #[test]
-    fn quitting_ends_every_shell_desktop_and_phone() {
+    fn quitting_ends_every_shell_this_process_holds_itself() {
         let map = Sessions::default();
         let (data, exit) = quiet();
         let desktop = spawn_in(map.clone(), 51, Owner::Desktop, cat(), data, exit);
         let (data, exit) = quiet();
         let phone = spawn_in(map.clone(), 52, Owner::Remote, cat(), data, exit);
-        assert_eq!(close_every(&map), 2);
+        assert_eq!(quit(&map), 2);
         wait_for("both shells to end", || !desktop.alive() && !phone.alive());
     }
 
@@ -1261,27 +1440,653 @@ mod tests {
         wait_for("a foreground job", || !idle(&map));
     }
 
-    #[test]
-    fn reaping_with_no_claims_ends_desktop_shells_but_not_phone_ones() {
-        let map = Sessions::default();
-        let (data, exit) = quiet();
-        let desktop = spawn_in(map.clone(), 1, Owner::Desktop, cat(), data, exit);
-        let (data, exit) = quiet();
-        let remote = spawn_in(map.clone(), 2, Owner::Remote, cat(), data, exit);
+    /// A real session daemon, served from this process on a socket of the
+    /// test's own, driven the way a launch, a quit and the next launch do.
+    mod daemon_backed {
+        use super::*;
+        use crate::modules::pty::daemon::test_support::private;
+        use crate::modules::pty::daemon::Link;
 
-        assert_eq!(
-            reap_unclaimed(&map, &[]),
-            1,
-            "only the desktop session is reaped"
-        );
-
-        let live: Vec<u32> = map.read().unwrap().keys().copied().collect();
-        assert_eq!(live, vec![2], "the phone's session stays registered");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while desktop.alive() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
+        fn host(map: &Sessions, id: u32) -> session::SessionHost {
+            host_telling(map, id, Arc::default())
         }
-        assert!(!desktop.alive(), "the desktop child was killed");
-        assert!(remote.alive(), "the phone's child still runs");
+
+        type Lost = Arc<std::sync::Mutex<Vec<String>>>;
+
+        /// A host whose lost-shell words land in `lost`, as the page's would.
+        fn host_telling(map: &Sessions, id: u32, lost: Lost) -> session::SessionHost {
+            let reaped = map.clone();
+            session::SessionHost {
+                on_agent: Box::new(|_| {}),
+                on_reaped: Box::new(move || {
+                    reaped.write().unwrap().remove(&id);
+                }),
+                on_lost: Box::new(move |words| lost.lock().unwrap().push(words)),
+            }
+        }
+
+        fn open_in(
+            link: &'static Link,
+            map: &Sessions,
+            id: u32,
+            owner: Owner,
+            data: Channel<Response>,
+            exit: Channel<i32>,
+        ) -> Arc<Session> {
+            try_open(link, map, id, owner, data, exit, Lost::default())
+                .expect("the daemon starts the shell")
+        }
+
+        /// A desktop terminal whose lost-shell words land in `lost`.
+        fn open_telling(
+            link: &'static Link,
+            map: &Sessions,
+            id: u32,
+            data: Channel<Response>,
+            exit: Channel<i32>,
+            lost: Lost,
+        ) -> Arc<Session> {
+            try_open(link, map, id, Owner::Desktop, data, exit, lost)
+                .expect("the daemon starts the shell")
+        }
+
+        fn try_open(
+            link: &'static Link,
+            map: &Sessions,
+            id: u32,
+            owner: Owner,
+            data: Channel<Response>,
+            exit: Channel<i32>,
+            lost: Lost,
+        ) -> Result<Arc<Session>, String> {
+            let ring = (owner == Owner::Desktop).then_some(1 << 20);
+            let session = session::spawn_daemon(
+                link,
+                id,
+                &hylla_config::Cascade::new(),
+                &sh(),
+                owner,
+                portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+                host_telling(map, id, lost),
+                ring,
+                data,
+                exit,
+            )?;
+            map.write().unwrap().insert(id, session.clone());
+            Ok(session)
+        }
+
+        /// The next launch: a fresh map and id counter, filled from the daemon.
+        fn relaunch(link: &'static Link) -> (Sessions, AtomicU32) {
+            let map = Sessions::default();
+            let next = AtomicU32::new(1);
+            adopt_from(link, &map, &next, |id, client, ring| {
+                session::adopt_with(link, id, client, None, host(&map, id), ring)
+            })
+            .expect("adoption");
+            (map, next)
+        }
+
+        fn alive(pid: u32) -> bool {
+            // SAFETY: signal 0 only asks whether the pid exists.
+            unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+        }
+
+        fn names(link: &Link) -> Vec<String> {
+            link.list()
+                .expect("list")
+                .into_iter()
+                .map(|l| l.session)
+                .collect()
+        }
+
+        fn count_ticks(seen: &Seen) -> usize {
+            let bytes = seen.lock().unwrap();
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .filter(|l| l.starts_with("tick-"))
+                .count()
+        }
+
+        #[test]
+        fn a_quit_leaves_the_shell_running_and_the_next_launch_reattaches_it() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (first_exits, exit) = exits();
+            let session = open_in(link, &map, 3, Owner::Desktop, data, exit);
+            let pid = session.shell_pid;
+            type_into(&map, 3, "echo be$((1+1))fore\n");
+            wait_for("the first page's output", || has(&page, "be2fore"));
+            type_into(
+                &map,
+                3,
+                "i=0; while [ $i -lt 400 ]; do i=$((i+1)); echo tick-$i; sleep 0.02; done\n",
+            );
+            wait_for("the counter", || has(&page, "tick-3"));
+            drop(session);
+
+            assert_eq!(quit(&map), 0, "a desktop daemon shell is kept, not ended");
+            assert!(map.read().unwrap().is_empty());
+            let ticks_before = count_ticks(&page);
+            thread::sleep(Duration::from_millis(400));
+            assert!(alive(pid), "the shell died with the app");
+            // Letting go on purpose is no lost session and no exit.
+            assert!(
+                !has(&page, "lost its session"),
+                "a quit read as a lost daemon"
+            );
+            assert!(
+                first_exits.lock().unwrap().is_empty(),
+                "a quit told an exit"
+            );
+
+            let (map, next) = relaunch(link);
+            assert!(next.load(Ordering::Relaxed) > 3, "a new id would reuse 3");
+            assert_eq!(detach_all(&map), vec![3]);
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&map, 3, data, exit).expect("reattach");
+            assert_eq!(got.exited, None);
+            assert!(has(&page, "be2fore"), "the old screen comes back");
+            wait_for("ticks the first page never saw", || {
+                count_ticks(&page) > ticks_before + 5
+            });
+            let seen = count_ticks(&page);
+            wait_for("the counter still counting live", || {
+                count_ticks(&page) > seen
+            });
+            assert_eq!(map.read().unwrap()[&3].shell_pid, pid, "the same shell");
+            map.read().unwrap()[&3].kill().expect("end the shell");
+        }
+
+        #[test]
+        fn a_shell_that_ends_while_no_app_holds_it_comes_back_ended() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 4, Owner::Desktop, data, exit);
+            type_into(&map, 4, "sleep 0.3; echo la$((2+3))st; exit 9\n");
+            drop(session);
+            quit(&map);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !link
+                .list()
+                .expect("list")
+                .iter()
+                .any(|l| l.exited.is_some())
+            {
+                assert!(std::time::Instant::now() < deadline, "never ended");
+                thread::sleep(Duration::from_millis(20));
+            }
+
+            let (map, _) = relaunch(link);
+            let (page, data) = recording();
+            let (exits, exit) = exits();
+            let got = reattach(&map, 4, data, exit).expect("reattach");
+            assert_eq!(got.exited, Some(9));
+            assert!(has(&page, "la5st"), "its last output comes back");
+            assert!(exits.lock().unwrap().is_empty());
+            // Told a page, which may still go away before its user sees it.
+            assert_eq!(names(link), ["desktop-4"], "told, and the daemon forgot it");
+            let closed = map.write().unwrap().remove(&4).expect("held until closed");
+            close_session(4, closed);
+            wait_for("the user's close to reach the daemon", || {
+                names(link).is_empty()
+            });
+        }
+
+        /// A page that hears its shell end may hold it in a tab out of
+        /// sight: the session stays, ended, through a relaunch, until the
+        /// pane closes it.
+        #[test]
+        fn a_shell_that_ends_under_a_bound_page_is_kept_ended_until_its_pane_closes() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (page_exits, exit) = exits();
+            let session = open_in(link, &map, 18, Owner::Desktop, data, exit);
+            type_into(&map, 18, "echo ba$((3+3))ck; exit 6\n");
+            wait_for("the page to hear the exit", || {
+                *page_exits.lock().unwrap() == [6]
+            });
+            drop(session);
+            wait_for("the session to be held as ended", || {
+                map.read().unwrap().get(&18).is_some_and(|s| {
+                    session::lock_sink(&s.sink).ended == Some(session::Gone::Exit(6))
+                })
+            });
+            assert_eq!(names(link), ["desktop-18"], "the daemon forgot it");
+
+            quit(&map);
+            let (map, _) = relaunch(link);
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&map, 18, data, exit).expect("kept through a relaunch");
+            assert_eq!(got.exited, Some(6));
+            assert!(has(&page, "ba6ck"));
+            let closed = map.write().unwrap().remove(&18).expect("held until closed");
+            close_session(18, closed);
+            wait_for("the pane's close to reach the daemon", || {
+                names(link).is_empty()
+            });
+        }
+
+        #[test]
+        fn a_resize_reaches_the_daemon_shell() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 5, Owner::Desktop, data, exit);
+            resize(&session, 5, 100, 33).expect("resize");
+            assert_eq!(size_of(&session), Some((100, 33)));
+            type_into(&map, 5, "stty size\n");
+            wait_for("the new size", || has(&page, "33 100"));
+            session.kill().expect("end the shell");
+        }
+
+        #[test]
+        fn closing_a_terminal_ends_its_shell_and_the_daemon_forgets_it() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 6, Owner::Desktop, data, exit);
+            let pid = session.shell_pid;
+            drop(session);
+            let taken = map.write().unwrap().remove(&6).expect("registered");
+            close_session(6, taken);
+            wait_for("the shell to end", || !alive(pid));
+            wait_for("the daemon to forget it", || names(link).is_empty());
+        }
+
+        #[test]
+        fn quitting_keeps_desktop_shells_and_ends_a_phones() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let desktop = open_in(link, &map, 7, Owner::Desktop, data, exit);
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let phone = open_in(link, &map, 8, Owner::Remote, data, exit);
+            let (desktop_pid, phone_pid) = (desktop.shell_pid, phone.shell_pid);
+            drop((desktop, phone));
+            assert_eq!(quit(&map), 1, "only the phone's shell ends");
+            wait_for("the phone's shell to end", || !alive(phone_pid));
+            wait_for("the daemon to forget the phone's", || {
+                names(link) == ["desktop-7"]
+            });
+            assert!(alive(desktop_pid));
+        }
+
+        /// A crash runs no quit: the phone's terminal is found at the next
+        /// launch, and ended there, since no phone can reattach it.
+        #[test]
+        fn a_phone_terminal_left_by_a_crash_is_ended_at_the_next_launch() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let phone = open_in(link, &map, 9, Owner::Remote, data, exit);
+            let pid = phone.shell_pid;
+            drop(phone);
+            // What a crash leaves: the connection gone, nothing else done.
+            let held = map.write().unwrap().remove(&9).expect("registered");
+            held.release();
+            drop(held);
+
+            let (map, next) = relaunch(link);
+            assert!(map.read().unwrap().is_empty(), "a phone's is never adopted");
+            assert!(
+                next.load(Ordering::Relaxed) > 9,
+                "and its id is never reused"
+            );
+            wait_for("the phone's shell to end", || !alive(pid));
+            wait_for("the daemon to forget it", || names(link).is_empty());
+        }
+
+        /// The phone mirrors a desktop terminal through its fanout, so a
+        /// terminal the next launch adopts must hand the phone its history
+        /// and then its live output.
+        #[test]
+        fn an_adopted_terminal_feeds_the_phone_mirror_its_history_and_live_output() {
+            use crate::modules::pty::fanout::{Delivery, Fanout, FanoutLimits};
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 11, Owner::Desktop, data, exit);
+            type_into(&map, 11, "echo mi$((2+3))rror\n");
+            wait_for("the first launch's output", || has(&page, "mi5rror"));
+            drop(session);
+            quit(&map);
+
+            let map = Sessions::default();
+            let next = AtomicU32::new(1);
+            let fanout = Arc::new(Fanout::new(FanoutLimits {
+                ring_bytes: 1 << 20,
+                broadcast_chunks: 64,
+            }));
+            adopt_from(link, &map, &next, |id, client, ring| {
+                session::adopt_with(link, id, client, Some(fanout.clone()), host(&map, id), ring)
+            })
+            .expect("adoption");
+            let (replay, mut sub) = fanout.attach();
+            assert!(
+                String::from_utf8_lossy(&replay.bytes).contains("mi5rror"),
+                "the phone's replay lacks the history"
+            );
+            type_into(&map, 11, "echo li$((3+4))ve\n");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("runtime");
+            let live = rt.block_on(async {
+                let mut seen = Vec::new();
+                while let Ok(Some(delivery)) =
+                    tokio::time::timeout(Duration::from_secs(10), sub.recv()).await
+                {
+                    if let Delivery::Output(chunk) = delivery {
+                        seen.extend_from_slice(&chunk);
+                        if String::from_utf8_lossy(&seen).contains("li7ve") {
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
+            assert!(live, "the phone never saw live output");
+            map.read().unwrap()[&11].kill().expect("end the shell");
+        }
+
+        #[test]
+        fn a_foreground_job_in_a_daemon_shell_is_seen() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 10, Owner::Desktop, data, exit);
+            wait_for("an idle prompt", || idle(&map));
+            type_into(&map, 10, "sleep 30\n");
+            wait_for("a foreground job", || !idle(&map));
+            session.kill().expect("end the shell");
+        }
+
+        /// A shell that ended while no app held it must still come back
+        /// ended after a launch that never showed its tab quits again: the
+        /// tab is only restored once its page reattaches.
+        #[test]
+        fn an_ended_shell_is_still_reported_after_a_second_relaunch() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 12, Owner::Desktop, data, exit);
+            type_into(&map, 12, "sleep 0.3; echo gone-$((4+4)); exit 4\n");
+            drop(session);
+            quit(&map);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !link
+                .list()
+                .expect("list")
+                .iter()
+                .any(|l| l.exited.is_some())
+            {
+                assert!(std::time::Instant::now() < deadline, "never ended");
+                thread::sleep(Duration::from_millis(20));
+            }
+
+            // A launch whose page never shows that tab, then quits.
+            let (second, _) = relaunch(link);
+            quit(&second);
+
+            let (third, _) = relaunch(link);
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&third, 12, data, exit)
+                .expect("the ended shell vanished before any page was told");
+            assert_eq!(got.exited, Some(4));
+            assert!(has(&page, "gone-8"), "its last output comes back");
+
+            // A page was told this time, and its launch quit before its user
+            // closed the pane: the next launch still has it.
+            quit(&third);
+            let (fourth, _) = relaunch(link);
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let got = reattach(&fourth, 12, data, exit)
+                .expect("the ended shell vanished once a page had been told");
+            assert_eq!(got.exited, Some(4));
+            assert!(has(&page, "gone-8"), "its last output comes back again");
+        }
+
+        /// A second app process on the same data directory reaches the same
+        /// daemon; starting it must never take a live terminal from the
+        /// first, whose page would lose its shell. The data directory's claim
+        /// is what stops it, so the second process goes only as far as that
+        /// claim lets it.
+        #[test]
+        fn a_second_app_process_never_takes_the_first_ones_live_terminal() {
+            let (link, dir) = private();
+            let _first_app = crate::instance::claim(dir.path()).expect("the first app");
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (first_exits, exit) = exits();
+            let lost = Lost::default();
+            let session = open_telling(link, &map, 13, data, exit, lost.clone());
+            type_into(&map, 13, "echo mi$((1+1))ne\n");
+            wait_for("the first process's output", || has(&page, "mi2ne"));
+
+            match crate::instance::claim(dir.path()) {
+                // What a second app that got past the claim would do.
+                Ok(_second_app) => drop(relaunch(link)),
+                Err(refusal) => assert!(refusal.contains("already running"), "{refusal}"),
+            }
+            thread::sleep(Duration::from_millis(500));
+            assert!(
+                first_exits.lock().unwrap().is_empty(),
+                "the first process's terminal ended when a second one started"
+            );
+            assert_eq!(
+                *lost.lock().unwrap(),
+                Vec::<String>::new(),
+                "the first process's terminal lost its shell to a second one"
+            );
+            type_into(&map, 13, "echo st$((2+2))ill\n");
+            wait_for("the first process to keep its terminal", || {
+                has(&page, "st4ill")
+            });
+            session.kill().expect("end the shell");
+        }
+
+        /// Ids never repeat, so an open that finds its name already running
+        /// is a fault elsewhere: it is refused, never bound to that shell as
+        /// though it were new.
+        #[test]
+        fn an_open_whose_name_is_already_running_is_refused_not_bound() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (first_page, data) = recording();
+            let (_, exit) = quiet();
+            let first = open_in(link, &map, 14, Owner::Desktop, data, exit);
+            type_into(&map, 14, "echo fi$((2+3))rst\n");
+            wait_for("the first shell", || has(&first_page, "fi5rst"));
+
+            let other = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            match try_open(
+                link,
+                &other,
+                14,
+                Owner::Desktop,
+                data,
+                exit,
+                Lost::default(),
+            ) {
+                Err(e) => assert!(e.contains("already running"), "{e}"),
+                Ok(bound) => panic!(
+                    "a new terminal was bound to the running shell {} (the first is {})",
+                    bound.shell_pid, first.shell_pid
+                ),
+            }
+            assert!(other.read().unwrap().is_empty(), "a refused open was kept");
+            // The refusal took the session over; the user's close still ends it.
+            first.kill().expect("end the shell");
+            wait_for("the daemon to forget it", || names(link).is_empty());
+        }
+
+        /// Stands in for a daemon that serves one terminal and then dies:
+        /// it answers the app's check and its open, and when told, removes
+        /// its socket and closes, as a killed daemon's kernel does.
+        fn dying_daemon() -> (
+            &'static Link,
+            tempfile::TempDir,
+            std::sync::mpsc::Sender<()>,
+            thread::JoinHandle<()>,
+        ) {
+            use hylla_sessions::proto::{self, Tag};
+            use hylla_sessions::Listed;
+            use std::os::unix::net::UnixListener;
+            let dir = tempfile::Builder::new()
+                .prefix("hl")
+                .tempdir()
+                .expect("a socket dir");
+            let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+            let link: &'static Link = Box::leak(Box::new(
+                crate::modules::pty::daemon::test_support::starting(
+                    dir.path(),
+                    bounds,
+                    "/nonexistent".into(),
+                ),
+            ));
+            let socket = link.socket().to_owned();
+            let listener = UnixListener::bind(&socket).expect("bind");
+            let (die, dying) = std::sync::mpsc::channel::<()>();
+            let serving = thread::spawn(move || loop {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let (tag, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                if tag == Tag::Identify {
+                    let identity = hylla_sessions::Identity {
+                        protocol: hylla_sessions::PROTOCOL,
+                        pid: 0,
+                        exe: None,
+                        exe_dev: None,
+                        exe_ino: None,
+                        can_hand_over: false,
+                    };
+                    proto::write_json(&mut stream, Tag::Identity, &identity).unwrap();
+                    continue;
+                }
+                assert_eq!(tag, Tag::Hello);
+                match proto::read_frame(&mut stream).unwrap().unwrap() {
+                    (Tag::List, _) => {
+                        proto::write_json(&mut stream, Tag::Listing, &Vec::<Listed>::new())
+                            .unwrap();
+                    }
+                    (Tag::Open, _) => {
+                        let attached = hylla_sessions::Attached {
+                            pid: 0,
+                            created: true,
+                            truncated: false,
+                            replay_bytes: 0,
+                            cols: 80,
+                            rows: 24,
+                            offset: 0,
+                            resumed: false,
+                        };
+                        proto::write_json(&mut stream, Tag::Attached, &attached).unwrap();
+                        proto::write_replay(&mut stream, b"").unwrap();
+                        let _ = dying.recv();
+                        std::fs::remove_file(&socket).expect("the socket goes with it");
+                        drop(listener);
+                        drop(stream);
+                        return;
+                    }
+                    (other, _) => panic!("the stand-in daemon got {other:?}"),
+                }
+            });
+            (link, dir, die, serving)
+        }
+
+        /// The terminal service dying under a shown terminal keeps its pane:
+        /// the page hears plain words, never an exit, which would close it,
+        /// and a page reattached later hears the same.
+        #[test]
+        fn a_terminal_whose_service_died_keeps_its_pane_and_says_so() {
+            let (link, _dir, die, serving) = dying_daemon();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (page_exits, exit) = exits();
+            let lost = Lost::default();
+            let session = open_telling(link, &map, 16, data, exit, lost.clone());
+            die.send(()).expect("kill the daemon");
+            serving.join().expect("the stand-in daemon");
+            wait_for("the page to be told", || !lost.lock().unwrap().is_empty());
+            let words = lost.lock().unwrap().clone();
+            assert_eq!(
+                words,
+                ["The terminal service stopped, so this shell has ended."],
+                "{words:?}"
+            );
+            thread::sleep(Duration::from_millis(200));
+            assert!(
+                page_exits.lock().unwrap().is_empty(),
+                "an exit closes the pane"
+            );
+            assert!(
+                map.read().unwrap().contains_key(&16),
+                "the terminal was dropped before its user closed it"
+            );
+            drop(session);
+
+            assert_eq!(detach_all(&map), vec![16]);
+            let (_, data) = recording();
+            let (later_exits, exit) = exits();
+            let got = reattach(&map, 16, data, exit).expect("reattach");
+            assert_eq!(
+                (got.exited, got.lost.as_deref()),
+                (None, Some(words[0].as_str()))
+            );
+            assert!(later_exits.lock().unwrap().is_empty());
+            let closed = map.write().unwrap().remove(&16).expect("held until closed");
+            close_session(16, closed);
+        }
+
+        /// A connection dropped while the daemon still runs the shell is not
+        /// a stopped service: the words say the shell still runs.
+        #[test]
+        fn a_terminal_that_lost_only_its_connection_says_the_shell_still_runs() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (page_exits, exit) = exits();
+            let lost = Lost::default();
+            let _session = open_telling(link, &map, 17, data, exit, lost.clone());
+            let mut taker = link
+                .attach("desktop-17")
+                .expect("attach")
+                .expect("the session");
+            wait_for("the page to be told", || !lost.lock().unwrap().is_empty());
+            let words = lost.lock().unwrap().clone();
+            assert!(
+                words.len() == 1 && words[0].contains("still running"),
+                "{words:?}"
+            );
+            assert!(
+                page_exits.lock().unwrap().is_empty(),
+                "an exit closes the pane"
+            );
+            taker.close().expect("end the shell");
+            wait_for("the daemon to forget it", || names(link).is_empty());
+        }
     }
 }

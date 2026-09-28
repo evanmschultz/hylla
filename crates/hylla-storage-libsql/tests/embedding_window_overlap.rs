@@ -89,6 +89,8 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(snapshot),
         enrichment: None,
@@ -227,6 +229,8 @@ async fn seed_published_generation(
             request_digest,
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             result_receipt: vec![7, 8, 9],
+            split_label: None,
+            structural_only: false,
         })
         .await
         .expect("publish the seed candidate");

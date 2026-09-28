@@ -17,6 +17,7 @@ pub mod edge;
 pub mod enrichment;
 pub mod ids;
 pub mod locator;
+pub mod never_ingested;
 pub mod node;
 pub mod page;
 pub mod query;
@@ -42,9 +43,10 @@ pub use edge::{
 pub use enrichment::{Enrichment, EnrichmentStatus};
 pub use ids::{NodeId, NodeIdBuilder};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
+pub use never_ingested::{ENV_TEMPLATE_NAME, NEVER_INGESTED_NAME, is_never_ingested};
 pub use node::{
     EmbeddingEligibility, EmbeddingIneligibleReason, ExternalCall, Node, NodeCore, NodeError,
-    SLOT_ANCHOR_KIND, Validate, content_fingerprint, validate_all,
+    PLAIN_TEXT_LABEL, SLOT_ANCHOR_KIND, SplitLabel, Validate, content_fingerprint, validate_all,
 };
 pub use page::Page;
 pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};

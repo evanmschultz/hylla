@@ -3,6 +3,7 @@ import {
   providerNeedsKey,
   resolveModel,
 } from "@/modules/ai/config";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import {
   type GitChangedFile,
   type GitDiscardEntry,
@@ -512,8 +513,14 @@ export function useSourceControlPanel(
     selectedModel,
     stagedEntries.length,
   ]);
+  // The generator runs on the in-app chat's direct model call, so it goes
+  // wherever the chat goes.
   const canGenerateCommitMessage =
-    stagedEntries.length > 0 && !anyActionBusy && !aiBusy && !!repo;
+    AI_CHAT_ON_THIS_BUILD &&
+    stagedEntries.length > 0 &&
+    !anyActionBusy &&
+    !aiBusy &&
+    !!repo;
   const generateCommitMessageHint = aiUnavailableReason
     ? aiUnavailableReason
     : aiBusy
@@ -865,7 +872,7 @@ export function useSourceControlPanel(
   );
 
   const generateCommitMessage = useCallback(async () => {
-    if (!repo || stagedEntries.length === 0) return;
+    if (!AI_CHAT_ON_THIS_BUILD || !repo || stagedEntries.length === 0) return;
     if (aiBusy) {
       setActionError("Wait for the current AI action to finish");
       return;

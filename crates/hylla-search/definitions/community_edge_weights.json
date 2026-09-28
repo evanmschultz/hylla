@@ -1,0 +1,24 @@
+{
+  "weights": {
+    "contains": 1.0,
+    "defines_value_of": 1.0,
+    "calls": 1.0,
+    "imports": 1.0,
+    "references": 1.0,
+    "implements": 1.0,
+    "re-exports": 1.0,
+    "annotates": 1.0,
+    "depends_on": 1.0,
+    "cites": 1.0,
+    "retracts": 1.0,
+    "corrects": 1.0,
+    "concern": 1.0,
+    "reinstates": 1.0,
+    "renamed-to": 0.0,
+    "expresses": 0.0,
+    "alias-of": 0.0,
+    "analogous-to": 0.0,
+    "analogous-to-candidate": 0.0,
+    "flags": 0.0
+  }
+}

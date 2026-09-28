@@ -33,7 +33,7 @@ use crate::node_dispatch::{Drive, run_for_each};
 use crate::routes::{DeclaredRoute, RouteDriver, RouteInputs, SpawnInputs};
 use crate::run::with_resolved_api_key;
 use crate::serve_binding::RunServe;
-use crate::upstream::{UpstreamCommand, probe_upstream_tools};
+use crate::upstream::{UpstreamCommand, probe_upstream_tools, upstream_run_dir};
 use crate::work_projection::card_key;
 
 /// Why a step's declared prompt key could not be rendered.
@@ -261,19 +261,24 @@ fn declared_upstream(
 /// BLOCKING, bounded by `ceiling` per route: the probe is a synchronous stdio exchange and runs
 /// once per route before any step is scheduled.
 ///
+/// Every probed server runs in a RunDir minted under `run_root`, never in this process's working
+/// dir; each route's driver carries `run_root` so the server it drives gets one too.
+///
 /// No declaration carries a GDD write identity or rendered usage skills yet, so neither is bound
 /// or seeded; a route whose ceiling keeps a write tool is refused server-side for want of the
 /// identity, loudly, rather than served one nobody declared.
 ///
 /// # Errors
 /// [`RuntimeError::UnroutedStep`], [`RuntimeError::Config`] naming an unset upstream variable,
-/// [`RuntimeError::Settings`] on the route read, [`RuntimeError::UpstreamProbe`] naming the
-/// declared program whose probe failed.
+/// [`RuntimeError::Settings`] on the route read, [`RuntimeError::UpstreamRunDir`] when the probes'
+/// RunDir cannot be made, [`RuntimeError::UpstreamProbe`] naming the declared program whose probe
+/// failed.
 pub async fn probe_route_inputs(
     db: &SettingsDb,
     definition: &WorkflowDefinition,
     ceiling: Duration,
     serve: &RunServe,
+    run_root: &str,
 ) -> Result<HashMap<String, RouteInputs>, RuntimeError> {
     let upstreams = declared_routes(db, definition)
         .await?
@@ -281,15 +286,24 @@ pub async fn probe_route_inputs(
         .map(|(kind, row)| Ok((kind, declared_upstream(&row, serve)?)))
         .collect::<Result<Vec<_>, RuntimeError>>()?;
     let mut inputs = HashMap::new();
+    if upstreams.is_empty() {
+        return Ok(inputs);
+    }
+    let probe_dir = upstream_run_dir(run_root).await?;
     for (kind, upstream) in upstreams {
-        let pin_tools = probe_upstream_tools(&upstream, ceiling)?;
+        let pin_tools =
+            probe_upstream_tools(&upstream, probe_dir.workspace().as_std_path(), ceiling)?;
         inputs.insert(
             kind,
             RouteInputs {
                 pin_tools,
                 bind_gdd_identity: false,
                 extra_seed_files: Vec::new(),
-                driver: Some(RouteDriver { upstream, ceiling }),
+                driver: Some(RouteDriver {
+                    upstream,
+                    ceiling,
+                    run_root: run_root.to_owned(),
+                }),
             },
         );
     }

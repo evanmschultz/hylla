@@ -103,6 +103,10 @@ pub enum WorkflowRefusal {
     GateMismatch,
     /// Composing or driving the run failed in this server.
     Failed,
+    /// The run ENDED but its audit report was not recorded. When the drive returned a
+    /// disposition, the error's data carries the run's id and status, so the caller does not run
+    /// finished work again; when it ended on an error, the message names both failures.
+    Unaudited,
 }
 
 impl WorkflowRefusal {
@@ -116,6 +120,7 @@ impl WorkflowRefusal {
             Self::GateExpired => "workflow-gate-expired",
             Self::GateMismatch => "workflow-gate-mismatch",
             Self::Failed => "workflow-run-failed",
+            Self::Unaudited => "workflow-run-unaudited",
         }
     }
 }
@@ -128,6 +133,8 @@ pub struct WorkflowControlError {
     pub refusal: WorkflowRefusal,
     /// The real cause, rendered through its whole source chain. Never carries the capability.
     pub message: String,
+    /// What the drive returned, when the run was driven to an end before the refusal.
+    pub run: Option<WorkflowRunOutput>,
 }
 
 /// What a [`WorkflowControl`] call resolves to.
@@ -145,10 +152,16 @@ pub trait WorkflowControl: Send + Sync {
 }
 
 fn refused(tool: &'static str, err: WorkflowControlError) -> rmcp::ErrorData {
-    let data = Some(serde_json::json!({ "hylla_error": err.refusal.code() }));
+    let mut data = serde_json::json!({ "hylla_error": err.refusal.code() });
+    if let Some(run) = &err.run {
+        data["run"] = serde_json::json!({ "run_id": run.run_id, "status": run.status });
+    }
+    let data = Some(data);
     let message = format!("`{tool}` refused: {}", err.message);
     match err.refusal {
-        WorkflowRefusal::Failed => rmcp::ErrorData::internal_error(message, data),
+        WorkflowRefusal::Failed | WorkflowRefusal::Unaudited => {
+            rmcp::ErrorData::internal_error(message, data)
+        }
         _ => rmcp::ErrorData::invalid_params(message, data),
     }
 }
@@ -200,5 +213,51 @@ impl HyllaServer {
             .await
             .map(Json)
             .map_err(|err| refused(TOOL, err))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run that finished but was not audited is its own refusal, and the error's data names
+    /// the run and its status: the caller must be able to tell finished work from failed work.
+    #[test]
+    fn an_unaudited_run_names_itself_in_the_refusal() {
+        let err = refused(
+            "hylla_workflow_run",
+            WorkflowControlError {
+                refusal: WorkflowRefusal::Unaudited,
+                message: "workflow run wr-1 finished Completed but its audit report was not \
+                          recorded"
+                    .to_owned(),
+                run: Some(WorkflowRunOutput {
+                    run_id: "wr-1".to_owned(),
+                    status: "completed".to_owned(),
+                    error: None,
+                    suspended: None,
+                }),
+            },
+        );
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({
+                "hylla_error": "workflow-run-unaudited",
+                "run": { "run_id": "wr-1", "status": "completed" }
+            }))
+        );
+
+        let plain = refused(
+            "hylla_workflow_run",
+            WorkflowControlError {
+                refusal: WorkflowRefusal::Failed,
+                message: "boom".to_owned(),
+                run: None,
+            },
+        );
+        assert_eq!(
+            plain.data,
+            Some(serde_json::json!({ "hylla_error": "workflow-run-failed" }))
+        );
     }
 }
