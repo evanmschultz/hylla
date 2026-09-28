@@ -110,6 +110,9 @@ unless --standing.
     python3 -B reap.py free               check the declared free-space minimum
     python3 -B reap.py where              print the resolved scratch paths for agent briefs
     python3 -B reap.py root               print the resolved, marker-verified scratch root
+    python3 -B reap.py cargo-pin [<checkout>]
+                                          write <checkout>/.hylla/cargo-tauri.toml, pinning the
+                                          app's un-overridden builds to <root>/hylla-gate-tauri
     python3 -B reap.py init-root <path>   write the marker that makes <path> a valid scratch root
     python3 -B reap.py set-session-root <path>
                                           record where Claude's session scratch lives, once, for
@@ -429,6 +432,29 @@ def set_session_root(path, env=None):
 def _inside(path, allowed):
     real, allowed = os.path.realpath(path), os.path.realpath(allowed)
     return real == allowed or real.startswith(allowed + os.sep)
+
+
+# The untracked per-checkout cargo config `app/src-tauri/.cargo/config.toml` includes. The scratch
+# root is per host, so the tracked file cannot spell the path; this file carries it.
+CARGO_PIN = os.path.join(".hylla", "cargo-tauri.toml")
+STANDING_TAURI = "hylla-gate-tauri"
+
+
+def write_cargo_pin(checkout, target=None, env=None):
+    """Pin the app's un-overridden cargo builds in `checkout` to `target` (default: the standing
+    Tauri gate dir), which must lie inside the declared scratch root. Returns the file written."""
+    root = scratch_root(env)
+    target = os.path.join(root, STANDING_TAURI) if target is None else target
+    if not os.path.isabs(target) or not _inside(target, root):
+        raise ReapError(f"cargo pin {target!r} is not an absolute path inside the scratch root "
+                        f"{root}; refusing")
+    path = os.path.join(checkout, CARGO_PIN)
+    _confine(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        # A JSON string is a valid TOML basic string, escapes included.
+        fh.write(f"[build]\ntarget-dir = {json.dumps(target)}\n")
+    return path
 
 
 def _allowed_root():
@@ -1551,6 +1577,9 @@ def main(argv):
         return 0
     if argv == ["root"]:
         print(scratch_root())
+        return 0
+    if len(argv) in (1, 2) and argv[0] == "cargo-pin":
+        print(f"wrote {write_cargo_pin(argv[1] if len(argv) == 2 else REPO)}")
         return 0
     if len(argv) == 2 and argv[0] == "set-session-root":
         print(f"session scratch root recorded: {set_session_root(argv[1])}")

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
@@ -1689,6 +1690,29 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
     got = reap.cargo_clean(other, repo)
     check("tag: a CACHEDIR.TAG another tool wrote is refused", got[0] == "kept"
           and os.path.isfile(os.path.join(other, "precious.txt")), str(got))
+
+# CARGO PIN: the app's per-host include is written from the declared root, and only inside it.
+pin_checkout = tempfile.mkdtemp(dir=BOX, prefix="pin-checkout-")
+written = reap.write_cargo_pin(pin_checkout)
+with open(written, encoding="utf-8") as fh:
+    pinned = tomllib.loads(fh.read())
+check("cargo-pin: defaults to the standing Tauri gate dir under the declared root",
+      written == os.path.join(pin_checkout, ".hylla", "cargo-tauri.toml")
+      and pinned == {"build": {"target-dir": os.path.join(os.path.realpath(BOX),
+                                                          "hylla-gate-tauri")}}, str(pinned))
+lane_dir = os.path.join(BOX, "hylla-gate-lane-pin-tauri")
+reap.write_cargo_pin(pin_checkout, lane_dir)
+with open(written, encoding="utf-8") as fh:
+    check("cargo-pin: a lane's own dir is written as given",
+          tomllib.loads(fh.read())["build"]["target-dir"] == lane_dir)
+for bad in ("/private/tmp/hylla-gate-tauri", "relative/dir", BOX + "-evil/x"):
+    _, err = attempt(lambda b=bad: reap.write_cargo_pin(pin_checkout, b))
+    check(f"cargo-pin: {bad!r} outside the root is refused", isinstance(err, reap.ReapError),
+          repr(err))
+with declared(reap.SCRATCH_VAR, None):
+    _, err = attempt(lambda: reap.write_cargo_pin(pin_checkout))
+    check("cargo-pin: an undeclared root refuses rather than guessing",
+          isinstance(err, reap.ReapError), repr(err))
 
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))

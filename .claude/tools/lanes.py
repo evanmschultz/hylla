@@ -2,7 +2,7 @@
 
     python3 -B lanes.py seed status
     python3 -B lanes.py seed refresh [--set S]... [--steps a,b] [--base main]
-    python3 -B lanes.py new <job> [--set S]... [--allow-stale-seed] [--no-pnpm]
+    python3 -B lanes.py new <job> [--set S]... [--allow-stale-seed] [--no-pnpm] [--owner-pid P]
     python3 -B lanes.py env <job>
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch]        build + launch the lane's desktop app
@@ -28,9 +28,22 @@ older than a checkout made after the seed was built: a second line, not a guaran
 lane under the gate's CARGO_INCREMENTAL=0 (the seed's) with older sources ran main's code without
 the clean; under the default incremental the profile alone happened to force a rebuild.
 
-WHY A STAMP: a seed built from another Cargo.lock or toolchain rebuilds silently in every lane.
-`<seed>/.hylla-seed.json` records the lock hash, `rustc -vV`, main's commit and the steps built.
-`new` REFUSES a stale seed and names `seed refresh`; `--allow-stale-seed` uses it with a warning.
+WHY A STAMP: a seed built from another Cargo.lock, toolchain or profile env rebuilds silently in
+every lane. `<seed>/.hylla-seed.json` records the lock hash, `rustc -vV`, the profile env, main's
+commit and the steps built. `new` REFUSES a stale seed and names `seed refresh`;
+`--allow-stale-seed` uses it with a warning.
+
+WHY ONE PROFILE ENV EVERYWHERE: a unit's fingerprint includes its profile, so a seed built under
+one env and a lane building under another share nothing. The seed, every cargo this tool runs and
+the env line a lane's agent exports all carry the gate's PROFILE_ENV (docs/constitution/gate.md).
+
+WHY CARGO_BUILD_JOBS: cargo defaults to one job per core, so every lane demands the whole machine
+and N lanes thrash it. Each lane takes a slice instead; `cargo_target_guard.py` refuses a compiling
+cargo command that names no bound.
+
+WHY A LOCKED WORKTREE: `worktrees.py recover` tells a crashed lane from a live one only by the pid
+in its lock reason. `lanes.py new` exits at once, so the lane is stamped with the Claude session
+above it (or `--owner-pid`), which lives as long as the work.
 
 WHY REFRESH IS SAFE WHILE LANES RUN: lanes hold clones, never the seed. A refresh builds in
 `hylla-seeds/build-<set>-<pid>` (itself a clone of the current seed, so only what changed rebuilds),
@@ -66,6 +79,15 @@ CARGO_BIN = os.path.expanduser("~/.cargo/bin")
 # How long a clone waits for a refresh's swap. The swap is two renames; waiting longer means a
 # refresh died holding the lock, which is a loud failure, not a reason to wait forever.
 LOCK_WAIT_S = 120.0
+# The §2.1 gate's profile env. Incremental state belongs to local packages, which every lane
+# cleans, so it is pure weight; test debuginfo is the gate's own disk saving.
+PROFILE_ENV = {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
+JOBS_VAR = "CARGO_BUILD_JOBS"
+# A lane's share of the cores when CARGO_BUILD_JOBS is not exported: three lanes compiling at once
+# fill the machine, and a fourth queues on the CPU instead of multiplying the load.
+JOBS_SHARE = 3
+# The process a lane is stamped with when no --owner-pid is given.
+OWNER_COMM = "claude"
 
 SETS = {
     "workspace": {"suffix": "", "manifest": None, "lock": "Cargo.lock"},
@@ -117,11 +139,32 @@ def _say(msg):
 # ------------------------------------------------------------------ plumbing
 
 
+def build_jobs(env=None):
+    """The job count every lane's cargo runs with: an exported CARGO_BUILD_JOBS, else a share."""
+    env = os.environ if env is None else env
+    cores = os.cpu_count() or 1
+    raw = (env.get(JOBS_VAR) or "").strip()
+    if not raw:
+        return max(1, cores // JOBS_SHARE)
+    # Cargo reads a negative count as "all cores but N", which is no bound at all.
+    if not raw.isdigit() or not 1 <= int(raw) <= cores:
+        raise LaneError(f"{JOBS_VAR}={raw!r} must be a whole number from 1 to {cores}, the cores "
+                        "here; refusing")
+    return int(raw)
+
+
+def lane_env():
+    """The profile env and the job bound: what the seed built under and every lane must match."""
+    return {**PROFILE_ENV, JOBS_VAR: str(build_jobs())}
+
+
 def cargo_env(target, extra=None):
-    """The env every cargo child gets: its target dir pinned, nothing able to point it elsewhere."""
+    """The env every cargo child gets: its target dir pinned, nothing able to point it elsewhere,
+    and the seed's profile env, so what it builds matches what the seed holds."""
     env = {k: v for k, v in os.environ.items() if k not in reap.CARGO_DIR_ENV}
     env["CARGO_TARGET_DIR"] = target
     env["PATH"] = CARGO_BIN + os.pathsep + env.get("PATH", "")
+    env.update(lane_env())
     env.update(extra or {})
     return env
 
@@ -263,8 +306,16 @@ def seed_status(root, set_name, repo, base="main"):
                          f"{want[:12]}")
     if stamp.get("toolchain") != toolchain(repo):
         return "stale", "built by a different rustc than this checkout resolves"
+    # A stamp with no profile env predates the field. Measured: its registry units are all Fresh
+    # under PROFILE_ENV (the manifest's `[profile.dev.package."*"]` outranks the test-debug
+    # override), so only a DIFFERENT recorded env is stale.
+    recorded = stamp.get("profile_env")
+    if recorded is not None and recorded != PROFILE_ENV:
+        return "stale", (f"built under profile env {recorded}; lanes build under {PROFILE_ENV}, "
+                         "so its units may not match")
     return "fresh", f"lock {stamp['lock_sha256'][:12]}, commit {stamp.get('commit', '?')[:12]}, " \
-                    f"steps {','.join(stamp.get('steps', []))}"
+                    f"steps {','.join(stamp.get('steps', []))}" \
+                    + ("" if recorded is not None else ", profile env not recorded")
 
 
 def _placeholder_frontend(src, set_name):
@@ -356,8 +407,7 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     _placeholder_frontend(src, set_name)
     times = {}
     try:
-        # Incremental state belongs to local packages, which every lane cleans: it is pure weight.
-        env = cargo_env(build, {"CARGO_INCREMENTAL": "0"})
+        env = cargo_env(build)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
             json.dump(SEED_OVERRIDE, fh)
@@ -372,12 +422,14 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
             _say(f"seed {set_name}: {name} {times[name]:.0f}s")
         prior = read_stamp(build) or {}
         lock_sha, rustc = _sha256(os.path.join(src, SETS[set_name]["lock"])), toolchain(src)
-        # Steps a prior seed built still count only if they were built against this same resolve.
-        same = prior.get("lock_sha256") == lock_sha and prior.get("toolchain") == rustc
+        # Steps a prior seed built still count only if they were built against this same resolve
+        # under this same profile.
+        same = (prior.get("lock_sha256") == lock_sha and prior.get("toolchain") == rustc
+                and prior.get("profile_env") in (None, PROFILE_ENV))
         built = sorted(set(prior.get("steps", [])) | set(times)) if same else sorted(times)
         with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
-            json.dump({"lock_sha256": lock_sha, "toolchain": rustc, "commit": commit,
-                       "steps": built,
+            json.dump({"lock_sha256": lock_sha, "toolchain": rustc, "profile_env": PROFILE_ENV,
+                       "commit": commit, "steps": built,
                        "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
@@ -428,12 +480,40 @@ def _lane_path(repo, job):
     return os.path.join(worktrees.lanes_root(repo), worktrees.PREFIX + job)
 
 
-def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main"):
-    """Worktree + warm build dirs + node_modules for `job`. Returns (lane path, {set: target})."""
+def owner_pid(explicit=None):
+    """The pid a new lane is stamped with: `explicit`, else the nearest `claude` process above
+    this one. Refuses rather than guess: a pid that dies early lets `recover` remove live work."""
+    if explicit is not None:
+        if explicit <= 1 or not lanetest._alive(explicit):
+            raise LaneError(f"--owner-pid {explicit} is not a running process; refusing")
+        return explicit
+    pid, seen = os.getppid(), set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        p = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True,
+                           text=True)
+        fields = p.stdout.split(None, 1)
+        if p.returncode or len(fields) != 2 or not fields[0].isdigit():
+            break
+        if os.path.basename(fields[1].strip()) == OWNER_COMM:
+            return pid
+        pid = int(fields[0])
+    raise LaneError(f"no `{OWNER_COMM}` process above this one to own the lane; pass --owner-pid "
+                    "<pid of the process the lane lives as long as>; refusing")
+
+
+def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", owner=None,
+        free=None, sweep=None):
+    """Worktree + warm build dirs + node_modules for `job`. Returns (lane path, {set: target}).
+
+    The worktree is locked with `worktrees.lock_reason`, and the volumes must hold the declared
+    minimum free space (sweeping finished scratch first, as `worktrees.create` does).
+    """
     worktrees._check_job(job)
     reap._check_id("lane", job)
     lanetest.check_job(job)
     root = reap._root(root)
+    pid = owner_pid(owner)
     lane = _lane_path(repo, job)
     targets = {s: lane_target(root, job, s) for s in sets}
     for s, t in targets.items():
@@ -460,18 +540,31 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main"):
     # the sweep deletes on sight.
     made = []
     try:
-        with reap.worktrees_lock(repo), _seed_lock(root, exclusive=False):
-            for s, t in targets.items():
-                t0 = time.monotonic()
-                clone(seed_path(root, s), t)
-                made.append(t)
-                _say(f"ok {s}: cloned in {time.monotonic() - t0:.1f}s -> {t}")
-            _git(repo, "worktree", "add", lane, "-b", worktrees.BRANCH_PREFIX + job, base)
+        with reap.worktrees_lock(repo):
+            # Before the clones: the sweep deletes a build dir no worktree owns yet. Outside the
+            # seed lock, so a slow sweep cannot stall a refresh's swap.
+            try:
+                worktrees._ensure_free(repo, [root, worktrees.common_dir(repo)], None, root,
+                                       free or reap.free_bytes, sweep or reap.sweep)
+            except OSError as e:
+                raise LaneError(f"free-space check: {e}") from e
+            with _seed_lock(root, exclusive=False):
+                for s, t in targets.items():
+                    t0 = time.monotonic()
+                    clone(seed_path(root, s), t)
+                    made.append(t)
+                    _say(f"ok {s}: cloned in {time.monotonic() - t0:.1f}s -> {t}")
+                _git(repo, "worktree", "add", "--lock", "--reason", worktrees.lock_reason(job, pid),
+                     lane, "-b", worktrees.BRANCH_PREFIX + job, base)
     except BaseException:
         for t in made:
             reap._confine(t)
             shutil.rmtree(t, ignore_errors=True)
         raise
+    if "tauri" in targets:
+        # The app's `.cargo/config.toml` includes this, so a tauri build in the lane that names
+        # no target dir still lands in the lane's own dir.
+        _say(f"ok tauri: pinned in {reap.write_cargo_pin(lane, targets['tauri'])}")
     for s, t in targets.items():
         names = clean_local(lane, t, s)
         _say(f"ok {s}: cleaned {len(names)} local packages")
@@ -487,9 +580,11 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main"):
 
 def env_lines(job, root=None):
     root = reap._root(root)
-    lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')}"]
+    shared = " ".join(f"{k}={v}" for k, v in lane_env().items())
+    lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')} "
+             f"{shared}"]
     for s in ("tauri", "mobile"):
-        lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)}")
+        lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)} {shared}")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     return lines
 
@@ -606,6 +701,7 @@ def main(argv):
     n.add_argument("--allow-stale-seed", action="store_true")
     n.add_argument("--no-pnpm", action="store_true")
     n.add_argument("--base", default="main")
+    n.add_argument("--owner-pid", type=int)
     for verb in ("env", "cli", "release"):
         sub.add_parser(verb).add_argument("job")
     a = sub.add_parser("app")
@@ -634,7 +730,7 @@ def main(argv):
         return 0
     if args.cmd == "new":
         lane, _ = new(repo, args.job, args.sets or sorted(SETS), allow_stale=args.allow_stale_seed,
-                      pnpm=not args.no_pnpm, base=args.base)
+                      pnpm=not args.no_pnpm, base=args.base, owner=args.owner_pid)
         print(f"lane {lane}")
         print("\n".join(env_lines(args.job)))
         return 0
