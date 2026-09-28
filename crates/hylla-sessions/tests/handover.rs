@@ -890,6 +890,7 @@ fn the_old_daemon_exits_even_when_the_asker_left_before_the_answer() {
 fn the_new_daemon_serves_everything_whichever_step_the_old_one_dies_after() {
     for fault in [
         "old-dies-after-fds",
+        "old-dies-after-fds,slow-before-restored",
         "old-dies-after-restored",
         "old-dies-after-commit",
         "old-dies-after-commit,wait-before-owned",

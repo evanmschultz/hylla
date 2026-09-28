@@ -1042,6 +1042,11 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         lock(&core.sessions).insert(carried.name.clone(), session.clone());
         built.push((carried.name, session, output));
     }
+    if fault("slow-before-restored") {
+        // Long enough for an old daemon that dies after the descriptors to
+        // be gone before this one next touches the channel.
+        thread::sleep(Duration::from_millis(300));
+    }
     if old_gone.is_none() {
         match send(&channel, &Step::Restored, deadline) {
             Ok(()) => {}
