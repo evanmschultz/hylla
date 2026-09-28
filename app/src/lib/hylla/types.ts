@@ -997,6 +997,7 @@ export interface WorkbenchLayout {
   active: { primary: string | null; secondary: string | null };
   /** Main-area views folded to their edge; a subset of `regions.main`. */
   minimized: string[];
-  /** Sidebar widths in px, by sidebar id. */
+  /** Sizes the user chose, in px, by name: sidebar widths by sidebar id, and
+   * panel and box sizes by a dotted key such as `kanban.card-sheet.width`. */
   sizes: Record<string, number>;
 }
