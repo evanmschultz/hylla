@@ -15243,3 +15243,25 @@ Broken if: any `*.env` file reaches the graph by ingest or GDD; `.env.example` r
 
 Broken if: an AI command reachable over IPC in an MVP build; a `.hylla/` directory created in a
 launch directory; a dotfile edited by the CLI install; a licence list shipped without its texts.
+
+## DL-410 · WAVE-1 ROUND-2 FORKS, RULED BY THE ORCHESTRATOR (2026-09-27, HYLLA §4)
+
+1. **Phone typing-drop notice:** its own error band that stays until dismissed, so the reader
+   learns what was lost; plain words (no raw key names); a 44pt Dismiss; cleared on re-pair.
+2. **Sessions:** `--open-timeout-ms` and `--input-timeout-ms` are separate REQUIRED declarations;
+   a shell that stops reading ends that client's connection with `InputStalled`, the session lives.
+3. **act lock (amends DL-407 item 3):** it lives under the declared scratch root, so every clone
+   on the host shares it; waiting on it has a declared timeout that fails the job loudly.
+4. **Exact-pin checker:** `.cargo/config` `paths` overrides accepted shape-checked; every
+   `workspace:` form beyond `*`, bare and exact refused; catalogs refuse `workspace:`/`link:`/`file:`;
+   a leading zero in a numeric version part refused.
+5. **Parse routes:** `.env.example` takes a declared `dotenv` route (File + Variable nodes); the
+   shipped `code` type covers `dotenv` AND `jsonl`; the plain-text opt-in is itself the declaration
+   and is honoured under any type; the `.env` refusal ignores case.
+6. **Attachments:** the phone checks the recorded size first and says "open it on the desktop" above
+   the link frame; PDFs open in the system viewer on desktop, never an unsandboxed in-app frame; the
+   size limit is settable on every settings surface (Tauri and MCP), or the message must not name
+   it; `libc` in `hylla-work` at the workspace's existing exact pin is not a new dependency.
+
+Broken if: a raw key name in phone copy; an undeclared sessions timeout; a per-clone act lock;
+`.jsonl` refused in a code repo; an attachment message naming a setting nothing can set.
