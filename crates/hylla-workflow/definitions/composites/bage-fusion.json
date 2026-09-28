@@ -1,0 +1,71 @@
+{
+  "name": "bage-fusion",
+  "schema_version": 3,
+  "body": {
+    "nodes": [
+      {
+        "kind": "agent",
+        "id": "decompose",
+        "agent_type": "fusion",
+        "prompt": { "group": "workflow", "node_type": "fusion", "action": "decompose" },
+        "inputs": {
+          "panel": { "step": "panel", "field": null }
+        }
+      },
+      {
+        "kind": "agent",
+        "id": "align",
+        "agent_type": "fusion",
+        "prompt": { "group": "workflow", "node_type": "fusion", "action": "align" },
+        "inputs": {
+          "units": { "step": "decompose", "field": null }
+        }
+      },
+      {
+        "kind": "conditional",
+        "id": "gap",
+        "inputs": {
+          "aligned": { "step": "align", "field": null }
+        },
+        "arms": [
+          {
+            "predicate": "(a => { if (a === null || typeof a !== 'object' || Array.isArray(a) || !Array.isArray(a.winners) || !Array.isArray(a.gaps)) { throw new Error('align must answer {winners: [...], gaps: [...]}'); } return a.gaps.length > 0; })(hylla.input.aligned)",
+            "body": {
+              "nodes": [
+                {
+                  "kind": "agent",
+                  "id": "fill",
+                  "agent_type": "fusion",
+                  "prompt": { "group": "workflow", "node_type": "fusion", "action": "gap" },
+                  "inputs": {
+                    "aligned": { "step": "align", "field": null }
+                  }
+                }
+              ],
+              "edges": []
+            }
+          },
+          {
+            "predicate": null,
+            "body": { "nodes": [], "edges": [] }
+          }
+        ]
+      },
+      {
+        "kind": "agent",
+        "id": "recompose",
+        "agent_type": "fusion",
+        "prompt": { "group": "workflow", "node_type": "fusion", "action": "recompose" },
+        "inputs": {
+          "aligned": { "step": "align", "field": null },
+          "gap": { "step": "gap", "field": null }
+        }
+      }
+    ],
+    "edges": [
+      { "from": "decompose", "to": "align" },
+      { "from": "align", "to": "gap" },
+      { "from": "gap", "to": "recompose" }
+    ]
+  }
+}
