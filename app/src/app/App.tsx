@@ -54,7 +54,11 @@ import {
   listDesktopSessions,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
-import { mirrorDesktopSession } from "@/modules/spaces/lib/mirrorDesktop";
+import {
+  desktopTabsOf,
+  syncDesktopTabs,
+} from "@/modules/spaces/lib/mirrorDesktop";
+import { onLinkStatus, sayLinkNotice } from "@/lib/remote/linkStatus";
 import type { ReattachDesktopSession } from "@/modules/spaces/lib/serialize";
 import { SettingsSheet } from "@/settings/SettingsSheet";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -177,7 +181,11 @@ function focusedMainView(): string | null {
 /** Only the phone mirrors desktop sessions, so only it can bring one back. */
 const REATTACH_DESKTOP_SESSION: ReattachDesktopSession | undefined =
   isPhoneBuild()
-    ? (sessionId) => ({ ...desktopSession(thisDevice()), sessionId })
+    ? (sessionId, shellPid) => ({
+        ...desktopSession(thisDevice()),
+        sessionId,
+        shellPid,
+      })
     : undefined;
 
 export default function App() {
@@ -314,26 +322,57 @@ export default function App() {
   });
 
   // The phone opens on the desktop's terminal; its own shell is a navigation
-  // away, never what launch hands it.
-  const mirrored = useRef(false);
+  // away, never what launch hands it. Each time the link comes back the
+  // desktop may have restarted, so tabs for terminals it no longer has are
+  // closed and said so where the link is, rather than reattached to whatever
+  // shell now carries their number.
+  const syncing = useRef(false);
   useEffect(() => {
-    if (!isPhoneBuild() || !spacesHydrated || mirrored.current) return;
-    mirrored.current = true;
-    void mirrorDesktopSession({
-      list: listDesktopSessions,
-      mirrors: () =>
-        tabsRef.current.some(
-          (t) => t.kind === "terminal" && t.remote !== undefined,
-        ),
-      attach: (sessionId) =>
-        attachDesktopSessionTab({
-          ...desktopSession(thisDevice()),
-          sessionId,
-        }),
-    }).catch((e: unknown) => {
-      console.error("[hylla] could not mirror a desktop session:", e);
+    if (!isPhoneBuild() || !spacesHydrated) return;
+    const sync = () => {
+      // One at a time: two listings racing would each mirror the newest.
+      if (syncing.current) return;
+      syncing.current = true;
+      syncDesktopTabs({
+        list: listDesktopSessions,
+        tabs: () => desktopTabsOf(tabsRef.current),
+        attach: (s) =>
+          attachDesktopSessionTab({
+            ...desktopSession(thisDevice()),
+            sessionId: s.id,
+            shellPid: s.shell_pid,
+          }),
+        drop: (gone) => {
+          const now = tabsRef.current;
+          const closing = now.find((t) => t.id === gone.tabId);
+          // A space is never left empty, and the board needs no terminal.
+          if (
+            closing !== undefined &&
+            !now.some(
+              (t) => t.id !== gone.tabId && t.spaceId === closing.spaceId,
+            )
+          ) {
+            openFeatureTab("kanban");
+          }
+          closeTab(gone.tabId);
+          sayLinkNotice(
+            `gone:${gone.tabId}`,
+            `Closed “${gone.name}”: the desktop no longer has that terminal.`,
+          );
+        },
+      })
+        .catch((e: unknown) => {
+          console.error("[hylla] could not read the desktop's terminals:", e);
+        })
+        .finally(() => {
+          syncing.current = false;
+        });
+    };
+    sync();
+    return onLinkStatus((status) => {
+      if (status === "live") sync();
     });
-  }, [spacesHydrated, attachDesktopSessionTab]);
+  }, [spacesHydrated, attachDesktopSessionTab, closeTab, openFeatureTab]);
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {

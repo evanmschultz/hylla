@@ -1159,7 +1159,7 @@ describe("phone boot", () => {
       .map((c) => (c as { args: { id?: unknown } }).args.id);
   }
 
-  // The boot itself, not the helper: nothing else calls `mirrorDesktopSession`,
+  // The boot itself, not the helper: nothing else calls `syncDesktopTabs`,
   // so short-circuiting it is invisible to every other spec.
   it("opens on the desktop's newest terminal rather than a shell of its own", async () => {
     desktop = new NativeDesktop();
@@ -1196,5 +1196,29 @@ describe("phone boot", () => {
     await waitFor(() => expect(attached(socket)).toEqual([5, 5]), {
       timeout: 20_000,
     });
+  }, 90_000);
+
+  // The desktop numbers its terminals afresh each launch: after a restart the
+  // same number is another shell, and the phone's tab for the old one is dead.
+  it("closes a tab whose desktop terminal is gone, says so, and mirrors the live one", async () => {
+    desktop = new NativeDesktop();
+    desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 200 }];
+    const socket = await bootPaired();
+    await waitFor(() => expect(attached(socket)).toEqual([5]), {
+      timeout: 20_000,
+    });
+
+    desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 900 }];
+    act(() => socket.link.end({ kind: "error", message: "desktop restarted" }));
+
+    await waitFor(
+      () =>
+        expect(document.body.textContent).toContain(
+          "Closed “desktop 5”: the desktop no longer has that terminal.",
+        ),
+      { timeout: 20_000 },
+    );
+    const lists = socket.calls.filter((c) => c.cmd === "remote_sessions");
+    expect(lists.length).toBeGreaterThanOrEqual(2);
   }, 90_000);
 });

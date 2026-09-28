@@ -1057,7 +1057,15 @@ mod tests {
 
         // Nothing outside the pinned text makes or attaches an access control. An import only
         // names a call and cannot make one, so a statement that is nothing but a path is skipped;
-        // one holding anything a path cannot, such as a call's parentheses, is read.
+        // one holding anything a path cannot, such as a call's parentheses, is read. Only a
+        // statement at the file's top level is one: a `;` inside a bracket ends nothing, and a
+        // macro can turn a path-shaped token run into a call.
+        let names = [
+            "SecAccessControl::",
+            "set_access_control",
+            "create_with_",
+            "set_generic_password",
+        ];
         let is_import = |statement: &str| {
             statement
                 .trim_start()
@@ -1067,17 +1075,50 @@ mod tests {
                         .all(|c| c.is_alphanumeric() || " _:{},*".contains(c))
                 })
         };
-        let outside = format!("{} {}", &code[..start], &code[end..])
-            .split(';')
-            .filter(|statement| !is_import(statement))
-            .collect::<Vec<_>>()
-            .join(";");
-        for name in [
-            "SecAccessControl::",
-            "set_access_control",
-            "create_with_",
-            "set_generic_password",
-        ] {
+        let outside = format!("{} {}", &code[..start], &code[end..]);
+        let mut statements = Vec::new();
+        let mut depth = 0usize;
+        let mut from = 0;
+        for (i, c) in outside.char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    let Some(up) = depth.checked_sub(1) else {
+                        return Some("the iOS file closes a bracket it never opened".into());
+                    };
+                    depth = up;
+                }
+                ';' if depth == 0 => {
+                    statements.push(&outside[from..i]);
+                    from = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            return Some("the iOS file leaves a bracket open".into());
+        }
+        statements.push(&outside[from..]);
+        let mut read = Vec::new();
+        for statement in statements {
+            if !is_import(statement) {
+                read.push(statement);
+                continue;
+            }
+            // A watched call imported under another name is called by a name this check never
+            // looks for.
+            let renames = statement
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == "as");
+            if let Some(name) = names
+                .iter()
+                .find(|name| renames && statement.contains(name.trim_end_matches(':')))
+            {
+                return Some(format!("{name} is imported under another name"));
+            }
+        }
+        let outside = read.join(";");
+        for name in names {
             // The pinned text holds each name, so a name that can never match is caught here.
             assert!(pinned.contains(name), "{name} is not in the pinned write");
             if outside.contains(name) {
@@ -1166,6 +1207,49 @@ mod tests {
                     ),
                     1,
                 ),
+            ),
+            (
+                "written through a use-shaped statement inside braces",
+                source.replacen(
+                    anchor,
+                    &format!("{anchor}\n    m! {{ x; use a::set_generic_password_options }};"),
+                    1,
+                ),
+            ),
+            (
+                "written through an imported alias",
+                source
+                    .replacen(
+                        "use security_framework::item::",
+                        "use security_framework::passwords::set_generic_password_options as put;\n\
+                         use security_framework::item::",
+                        1,
+                    )
+                    .replacen(
+                        anchor,
+                        &format!(
+                            "{anchor}\n    let _ = put(b\"\", \
+                             PasswordOptions::new_generic_password(SERVICE, \"x\"));"
+                        ),
+                        1,
+                    ),
+            ),
+            (
+                "written through an alias inside a grouped import",
+                source
+                    .replacen(
+                        "set_generic_password_options,\n",
+                        "set_generic_password_options, set_generic_password_options as put,\n",
+                        1,
+                    )
+                    .replacen(
+                        anchor,
+                        &format!(
+                            "{anchor}\n    let _ = put(b\"\", \
+                             PasswordOptions::new_generic_password(SERVICE, \"x\"));"
+                        ),
+                        1,
+                    ),
             ),
         ] {
             assert_ne!(mutated, source, "{mutant}: the mutant did not apply");

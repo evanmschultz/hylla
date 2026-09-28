@@ -41,6 +41,32 @@ body {
   overscroll-behavior: none;
 }
 
+/*
+ * Panels and dialogs portal out of the shell, which is what follows the
+ * keyboard (`viewport.ts`), so they are sized to the space it leaves here.
+ * Without this the lower part of a panel sits under the keyboard, and a field
+ * there can never be scrolled above it.
+ */
+[data-slot="sheet-content"][data-side="left"],
+[data-slot="sheet-content"][data-side="right"] {
+  top: var(--vv-top, 0px);
+  bottom: auto;
+  height: var(--vv-height, 100dvh);
+}
+
+[data-slot="sheet-content"][data-side="bottom"] {
+  bottom: var(--vv-bottom, 0px);
+  max-height: var(--vv-height, 100dvh);
+  overflow-y: auto;
+}
+
+[data-slot="dialog-content"],
+[data-slot="alert-dialog-content"] {
+  top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh) / 2);
+  max-height: var(--vv-height, 100dvh);
+  overflow-y: auto;
+}
+
 /* Floored on the scroller, not only the content, so gutter numbers keep the
  * same line box as the text they label. */
 .cm-editor .cm-scroller {

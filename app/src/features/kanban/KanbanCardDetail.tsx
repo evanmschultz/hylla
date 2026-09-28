@@ -26,14 +26,17 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
-import type {
-  CardAnswerOutcome,
-  HyllaClient,
-  KanbanCard,
-  KanbanEntry,
-  KanbanFreeCard,
-  KanbanQuestion,
+import {
+  type CardAnswerOutcome,
+  type HyllaClient,
+  HyllaClientError,
+  type KanbanCard,
+  type KanbanEntry,
+  type KanbanFreeCard,
+  type KanbanQuestion,
 } from "@/lib/hylla";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -125,11 +128,22 @@ export function refusalReason(message: string): string {
   return message;
 }
 
+/**
+ * Each state belongs to one attempt. `checking` is a send that got no reply in
+ * time: the desktop may still have recorded it, so the board is read again
+ * before anything turns red, and `reads` is how many reads had finished then.
+ */
 type AnswerState =
   | { kind: "idle" }
   | { kind: "sending" }
-  | { kind: "failed"; message: string }
+  | { kind: "checking"; reads: number; message: string }
+  | { kind: "failed"; message: string; unsure: boolean }
   | { kind: "answered" };
+
+/** Gave up waiting, which says nothing about whether the answer landed. */
+function noReply(err: unknown): boolean {
+  return err instanceof HyllaClientError && err.timeoutMs !== undefined;
+}
 
 /** The answer box for one open question. */
 function AnswerForm({
@@ -138,6 +152,8 @@ function AnswerForm({
   headline,
   client,
   onAnswered,
+  onStale,
+  reads,
   boxRef,
 }: {
   cardId: string;
@@ -145,14 +161,26 @@ function AnswerForm({
   headline: string;
   client: HyllaClient;
   onAnswered: (outcome: CardAnswerOutcome) => void;
+  onStale?: () => void;
+  reads: number;
   boxRef?: Ref<HTMLTextAreaElement>;
 }): ReactElement | null {
   const boxId = useId();
   const [text, setText] = useState("");
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
-  const sending = state.kind === "sending";
+  // The board keeps polling through a slow send, so the count that matters is
+  // the one when the send gave up, not when it began.
+  const readsNow = useRef(reads);
+  readsNow.current = reads;
+  const sending = state.kind === "sending" || state.kind === "checking";
   // The server refuses a blank answer too; refusing here spares the round trip.
   const sendable = text.trim() !== "" && !sending;
+
+  // A read after the timeout that leaves this box on screen is the answer: the
+  // board does not hold it. One that holds it unmounts this form instead.
+  if (state.kind === "checking" && reads !== state.reads) {
+    setState({ kind: "failed", message: state.message, unsure: true });
+  }
 
   const submit = async (): Promise<void> => {
     if (!sendable) return;
@@ -162,10 +190,15 @@ function AnswerForm({
       setState({ kind: "answered" });
       onAnswered(outcome);
     } catch (err) {
-      setState({
-        kind: "failed",
-        message: err instanceof Error ? err.message : String(err),
-      });
+      const message = err instanceof Error ? err.message : String(err);
+      setState(
+        noReply(err)
+          ? { kind: "checking", reads: readsNow.current, message }
+          : { kind: "failed", message, unsure: false },
+      );
+      // A refusal can be the board moving on under this box, as a timeout
+      // can be an answer that landed late: either way the board is re-read.
+      onStale?.();
     }
   };
 
@@ -201,14 +234,50 @@ function AnswerForm({
       <p id={`${boxId}-hint`} className="text-xs text-muted-foreground">
         Ctrl+Enter or ⌘+Enter sends.
       </p>
+      {state.kind === "checking" && (
+        <p
+          role="status"
+          data-testid="kanban-answer-checking"
+          className="text-sm text-muted-foreground"
+        >
+          No reply yet. Checking the board…
+        </p>
+      )}
       {state.kind === "failed" && (
-        <Alert variant="destructive" data-tone="error">
-          <AlertTitle>Answer refused</AlertTitle>
-          <AlertDescription>{refusalReason(state.message)}</AlertDescription>
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          className="flex items-start gap-2"
+        >
+          <div className="min-w-0 flex-1">
+            <AlertTitle>
+              {state.unsure ? "Answer did not arrive" : "Answer refused"}
+            </AlertTitle>
+            <AlertDescription>
+              {state.unsure
+                ? "The desktop did not reply, and the board does not show it. Your text is kept; send it again."
+                : refusalReason(state.message)}
+            </AlertDescription>
+            {state.unsure && <More summary="Details">{state.message}</More>}
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Dismiss this error"
+            className="size-11 shrink-0"
+            onClick={() => setState({ kind: "idle" })}
+          >
+            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+          </Button>
         </Alert>
       )}
       <Button type="submit" disabled={!sendable} className="self-start">
-        {sending ? "Sending…" : "Send answer"}
+        {state.kind === "checking"
+          ? "Checking…"
+          : state.kind === "sending"
+            ? "Sending…"
+            : "Send answer"}
       </Button>
     </form>
   );
@@ -250,6 +319,8 @@ function QuestionItem({
   questions,
   client,
   onAnswered,
+  onStale,
+  reads,
   boxRef,
   linked,
 }: {
@@ -259,6 +330,8 @@ function QuestionItem({
   questions: KanbanQuestion[];
   client: HyllaClient;
   onAnswered: (outcome: CardAnswerOutcome) => void;
+  onStale?: () => void;
+  reads: number;
   boxRef?: Ref<HTMLTextAreaElement>;
   /** The question a tapped push opened. */
   linked: boolean;
@@ -314,6 +387,8 @@ function QuestionItem({
           headline={headline}
           client={client}
           onAnswered={onAnswered}
+          onStale={onStale}
+          reads={reads}
           boxRef={boxRef}
         />
       ) : (
@@ -356,6 +431,8 @@ function Entries({
  * @param card the card shown; `null` closes the panel
  * @param onClose the developer dismissed the panel (Esc, overlay, close button)
  * @param onAnswered an answer was accepted, so the board is stale
+ * @param onStale an answer failed or went unanswered, so the board may be stale
+ * @param reads board reads finished so far; a send that got no reply waits for the next
  * @param onCloseAutoFocus where focus goes on close; defaults to Radix's own
  * @param focusQuestionId the question a tapped push opened; focus lands on it
  */
@@ -364,6 +441,8 @@ export function KanbanCardDetail({
   client,
   onClose,
   onAnswered,
+  onStale,
+  reads = 0,
   onCloseAutoFocus,
   focusQuestionId = null,
 }: {
@@ -371,6 +450,8 @@ export function KanbanCardDetail({
   client: HyllaClient;
   onClose: () => void;
   onAnswered: () => void;
+  onStale?: () => void;
+  reads?: number;
   onCloseAutoFocus?: (e: Event) => void;
   focusQuestionId?: string | null;
 }): ReactElement {
@@ -474,6 +555,8 @@ export function KanbanCardDetail({
                       questions={card.questions}
                       client={client}
                       onAnswered={(outcome) => answered(card.id, outcome)}
+                      onStale={onStale}
+                      reads={reads}
                       boxRef={q === firstOpen ? firstBox : undefined}
                       linked={q.id === focusQuestionId}
                     />

@@ -7,11 +7,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { REMOTE_PAIR_REQUESTS_EVENT } from "@/lib/remote/PhoneWaiting";
 import { osNotify } from "@/modules/agents/lib/notify";
+import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
-import { type JSX, useEffect, useRef, useState } from "react";
+import { type JSX, type RefObject, useEffect, useRef, useState } from "react";
 import { DENY_FOCUS, type PairRequest } from "./PairingPanel";
+import {
+  type PhoneLinkSettingsClient,
+  tauriPhoneLinkSettingsClient,
+} from "./PhoneLinkSettings";
+import { PhoneScopeAsk, startsNothing } from "./PhoneScope";
 
 export interface PairApprovalClient {
   /** Phones waiting for Allow or Deny now. */
@@ -99,16 +105,89 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Who waits, each with its code, Allow and Deny. Deny takes focus. */
+function Asking({
+  asking,
+  busy,
+  deny,
+  onAnswer,
+}: {
+  asking: PairRequest[];
+  busy: boolean;
+  deny: RefObject<HTMLButtonElement | null>;
+  onAnswer: (id: string, allow: boolean) => void;
+}): JSX.Element {
+  return (
+    <>
+      <AlertDialogTitle className="text-[15px] font-semibold">
+        {asking.length > 1
+          ? `${asking.length} phones are waiting. Allow only yours.`
+          : `Allow “${asking[0]?.label || "A phone"}” to use this computer?`}
+      </AlertDialogTitle>
+      <AlertDialogDescription className="text-[12px]">
+        {asking.length > 1
+          ? "Allow only the one whose code your phone shows."
+          : "Allow only if your phone shows:"}
+      </AlertDialogDescription>
+      {asking.map((request, i) => (
+        <div key={request.id} className="flex flex-col gap-3">
+          {asking.length > 1 ? (
+            <p className="text-[13px] font-medium">
+              {request.label || "A phone"}
+            </p>
+          ) : null}
+          <p
+            data-testid="pair-approval-code"
+            className="font-mono text-4xl font-semibold tracking-wider"
+          >
+            {request.code}
+          </p>
+          <div className="flex gap-2">
+            <Button disabled={busy} onClick={() => onAnswer(request.id, true)}>
+              Allow
+            </Button>
+            <Button
+              ref={i === 0 ? deny : undefined}
+              variant="outline"
+              className={DENY_FOCUS}
+              disabled={busy}
+              onClick={() => onAnswer(request.id, false)}
+            >
+              Deny
+            </Button>
+          </div>
+          <details className="text-[11px] text-muted-foreground">
+            <summary className="cursor-pointer">Phone fingerprint</summary>
+            <code className="select-text break-all font-mono">
+              {request.fingerprint}
+            </code>
+          </details>
+        </div>
+      ))}
+    </>
+  );
+}
+
 /**
  * The owner's Allow or Deny, put in front the moment a phone scans the code,
  * unless a window on screen already shows the code: that window asks in its
  * place, and a second prompt here would sit behind it. Escape puts it away
  * until another phone asks; the status bar still says one waits.
+ *
+ * An Allow while the phone may start nothing is followed, in the same dialog,
+ * by whether it may use the whole app, so no phone is left able only to watch
+ * without the owner having chosen that.
  */
 export function PairApproval({
   client = tauriPairApprovalClient,
+  scope = tauriPhoneLinkSettingsClient,
+  openPairing = () => void openSettingsWindow("pairing"),
 }: {
   client?: PairApprovalClient;
+  /** What the phone may start, read and saved as the Pairing screen does. */
+  scope?: PhoneLinkSettingsClient;
+  /** Where "Choose less" goes: the list itself. */
+  openPairing?: () => void;
 }): JSX.Element {
   /** Who waits, and whether a panel on screen asks about them instead. */
   const [shown, setShown] = useState<{
@@ -118,8 +197,13 @@ export function PairApproval({
   const [put, setPut] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  /** A phone just allowed: `ask` once the row says it may start nothing. */
+  const [after, setAfter] = useState<{ label: string; ask: boolean } | null>(
+    null,
+  );
   const told = useRef(new Set<string>());
   const deny = useRef<HTMLButtonElement>(null);
+  const allowAll = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -189,13 +273,27 @@ export function PairApproval({
 
   const asking = shown.asking;
   const key = asking.map((r) => r.id).join(",");
-  const open = asking.length > 0 && !shown.panel && key !== put;
+  const open =
+    after !== null || (asking.length > 0 && !shown.panel && key !== put);
 
   const answer = async (id: string, allow: boolean) => {
+    const label = asking.find((r) => r.id === id)?.label ?? "";
     setBusy(true);
     setProblem(null);
     try {
       await client.decide(id, allow);
+      if (allow) {
+        // Held open while the row is read, so the dialog does not blink shut.
+        setAfter({ label, ask: false });
+        let ask = true;
+        try {
+          ask = startsNothing(await scope.settings());
+        } catch (e) {
+          // Unknown means ask: an explicit question beats a list nobody chose.
+          setProblem(`Couldn't read what the phone may start.\n${message(e)}`);
+        }
+        setAfter(ask ? { label, ask: true } : null);
+      }
     } catch (e) {
       setProblem(message(e));
     } finally {
@@ -203,68 +301,57 @@ export function PairApproval({
     }
   };
 
+  const scoped = after?.ask === true;
+  // The scope question takes the dialog it follows, so focus moves by hand.
+  useEffect(() => {
+    if (scoped) allowAll.current?.focus();
+  }, [scoped]);
+
   return (
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) setPut(key);
+        if (next) return;
+        setPut(key);
+        setAfter(null);
       }}
     >
       <AlertDialogContent
         data-testid="pair-approval"
         onOpenAutoFocus={(e) => {
           e.preventDefault();
-          deny.current?.focus();
+          (after?.ask ? allowAll : deny).current?.focus();
         }}
       >
-        <AlertDialogTitle className="text-[15px] font-semibold">
-          {asking.length > 1
-            ? `${asking.length} phones are waiting. Allow only yours.`
-            : `Allow “${asking[0]?.label || "A phone"}” to use this computer?`}
-        </AlertDialogTitle>
-        <AlertDialogDescription className="text-[12px]">
-          {asking.length > 1
-            ? "Allow only the one whose code your phone shows."
-            : "Allow only if your phone shows:"}
-        </AlertDialogDescription>
-        {asking.map((request, i) => (
-          <div key={request.id} className="flex flex-col gap-3">
-            {asking.length > 1 ? (
-              <p className="text-[13px] font-medium">
-                {request.label || "A phone"}
-              </p>
-            ) : null}
-            <p
-              data-testid="pair-approval-code"
-              className="font-mono text-4xl font-semibold tracking-wider"
+        {after !== null ? (
+          after.ask ? (
+            <PhoneScopeAsk
+              client={scope}
+              label={after.label}
+              allowRef={allowAll}
+              Heading={AlertDialogTitle}
+              onDone={() => setAfter(null)}
+              onChooseLess={() => {
+                setAfter(null);
+                openPairing();
+              }}
+            />
+          ) : (
+            <AlertDialogTitle
+              role="status"
+              className="text-[15px] font-semibold"
             >
-              {request.code}
-            </p>
-            <div className="flex gap-2">
-              <Button
-                disabled={busy}
-                onClick={() => void answer(request.id, true)}
-              >
-                Allow
-              </Button>
-              <Button
-                ref={i === 0 ? deny : undefined}
-                variant="outline"
-                className={DENY_FOCUS}
-                disabled={busy}
-                onClick={() => void answer(request.id, false)}
-              >
-                Deny
-              </Button>
-            </div>
-            <details className="text-[11px] text-muted-foreground">
-              <summary className="cursor-pointer">Phone fingerprint</summary>
-              <code className="select-text break-all font-mono">
-                {request.fingerprint}
-              </code>
-            </details>
-          </div>
-        ))}
+              Allowed “{after.label || "A phone"}”.
+            </AlertDialogTitle>
+          )
+        ) : (
+          <Asking
+            asking={asking}
+            busy={busy}
+            deny={deny}
+            onAnswer={(id, allow) => void answer(id, allow)}
+          />
+        )}
         {problem !== null ? (
           <p
             role="alert"

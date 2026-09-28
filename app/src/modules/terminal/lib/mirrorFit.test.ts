@@ -103,6 +103,14 @@ const frame = () =>
     await new Promise((r) => requestAnimationFrame(() => r(null)));
   });
 
+/** Past the wait a view's size must hold before it is said. */
+const settled = () =>
+  act(async () => {
+    const { SCREEN_SETTLE_MS } = await import("./mirrorFit");
+    await new Promise((r) => setTimeout(r, SCREEN_SETTLE_MS + 20));
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+  });
+
 /** Every screen said for `leaf`, once each, in the order first said. */
 const distinct = (leaf: number) => [
   ...new Set(
@@ -193,8 +201,77 @@ describe("useMirrorFit screen", () => {
     box.height = 350;
     for (const fn of [...pool.resized]) fn();
     await frame();
+    await settled();
 
     expect(distinct(2)).toHaveLength(2);
+  });
+
+  /**
+   * A view that moves through several sizes on its way to one — a rotation, a
+   * layout settling after control changes hands — would resize the PTY at
+   * every step while this phone has control: the terminal visibly jumps. Only
+   * the size it settles at is said.
+   */
+  it("says one screen for a view that moves through sizes to settle", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const box = { width: 390, height: 700 };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "clientWidth", { get: () => box.width });
+    Object.defineProperty(el, "clientHeight", { get: () => box.height });
+    document.body.append(el);
+    renderHook(() => useMirrorFit(8, true, { current: el }));
+    await frame();
+
+    for (const [width, height] of [
+      [600, 500],
+      [720, 420],
+      [844, 350],
+    ]) {
+      box.width = width;
+      box.height = height;
+      for (const fn of [...pool.resized]) fn();
+      await frame();
+    }
+    await settled();
+
+    expect(said.screens.filter(([l]) => l === 8)).toHaveLength(2);
+  });
+
+  /**
+   * The keyboard slides in over several frames, and until it has risen far
+   * enough to read as a keyboard each frame looked like a new resting height:
+   * a resize per frame, and the rows the phone asked for shrank with it. The
+   * keyboard takes height only, so it changes nothing the desktop is told.
+   */
+  it("a keyboard sliding in tells the desktop nothing new", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const box = { width: 390, height: 700 };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "clientWidth", { get: () => box.width });
+    Object.defineProperty(el, "clientHeight", { get: () => box.height });
+    document.body.append(el);
+    renderHook(() => useMirrorFit(9, true, { current: el }));
+    await frame();
+    const root = document.documentElement;
+
+    try {
+      for (const [height, keyboard] of [
+        [660, "closed"],
+        [610, "closed"],
+        [520, "open"],
+        [400, "open"],
+      ] as const) {
+        box.height = height;
+        root.dataset.keyboard = keyboard;
+        for (const fn of [...pool.resized]) fn();
+        await frame();
+      }
+      await settled();
+    } finally {
+      delete root.dataset.keyboard;
+    }
+
+    expect(said.screens.filter(([l]) => l === 9)).toHaveLength(1);
   });
 
   /**

@@ -108,6 +108,35 @@ describe("phone: every focusable text field renders >= 16px", () => {
     );
   });
 
+  // Panels and dialogs portal out of the shell, so without these they keep
+  // the full layout viewport and the keyboard covers their lower part.
+  it("panels and dialogs end where the keyboard starts", () => {
+    const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[];
+    const rule = (selector: string) =>
+      rules.find((r) => r.selectorText.split(/,\s*/).includes(selector))?.style;
+    const side = rule('[data-slot="sheet-content"][data-side="right"]');
+    expect(side?.getPropertyValue("height")).toBe("var(--vv-height, 100dvh)");
+    expect(side?.getPropertyValue("top")).toBe("var(--vv-top, 0px)");
+    expect(
+      rule('[data-slot="sheet-content"][data-side="left"]')?.getPropertyValue(
+        "height",
+      ),
+    ).toBe("var(--vv-height, 100dvh)");
+    expect(
+      rule('[data-slot="sheet-content"][data-side="bottom"]')?.getPropertyValue(
+        "bottom",
+      ),
+    ).toBe("var(--vv-bottom, 0px)");
+    for (const dialog of [
+      '[data-slot="dialog-content"]',
+      '[data-slot="alert-dialog-content"]',
+    ]) {
+      expect(rule(dialog)?.getPropertyValue("max-height")).toBe(
+        "var(--vv-height, 100dvh)",
+      );
+    }
+  });
+
   it("is loaded only by the phone entry", () => {
     expect(MAIN).toMatch(/import "\.\/phoneInputs\.css";/);
   });

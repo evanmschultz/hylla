@@ -143,7 +143,7 @@ export default function KanbanPage({
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
   const { runs, error: feedError, events } = useWorkflowEvents(seam);
-  const { board, error: boardError, refresh } = useKanbanBoard(seam);
+  const { board, error: boardError, reads, refresh } = useKanbanBoard(seam);
   const loading = board === null && boardError === null;
 
   // By id, so each poll's fresh card replaces the one shown.
@@ -423,6 +423,8 @@ export default function KanbanPage({
               if (focusQuestionId !== null) leaveLinkedQuestion();
             }}
             onAnswered={refresh}
+            onStale={refresh}
+            reads={reads}
             onCloseAutoFocus={(e) => {
               // No Radix Trigger opened it, so return focus to the card itself.
               if (opener.current?.isConnected) {

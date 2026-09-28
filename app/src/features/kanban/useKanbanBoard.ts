@@ -13,6 +13,8 @@ import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 export interface KanbanBoardState {
   board: KanbanBoard | null;
   error: string | null;
+  /** Reads finished, landed or not: what a caller waiting on "the next read" counts. */
+  reads: number;
   refresh: () => void;
 }
 
@@ -23,9 +25,11 @@ export function useKanbanBoard(
   const [state, setState] = useState<{
     board: KanbanBoard | null;
     error: string | null;
+    reads: number;
   }>({
     board: null,
     error: null,
+    reads: 0,
   });
   const clientRef = useRef<HyllaClient | null>(null);
   if (clientRef.current === null)
@@ -48,12 +52,14 @@ export function useKanbanBoard(
       inFlight = true;
       try {
         const board = await seam.kanbanBoard();
-        if (live) setState({ board, error: null });
+        if (live)
+          setState((prev) => ({ board, error: null, reads: prev.reads + 1 }));
       } catch (err) {
         if (live)
           setState((prev) => ({
             board: prev.board,
             error: err instanceof Error ? err.message : String(err),
+            reads: prev.reads + 1,
           }));
       } finally {
         inFlight = false;

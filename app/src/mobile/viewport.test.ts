@@ -129,6 +129,19 @@ describe("trackVisualViewport", () => {
     });
   });
 
+  it("says how much of the layout viewport the keyboard covers", () => {
+    const fake = install(874);
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    expect(root.style.getPropertyValue("--vv-bottom")).toBe("0px");
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    expect(root.style.getPropertyValue("--vv-bottom")).toBe("354px");
+    stop();
+  });
+
   it("unsubscribes both listeners", () => {
     const fake = install(874);
     const stop = trackVisualViewport(document.createElement("div"));
@@ -137,5 +150,132 @@ describe("trackVisualViewport", () => {
     stop();
     expect(fake.count("resize")).toBe(0);
     expect(fake.count("scroll")).toBe(0);
+  });
+});
+
+/**
+ * A pane that scrolls, holding a field at `fieldTop` inside 1000px of content.
+ * jsdom lays nothing out, so the boxes are drawn here from the scroll offset.
+ */
+function pane(fieldTop: number, make: () => HTMLElement = () => textarea()) {
+  const scroller = document.createElement("div");
+  scroller.style.overflowY = "auto";
+  let scrollTop = 0;
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => {
+      scrollTop = Math.max(0, v);
+    },
+    configurable: true,
+  });
+  Object.defineProperty(scroller, "scrollHeight", { value: 1000 });
+  Object.defineProperty(scroller, "clientHeight", { value: 874 });
+  scroller.getBoundingClientRect = () => new DOMRect(0, 0, 390, 874);
+  const field = make();
+  field.getBoundingClientRect = () =>
+    new DOMRect(0, fieldTop - scrollTop, 390, 40);
+  scroller.append(field);
+  document.body.append(scroller);
+  return {
+    scroller,
+    field,
+    remove: () => scroller.remove(),
+  };
+}
+
+function textarea(): HTMLElement {
+  return document.createElement("textarea");
+}
+
+describe("the focused field and the keyboard", () => {
+  it("opening the keyboard brings the focused field above it", () => {
+    const fake = install(874);
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    const p = pane(700);
+    p.field.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    const box = p.field.getBoundingClientRect();
+    expect(box.bottom).toBeLessThanOrEqual(520);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    stop();
+    p.remove();
+  });
+
+  it("moving to another field while the keyboard is up brings that one too", () => {
+    const fake = install(874);
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    const p = pane(640, () => document.createElement("input"));
+
+    p.field.focus();
+    runFrames();
+
+    expect(p.field.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
+    stop();
+    p.remove();
+  });
+
+  it("a field already above the keyboard stays where it is", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = pane(200);
+    p.field.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(p.scroller.scrollTop).toBe(0);
+    stop();
+    p.remove();
+  });
+
+  it("the terminal's own input is left to the terminal", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = pane(700, () => {
+      const term = document.createElement("div");
+      term.className = "xterm";
+      term.append(document.createElement("textarea"));
+      return term;
+    });
+    p.field.querySelector("textarea")?.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(p.scroller.scrollTop).toBe(0);
+    stop();
+    p.remove();
+  });
+
+  it("stops following focus once released", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    stop();
+    const p = pane(700, () => document.createElement("input"));
+
+    p.field.focus();
+    runFrames();
+
+    expect(p.scroller.scrollTop).toBe(0);
+    p.remove();
   });
 });

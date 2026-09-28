@@ -332,6 +332,155 @@ describe("KanbanCardDetail on a board card", () => {
   });
 });
 
+describe("an answer that fails", () => {
+  const timeout = () =>
+    new HyllaClientError(
+      "tauri",
+      "invoke hylla_card_answer timed out after 10000ms",
+      { timeoutMs: 10000 },
+    );
+
+  /** The card as the next board read returns it: a fresh object every read. */
+  function answeredCard(): KanbanCard {
+    const c = card();
+    c.questions[1].answers = [
+      { id: "hylla.work@main/answer/a2", author: "developer", body: "late" },
+    ];
+    return c;
+  }
+
+  function mount(answer: HyllaClient["kanbanCardAnswer"]) {
+    const onStale = vi.fn();
+    const props = {
+      client: clientWith(answer),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onStale,
+    };
+    let reads = 3;
+    const view = render(
+      <KanbanCardDetail card={card()} reads={reads} {...props} />,
+    );
+    /** The next board read landing, with `next` as the card it holds. */
+    const show = (next: DetailCard) => {
+      reads += 1;
+      view.rerender(<KanbanCardDetail card={next} reads={reads} {...props} />);
+    };
+    return { onStale, show };
+  }
+
+  async function send(text: string) {
+    fireEvent.change(screen.getByLabelText(BOX), { target: { value: text } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+  }
+
+  it("a timeout reads the board again before showing any red", async () => {
+    const { onStale } = mount(vi.fn().mockRejectedValue(timeout()));
+    await send("late");
+
+    expect(onStale).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("kanban-answer-checking").textContent).toContain(
+      "Checking",
+    );
+  });
+
+  it("a timed-out answer the board then shows is simply answered", async () => {
+    const { show } = mount(vi.fn().mockRejectedValue(timeout()));
+    await send("late");
+
+    act(() => show(answeredCard()));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
+    const item = screen.getByRole("listitem", { name: "may I publish?" });
+    expect(item.textContent).toContain("Answered");
+    expect(item.textContent).toContain("late");
+  });
+
+  it("a timed-out answer the board does not show turns red and keeps the text", async () => {
+    const { show } = mount(vi.fn().mockRejectedValue(timeout()));
+    await send("late");
+
+    act(() => show(card()));
+
+    const alert = screen.getByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("did not arrive");
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "late",
+    );
+  });
+
+  it("a refusal the board then shows answered leaves no error behind", async () => {
+    const { onStale, show } = mount(
+      vi
+        .fn()
+        .mockRejectedValue(
+          new HyllaClientError(
+            "http",
+            '409 /card_answer: {"error":"already answered"}',
+            { status: 409 },
+          ),
+        ),
+    );
+    await send("late");
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(onStale).toHaveBeenCalledTimes(1);
+
+    act(() => show(answeredCard()));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByRole("listitem", { name: "may I publish?" }).textContent,
+    ).toContain("Answered");
+  });
+
+  it("the error box closes on request and keeps the typed text", async () => {
+    mount(
+      vi.fn().mockRejectedValue(
+        new HyllaClientError("http", "500 /card_answer: boom", {
+          status: 500,
+        }),
+      ),
+    );
+    await send("late");
+
+    fireEvent.click(
+      within(screen.getByRole("alert")).getByRole("button", {
+        name: "Dismiss this error",
+      }),
+    );
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      "late",
+    );
+  });
+
+  it("a new attempt clears the last attempt's error", async () => {
+    const answer = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new HyllaClientError("http", "500 /card_answer: boom", {
+          status: 500,
+        }),
+      )
+      .mockReturnValueOnce(new Promise(() => {}));
+    mount(answer);
+    await send("late");
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
 describe("answeredMessage", () => {
   it("names the run only when the answer resumed one", () => {
     expect(answeredMessage(boardOutcome)).toBe("Answer saved.");
