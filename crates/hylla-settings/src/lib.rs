@@ -261,12 +261,15 @@ impl SettingsDb {
             .seal()?;
         // A fresh connection per attempt: a refused attempt's connection may
         // still carry the step transaction its failure rolled back.
-        // No SQLite wait during the open: it blocks the calling thread, so a
-        // same-task rival cannot release, and it multiplies the declared budget
-        // by `max_attempts`. The open waits only through the budget's own sleeps.
-        let conn = retry::open_with_lock_budget(&budget, || async {
+        // SQLite's own wait during the open is the budget's pause after this
+        // attempt, not the declared in-statement wait. It applies per
+        // statement and an attempt runs several, so one attempt can block its
+        // thread for more than one pause; the declared wait would stretch that
+        // further, `max_attempts` times over.
+        let db = &db;
+        let conn = retry::open_with_lock_budget(&budget, |pause| async move {
             let conn = db.connect().seal()?;
-            conn.busy_timeout(std::time::Duration::ZERO).seal()?;
+            conn.busy_timeout(pause).seal()?;
             migrate::migrate(&conn).await?;
             Ok(conn)
         })
