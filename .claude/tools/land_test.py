@@ -192,6 +192,27 @@ def retry_after_deregister_failures() -> list[str]:
     return bad
 
 
+def locked_lane_failures() -> list[str]:
+    """`lanes.py new` locks every lane so `recover` can read its owner; landing must still reap it."""
+    import worktrees
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "held")
+        locked = git("worktree", "lock", "--reason", worktrees.lock_reason("held", os.getpid()),
+                     str(lane), cwd=repo)
+        if locked.returncode:
+            return [f"control: could not lock the lane: {locked.stderr.strip()}"]
+        if "locked" not in git("worktree", "list", "--porcelain", cwd=repo).stdout:
+            bad.append("control: git does not list the lane as locked")
+        if land_main("held", "--reap") != 0:
+            bad.append("--reap refused a merged, clean lane because it was locked")
+        if lane.exists():
+            bad.append("--reap left a locked lane's folder")
+        if git("branch", "--list", branch, cwd=repo).stdout.strip():
+            bad.append("--reap left a locked lane's branch")
+    return bad
+
+
 def hook_rebuild_failures() -> list[str]:
     """The full commit+merge path must not start graphify's rebuild of a lane it is deleting.
 
@@ -550,6 +571,7 @@ def main() -> int:
 
     failures.extend(reap_guard_failures())
     failures.extend(retry_after_deregister_failures())
+    failures.extend(locked_lane_failures())
     failures.extend(hook_rebuild_failures())
     failures.extend(settle_failures())
     failures.extend(corrupt_index_failures())
