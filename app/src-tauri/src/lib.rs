@@ -9,7 +9,7 @@ pub mod settings_cmds;
 pub mod settings_groups;
 pub mod trust;
 
-use modules::{agent, fs, git, history, lsp, net, pty, remote, secrets, shell, theme, workspace};
+use modules::{agent, fs, git, history, lsp, pty, remote, shell, theme, workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -1500,7 +1500,6 @@ pub fn run() {
         .manage(phone_link::FanoutBounds::default())
         .manage(pair_approval::PairingPanels::default())
         .manage(shell::ShellState::default())
-        .manage(secrets::SecretsState::default())
         .manage(fs::watch::FsWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -1584,6 +1583,11 @@ fn announce_terminal_owner<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
 /// than inline in the builder. `Wry` and not a runtime parameter: commands
 /// of the vendored shell take a concrete `AppHandle`, which pins the whole list
 /// to the real runtime and is why no mock-runtime test can drive it.
+///
+/// The in-app AI chat's commands (`secrets_*`, `ai_http_*`, `lm_ping`) are
+/// left out: the chat is off in every build, and while the app declares no ACL
+/// manifest this list IS the allowlist, so a hidden button alone would leave
+/// the keychain and a direct model call one `invoke` away.
 fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
 {
     tauri::generate_handler![
@@ -1677,13 +1681,6 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_paused,
         agent::agent_enable_hooks,
         agent::agent_hooks_status,
-        secrets::secrets_get,
-        secrets::secrets_set,
-        secrets::secrets_delete,
-        secrets::secrets_get_all,
-        net::lm_ping,
-        net::ai_http_request,
-        net::ai_http_stream,
         history::history_suggest,
         history::history_commands,
         history::history_record,

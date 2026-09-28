@@ -1,4 +1,53 @@
+import { readFileSync, statSync } from "node:fs";
 import type { Page } from "@playwright/test";
+
+/** One entry of `pty_list_shells`, as the desktop serialises it. */
+interface ShellInfo {
+  readonly name: string;
+  readonly path: string;
+  readonly integrated: boolean;
+}
+
+/**
+ * This host's shells, read from the file the desktop's own `pty_list_shells`
+ * reads and filtered the same way: login shell first, then `/etc/shells`, only
+ * paths that exist, zsh, bash and fish marked integrated. A host with no
+ * `/etc/shells` gets `null`, and the bridge then refuses the command loudly
+ * rather than inventing a list.
+ */
+function hostShells(): ShellInfo[] | null {
+  let listed: string;
+  try {
+    listed = readFileSync("/etc/shells", "utf8");
+  } catch {
+    return null;
+  }
+  const candidates = [
+    process.env.SHELL ?? "",
+    ...listed
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "" && !l.startsWith("#")),
+  ];
+  const seen = new Set<string>();
+  const shells: ShellInfo[] = [];
+  for (const path of candidates) {
+    if (path === "" || seen.has(path)) continue;
+    seen.add(path);
+    try {
+      if (!statSync(path).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    shells.push({
+      name,
+      path,
+      integrated: name === "zsh" || name === "bash" || name === "fish",
+    });
+  }
+  return shells;
+}
 
 /** A native window the app asked the shell to open. */
 export interface WindowRequest {
@@ -123,11 +172,12 @@ export async function installTauriShellBridge(
   store: SeededStore | null = null,
 ): Promise<void> {
   await page.addInitScript(
-    ([base, table, layoutKey, seeded]: [
+    ([base, table, layoutKey, seeded, shells]: [
       string,
       Record<string, string>,
       string,
       SeededStore | null,
+      ShellInfo[] | null,
     ]) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__?: Record<string, unknown>;
@@ -242,14 +292,22 @@ export async function installTauriShellBridge(
         if (spec !== undefined) return call(spec, args ?? {});
         const fromStore = appStore(cmd, args ?? {});
         if (fromStore !== undefined) return fromStore;
+        // The desktop serves none of the in-app AI chat's commands, so the
+        // bridge refuses them in the desktop's own words.
+        if (
+          cmd.startsWith("secrets_") ||
+          cmd.startsWith("ai_http_") ||
+          cmd === "lm_ping"
+        )
+          throw new Error(`Command ${cmd} not found`);
         switch (cmd) {
-          // A browser has no keychain, so every slot is genuinely absent. The
-          // bare `null` the default arm returns is a DIFFERENT answer — not
-          // "no key" but "no answer" — and the frontend rightly rejects it.
-          case "secrets_get":
-            return null;
-          case "secrets_get_all":
-            return ((args?.accounts as string[]) ?? []).map(() => null);
+          case "pty_list_shells":
+            if (shells === null)
+              throw new Error("e2e bridge: this host has no /etc/shells");
+            return shells;
+          // What the desktop answers everywhere but Windows.
+          case "wsl_list_distros":
+            return [];
           case "plugin:window|get_all_windows":
             return ["main", ...windowRequests.map((r) => r.label)];
           case "plugin:webview|create_webview_window": {
@@ -299,11 +357,12 @@ export async function installTauriShellBridge(
       w.__TAURI_INTERNALS__.callbacks = callbacks;
       w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
     },
-    [backend, routes, PAGE_LAYOUT_KEY, store] as [
+    [backend, routes, PAGE_LAYOUT_KEY, store, hostShells()] as [
       string,
       Record<string, string>,
       string,
       SeededStore | null,
+      ShellInfo[] | null,
     ],
   );
 }

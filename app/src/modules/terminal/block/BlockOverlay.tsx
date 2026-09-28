@@ -5,6 +5,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { useChatStore } from "@/modules/ai/store/chatStore";
 import {
   ArrowDown01Icon,
@@ -267,11 +268,13 @@ function BlockMenu({ block, all, onSearch }: ChromeProps) {
             copy(text, "Block copied");
           }}
         />
-        <MenuItem
-          icon={SparklesIcon}
-          label="Attach to AI chat"
-          onClick={attach}
-        />
+        {AI_CHAT_ON_THIS_BUILD && (
+          <MenuItem
+            icon={SparklesIcon}
+            label="Attach to AI chat"
+            onClick={attach}
+          />
+        )}
         <MenuItem
           icon={Search01Icon}
           label="Find in block"

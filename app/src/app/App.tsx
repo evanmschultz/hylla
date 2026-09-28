@@ -57,7 +57,6 @@ import {
 import { mirrorDesktopSession } from "@/modules/spaces/lib/mirrorDesktop";
 import type { ReattachDesktopSession } from "@/modules/spaces/lib/serialize";
 import { SettingsSheet } from "@/settings/SettingsSheet";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   type ShortcutHandlers,
@@ -1005,20 +1004,17 @@ export default function App() {
         if (editor) editor.openSearch();
         else searchInlineRef.current?.focus();
       },
-      // Phone build has no AI chat: its keys must stay unbound, not open settings.
-      ...(AI_CHAT_ON_THIS_BUILD
-        ? {
-            "ai.toggle": togglePanelAndFocus,
-            "ai.toggleMini": () => {
-              if (!hasComposer) {
-                void openSettingsWindow("models");
-                return;
-              }
-              toggleMini();
-            },
-            "ai.askSelection": askFromSelection,
-          }
-        : {}),
+      // The dispatcher binds these only on a build with the in-app chat
+      // (`shortcutOnThisBuild`), so no build without it reaches them by key.
+      "ai.toggle": togglePanelAndFocus,
+      "ai.toggleMini": () => {
+        if (!hasComposer) {
+          void openSettingsWindow("models");
+          return;
+        }
+        toggleMini();
+      },
+      "ai.askSelection": askFromSelection,
       "agent.focusAttention": () => {
         const t = nextAttentionTarget();
         if (t) activateAgentTarget(t.tabId, t.leafId);

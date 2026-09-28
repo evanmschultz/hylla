@@ -1,6 +1,11 @@
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useEffect, useRef } from "react";
-import { matchBinding, SHORTCUTS, type ShortcutId } from "../shortcuts";
+import {
+  matchBinding,
+  SHORTCUTS,
+  type ShortcutId,
+  shortcutOnThisBuild,
+} from "../shortcuts";
 
 export type ShortcutHandler = (e: KeyboardEvent) => void;
 export type ShortcutHandlers = Partial<Record<ShortcutId, ShortcutHandler>>;
@@ -23,6 +28,9 @@ export function useGlobalShortcuts(
     const onKey = (e: KeyboardEvent) => {
       const { handlers, options } = latest.current;
       for (const s of SHORTCUTS) {
+        // Before matching: the first match owns the key, so a shortcut this
+        // build hides would silently eat a key the user gave a listed one.
+        if (!shortcutOnThisBuild(s.id)) continue;
         if (e.repeat && !s.allowRepeat) continue;
         const bindings = userShortcuts[s.id] || s.defaultBindings;
         const isMatch = bindings.some((b) => matchBinding(e, b, s.id));
