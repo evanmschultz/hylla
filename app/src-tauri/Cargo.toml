@@ -132,6 +132,7 @@ objc2 = "=0.6.4"
 # drops (src/notices/macos.rs).
 objc2-foundation = { version = "=0.3.2", features = [
 	"NSArray",
+	"NSBundle",
 	"NSString",
 	"NSUserDefaults",
 	"NSUserNotification",
