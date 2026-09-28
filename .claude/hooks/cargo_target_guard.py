@@ -918,8 +918,9 @@ def _include_paths(path, data):
 def _config_keys(path, chain=()):
     """({key: absolute path} for FILE_KEYS cargo takes from the config at `path`, unread reason).
 
-    Follows `include` the way cargo merges it: included files load left to right, later ones win,
-    and the file's own keys win over all of them. Anything in that tree this cannot read — a missing
+    Follows `include` the way cargo merges it: included files load left to right, then the file's
+    own keys, each merged through `_merge` — a string from a later source replaces an earlier one,
+    and an array JOINS, earlier sources first. Anything in that tree this cannot read — a missing
     required include, bad TOML, a cycle — is a reason, because an unread file may carry a key.
     A relative value resolves against the PARENT of the directory of the file that set it, which is
     what cargo does for included and probed files alike.

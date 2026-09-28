@@ -809,7 +809,10 @@ def main():
                                ("cargo foo-bar", "CARGO_ALIAS_FOO_BAR"),
                                ("cargo +stable fmt", "CARGO_ALIAS_FMT"),
                                ("cargo -q fmt", "CARGO_ALIAS_FMT"),
-                               ("cargo -C /tmp fmt", "CARGO_ALIAS_FMT")):
+                               ("cargo -C /tmp fmt", "CARGO_ALIAS_FMT"),
+                               # Global options whose VALUE must not be read as the subcommand.
+                               ("cargo --color never fmt", "CARGO_ALIAS_FMT"),
+                               ("cargo -Z unstable-options fmt", "CARGO_ALIAS_FMT")):
         if decide(command, env={"CARGO_TARGET_DIR": LANE, alias_var: escaping_alias})[0] != "deny":
             failures.append(f"should DENY: exported {alias_var} escapes the root: {command!r}")
     for command in ("arch -c cargo build", "arch -d CARGO_TARGET_DIR cargo build"):
