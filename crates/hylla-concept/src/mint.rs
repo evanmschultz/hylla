@@ -45,7 +45,7 @@ pub const REFINE_VERSION: Snapshot = Snapshot(2 * Snapshot::SCALE);
 
 /// The `depends_on` relation verb a [`sense_alias_of_edge`] carries — the
 /// graph-navigable projection of a `concept.ConceptAlias` redirect.
-const ALIAS_OF: &str = "alias-of";
+pub const ALIAS_OF: &str = "alias-of";
 
 /// The provenance stamped on refine-minted alias nodes/edges — an `<algo>@<semver>`
 /// token (never `human-curated`, so [`mint_or_resolve`] never treats a refine
