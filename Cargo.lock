@@ -2997,6 +2997,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
+ "hylla-config",
  "libc",
  "serde",
  "serde_json",

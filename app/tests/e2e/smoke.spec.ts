@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
+import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
  * FE0e smoke suite — proves the e2e harness talks to a REAL backend, never a
@@ -45,7 +46,7 @@ test.describe("app shell", () => {
     // addInitScript so it's live before any page script runs — this proves
     // the REST-facing app shell renders cleanly, it does not paper over
     // real bugs (still page-context JS, no app source touched).
-    await page.addInitScript(() => {
+    await page.addInitScript((notices) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__?: Record<string, unknown>;
         __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
@@ -67,6 +68,9 @@ test.describe("app shell", () => {
           // The main window's trust prompt polls this; none pending here.
           case "hylla_trust_requests":
             return [];
+          // The main window's notices poll reads this; no row declared here.
+          case "hylla_notices_get":
+            return notices;
           default:
             return null;
         }
@@ -88,7 +92,7 @@ test.describe("app shell", () => {
         callbacks.get(id)?.(data);
       w.__TAURI_INTERNALS__.callbacks = callbacks;
       w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
-    });
+    }, noticesUndeclared());
 
     const consoleErrors = collectBrowserErrors(page);
 

@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 /** One entry of `pty_list_shells`, as the desktop serialises it. */
@@ -47,6 +48,23 @@ function hostShells(): ShellInfo[] | null {
     });
   }
   return shells;
+}
+
+/**
+ * What the desktop's `hylla_notices_get` answers when no Notices row is
+ * declared: no choices, and the shipped ones read from the seed file the
+ * desktop compiles in. With no row the main window schedules no board poll.
+ *
+ * WHY NO ROW: the Notices choices are a desktop-only command with no devserver
+ * route, and a declared cadence would have every page poll the shared board
+ * and post notices no bridge carries.
+ */
+export function noticesUndeclared(): { notices: null; shipped: unknown } {
+  const seed = join(
+    import.meta.dirname,
+    "../../../crates/hylla-settings/seed/notices.json",
+  );
+  return { notices: null, shipped: JSON.parse(readFileSync(seed, "utf8")) };
 }
 
 /** A native window the app asked the shell to open. */
@@ -172,12 +190,13 @@ export async function installTauriShellBridge(
   store: SeededStore | null = null,
 ): Promise<void> {
   await page.addInitScript(
-    ([base, table, layoutKey, seeded, shells]: [
+    ([base, table, layoutKey, seeded, shells, notices]: [
       string,
       Record<string, string>,
       string,
       SeededStore | null,
       ShellInfo[] | null,
+      ReturnType<typeof noticesUndeclared>,
     ]) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__?: Record<string, unknown>;
@@ -333,6 +352,9 @@ export async function installTauriShellBridge(
           // Unmapped: none pending for this context (see TRUST_ROUTES).
           case "hylla_trust_requests":
             return [];
+          // No Notices row for this context (see noticesUndeclared).
+          case "hylla_notices_get":
+            return notices;
           default:
             if (cmd.startsWith("hylla_"))
               throw new Error(`e2e bridge has no route for ${cmd}`);
@@ -357,12 +379,20 @@ export async function installTauriShellBridge(
       w.__TAURI_INTERNALS__.callbacks = callbacks;
       w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
     },
-    [backend, routes, PAGE_LAYOUT_KEY, store, hostShells()] as [
+    [
+      backend,
+      routes,
+      PAGE_LAYOUT_KEY,
+      store,
+      hostShells(),
+      noticesUndeclared(),
+    ] as [
       string,
       Record<string, string>,
       string,
       SeededStore | null,
       ShellInfo[] | null,
+      ReturnType<typeof noticesUndeclared>,
     ],
   );
 }

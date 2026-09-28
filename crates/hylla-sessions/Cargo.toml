@@ -13,6 +13,8 @@ name = "hylla-sessions"
 path = "src/main.rs"
 
 [dependencies]
+# The sole env reader: the handover's test faults and coverage path.
+hylla-config = { path = "../hylla-config" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

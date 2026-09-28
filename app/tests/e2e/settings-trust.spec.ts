@@ -129,7 +129,20 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
     const { list, header, width } = layout;
     expect(list).not.toBeNull();
     expect(header).not.toBeNull();
-    expect(layout.tabs).toHaveLength(11);
+    // No Agents tab: it holds only the hidden in-app chat's settings (DL-403
+    // item 8).
+    expect(layout.tabs.map((t) => t.name)).toEqual([
+      "General",
+      "Editor",
+      "Themes",
+      "Shortcuts",
+      "Models",
+      "Harnesses",
+      "Prompts",
+      "Pairing",
+      "Trusted folders",
+      "About & licences",
+    ]);
     for (const { name, box } of layout.tabs) {
       expect(box, `${name} has a box`).not.toBeNull();
       if (!box || !list || !header) continue;
