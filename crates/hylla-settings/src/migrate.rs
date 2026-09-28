@@ -67,7 +67,9 @@
 //! declaration watches to know when its server has finished loading, then
 //! [`TRUST_REQUESTS_STEP`] `trust_requests`, the paths a refused GDD leg asks
 //! the owner about, then [`NOTICES_STEP`] the shipped `notices` row into a file
-//! that predates it). Each
+//! that predates it, then [`NEEDS_HUMAN_STEP`] `workflow_board_columns.needs_human`,
+//! the declared column property that makes a card entering it ask the
+//! developer). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -82,7 +84,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = NOTICES_STEP;
+pub const SCHEMA_VERSION: i64 = NEEDS_HUMAN_STEP;
+
+/// The version the step adding `workflow_board_columns.needs_human` stamps. ONE
+/// constant, so its place in the sequence moves in one place.
+pub(crate) const NEEDS_HUMAN_STEP: i64 = NOTICES_STEP + 1;
 
 /// The version the step writing the shipped `notices` row into an older file
 /// stamps. ONE constant, so its place in the sequence moves in one place.
@@ -1095,6 +1101,22 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 const DDL_NOTICES_DEFAULT: &str = r#"
 INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
 ON CONFLICT(key) DO NOTHING
+"#;
+
+/// The [`NEEDS_HUMAN_STEP`] column: `workflow_board_columns.needs_human`, whether a
+/// board card entering the column asks the developer — a phone push and a question
+/// he can answer. `0` default: a column declared before it asked nobody. FROZEN once
+/// shipped.
+const DDL_NEEDS_HUMAN: &str = r#"
+ALTER TABLE workflow_board_columns ADD COLUMN needs_human INTEGER NOT NULL DEFAULT 0
+    CHECK (needs_human IN (0, 1));
+"#;
+
+/// The [`NEEDS_HUMAN_STEP`] seed: the shipped column that means "needs you" asks.
+/// A seeded default like the v18 rows, and the user may turn it off. FROZEN once
+/// shipped.
+const DDL_NEEDS_HUMAN_SEED: &str = r#"
+UPDATE workflow_board_columns SET needs_human = 1 WHERE name = 'waiting_on_human';
 "#;
 
 /// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
@@ -2162,6 +2184,17 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                 )
                 .await
                 .seal()?;
+            }
+        }
+        from if from == NEEDS_HUMAN_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent. The seed
+            // rides the same guard, so a file that already has the column keeps the choice
+            // stored in it.
+            if table_exists(tx, "workflow_board_columns").await?
+                && !column_exists(tx, "workflow_board_columns", "needs_human").await?
+            {
+                tx.execute_batch(DDL_NEEDS_HUMAN).await.seal()?;
+                tx.execute_batch(DDL_NEEDS_HUMAN_SEED).await.seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -5900,9 +5933,10 @@ mod tests {
                 LSP_STATUS_STEP,
                 TRUST_REQUESTS_STEP,
                 NOTICES_STEP,
+                NEEDS_HUMAN_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 42],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 43],
             "a shipped step number never moves; a new step appends"
         );
     }
