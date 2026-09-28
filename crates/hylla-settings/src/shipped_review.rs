@@ -6,6 +6,7 @@
 //! request. A reset records the shipped hash, so the row follows the next
 //! release again instead of being read as an edit forever.
 
+use crate::artifact_type::ARTIFACT_TYPE_SEED_SET;
 use crate::harness::PROFILE_SEED_SET;
 use crate::lsp::LSP_SEED_SET;
 use crate::routes::ROUTE_SEED_SET;
@@ -13,9 +14,9 @@ use crate::seed::ShippedDifference;
 use crate::{SettingsDb, SettingsError};
 
 impl SettingsDb {
-    /// Every language server, harness profile and agent route whose stored row is not what
-    /// this release ships. Composites are added by the workflow crate, which owns their
-    /// shipped bodies.
+    /// Every language server, harness profile, agent route and artifact type whose stored row
+    /// is not what this release ships. Composites are added by the workflow crate, which owns
+    /// their shipped bodies.
     ///
     /// # Errors
     /// A malformed shipped seed, or driver failures.
@@ -23,6 +24,7 @@ impl SettingsDb {
         let mut out = self.lsp_shipped_differences().await?;
         out.extend(self.harness_shipped_differences().await?);
         out.extend(self.routes_shipped_differences().await?);
+        out.extend(self.artifact_types_shipped_differences().await?);
         Ok(out)
     }
 
@@ -38,6 +40,7 @@ impl SettingsDb {
             LSP_SEED_SET => self.lsp_reset_to_shipped(key).await,
             PROFILE_SEED_SET => self.harness_reset_to_shipped(key).await,
             ROUTE_SEED_SET => self.routes_reset_to_shipped(key).await,
+            ARTIFACT_TYPE_SEED_SET => self.artifact_type_reset_to_shipped(key).await,
             _ => Err(not_shipped()),
         }
     }

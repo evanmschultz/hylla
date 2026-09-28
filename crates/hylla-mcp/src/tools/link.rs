@@ -546,6 +546,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,

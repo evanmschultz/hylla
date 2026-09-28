@@ -24,7 +24,7 @@ use hylla_model::{
 };
 
 use crate::builder::ids;
-use crate::split::{SplitSize, split_text};
+use crate::split::{ClusterOverSize, Cuts, SplitSize, split_text};
 
 /// The enrichment leaf hung under each page, named because the prompt taxonomy
 /// keys on it and a guard that re-spells it cannot notice a rename here.
@@ -51,6 +51,9 @@ pub struct ChunkBuildOutput {
 ///
 /// Whitespace-only page text yields ZERO chunks: there is nothing to summarise
 /// or embed, and a phantom empty leaf would be offered to both.
+///
+/// # Errors
+/// [`ClusterOverSize`] when the page holds one character longer than `size`.
 pub fn build_page_chunks(
     artifact: &ArtifactRef,
     scope: &Scope,
@@ -59,9 +62,9 @@ pub fn build_page_chunks(
     version: Snapshot,
     page_text: &str,
     size: Option<SplitSize>,
-) -> ChunkBuildOutput {
+) -> Result<ChunkBuildOutput, ClusterOverSize> {
     let mut out = ChunkBuildOutput::default();
-    for (n, content) in chunk_text(page_text, size).into_iter().enumerate() {
+    for (n, content) in chunk_text(page_text, size)?.into_iter().enumerate() {
         let segment = format!("chunk-{n}");
         let mut segments = page_segments.to_vec();
         segments.push(segment.clone());
@@ -70,19 +73,22 @@ pub fn build_page_chunks(
             .push(chunk_node(&id, scope, &segment, content, version));
         out.edges.push(contains_edge(page_id, &id, scope, version));
     }
-    out
+    Ok(out)
 }
 
 /// `text` split into chunks of at most `size` characters that partition it,
 /// or one whole chunk when no size is declared. Empty for whitespace-only
 /// text.
-pub fn chunk_text(text: &str, size: Option<SplitSize>) -> Vec<String> {
+///
+/// # Errors
+/// [`ClusterOverSize`] when `text` holds one character longer than `size`.
+pub fn chunk_text(text: &str, size: Option<SplitSize>) -> Result<Vec<String>, ClusterOverSize> {
     if text.trim().is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     match size {
-        Some(size) => split_text(text, size.chars()),
-        None => vec![text.to_owned()],
+        Some(size) => split_text(text, size.chars(), Cuts::Lines),
+        None => Ok(vec![text.to_owned()]),
     }
 }
 
@@ -101,6 +107,8 @@ fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: 
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -159,18 +167,23 @@ mod tests {
         format!("{para}\n\n{para}\n{para}\n")
     }
 
+    /// `chunk_text` over text whose every character fits any size used here.
+    fn chunks(text: &str, size: Option<SplitSize>) -> Vec<String> {
+        chunk_text(text, size).expect("no character is longer than the size")
+    }
+
     #[test]
     fn whitespace_only_text_yields_no_chunks() {
-        assert!(chunk_text("", size(100)).is_empty());
-        assert!(chunk_text("   \n\n  \t \n", size(100)).is_empty());
-        assert!(chunk_text("  \n", None).is_empty());
+        assert!(chunks("", size(100)).is_empty());
+        assert!(chunks("   \n\n  \t \n", size(100)).is_empty());
+        assert!(chunks("  \n", None).is_empty());
     }
 
     #[test]
     fn chunks_partition_the_page_with_no_shared_bytes() {
         let text = page_text();
         for limit in [40, 97, 500, 4000] {
-            let chunks = chunk_text(&text, size(limit));
+            let chunks = chunks(&text, size(limit));
             assert_eq!(
                 chunks.concat(),
                 text,
@@ -191,7 +204,7 @@ mod tests {
     #[test]
     fn stored_chunk_bytes_equal_the_page_bytes() {
         let text = page_text();
-        let chunks = chunk_text(&text, size(97));
+        let chunks = chunks(&text, size(97));
         assert!(chunks.len() > 3, "the fixture must split: {chunks:?}");
         let total: usize = chunks.iter().map(String::len).sum();
         assert_eq!(total, text.len(), "stored bytes equal page bytes");
@@ -200,16 +213,47 @@ mod tests {
     #[test]
     fn the_declared_size_decides_how_many_chunks() {
         let text = page_text();
-        let small = chunk_text(&text, size(60)).len();
-        let large = chunk_text(&text, size(600)).len();
+        let small = chunks(&text, size(60)).len();
+        let large = chunks(&text, size(600)).len();
         assert!(small > large, "{small} chunks at 60, {large} at 600");
-        assert_eq!(chunk_text(&text, size(10_000)), vec![text.clone()]);
+        assert_eq!(chunks(&text, size(10_000)), vec![text.clone()]);
     }
 
     #[test]
     fn no_declared_size_keeps_the_page_whole() {
         let text = page_text();
-        assert_eq!(chunk_text(&text, None), vec![text]);
+        assert_eq!(chunks(&text, None), vec![text]);
+    }
+
+    /// A page chunks under the line rule: a blank line inside the window is
+    /// passed over for the last line break, so a re-ingest keeps the chunk
+    /// ids an existing corpus holds (DL-407 item 5).
+    #[test]
+    fn a_page_chunks_at_its_last_line_break_not_its_blank_line() {
+        let text = "First line.\n\nSecond line.\nThird line runs on and on.";
+        assert_eq!(
+            chunks(text, size(30))[0],
+            "First line.\n\nSecond line.\n",
+            "{text:?}"
+        );
+    }
+
+    /// A page holding one character longer than the declared size refuses
+    /// rather than tearing it into two chunks.
+    #[test]
+    fn a_page_character_longer_than_the_size_is_refused() {
+        let (scope, page_id, segments) = page_ctx();
+        let error = build_page_chunks(
+            &artifact(),
+            &scope,
+            &page_id,
+            &segments,
+            Snapshot::new(1),
+            "a \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+            size(4),
+        )
+        .expect_err("a 5-code-point family at size 4");
+        assert_eq!((error.at_byte, error.chars, error.limit), (2, 5, 4));
     }
 
     #[test]
@@ -227,6 +271,7 @@ mod tests {
                 &text,
                 size(200),
             )
+            .expect("fits")
         };
         let first = build();
         assert_eq!(first, build(), "chunking must be deterministic");
@@ -250,7 +295,8 @@ mod tests {
             Snapshot::new(1),
             &text,
             size(100),
-        );
+        )
+        .expect("fits");
         assert_eq!(out.nodes.len(), 2);
         assert_eq!(
             out.nodes[0].core.id.as_str(),

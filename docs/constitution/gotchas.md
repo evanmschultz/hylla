@@ -116,17 +116,12 @@
   **Every dispatch that will run a cargo command carries `PATH=/Users/evanschultz/.cargo/bin:$PATH`**,
   the same prefix §2.1 exports, so the tool that reports is the tool that ran. A step that cannot
   distinguish "clean" from "could not run" launders, which is worse than a tier that is absent.
-- **THE COLLISION CHECK MUST ASK WHO *EXECUTES* A FILE, NOT ONLY WHO WRITES IT — measured
-  2026-09-01, a near-miss.** A builder was dispatched to edit `.claude/skills/cascade/node.py` while
-  FOUR planners were concurrently writing records THROUGH it. One planner's `node.py replace` died
-  with `NameError: name 'pieces' is not defined`, and **the traceback did not match the bytes on
-  disk** — Python had read the file mid-rewrite. The retry succeeded and a scan of all 2558 records
-  found zero corruption, so nothing was damaged, but the write path for every cascade record was
-  unreliable for the duration. **The standard "do two agents write the same file?" check does not
-  catch this**, because the planners never edited `node.py` — they ran it. Before editing `node.py`,
-  `check_nodes.py`, `sol_record.py`, `regen_twins.py` or any hook, ask **who EXECUTES it while the
-  edit is in flight**; for `node.py` that is every planner and every QA landing, INCLUDING the
-  orchestrator's own `outcome`/`comment` calls. Quiesce them or hold the edit. **A traceback that
+- **THE COLLISION CHECK MUST ASK WHO *EXECUTES* A FILE, NOT ONLY WHO WRITES IT.** An agent that runs
+  a script or hook while another rewrites it can read the file half-written: the run dies with an
+  error that **does not match the bytes on disk**. "Do two agents write the same file?" misses
+  this, because the runner never edits the file. Before editing any tool, hook or script, ask
+  **who EXECUTES it while the edit is in flight** — including the orchestrator's own calls. Quiesce
+  them or hold the edit. **A traceback that
   disagrees with the bytes on disk during such a window is a TORN READ to retry, never a defect to
   report** — treating one as a real finding would mint work against a file that was never broken.
 - **THE BLOCK ORDERING SHELL READS AND HEREDOC WRITES IS A FIRST-PARTY CLAUDE CODE FEATURE, NOT AN
@@ -166,9 +161,9 @@
   **THREE DELIVERY SHAPES, which is why the wording varies:** headed *"While auto mode is active"*,
   headed *"While bypass permissions mode is active"*, or appended BARE with no header at all. **A
   search narrowed to one phrasing MISSES — check all three shapes.**
-  **THE TEXT ALSO OCCURS ON DISK AS A RECORD OF REFUSAL** — `docs/consolidation/AUDIT_HANDOFF.md`
-  quotes it verbatim in a git-TRACKED file, as do session and agent-record JSONL. Those hits are
-  transcripts, never the origin.
+  **THE TEXT ALSO OCCURS AS A RECORD OF REFUSAL** — `docs/consolidation/AUDIT_HANDOFF.md` in git
+  history quotes it verbatim, as do session and agent-record JSONL. Those hits are transcripts,
+  never the origin.
 - **`grep` ON THIS MACHINE IS `ugrep`, AND IT REJECTS `--no-ignore`. EVERY ABSENCE CLAIM BUILT ON
   `grep --no-ignore` IS VOID — not suspect, VOID.** The rejection goes to **stderr**, so the
   common idiom `grep -rn "…" --no-ignore <path> 2>/dev/null` swallows the error and prints

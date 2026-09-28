@@ -1,9 +1,0 @@
-VERDICT: REFUTED
-
-1. BLOCKING — The live suite passes 97/97 but does not enforce acceptance clause 2. Production-only `/tmp` mutants changing refusal exit 2→1 and corrupting another record field before refusal both still passed 97/97. `case()` treats every nonzero exit alike (`node_test.py:100-103`), while the missing-`anchor_state` case checks only surviving refs (`:843-850`), not byte identity. Clause 1 and clause 2 are ORACLES; clause 3 is a GUARD. The record does not mislabel them, but clause 2’s oracle is incomplete.
-
-2. MAJOR — Current CW-N3 citations are stale. Five of six context blocks fail their `anchor_text`: recorded `node.py:335,204,284,138,321`; actual locations are `:344-345,213,293,147-148,330-331`. The objective also misplaces `cmd_anchor` at `:176`, the parser refusal at `:109-111`, and the backtick guard at `:229-232`. The live validator reports all five context-block mismatches. Calling coordinates “hints” does not make false semantic anchors valid.
-
-3. MAJOR — Added comments/docstrings violate HYLLA §8. `node.py:308-311` narrates the visible parser routing already expressed at `:344-345`. Worse, `node_test.py:196-198` says both replacement refs undergo byte resolution, but `CB_NEW` is `anchor_state=new` and is explicitly skipped by `check_nodes.py:913-914`; `node_test.py:860-861` similarly claims cited-byte judgment although neither replacement block carries `anchor_text`. Thus the justification is false as well as narrating implementation.
-
-The required production-logic falsifiers were genuine: bypassing `_parse_blocks` produced 93/97, and removing `context_blocks` from `AMENDABLE` produced 91/97. Current production behavior itself passed the exact rewrite, exit-2/byte-identity, value-file, and scratch-validator probes. Every mutation was confined to `/tmp/cw-n3-audit.HlQfzo`; no repository file was modified.

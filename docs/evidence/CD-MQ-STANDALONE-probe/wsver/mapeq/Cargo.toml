@@ -1,5 +1,0 @@
-[package]
-name = "mapeq"
-version.workspace = true
-edition = "2024"
-publish = false

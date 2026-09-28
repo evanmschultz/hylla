@@ -1,7 +1,0 @@
-VERDICT: REFUTED
-
-1. MAJOR — [node_test.py](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:159) claims “Every eaten-piece shape” but samples only four refusal shapes. A production-only mutant accepting `a,,,b` left the suite green at 112/112; a direct probe exited 0, stored `["a","b"]`, and changed SHA-256 from `cb9c2b…` to `4400a2…`. This false universal docstring violates [HYLLA.md §8](/Users/evanschultz/Developer/hylla/hylla/main/HYLLA.md:665). This is new, not the closed “crates untested” finding.
-
-2. MAJOR — The central member-set repair itself is load-bearing: the required production mutant failed four `crates` refusal cases at 108/112 while controls remained green; adding `unknowns` to `PATH_SHAPED` auto-generated five cases and passed 117/117. However, [CW-N22.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/23-2026-08-31-cascade-writes/CW-N22.json:44) now has unresolved coordinates and stale 103/103 telemetry. Current anchors are `under_test` at 147–156, cases at 159–192, generator at 195–207, and splice at 1106. The final current-byte oracle observation was 112/112. This coordinate/count drift is attributable to later concurrent edits: REFUTED-AT-HEAD, no CW-N22 builder repair owed for that drift.
-
-All mutations were confined to `/private/tmp/hylla-gate/CW-N22-falsification-20260831-7X6d5N`; the repository was not mutated.

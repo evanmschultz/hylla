@@ -57,6 +57,9 @@ every keep with its reason:
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
     <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
                                            when idle
+LEASED = a `.hylla-lease` inside naming a live pid (`reap.py lease`): kept by every deleting path,
+however idle, because an agent's scratch is held by no process between its tool calls. A lease
+that cannot be read keeps; a dead owner's lease is no lease.
 IDLE = newest mtime in the top two levels older than the declared CASCADE_REAP_IDLE_HOURS AND no
 process holds a cwd or open file inside, per ONE `lsof` snapshot. Lane dirs are NOT held to it: a
 lane nothing owns can never be owned again, and the window a fresh mtime used to cover — a raw
@@ -96,8 +99,8 @@ not anything holds it: lsof sees the app only while it runs.
 CLEAN-TARGETS runs `cargo clean` on every `hylla-gate-lane-*` build dir nothing is using, whether or
 not its lane worktree still exists. Dirty source in a lane does not matter: it removes build output
 only, so a wrong guess costs a rebuild, never work. It keeps a dir a process holds, a held cargo build
-lock, a dir without cargo's own CACHEDIR.TAG, a symlink, NEVER_CLEAN, and the standing gate dirs
-unless --standing.
+lock, a dir without cargo's own CACHEDIR.TAG (or `lanes.py`'s seed stamp, which it tags first), a
+symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
 
     python3 -B reap.py sweep [--dry-run] [--trim-standing] [--keep-session <id>]
     python3 -B reap.py clean-targets [--dry-run] [--standing]
@@ -110,6 +113,13 @@ unless --standing.
     python3 -B reap.py free               check the declared free-space minimum
     python3 -B reap.py where              print the resolved scratch paths for agent briefs
     python3 -B reap.py root               print the resolved, marker-verified scratch root
+    python3 -B reap.py lease <name> [--owner-pid P]
+                                          make <root>/<name> (a hylla-/cas-/bage-gate- name no
+                                          other arm owns) and lease it to P, default the Claude
+                                          session above; renewing your own lease is the same call
+    python3 -B reap.py cargo-pin [<checkout>]
+                                          write <checkout>/.hylla/cargo-tauri.toml, pinning the
+                                          app's un-overridden builds to <root>/hylla-gate-tauri
     python3 -B reap.py init-root <path>   write the marker that makes <path> a valid scratch root
     python3 -B reap.py set-session-root <path>
                                           record where Claude's session scratch lives, once, for
@@ -166,6 +176,15 @@ CACHEDIR_TAG = "CACHEDIR.TAG"
 CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
 # Line 2 of the tag cargo writes. The signature alone is every cache tool's, not cargo's.
 CARGO_TAG_LINE = "# This file is a cache directory tag created by cargo."
+# The whole tag, byte for byte as cargo 1.98 writes it: what `write_cargo_tag` puts in a dir that
+# cargo filled but did not create.
+CARGO_TAG_BODY = (f"{CACHEDIR_SIGNATURE}\n{CARGO_TAG_LINE}\n"
+                  "# For information about cache directory tags see https://bford.info/cachedir/\n")
+# The stamp `lanes.py` writes into a seed once cargo has built it; every lane cloned from the seed
+# carries it.
+SEED_STAMP = ".hylla-seed.json"
+# An agent's claim on a scratch dir: `lease pid=<N>`, written by `reap.py lease`.
+LEASE_FILE = ".hylla-lease"
 # Every lock cargo 1.98 flocks in a profile dir during a build (probed: `.cargo-lock` shared,
 # the other two exclusive).
 CARGO_LOCK_NAMES = frozenset({".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"})
@@ -431,6 +450,29 @@ def _inside(path, allowed):
     return real == allowed or real.startswith(allowed + os.sep)
 
 
+# The untracked per-checkout cargo config `app/src-tauri/.cargo/config.toml` includes. The scratch
+# root is per host, so the tracked file cannot spell the path; this file carries it.
+CARGO_PIN = os.path.join(".hylla", "cargo-tauri.toml")
+STANDING_TAURI = "hylla-gate-tauri"
+
+
+def write_cargo_pin(checkout, target=None, env=None):
+    """Pin the app's un-overridden cargo builds in `checkout` to `target` (default: the standing
+    Tauri gate dir), which must lie inside the declared scratch root. Returns the file written."""
+    root = scratch_root(env)
+    target = os.path.join(root, STANDING_TAURI) if target is None else target
+    if not os.path.isabs(target) or not _inside(target, root):
+        raise ReapError(f"cargo pin {target!r} is not an absolute path inside the scratch root "
+                        f"{root}; refusing")
+    path = os.path.join(checkout, CARGO_PIN)
+    _confine(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        # A JSON string is a valid TOML basic string, escapes included.
+        fh.write(f"[build]\ntarget-dir = {json.dumps(target)}\n")
+    return path
+
+
 def _allowed_root():
     return scratch_root()
 
@@ -541,7 +583,94 @@ def held_refusal(path, root_real, held):
         return "path holds a character lsof prints escaped: in-use undecidable"
     if os.path.realpath(path) in held:
         return "a running process has its cwd or an open file inside"
-    return cargo_lock_refusal(path)
+    return lease_refusal(path) or cargo_lock_refusal(path)
+
+
+_LEASE_PID = re.compile(r"\bpid=(\d+)\b")
+
+
+def lease_refusal(path):
+    """Why `path`'s lease keeps it, or None when it has none or its owner is gone.
+
+    WHY A LEASE AND NOT lsof ALONE: an agent's scratch dir is held by no process between its tool
+    calls, so lsof proves nothing about it, and the idle window alone would let a sweep declared
+    with a short one delete a live agent's dir. The owner is a pid, as a lane's lock is: pid reuse
+    can only over-keep.
+    A lease that cannot be read, or names no pid, keeps.
+    """
+    pid, why = _lease_owner(path)
+    if why:
+        return why
+    return f"leased to live pid {pid}" if pid is not None else None
+
+
+def _lease_owner(path):
+    """(live owner pid or None, why the lease is undecidable or None) for `path`'s lease."""
+    lease = os.path.join(path, LEASE_FILE)
+    if os.path.islink(path) or not os.path.isdir(path) or not os.path.lexists(lease):
+        return None, None
+    if os.path.islink(lease) or not os.path.isfile(lease):
+        return None, f"{LEASE_FILE} is not a regular file: lease undecidable"
+    try:
+        with open(lease, encoding="utf-8", errors="replace") as fh:
+            m = _LEASE_PID.search(fh.read(4096))
+    except OSError as e:
+        return None, f"{LEASE_FILE} unreadable ({e}): lease undecidable"
+    if not m or int(m.group(1)) <= 1:
+        return None, f"{LEASE_FILE} names no owner pid: lease undecidable"
+    import lanetest
+    pid = int(m.group(1))
+    return (pid if lanetest._alive(pid) else None), None
+
+
+def _lease_name_refusal(name):
+    """Why `name` is not a scratch dir a lease may mint, or None: a sweep-prefix name no other arm
+    owns, so a lease can never claim a lane, unit, test runtime, seed or standing dir."""
+    if not isinstance(name, str) or not _ID.fullmatch(name):
+        return f"{name!r} is not a single safe name component"
+    prefix = next((p for p in SWEEP_PREFIXES if name.startswith(p)), None)
+    if prefix is None or len(name) == len(prefix):
+        return f"{name!r} does not start with one of {SWEEP_PREFIXES} followed by a name"
+    if (name in STANDING or name == SEEDS_DIR or _matches(name) or name.startswith(LANE_PREFIX)
+            or name.startswith(MUT_PREFIX) or name.startswith(TESTDIR_PREFIX)):
+        return f"{name!r} is a name another reap arm owns"
+    return protected_refusal(name)
+
+
+def lease(name, root=None, owner=None):
+    """Make `<root>/<name>` (if absent) and lease it to `owner`, default the Claude session above
+    this process. Returns its path. Refuses a dir another live pid holds the lease on.
+
+    Renewing an owner's own lease is allowed; taking over a dead owner's is too, since the sweep
+    would already treat that dir as unleased.
+    """
+    why = _lease_name_refusal(name)
+    if why:
+        raise ReapError(f"lease: {why}; refusing")
+    import lanes
+    try:
+        pid = lanes.owner_pid(owner)
+    except lanes.LaneError as e:
+        raise ReapError(f"lease: {e}") from None
+    root = os.path.realpath(_root(root))
+    path = os.path.join(root, name)
+    _confine(path)
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+        raise ReapError(f"lease: {path} exists and is not a plain directory; refusing")
+    current, why = _lease_owner(path)
+    if why or current not in (None, pid):
+        raise ReapError(f"lease: {path}: {why or f'leased to live pid {current}'}; refusing")
+    os.makedirs(path, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path, prefix=LEASE_FILE + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"lease pid={pid}\n")
+        os.replace(tmp, os.path.join(path, LEASE_FILE))
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+    return path
 
 
 def _cargo_locks(target):
@@ -1130,7 +1259,8 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                                   f"{idle_s / 3600:g}")
         size = du(path)
         if not dry_run:
-            refusal = _sweep_guard(path, container, base, marker_root)
+            # The lease again, at the delete: one taken after the snapshot above still counts.
+            refusal = _sweep_guard(path, container, base, marker_root) or lease_refusal(path)
             if refusal:
                 return keep(path, refusal)
             try:
@@ -1312,6 +1442,8 @@ def cargo_made_refusal(target):
     if os.path.islink(target) or not os.path.isdir(target):
         return "symlink or not a directory"
     tag = os.path.join(target, CACHEDIR_TAG)
+    if not os.path.lexists(tag) and _seed_stamped(target):
+        return None
     if os.path.islink(tag) or not os.path.isfile(tag):
         return f"no {CACHEDIR_TAG}: not a dir cargo made"
     try:
@@ -1322,6 +1454,44 @@ def cargo_made_refusal(target):
     if first != CACHEDIR_SIGNATURE or second != CARGO_TAG_LINE:
         return f"{CACHEDIR_TAG} is not the one cargo writes: not a dir cargo made"
     return None
+
+
+def _seed_stamped(target):
+    """True when `target` holds the stamp `lanes.py` writes only after cargo built the seed.
+
+    WHY THE STAMP STANDS IN FOR THE TAG: cargo tags a target dir only when cargo creates it, and a
+    seed's dir existed before its first build, so every lane cloned from a seed lacked the tag and
+    no reap could clean it. The stamp is written into the dir after cargo succeeded there, so it
+    is the same evidence the tag is. A symlink, or a file that is not the stamp's shape, is not.
+    """
+    stamp = os.path.join(target, SEED_STAMP)
+    if os.path.islink(stamp) or not os.path.isfile(stamp):
+        return False
+    try:
+        with open(stamp, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return (isinstance(data, dict) and isinstance(data.get("lock_sha256"), str)
+            and bool(data["lock_sha256"]) and isinstance(data.get("toolchain"), str))
+
+
+def write_cargo_tag(target):
+    """Write cargo's own CACHEDIR.TAG into `target` unless a tag is already there.
+
+    For a dir cargo filled but did not create — a seed, and every clone of one — so `cargo clean
+    --target-dir` and `cargo_made_refusal` accept it as cargo's. Never replaces an existing tag,
+    cargo's or another tool's: a foreign tag must keep refusing.
+    """
+    path = os.path.join(target, CACHEDIR_TAG)
+    _confine(path)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        return path
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(CARGO_TAG_BODY)
+    return path
 
 
 def _canonical(target):
@@ -1351,6 +1521,12 @@ def cargo_clean(target, repo=REPO):
     with _cargo_locks_held(target) as why:
         if why:
             return "kept", why
+        # A seeded lane dir passes the refusal above untagged; `--target-dir` makes cargo itself
+        # refuse a dir without its tag.
+        try:
+            write_cargo_tag(target)
+        except OSError as e:
+            return "failed", f"cannot tag {target} for cargo ({e})"
         env = {k: v for k, v in os.environ.items() if k not in CARGO_DIR_ENV}
         env["CARGO_TARGET_DIR"] = target
         done = subprocess.run(["cargo", "clean", "--target-dir", target,
@@ -1551,6 +1727,14 @@ def main(argv):
         return 0
     if argv == ["root"]:
         print(scratch_root())
+        return 0
+    if argv[:1] == ["lease"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--owner-pid"
+                                                     and argv[3].isdigit())):
+        path = lease(argv[1], owner=int(argv[3]) if len(argv) == 4 else None)
+        print(f"leased {path}")
+        return 0
+    if len(argv) in (1, 2) and argv[0] == "cargo-pin":
+        print(f"wrote {write_cargo_pin(argv[1] if len(argv) == 2 else REPO)}")
         return 0
     if len(argv) == 2 and argv[0] == "set-session-root":
         print(f"session scratch root recorded: {set_session_root(argv[1])}")

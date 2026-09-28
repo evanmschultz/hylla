@@ -72,6 +72,15 @@ pub struct RunMeta {
     /// promotion, so this is the only place the reason survives.
     #[serde(default)]
     pub failure_detail: Option<String>,
+    /// The WORKFLOW run that spawned this agent, distinct from `workflow_id` (the
+    /// definition every run of it shares). `None` for a run no workflow run
+    /// spawned, and for a row written before the column existed.
+    #[serde(default)]
+    pub workflow_run_id: Option<String>,
+    /// Bytes of the terminal answer the agent returned; `0` when it returned
+    /// none. `None` for a run that recorded no count.
+    #[serde(default)]
+    pub output_bytes: Option<i64>,
 }
 
 /// One tool call in a run's stream — one row of the `tool_calls` table. The
@@ -269,6 +278,22 @@ pub struct AdmissionRecord {
     pub snapshot: i64,
 }
 
+/// The end-of-run audit report of one finished workflow run — one row of
+/// `workflow_audits`. A workflow run is audited once, when it reaches a terminal
+/// disposition; a run waiting at a gate has none yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowAudit {
+    /// Primary key: the audited WORKFLOW run (never an agent run id).
+    pub workflow_run_id: String,
+    /// The workflow definition the run executed.
+    pub workflow_id: String,
+    /// When the report was written, epoch millis (caller-supplied).
+    pub created_ms: i64,
+    /// The report, stored verbatim and never parsed here. The column's
+    /// `json_valid` CHECK refuses malformed text.
+    pub report_json: String,
+}
+
 /// Outcome of a lineage lookup keyed by `capability_hash`
 /// ([`AuditDb::admission_by_capability_hash`]). Three arms because the column
 /// carries no `UNIQUE` constraint and no index, so MANY is representable on
@@ -323,6 +348,9 @@ pub struct GcReport {
     pub pruned_runs: u64,
     /// Number of `tool_calls` rows deleted (across all pruned runs).
     pub pruned_calls: u64,
+    /// Number of `workflow_audits` rows deleted: reports written before the
+    /// cutoff.
+    pub pruned_workflow_audits: u64,
 }
 
 /// What a [`AuditDb::promote`] wrote — every count equals the input length by

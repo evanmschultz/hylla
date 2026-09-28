@@ -327,6 +327,18 @@ pub enum NodeError {
     /// (a distinct scope-vs-window failure), so this arm maps explicitly.
     #[error("node scope invalid: {0}")]
     InvalidScope(ModelError),
+    /// A node of the plain-text route without its label, or a label no size
+    /// could have cut at (DL-386 item 2). Refused at the write boundary, so
+    /// no path can store a size-cut node a reader takes for a structural one.
+    #[error(
+        "node {id} (kind {kind}) must carry the `plain-text` label with its splitter version and a non-zero size"
+    )]
+    MissingSplitLabel {
+        /// The offending node id.
+        id: NodeId,
+        /// The offending node's kind.
+        kind: SmolStr,
+    },
 }
 
 /// The pure identity + locator shape shared by every consumer that only
@@ -399,7 +411,36 @@ pub struct NodeCore {
     /// ingested. Sorted and distinct.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_calls: Vec<ExternalCall>,
+    /// How this node's bytes were cut when no parser shaped them: set on
+    /// every node of the opt-in plain-text route (DL-386 item 2), `None` on
+    /// every node a parser or a declared file rule built. A reader, a ranker
+    /// or a reviewer can then tell a size-cut piece from a structural one
+    /// without parsing its kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_label: Option<SplitLabel>,
+    /// `true` when a declared structural-only ingest wrote this node (DL-320
+    /// item 4, DL-328): its content has NO embedding, so vector search cannot
+    /// reach it, and ingest wrote NO summary for it. `false` for every node an
+    /// embedding ingest wrote. A reader must never treat a labelled node as
+    /// searchable by meaning.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub structural_only: bool,
 }
+
+/// The label a size-cut node carries (DL-386 item 2): which splitter cut it,
+/// that splitter's version, and the declared size it cut at.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SplitLabel {
+    /// The route's label, e.g. [`PLAIN_TEXT_LABEL`].
+    pub label: SmolStr,
+    /// The version of the splitting rule that made the cut.
+    pub splitter_version: u32,
+    /// The declared split size, in characters.
+    pub size_chars: u64,
+}
+
+/// The label of the opt-in plain-text route (DL-386 item 2).
+pub const PLAIN_TEXT_LABEL: &str = "plain-text";
 
 /// One call to a declaration outside the graph, as a language server's call
 /// hierarchy reported it.
@@ -471,6 +512,8 @@ impl Default for NodeCore {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         }
     }
 }
@@ -589,6 +632,26 @@ impl Validate for NodeCore {
                 value: refused.value,
             })?;
         }
+        // The plain-text namespace is the route's own, so its kind alone says
+        // the label is owed; a label anywhere must name a real cut.
+        let owes_label = self
+            .kind
+            .strip_prefix(PLAIN_TEXT_LABEL)
+            .is_some_and(|rest| rest.starts_with('.'));
+        let label_ok = match &self.split_label {
+            Some(label) => {
+                !label.label.is_empty()
+                    && label.size_chars > 0
+                    && (!owes_label || label.label == PLAIN_TEXT_LABEL)
+            }
+            None => !owes_label,
+        };
+        if !label_ok {
+            return Err(NodeError::MissingSplitLabel {
+                id: self.id.clone(),
+                kind: self.kind.clone(),
+            });
+        }
         // AF8 id↔scope coherence (NODES only): the id must EQUAL the scope's
         // prefix or sit strictly UNDER it. The `/` boundary is load-bearing —
         // `…@main` (prefix) must NOT match id `…@mainline/x`, so a bare
@@ -687,12 +750,54 @@ mod tests {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         }
     }
 
     #[test]
     fn well_formed_node_core_validates() {
         assert!(node_core().validate().is_ok());
+    }
+
+    /// A plain-text node owes its label, and any label must name a real cut
+    /// (DL-386 item 2); a node of any other kind carries none or a valid one.
+    #[test]
+    fn a_plain_text_node_without_its_label_is_refused() {
+        let label = SplitLabel {
+            label: PLAIN_TEXT_LABEL.into(),
+            splitter_version: 1,
+            size_chars: 40,
+        };
+        for kind in ["plain-text.File", "plain-text.Chunk"] {
+            let mut n = node_core();
+            n.kind = kind.into();
+            assert_eq!(
+                n.validate().unwrap_err(),
+                NodeError::MissingSplitLabel {
+                    id: n.id.clone(),
+                    kind: n.kind.clone(),
+                },
+                "{kind} with no label"
+            );
+            n.split_label = Some(SplitLabel {
+                label: "other".into(),
+                ..label.clone()
+            });
+            assert!(n.validate().is_err(), "{kind} with a foreign label");
+            n.split_label = Some(label.clone());
+            n.validate().expect("a labelled plain-text node validates");
+        }
+
+        let mut n = node_core();
+        n.kind = "plain-textual.Thing".into();
+        n.validate()
+            .expect("only the `plain-text.` namespace owes the label");
+        n.split_label = Some(SplitLabel {
+            size_chars: 0,
+            ..label
+        });
+        assert!(n.validate().is_err(), "a label no size could cut at");
     }
 
     #[test]
@@ -1098,9 +1203,30 @@ mod tests {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         };
         assert_eq!(spread, full, "spread must equal the exhaustive literal");
         assert!(spread.validate().is_ok(), "the spread-built node is valid");
+    }
+
+    /// The structural-only label (DL-320 item 4) is on the wire when set and
+    /// absent otherwise, so JSON written before the field existed still reads
+    /// as an unlabelled node and an embedded node's JSON does not change.
+    #[test]
+    fn structural_only_label_serializes_only_when_set() {
+        let plain = node_core();
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("structural_only"), "{json}");
+        assert_eq!(serde_json::from_str::<NodeCore>(&json).unwrap(), plain);
+
+        let labelled = NodeCore {
+            structural_only: true,
+            ..node_core()
+        };
+        let json = serde_json::to_string(&labelled).unwrap();
+        assert!(json.contains("\"structural_only\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<NodeCore>(&json).unwrap(), labelled);
     }
 
     // --- AF8 id↔scope coherence (D2) ---------------------------------------

@@ -91,6 +91,8 @@ fn mk_node(
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

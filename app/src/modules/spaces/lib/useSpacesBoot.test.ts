@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   calls: [] as { cmd: string; args?: unknown }[],
   claimed: [] as [number, number][],
+  gone: [] as number[],
   launches: [] as [number, string][],
   phone: false,
   saved: [] as unknown[],
@@ -16,7 +17,6 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args?: unknown) => {
     h.calls.push({ cmd, args });
     if (cmd === "pty_detach_all") return [5, 9];
-    if (cmd === "pty_reap_unclaimed") return 1;
     return null;
   }),
 }));
@@ -48,6 +48,7 @@ vi.mock("@/modules/settings/settingsSheet", () => ({
   isPhoneBuild: () => h.phone,
 }));
 vi.mock("@/modules/terminal/lib/useTerminalSession", () => ({
+  claimGoneShell: (leaf: number) => h.gone.push(leaf),
   claimRestoredPty: (leaf: number, pty: number) => h.claimed.push([leaf, pty]),
   claimRestoreLaunch: (leaf: number, cmd: string) =>
     h.launches.push([leaf, cmd]),
@@ -83,6 +84,7 @@ async function boot(): Promise<Tab[]> {
 beforeEach(() => {
   h.calls = [];
   h.claimed = [];
+  h.gone = [];
   h.launches = [];
   h.phone = false;
   h.saved = [
@@ -101,18 +103,28 @@ beforeEach(() => {
 });
 
 describe("booting after a reload", () => {
-  it("hands each live shell to its leaf and ends the rest before any tab warms", async () => {
+  it("hands each live shell to its leaf and gives the rest tabs of their own, ending none", async () => {
     const tabs = await boot();
     const tree = (tabs[0] as TerminalTab).paneTree;
     const leafIds =
       tree.kind === "split" ? tree.children.map((c) => c.id) : [tree.id];
 
-    expect(h.claimed).toEqual([[leafIds[0], 5]]);
-    expect(h.calls.map((c) => c.cmd)).toEqual([
-      "pty_detach_all",
-      "pty_reap_unclaimed",
+    // 9 has no saved leaf: a shell opened just before a crash, say.
+    expect(tabs).toHaveLength(2);
+    const recovered = tabs[1] as TerminalTab;
+    expect(recovered.paneTree).toEqual({
+      kind: "leaf",
+      id: recovered.activeLeafId,
+      pty: 9,
+    });
+    expect(recovered.title).toBe("Recovered shell");
+    expect(h.claimed).toEqual([
+      [leafIds[0], 5],
+      [recovered.activeLeafId, 9],
     ]);
-    expect(h.calls[1].args).toEqual({ keep: [5] });
+    // Shell 3 is gone: its leaf starts a new one and says why.
+    expect(h.gone).toEqual([leafIds[1]]);
+    expect(h.calls.map((c) => c.cmd)).toEqual(["pty_detach_all"]);
   });
 
   it("hands each leaf its saved launch command, whether or not its shell lived", async () => {
@@ -135,16 +147,21 @@ describe("booting after a reload", () => {
     const ids = tree.kind === "split" ? tree.children.map((c) => c.id) : [];
 
     // The session layer drops the first unrun: its shell (5) came back live.
-    expect(h.claimed).toEqual([[ids[0], 5]]);
+    // Shell 9 has no saved leaf and gets a tab of its own, with no command.
+    expect(h.claimed.filter(([leaf]) => ids.includes(leaf))).toEqual([
+      [ids[0], 5],
+    ]);
     expect(h.launches).toEqual([
       [ids[0], "tmux new -A -s orch"],
       [ids[1], "zellij attach -c work"],
     ]);
   });
 
-  it("the phone ends no desktop shell", async () => {
+  it("the phone ends no desktop shell and claims none", async () => {
     h.phone = true;
-    await boot();
-    expect(h.calls.map((c) => c.cmd)).not.toContain("pty_reap_unclaimed");
+    const tabs = await boot();
+    expect(h.calls.map((c) => c.cmd)).not.toContain("pty_close");
+    expect(tabs).toHaveLength(1);
+    expect(h.claimed.map(([, pty]) => pty)).toEqual([5]);
   });
 });

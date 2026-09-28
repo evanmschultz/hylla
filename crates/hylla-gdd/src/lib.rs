@@ -15,18 +15,22 @@
 //! - [`rename`] — the versioned bulk identity transition (SPEC §6.7.7):
 //!   closes the old node identity, opens the new one, and migrates every
 //!   touching edge in the same atomic `ChangeSet` so none is left orphaned.
+//! - [`wal_home`] — one process's own locked write-ahead-log directory under
+//!   a root many processes share, so recovery replays only dead writers' logs.
 
 pub mod coordinator;
 pub mod reingest;
 pub mod rename;
 pub mod resolve;
+pub mod wal_home;
 
-pub use coordinator::{AppliedEdit, Coordinator, CoordinatorError};
+pub use coordinator::{AppliedEdit, Coordinator, CoordinatorError, Recovery};
 pub use reingest::{
     ReingestError, cas_expectation, reingest_changeset, reingest_intersection_changeset,
     reingest_node,
 };
 pub use rename::{RenameError, RenamePlan, rename_changeset};
+pub use wal_home::{KeptLog, WalHome, WalHomeError};
 
 // Re-export the bage whole-file result shapes the [`Coordinator`] whole-file
 // legs return, so downstream crates (e.g. `hylla-mcp`) can name them without

@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 const ARTIFACT: &str = "github.com/hylla-io/three-host-gate";
 
 struct Setup {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     config: Utf8PathBuf,
     repo: Utf8PathBuf,
     blobs: Utf8PathBuf,
@@ -83,7 +83,7 @@ async fn setup() -> Setup {
 
     Setup {
         blobs: base.join("blobs"),
-        _root: root,
+        root,
         config,
         repo,
         settings,
@@ -165,8 +165,26 @@ fn mcp_answer(s: &Setup) -> String {
 
 /// The JSON-RPC response to one `hylla_ingest` call over `hylla serve`.
 fn mcp_ingest(s: &Setup) -> Value {
+    mcp_ingest_from(s, Some(&s.blobs), s.root.path())
+}
+
+/// As [`mcp_ingest`], naming `blob_root` only when given, with `serve` started in `cwd`.
+fn mcp_ingest_from(s: &Setup, blob_root: Option<&Utf8PathBuf>, cwd: &std::path::Path) -> Value {
+    let mut arguments = json!({
+        "repo": s.repo.as_str(),
+        "artifact_id": ARTIFACT,
+        "branch": "main",
+        "version": "0.0.1",
+        "mode": "structural",
+        "artifact_type": "code",
+        "prompt_profile": "docs",
+    });
+    if let Some(blobs) = blob_root {
+        arguments["blob_root"] = json!(blobs.as_str());
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
         .args(["--config", s.config.as_str(), "serve"])
+        .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -187,16 +205,7 @@ fn mcp_ingest(s: &Setup) -> Value {
     .expect("initialized");
     let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
         "name": "hylla_ingest",
-        "arguments": {
-            "repo": s.repo.as_str(),
-            "artifact_id": ARTIFACT,
-            "branch": "main",
-            "version": "0.0.1",
-            "mode": "structural",
-            "blob_root": s.blobs.as_str(),
-            "artifact_type": "code",
-            "prompt_profile": "docs",
-        },
+        "arguments": arguments,
     }});
     writeln!(stdin, "{call}").expect("tools/call");
     stdin.flush().expect("flush");
@@ -310,6 +319,38 @@ async fn the_mcp_ingest_applies_a_valid_skip_row() {
         .collect();
     skipped.sort_unstable();
     assert_eq!(skipped, ["README.md", "lib.rs"], "{output}");
+}
+
+/// An MCP ingest naming no `blob_root` is served rather than refused: `serve` hands it the blob
+/// root it resolved from its data dir, and nothing lands in the dir `serve` was started from.
+/// Only a PDF writes blobs and this fixture has none, so WHERE blobs land is
+/// `serve_ingest_blob_root.rs`'s to prove.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_ingest_naming_no_blob_root_uses_the_data_dir_not_the_cwd() {
+    let s = setup().await;
+    // Both files skipped, so the structural ingest publishes past the prompt gate.
+    s.settings
+        .setting_set(
+            hylla_config::SKIP_LIST_ROW,
+            &json!({"filenames": ["lib.rs", "README.md"]}),
+        )
+        .await
+        .expect("write the skip-list row");
+    let cwd = tempfile::tempdir().expect("cwd tempdir");
+
+    let response = mcp_ingest_from(&s, None, cwd.path());
+    assert!(
+        response.get("error").is_none(),
+        "the host's blob root did not serve the call: {response}"
+    );
+    let left: Vec<_> = std::fs::read_dir(cwd.path())
+        .expect("read cwd")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "serve wrote into its working dir: {left:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

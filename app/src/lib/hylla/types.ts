@@ -104,6 +104,11 @@ export interface NodeCore {
   locator: Locator | null;
   /** Raw text for content not reconstructible from a locator; else `null`. */
   content: string | null;
+  /**
+   * `true` when a structure-only ingest wrote this node: it has no summary
+   * and no embedding (DL-320 item 4). Absent on the wire otherwise.
+   */
+  structural_only?: boolean;
 }
 
 /** Full graph node — `hylla_model::Node`. `enrichment` `null` pre-enrichment. */
@@ -299,6 +304,11 @@ export interface GraphStats {
 export interface ArtifactMeta {
   display_name: string;
   latest_version: Snapshot;
+  /**
+   * `true` when the latest ingest was structure-only: no summaries and no
+   * embeddings anywhere in it (DL-320 item 4). Absent on the wire otherwise.
+   */
+  structural_only?: boolean;
 }
 
 /** One artifact-picker row — `hylla_fe_api::ArtifactSummary`. */

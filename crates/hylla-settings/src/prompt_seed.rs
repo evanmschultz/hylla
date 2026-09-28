@@ -19,7 +19,9 @@ use libsql::{Transaction, Value};
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::prompt::checked_body;
-use crate::prompt_profile::components_json;
+use crate::prompt_profile::{
+    BodyOverlap, ProfileClash, body_clashes, body_overlaps, components_json,
+};
 use crate::seed::{SeedRow, recorded, seed_rows};
 use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError, util};
 
@@ -57,25 +59,31 @@ pub struct ProfileSeed {
 }
 
 /// A shipped profile left unwritten because components it names are absent —
-/// a user deleted them. It is NOT recorded, so it lands once they exist.
+/// a user deleted them — or because they would give it two bodies for one kind
+/// (DL-383 item 2). It is NOT recorded, so it lands once the cause is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedProfile {
     /// The profile.
     pub name: ProfileName,
     /// Its absent components, in list order.
     pub missing: Vec<ProfileName>,
+    /// Kinds its present components would each supply a body for.
+    pub overlaps: Vec<BodyOverlap>,
 }
 
 /// A shipped body left unwritten because its component is absent — a user
-/// deleted it. NOT recorded, so it lands if the component is created again.
+/// deleted it — or because it would give a stored profile two bodies for one
+/// kind (DL-383 item 2). NOT recorded, so it lands once the cause is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedBody {
-    /// The absent component.
+    /// The component the body belongs to.
     pub component: ProfileName,
     /// Node-type half of the key.
     pub node_type: String,
     /// Action half of the key.
     pub action: String,
+    /// The profiles it would break; empty when the component is absent.
+    pub clashes: Vec<ProfileClash>,
 }
 
 /// What one seeding pass wrote.
@@ -85,7 +93,7 @@ pub struct PromptSeedReport {
     pub components_inserted: usize,
     /// Bodies inserted.
     pub bodies_inserted: usize,
-    /// Bodies not written this pass, because their component is absent.
+    /// Bodies not written this pass, and why.
     pub bodies_skipped: Vec<SkippedBody>,
     /// Profiles inserted.
     pub profiles_inserted: usize,
@@ -111,7 +119,8 @@ impl SettingsDb {
     /// written. A component row present from before this record existed keeps
     /// its description unless it had none. A body whose component is absent,
     /// and a profile naming an absent component, are skipped, reported, and
-    /// left unrecorded — never stored dangling.
+    /// left unrecorded — never stored dangling. So is a body or profile that
+    /// would give a profile two bodies for one kind (DL-383 item 2).
     ///
     /// # Errors
     /// [`SettingsError::BlankPromptTemplate`] or
@@ -164,43 +173,52 @@ impl SettingsDb {
         )
         .await?;
 
-        let mut body_rows = Vec::new();
         for c in components {
             let present = group_present(&tx, &c.name).await?;
             for body in &c.bodies {
                 let key = body_key(&c.name, body)?;
-                if !present {
-                    if !recorded(&tx, "prompt_templates", &key).await? {
-                        report.bodies_skipped.push(SkippedBody {
-                            component: c.name.clone(),
-                            node_type: body.node_type.clone(),
-                            action: body.action.clone(),
-                        });
-                    }
+                if recorded(&tx, "prompt_templates", &key).await? {
                     continue;
                 }
-                body_rows.push(SeedRow {
-                    key,
-                    params: vec![
-                        Value::Text(c.name.as_str().to_owned()),
-                        Value::Text(body.node_type.clone()),
-                        Value::Text(body.action.clone()),
-                        Value::Text(body.template.clone()),
-                        Value::Text(now.clone()),
-                    ],
-                });
+                // Written one at a time, so each check sees the bodies this
+                // pass already wrote: two shipped components a user's profile
+                // joins must not both land at one kind.
+                let clashes = if present {
+                    body_clashes(&tx, &c.name, &body.node_type, &body.action).await?
+                } else {
+                    Vec::new()
+                };
+                if !present || !clashes.is_empty() {
+                    report.bodies_skipped.push(SkippedBody {
+                        component: c.name.clone(),
+                        node_type: body.node_type.clone(),
+                        action: body.action.clone(),
+                        clashes,
+                    });
+                    continue;
+                }
+                report.bodies_inserted += seed_rows(
+                    &tx,
+                    "prompt_templates",
+                    "INSERT INTO prompt_templates
+                         (prompt_group, node_type, action, template, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(prompt_group, node_type, action) DO NOTHING",
+                    vec![SeedRow {
+                        key,
+                        params: vec![
+                            Value::Text(c.name.as_str().to_owned()),
+                            Value::Text(body.node_type.clone()),
+                            Value::Text(body.action.clone()),
+                            Value::Text(body.template.clone()),
+                            Value::Text(now.clone()),
+                        ],
+                    }],
+                    &now,
+                )
+                .await?;
             }
         }
-        report.bodies_inserted = seed_rows(
-            &tx,
-            "prompt_templates",
-            "INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(prompt_group, node_type, action) DO NOTHING",
-            body_rows,
-            &now,
-        )
-        .await?;
 
         let mut profile_rows = Vec::new();
         for p in profiles {
@@ -215,10 +233,18 @@ impl SettingsDb {
                     missing.push(component.clone());
                 }
             }
-            if !missing.is_empty() {
+            // Read after this pass's bodies are in, so a shipped clash and one a
+            // user's own body makes are refused alike.
+            let overlaps = if missing.is_empty() {
+                body_overlaps(&tx, &p.components).await?
+            } else {
+                Vec::new()
+            };
+            if !missing.is_empty() || !overlaps.is_empty() {
                 report.profiles_skipped.push(SkippedProfile {
                     name: p.name.clone(),
                     missing,
+                    overlaps,
                 });
                 continue;
             }
@@ -548,6 +574,7 @@ mod tests {
                 component: name("rust"),
                 node_type: "code.test".into(),
                 action: "summarize".into(),
+                clashes: Vec::new(),
             }]
         );
         assert!(
@@ -714,6 +741,7 @@ mod tests {
             vec![SkippedProfile {
                 name: name("code"),
                 missing: vec![name("rust")],
+                overlaps: Vec::new(),
             }]
         );
         assert!(db.profile_get(&name("code")).await.is_err());
@@ -727,6 +755,101 @@ mod tests {
             .expect("seed");
         assert_eq!(later.profiles_inserted, 1, "{later:?}");
         assert!(later.profiles_skipped.is_empty());
+    }
+
+    /// A shipped profile whose components would give one kind two bodies is
+    /// skipped, REPORTED naming both, and not recorded; once the user removes
+    /// the clash, the next seed lands it.
+    #[tokio::test]
+    async fn a_shipped_profile_with_overlapping_bodies_is_reported_and_lands_later() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let components = [
+            component("rust", vec![body("code.function", "rust fn")]),
+            component("docs", vec![body("code.function", "docs fn")]),
+        ];
+        let profiles = [profile("code", &["rust", "docs"])];
+
+        let report = db
+            .seed_prompt_defaults(&components, &profiles)
+            .await
+            .expect("seed");
+        assert_eq!(report.profiles_inserted, 0, "{report:?}");
+        assert_eq!(
+            report.profiles_skipped,
+            vec![SkippedProfile {
+                name: name("code"),
+                missing: Vec::new(),
+                overlaps: vec![BodyOverlap {
+                    node_type: "code.function".into(),
+                    action: "summarize".into(),
+                    components: vec![name("rust"), name("docs")],
+                }],
+            }]
+        );
+        assert!(db.profile_get(&name("code")).await.is_err());
+
+        assert!(
+            db.prompt_delete(&name("docs"), "code.function", "summarize")
+                .await
+                .expect("user removes the clash")
+        );
+        let later = db
+            .seed_prompt_defaults(&components, &profiles)
+            .await
+            .expect("seed");
+        assert_eq!(later.profiles_inserted, 1, "{later:?}");
+        assert!(later.profiles_skipped.is_empty());
+    }
+
+    /// A shipped body arriving in a component a user's profile names, where
+    /// another of that profile's components already holds a body for the same
+    /// kind, is skipped, REPORTED naming the profile, and not recorded; once
+    /// the user removes the clash, the next seed lands it.
+    #[tokio::test]
+    async fn a_shipped_body_that_would_give_a_user_profile_two_bodies_is_skipped() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_prompt_defaults(&[component("rust", Vec::new())], &[])
+            .await
+            .expect("first release ships an empty component");
+        db.group_create_described(&name("mine"), &describe("my prompts"))
+            .await
+            .expect("user component");
+        db.prompt_upsert(&name("mine"), "code.function", "summarize", "my body")
+            .await
+            .expect("user body");
+        db.profile_create(&name("p"), &describe("p"), &[name("rust"), name("mine")])
+            .await
+            .expect("user profile");
+
+        let next = [component("rust", vec![body("code.function", "rust fn")])];
+        let report = db.seed_prompt_defaults(&next, &[]).await.expect("seed");
+        assert_eq!(report.bodies_inserted, 0, "{report:?}");
+        assert_eq!(
+            report.bodies_skipped,
+            vec![SkippedBody {
+                component: name("rust"),
+                node_type: "code.function".into(),
+                action: "summarize".into(),
+                clashes: vec![ProfileClash {
+                    profile: name("p"),
+                    components: vec![name("rust"), name("mine")],
+                }],
+            }]
+        );
+        assert!(
+            db.prompt_get(&name("rust"), "code.function", "summarize")
+                .await
+                .is_err()
+        );
+
+        assert!(
+            db.prompt_delete(&name("mine"), "code.function", "summarize")
+                .await
+                .expect("user removes the clash")
+        );
+        let later = db.seed_prompt_defaults(&next, &[]).await.expect("seed");
+        assert_eq!(later.bodies_inserted, 1, "{later:?}");
+        assert!(later.bodies_skipped.is_empty(), "{later:?}");
     }
 
     /// A component row from before the record existed keeps a description the

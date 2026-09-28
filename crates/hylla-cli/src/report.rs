@@ -259,6 +259,12 @@ impl Report {
                     line.push('\n');
                     line.push_str(&r.ingest.not_read.to_string());
                 }
+                // Last, on its own line: the one thing a reader must not miss
+                // before searching this graph (DL-320 item 4).
+                if let Some(structural) = &r.ingest.structural_only {
+                    line.push_str("\nWARNING: ");
+                    line.push_str(&structural.warning);
+                }
                 line
             }
             Report::Skill(r) => format!(
@@ -1102,6 +1108,34 @@ mod tests {
             ),
             "{line}"
         );
+    }
+
+    /// A structural-only ingest ends its human output with the warning that
+    /// the graph has no embeddings and no summaries (DL-320 item 4); an
+    /// embedding ingest's output carries no such line.
+    #[test]
+    fn a_structural_only_ingest_warns_on_the_human_line() {
+        let structural = ingest_report(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                structural_only: Some(hylla_ingest::StructuralOnlyReport::new()),
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        })
+        .human();
+        assert!(
+            structural.ends_with(&format!(
+                "\nWARNING: {}",
+                hylla_ingest::STRUCTURAL_ONLY_WARNING
+            )),
+            "{structural}"
+        );
+        let embedded = ingest_report(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport::default(),
+            doi_bind_error: None,
+        })
+        .human();
+        assert!(!embedded.contains("WARNING"), "{embedded}");
     }
 
     /// F3: a destructive working-band sweep is surfaced on the human line —

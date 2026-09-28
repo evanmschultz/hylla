@@ -272,8 +272,9 @@ impl HyllaServer {
                        carries every part's own score so you can re-weight. Omitted weights, k \
                        and graph bounds use declared settings, listed in `declared` — defaults, \
                        not tuned values. No version_pin = latest; a vector part needs the \
-                       latest. Vector search is exact unless the operator declared the \
-                       approximate index. Every cut is counted in `cuts` and in each part's \
+                       latest, and is refused over an artifact ingested structural-only (no \
+                       embeddings, no summaries). Vector search is exact unless the operator \
+                       declared the approximate index. Every cut is counted in `cuts` and in each part's \
                        `truncated`. The graph part seeds from the top text hits unless `seeds` \
                        is given; direction defaults to out. Records no activation."
     )]
@@ -391,6 +392,8 @@ impl HyllaServer {
                     .ok_or(ToolError::QueryInvalid {
                         reason: "the vector part needs `vector.text` or a keyword part to reuse",
                     })?;
+                // Before the query embed, which the caller pays for.
+                self.refuse_structural_only(&bounded.artifact_ref).await?;
                 let embedding = self
                     .content_embedding
                     .embedder()
@@ -603,6 +606,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(snap).unwrap()),
             enrichment: None,
@@ -704,6 +709,44 @@ mod tests {
 
     fn names(out: &QueryOutput) -> Vec<String> {
         out.items.iter().map(|i| i.name.clone()).collect()
+    }
+
+    /// DL-320 item 4: a vector part over an artifact labelled structural-only
+    /// is refused rather than answered empty; the keyword part alone still
+    /// answers over the same artifact.
+    #[tokio::test]
+    async fn a_vector_part_over_a_structural_only_artifact_is_refused() {
+        let f = fixture().await;
+        hylla_storage::Storage::upsert_artifact(
+            &f.storage,
+            &artifact(),
+            &hylla_storage::ArtifactMeta {
+                display_name: "structural".into(),
+                latest_version: Snapshot::committed(1).unwrap(),
+                split_label: None,
+                structural_only: true,
+            },
+        )
+        .await
+        .expect("label the artifact");
+        let s = server(&f, ScopeBinding::unrestricted());
+
+        let err = s
+            .run_query(params(json!({
+                "keyword": {"text": "parse_tokens"},
+                "vector": {},
+            })))
+            .await
+            .expect_err("a vector part over a structural-only artifact refuses");
+        assert!(
+            matches!(err, ToolError::StructuralOnlyArtifact { .. }),
+            "{err:?}"
+        );
+        let out = s
+            .run_query(params(json!({"keyword": {"text": "parse_tokens"}})))
+            .await
+            .expect("the keyword part alone answers");
+        assert_eq!(names(&out)[0], "parse_tokens");
     }
 
     /// DL-359: keyword, vector and graph in ONE call. The text match, the

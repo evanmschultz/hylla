@@ -431,8 +431,7 @@ Before trusting a surprising tool result, read `docs/constitution/gotchas.md`. I
 
 Full text: `docs/constitution/process.md` §12.
 
-- **FILE READS AND WRITES GO THROUGH `Read`/`Edit`/`Write`, NEVER THROUGH THE SHELL.** Cascade
-  records only through `node.py`.
+- **FILE READS AND WRITES GO THROUGH `Read`/`Edit`/`Write`, NEVER THROUGH THE SHELL.**
 - Never delete files or dirs without explicit approval. The dogfood DB delete is pre-authorized but
   never waives the G12 preflight.
 - **Capability-ABSENCE claims are BLOCKED** until an accept-vs-control probe and a second agent have

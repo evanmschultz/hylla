@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, env_guard,
-    exact_pins, fmt_gate, foundation, prepush, test_doubles_guard, workflow_drift,
+    exact_pins, fmt_gate, foundation, prepush, test_doubles_guard, tree_leaks, workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -605,6 +605,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             ),
             // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
             task("foundation known-red ratchet", foundation_locked),
+            task("tree leaks", tree_leaks::check),
         ],
         // Clippy here and nowhere else: the lint job's clippy is `--workspace`, which cannot see a
         // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
@@ -629,6 +630,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     out.push(with_sibling_target(cmd(root, "cargo", &args), suffix));
                 }
             }
+            out.push(task("tree leaks", tree_leaks::check));
             out
         }
         "coverage" => {
@@ -658,6 +660,8 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     "cargo",
                     &["llvm-cov", "report", "--fail-under-lines", &floor],
                 ),
+                // Instrumented binaries are the ones that write .profraw where they run.
+                task("tree leaks", tree_leaks::check),
             ]
         }
         other => unreachable!("job {other} is registered without steps"),
@@ -1421,6 +1425,28 @@ mod tests {
             .into_iter()
             .map(|s| s.label)
             .collect()
+    }
+
+    /// Every job that runs a suite ends with the leak check, so a suite that wrote into the tree
+    /// turns its job red. Checked by behaviour, so a step swapped for another function is as red
+    /// as one deleted.
+    #[test]
+    fn every_suite_job_ends_with_the_tree_leak_check() {
+        for name in ["test", "tauri-suites", "coverage"] {
+            let s = steps(job(name).unwrap(), &root());
+            let last = s.last().unwrap_or_else(|| panic!("{name} runs nothing"));
+            assert_eq!(
+                last.label, "tree leaks",
+                "{name} does not end with the leak check"
+            );
+            let Action::Task(check) = &last.action else {
+                panic!("{name}: the last step is not a task");
+            };
+            assert!(
+                tree_leaks::behaves_as_the_leak_check(*check),
+                "{name}: the tree leaks step does not run the leak check"
+            );
+        }
     }
 
     /// A Python suite dropped from `lint` is a set of refusals no gate runs.
