@@ -63,6 +63,14 @@ pub const TEST_NO_REAL_DATA_DIR_VAR: &str = "HYLLA_TEST_NO_REAL_DATA_DIR";
 /// harness signal that covers exactly the test processes.
 const NEXTEST_MARKER_VAR: &str = "NEXTEST";
 
+/// The test-runner marker present in this process, if any. A process carrying
+/// one is a test or was launched by one: nobody is there to answer a prompt,
+/// and the real data root is off limits.
+#[must_use]
+pub fn test_process_marker() -> Option<&'static str> {
+    real_data_dir_trigger()
+}
+
 /// Where a resolved [`DataDirs`] field came from.
 ///
 /// Distinct from [`Provenance`] because a data path can originate from the
@@ -612,6 +620,32 @@ mod tests {
             return;
         };
         assert_eq!(dirs.root.provenance, PathProvenance::PlatformDefault);
+    }
+
+    /// The marker callers outside this module read is the one the data-dir
+    /// refusal reads: each marker alone arms it, and neither means none.
+    #[test]
+    fn the_exported_test_marker_is_each_runner_signal_and_only_those() {
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let neither = test_process_marker();
+        let named = {
+            let _set = crate::RestoreVar::set(TEST_NO_REAL_DATA_DIR_VAR, "1");
+            test_process_marker()
+        };
+        let nextest = {
+            let _set = crate::RestoreVar::set(NEXTEST_MARKER_VAR, "1");
+            test_process_marker()
+        };
+        assert_eq!(
+            (neither, named, nextest),
+            (
+                None,
+                Some(TEST_NO_REAL_DATA_DIR_VAR),
+                Some(NEXTEST_MARKER_VAR)
+            )
+        );
     }
 
     /// (b) No override + platform default: in a debug build the root leaf is
