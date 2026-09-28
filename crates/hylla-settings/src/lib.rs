@@ -323,7 +323,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 41);
+        assert_eq!(v, 42);
 
         for table in [
             "settings",

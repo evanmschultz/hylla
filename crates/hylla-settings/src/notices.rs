@@ -75,6 +75,15 @@ pub fn shipped_notices() -> Result<Notices, SettingsError> {
     Ok(serde_json::from_str(SEED_NOTICES)?)
 }
 
+/// The shipped choices as a `settings` row stores them: the one body both the
+/// fresh-install seed and the upgrade step write.
+///
+/// # Errors
+/// [`SettingsError::Json`] when the shipped seed does not parse.
+pub(crate) fn shipped_notices_text() -> Result<String, SettingsError> {
+    Ok(serde_json::to_string(&shipped_notices()?)?)
+}
+
 impl SettingsDb {
     /// Writes the shipped choices unless they were seeded before, so a user's
     /// edit or removal survives every later open. Returns the count inserted.
@@ -82,7 +91,7 @@ impl SettingsDb {
     /// # Errors
     /// A malformed shipped seed, timestamp, or driver failures.
     pub async fn seed_default_notices(&self) -> Result<usize, SettingsError> {
-        let value = serde_json::to_string(&shipped_notices()?)?;
+        let value = shipped_notices_text()?;
         let now = util::now_rfc3339()?;
         seed_set(
             self.conn(),
@@ -168,6 +177,152 @@ mod tests {
         assert!(db.setting_delete(NOTICES_KEY).await.expect("remove"));
         db.seed_default_notices().await.expect("reseed");
         assert_eq!(db.notices().await.expect("read"), None);
+    }
+
+    /// A real `settings.db` file stamped just before the notices step, as an
+    /// older build left it: `seeded` records a notices seed, `row` is what the
+    /// `settings` table then holds under the key.
+    async fn file_before_the_notices_step(
+        seeded: bool,
+        row: Option<&Notices>,
+    ) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        if seeded {
+            db.seed_default_notices().await.expect("seed");
+        }
+        match row {
+            Some(row) => db.notices_set(row).await.expect("the old row"),
+            None => {
+                db.setting_delete(NOTICES_KEY).await.expect("no row");
+            }
+        }
+        db.conn()
+            .execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                crate::migrate::NOTICES_STEP - 1
+            ))
+            .await
+            .expect("the file predates the step");
+        (dir, path)
+    }
+
+    /// The notices row's stored text and stamp, exactly as on disk.
+    async fn stored_row(conn: &libsql::Connection) -> Option<(String, String)> {
+        let mut rows = conn
+            .query(
+                "SELECT value, updated_at FROM settings WHERE key = ?1",
+                [NOTICES_KEY],
+            )
+            .await
+            .expect("query");
+        rows.next().await.expect("next").map(|r| {
+            (
+                r.get::<String>(0).expect("text"),
+                r.get::<String>(1).expect("stamp"),
+            )
+        })
+    }
+
+    /// The notices row's stored text, exactly as on disk.
+    async fn stored_text(db: &SettingsDb) -> Option<String> {
+        stored_row(db.conn()).await.map(|(text, _)| text)
+    }
+
+    /// An install from before the step holding no notices row, with or without
+    /// a seed record, opens holding the shipped choices, so a question push
+    /// from it is sent rather than refused. A removal after the step stays.
+    #[tokio::test]
+    async fn an_older_file_without_a_notices_row_opens_holding_the_shipped_choices() {
+        let shipped = shipped_notices().expect("seed parses");
+        for seeded in [false, true] {
+            let (_dir, path) = file_before_the_notices_step(seeded, None).await;
+
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+            assert_eq!(
+                db.notices().await.expect("read"),
+                Some(shipped),
+                "seeded before: {seeded}"
+            );
+            assert!(shipped.phone.question, "phone questions are on");
+
+            assert!(db.setting_delete(NOTICES_KEY).await.expect("remove"));
+            drop(db);
+            let db = SettingsDb::open(&path).await.expect("reopen");
+            db.seed_default_notices().await.expect("host seed");
+            assert_eq!(
+                db.notices().await.expect("read"),
+                if seeded { None } else { Some(shipped) },
+                "the step runs once; only the seed record decides after it (seeded before: {seeded})"
+            );
+        }
+    }
+
+    /// A row the user changed before the step is kept byte for byte, stamp
+    /// included.
+    #[tokio::test]
+    async fn an_older_file_keeps_the_users_notices_row() {
+        let shipped = shipped_notices().expect("seed parses");
+        let edited = Notices {
+            phone: DeviceNotices {
+                question: false,
+                ..shipped.phone
+            },
+            ..shipped
+        };
+        let (_dir, path) = file_before_the_notices_step(true, Some(&edited)).await;
+        let before = {
+            let raw = libsql::Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build");
+            stored_row(&raw.connect().expect("connect"))
+                .await
+                .expect("the user's row")
+        };
+
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+
+        assert_eq!(db.notices().await.expect("read"), Some(edited));
+        assert_eq!(
+            stored_row(db.conn()).await,
+            Some(before),
+            "the step never rewrites a row that is there"
+        );
+    }
+
+    /// A fresh install and an upgraded one hold the same body: the one shipped
+    /// seed, written by the host seed on the first and the step on the second.
+    #[tokio::test]
+    async fn a_fresh_file_and_an_upgraded_one_hold_the_same_shipped_choices() {
+        let (_dir, path) = file_before_the_notices_step(false, None).await;
+        let upgraded = SettingsDb::open(&path).await.expect("reopen migrates");
+
+        let fresh_dir = tempfile::tempdir().expect("tempdir");
+        let fresh_path = camino::Utf8PathBuf::from_path_buf(fresh_dir.path().join("settings.db"))
+            .expect("utf-8 path");
+        let fresh = SettingsDb::open(&fresh_path).await.expect("open fresh");
+        assert_eq!(
+            fresh.notices().await.expect("read"),
+            None,
+            "a fresh file waits for the host seed"
+        );
+        assert_eq!(fresh.seed_default_notices().await.expect("host seed"), 1);
+
+        let fresh_text = stored_text(&fresh).await.expect("fresh row");
+        assert_eq!(stored_text(&upgraded).await, Some(fresh_text.clone()));
+        assert_eq!(
+            fresh_text,
+            shipped_notices_text().expect("seed parses"),
+            "both are the shipped seed"
+        );
+        assert_eq!(
+            upgraded.seed_default_notices().await.expect("host seed"),
+            0,
+            "the host seed after the step finds the row and writes nothing"
+        );
     }
 
     #[tokio::test]

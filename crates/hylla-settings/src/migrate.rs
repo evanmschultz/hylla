@@ -66,7 +66,8 @@
 //! `.ready_signals` and `.ready_failures`, the server status notifications a
 //! declaration watches to know when its server has finished loading, then
 //! [`TRUST_REQUESTS_STEP`] `trust_requests`, the paths a refused GDD leg asks
-//! the owner about). Each
+//! the owner about, then [`NOTICES_STEP`] the shipped `notices` row into a file
+//! that predates it). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -81,7 +82,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = TRUST_REQUESTS_STEP;
+pub const SCHEMA_VERSION: i64 = NOTICES_STEP;
+
+/// The version the step writing the shipped `notices` row into an older file
+/// stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const NOTICES_STEP: i64 = TRUST_REQUESTS_STEP + 1;
 
 /// The version the step adding the declared status notifications to
 /// `lsp_servers` stamps. ONE constant, so its place in the sequence moves in
@@ -1084,6 +1089,14 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`NOTICES_STEP`] write: the shipped `notices` row, never replacing one
+/// already there. `?1` the key, `?2` the shipped body, `?3` the timestamp.
+/// Self-idempotent. FROZEN once shipped.
+const DDL_NOTICES_DEFAULT: &str = r#"
+INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+ON CONFLICT(key) DO NOTHING
+"#;
+
 /// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
 /// existed gains the shipped value, written into the row where the panel and
 /// MCP show it. Without it every such row reads as corrupt and the link goes
@@ -1797,12 +1810,21 @@ fn stamp_sql(version: i64) -> String {
     format!("PRAGMA user_version = {version}")
 }
 
+/// [`apply_step_on`] as one open of a file found at `from` runs it: a test that
+/// steps a file one version at a time stands for one open per version.
+#[cfg(test)]
+async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+    apply_step_on(tx, from, from == 0).await
+}
+
 /// Applies the ONE step that leaves `from`, inside the step's transaction.
+/// `fresh` is whether this open found the file at version 0, so no host has
+/// ever seeded it.
 ///
 /// Takes the transaction, never the connection: a step running in autocommit
 /// would commit its DDL ahead of the version stamp, and a step opening its own
 /// transaction would be a nested `BEGIN`, which is a driver error.
-async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), SettingsError> {
     match from {
         0 => {
             tx.execute_batch(DDL_V1).await.seal()?;
@@ -2124,6 +2146,24 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&trust_requests_ddl()).await.seal()?;
         }
+        from if from == NOTICES_STEP - 1 => {
+            // An older file can hold no `notices` row even where its seed record says one was
+            // written, and the host seed never writes a recorded key twice, so every question
+            // push from it would be refused. A fresh file gets the row from the host seed, as
+            // every shipped default does. TABLE guard as on the `15` arm.
+            if !fresh && table_exists(tx, "settings").await? {
+                tx.execute(
+                    DDL_NOTICES_DEFAULT,
+                    [
+                        Value::Text(crate::NOTICES_KEY.to_owned()),
+                        Value::Text(crate::notices::shipped_notices_text()?),
+                        Value::Text(util::now_rfc3339()?),
+                    ],
+                )
+                .await
+                .seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -2192,7 +2232,7 @@ async fn migrate_with_stamp(
     let mut v = current;
     while v < SCHEMA_VERSION {
         let tx = begin_migration_tx(conn).await?;
-        apply_step(&tx, v).await?;
+        apply_step_on(&tx, v, current == 0).await?;
         tx.execute_batch(&stamp(v + 1)).await.seal()?;
         commit_migration_tx(tx).await?;
         if v == 9 {
@@ -5859,9 +5899,10 @@ mod tests {
                 LAGOM_ASSET_NAMES_STEP,
                 LSP_STATUS_STEP,
                 TRUST_REQUESTS_STEP,
+                NOTICES_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 41],
+            [35, 36, 37, 38, 39, 40, 41, 42, 42],
             "a shipped step number never moves; a new step appends"
         );
     }
