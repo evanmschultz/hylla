@@ -239,22 +239,8 @@ async fn a_routes_declared_deny_set_is_what_the_spawn_stamps() {
 
     assert_eq!(
         claude_settings(&prepared)["permissions"]["deny"],
-        serde_json::json!(with_peer_tools(&["Bash", SYNTHETIC_TOOL])),
+        serde_json::json!(["Bash", SYNTHETIC_TOOL]),
     );
-}
-
-/// `declared`, then the peer-messaging tools every claude spawn loses so agents talk only
-/// through the board — Hylla's enforcement, appended after the declaration.
-fn with_peer_tools<S: AsRef<str>>(declared: &[S]) -> Vec<String> {
-    declared
-        .iter()
-        .map(|s| s.as_ref().to_owned())
-        .chain(
-            hylla_harness::PEER_MESSAGING_TOOLS
-                .iter()
-                .map(|s| (*s).to_owned()),
-        )
-        .collect()
 }
 
 /// THE ORACLE: the SHIPPED default set is the one a default route resolves, against the shipped
@@ -293,7 +279,7 @@ async fn the_shipped_default_set_is_what_a_default_route_stamps() {
 
     assert_eq!(
         claude_settings(&prepared)["permissions"]["deny"],
-        serde_json::json!(with_peer_tools(&expected)),
+        serde_json::json!(expected),
     );
     // LSP is removed by the declared `--tools ""`, not by name here. Locked so a reader cannot
     // mistake the deny list for the whole builtin floor.

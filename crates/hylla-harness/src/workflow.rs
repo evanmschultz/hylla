@@ -557,20 +557,18 @@ async fn spawn_one(
 
     // Adapter is dropped BEFORE any await (it is not `Send`); `PreparedSpawn` is
     // fully owned, so the future stays `Send`.
-    let (mut prepared, applied_floor) = {
+    let mut prepared = {
         let adapter = adapter_for(route.kind);
-        let applied_floor = adapter.applied_floor(&route.deny_tools).map_err(as_spawn)?;
-        let prepared = adapter
+        adapter
             .prepare_spawn(
                 &profile,
                 &seeded,
                 &prompt,
-                &applied_floor,
+                &route.deny_tools,
                 &route.credentials,
                 route.effort.as_deref(),
             )
-            .map_err(as_spawn)?;
-        (prepared, applied_floor)
+            .map_err(as_spawn)?
     };
     add_server_secrets(&mut prepared.request.env, &server.secrets).map_err(as_spawn)?;
 
@@ -659,12 +657,11 @@ async fn spawn_one(
         outcome: outcome_str,
         usage_json: usage_json(&outcome),
         transcript_xxh64,
-        // The whole floor the adapter just stamped, Hylla's enforcement included,
-        // never a reference: the asset stays editable, so a pointer would later
-        // describe a policy that never ran. Always `Some`: every route names its
-        // floor (`BuiltinDenySet` has no `Default`), so an empty one is the floor
-        // this spawn ran under.
-        applied_deny_json: Some(applied_floor.audit_json()),
+        // The whole floor the adapter just stamped, never a reference: the asset
+        // stays editable, so a pointer would later describe a policy that never
+        // ran. Always `Some`: every route names its floor (`BuiltinDenySet` has
+        // no `Default`), so an empty one is the floor this spawn ran under.
+        applied_deny_json: Some(route.deny_tools.audit_json()),
         failure_detail: failure_detail.clone(),
     };
 

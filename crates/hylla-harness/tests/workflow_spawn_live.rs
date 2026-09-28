@@ -464,19 +464,8 @@ fn recorded_floor(spawn: &FloorSpawn) -> serde_json::Value {
     serde_json::from_str(recorded).expect("recorded json")
 }
 
-/// The declared deny list followed by the peer-messaging tools every claude
-/// spawn loses — what the child's own settings must carry.
-fn applied_deny(declared: &[&str]) -> Vec<String> {
-    declared
-        .iter()
-        .chain(hylla_harness::PEER_MESSAGING_TOOLS.iter())
-        .map(|s| (*s).to_string())
-        .collect()
-}
-
-/// The audit row records the WHOLE floor the harness applied — Hylla's
-/// board-only enforcement included — and its deny list and settings equal the
-/// ones read back from the child's own generated settings.
+/// The audit row records the WHOLE floor the harness was handed, and its deny
+/// list equals the one read back from the child's own generated settings.
 #[tokio::test]
 async fn audit_row_records_the_floor_the_harness_applied() {
     let declared = vec!["Bash".to_string(), "Edit".to_string()];
@@ -484,21 +473,16 @@ async fn audit_row_records_the_floor_the_harness_applied() {
 
     assert_eq!(
         spawn.settings["permissions"]["deny"],
-        json!(applied_deny(&["Bash", "Edit"])),
-        "precondition: the harness got the set plus the peer-messaging tools"
-    );
-    assert_eq!(
-        spawn.settings[hylla_harness::CROSS_SESSION_INBOUND],
-        json!("refuse"),
-        "precondition: the child refuses inbound peer messages"
+        json!(declared),
+        "precondition: the harness got the set"
     );
     assert_eq!(
         recorded_floor(&spawn),
         json!({
-            "deny": spawn.settings["permissions"]["deny"],
+            "deny": declared,
             "allow": [],
             "args": [],
-            "settings": { hylla_harness::CROSS_SESSION_INBOUND: "refuse" },
+            "settings": {},
             "argv_allow": spawn.argv_allow,
             "config_allow": [],
         }),
@@ -535,28 +519,23 @@ async fn audit_row_records_an_allowlist_floor_with_its_allow_list() {
     assert_eq!(recorded["allow"], json!(allow));
     assert_eq!(
         recorded["settings"],
-        json!({
-            "permissions": { "defaultMode": "dontAsk" },
-            hylla_harness::CROSS_SESSION_INBOUND: "refuse",
-        })
+        json!({ "permissions": { "defaultMode": "dontAsk" } })
     );
-    assert_eq!(recorded["deny"], json!(applied_deny(&[])));
+    assert_eq!(recorded["deny"], json!([]));
 }
 
-/// A floor declaring NO deny list is recorded as the deny list that actually
-/// ran, never as `None` — the audit model keeps a declared floor and an
-/// unrecorded one distinct. For claude that list is the peer-messaging tools
-/// alone: an empty declaration cannot re-open messaging outside the board.
+/// An EMPTY deny list is recorded as an empty list inside the floor, never as
+/// `None` — the audit model keeps those two facts distinct.
 #[tokio::test]
 async fn audit_row_records_an_empty_deny_set_as_empty_not_absent() {
     let spawn = spawn_with_floor(Vec::new(), Vec::new(), serde_json::Map::new()).await;
 
     assert_eq!(
         spawn.settings["permissions"]["deny"],
-        json!(applied_deny(&[])),
-        "precondition: the harness got only the peer-messaging tools"
+        json!([]),
+        "precondition: the harness got an empty set"
     );
-    assert_eq!(recorded_floor(&spawn)["deny"], json!(applied_deny(&[])));
+    assert_eq!(recorded_floor(&spawn)["deny"], json!([]));
 }
 
 /// AC6/AC7/AC9/AC10: an IN-FLIGHT cancel tree-kills the running process, still

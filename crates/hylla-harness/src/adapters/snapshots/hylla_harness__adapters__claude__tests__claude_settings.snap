@@ -13,10 +13,7 @@ expression: settings.contents
       "Write",
       "NotebookEdit",
       "Glob",
-      "Grep",
-      "SendMessage",
-      "ListAgents"
+      "Grep"
     ]
-  },
-  "crossSessionInbound": "refuse"
+  }
 }

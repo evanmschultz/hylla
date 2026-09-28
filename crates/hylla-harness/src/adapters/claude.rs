@@ -112,20 +112,6 @@ pub struct ClaudeAdapter;
 /// declaration that enforces nothing.
 const CLAUDE_HONOURS: &[&str] = &["allow", "args", "settings", "argv_allow"];
 
-/// The Claude Code tools that send to and list other sessions. Both take a bare-name deny rule,
-/// which removes the tool from the model's context; denying `SendMessage` also removes messaging
-/// to subagents and teammates, since one tool serves all three
-/// (code.claude.com/docs/en/cross-session-messaging, "Turn off cross-session messaging").
-pub const PEER_MESSAGING_TOOLS: [&str; 2] = ["SendMessage", "ListAgents"];
-
-/// The Claude Code setting that decides what a session does with a message arriving from another
-/// session (code.claude.com/docs/en/settings-reference#crosssessioninbound).
-pub const CROSS_SESSION_INBOUND: &str = "crossSessionInbound";
-
-/// Drops every inbound peer message undelivered. Without it a `dontAsk` session is in the
-/// prompting class, and the documented default for that class DELIVERS a peer's message.
-pub const CROSS_SESSION_INBOUND_REFUSE: &str = "refuse";
-
 impl HarnessAdapter for ClaudeAdapter {
     fn kind(&self) -> HarnessKind {
         HarnessKind::Claude
@@ -140,8 +126,6 @@ impl HarnessAdapter for ClaudeAdapter {
         credentials: &SpawnCredentials,
         effort: Option<&str>,
     ) -> Result<PreparedSpawn, AdapterError> {
-        let applied = self.applied_floor(deny)?;
-        let deny = &applied;
         // A floor field this adapter has no surface for is refused BY NAME, so an asset declaring
         // one learns that here rather than running under a gate nobody applied.
         if let Some(field) = deny.first_unhonoured_field(CLAUDE_HONOURS) {
@@ -170,10 +154,9 @@ impl HarnessAdapter for ClaudeAdapter {
         // only. No apiKeyHelper / key value — auth is the ANTHROPIC_API_KEY env.
         //
         // `permissions.deny` = the ROUTE'S DECLARED deny set (DL-304 item 1),
-        // stamped as `applied_floor` returns it: which tools a spawned agent
+        // stamped verbatim. Nothing is added here: which tools a spawned agent
         // loses is the user's declaration, and the shipped default lives in the
-        // editable asset its `deny_set_ref` names. The peer-messaging tools are
-        // the one addition, and they are Hylla's enforcement, not a policy.
+        // editable asset its `deny_set_ref` names.
         //
         // WHAT THIS BUYS, at the limit it actually holds (DL-197). Claude Code
         // REMOVES a bare-name denied tool from the model's context entirely, so
@@ -331,33 +314,6 @@ impl HarnessAdapter for ClaudeAdapter {
             ],
             sensitive_copies,
         })
-    }
-
-    /// AGENTS IN HYLLA TALK ONLY THROUGH THE BOARD, over MCP, so every message leaves an audited
-    /// trace. Claude Code's own cross-session messaging is a second channel Hylla cannot see, so
-    /// every claude spawn is cut off from it in both directions, whatever its floor declares:
-    ///
-    /// - SENDING AND LISTING: the [`PEER_MESSAGING_TOOLS`] are denied by bare name, which takes
-    ///   them out of the model's context.
-    /// - RECEIVING: [`CROSS_SESSION_INBOUND`] is `refuse`. A `--settings` value outranks every
-    ///   settings file but managed settings, so only an administrator's policy can re-open it.
-    ///
-    /// NEITHER IS A CAPABILITY BOUNDARY (DL-197). The session still binds its inbox socket and
-    /// drops what arrives, and a floor that gives the agent a shell hands it the socket directory;
-    /// the boundary stays the lagom seal plus pinned arguments.
-    fn applied_floor(&self, declared: &BuiltinDenySet) -> Result<BuiltinDenySet, AdapterError> {
-        declared
-            .enforced(
-                &PEER_MESSAGING_TOOLS,
-                &[(
-                    CROSS_SESSION_INBOUND,
-                    serde_json::Value::from(CROSS_SESSION_INBOUND_REFUSE),
-                )],
-            )
-            .map_err(|key| AdapterError::FloorSettingsCollision {
-                kind: HarnessKind::Claude,
-                key,
-            })
     }
 }
 
@@ -735,8 +691,7 @@ mod tests {
     fn generated_settings_default_denies_all_builtin_file_tools_and_bash() {
         // SPEC §1.1.29 default-deny: the generated profile must bar every builtin
         // file tool AND Bash whole (DL-60 fork 6 — shell-write vectors bypass
-        // file-tool denies), then the peer-messaging tools Hylla enforces. Assert
-        // the EXACT deny list, not a superset.
+        // file-tool denies). Assert the EXACT deny list, not a superset.
         let (_tmp, run) = seeded();
         let prep = ClaudeAdapter
             .prepare(&profile(), &run, "hi", &deny_set())
@@ -756,11 +711,9 @@ mod tests {
                 "Write",
                 "NotebookEdit",
                 "Glob",
-                "Grep",
-                "SendMessage",
-                "ListAgents"
+                "Grep"
             ]),
-            "default profile must deny Bash + all builtin file tools + peer messaging exactly"
+            "default profile must deny Bash + all builtin file tools exactly"
         );
     }
 
@@ -825,10 +778,7 @@ mod tests {
             .unwrap();
         let v = settings_json(&prep);
         assert_eq!(v["autoMemoryEnabled"], json!(false));
-        assert_eq!(
-            v["permissions"]["deny"],
-            json!(["Bash", "SendMessage", "ListAgents"])
-        );
+        assert_eq!(v["permissions"]["deny"], json!(["Bash"]));
         assert_eq!(v["enableAllProjectMcpServers"], json!(false));
     }
 
@@ -857,125 +807,6 @@ mod tests {
                 key: "enableAllProjectMcpServers".to_string(),
             }
         );
-    }
-
-    /// A floor declaring `deny` and `settings`, vouching the tests' usual argv and nothing else.
-    fn floor_with(
-        deny: &[&str],
-        settings: serde_json::Map<String, serde_json::Value>,
-    ) -> BuiltinDenySet {
-        crate::deny::DenySetDocument {
-            deny: deny.iter().map(|s| (*s).to_string()).collect(),
-            allow: Vec::new(),
-            args: Vec::new(),
-            settings,
-            argv_allow: vouch(&[]),
-            config_allow: Vec::new(),
-        }
-        .into()
-    }
-
-    /// THE BOARD-ONLY ORACLE: every claude RunDir refuses inbound peer messages and loses the
-    /// tools that send and list them, whatever floor it was handed — the shipped one, a
-    /// declared one, and an EMPTY one, which a user may legally declare (DL-304 item 1a).
-    #[test]
-    fn every_claude_spawn_is_cut_off_from_peer_messaging() {
-        let (_tmp, run) = seeded();
-        let empty = floor_with(&[], serde_json::Map::new());
-        for (name, floor) in [
-            ("shipped", deny_set()),
-            ("declared", declared_floor()),
-            ("empty", empty),
-        ] {
-            let v = settings_json(
-                &ClaudeAdapter
-                    .prepare(&profile(), &run, "hi", &floor)
-                    .unwrap(),
-            );
-            assert_eq!(v["crossSessionInbound"], json!("refuse"), "{name}: {v}");
-            let deny = v["permissions"]["deny"].as_array().expect("a deny list");
-            for tool in PEER_MESSAGING_TOOLS {
-                assert_eq!(
-                    deny.iter().filter(|t| *t == tool).count(),
-                    1,
-                    "{name}: `{tool}` must be denied exactly once: {deny:?}"
-                );
-            }
-        }
-    }
-
-    /// A floor that already denies a peer-messaging tool keeps its own order, and the tool is
-    /// not denied twice.
-    #[test]
-    fn a_floor_already_denying_a_peer_tool_keeps_its_order_without_a_repeat() {
-        let (_tmp, run) = seeded();
-        let floor = floor_with(&["SendMessage", "Bash"], serde_json::Map::new());
-        let v = settings_json(
-            &ClaudeAdapter
-                .prepare(&profile(), &run, "hi", &floor)
-                .unwrap(),
-        );
-        assert_eq!(
-            v["permissions"]["deny"],
-            json!(["SendMessage", "Bash", "ListAgents"])
-        );
-    }
-
-    /// A floor may not re-open inbound messaging: any value but `refuse` is refused by name,
-    /// before a file is written. Precedence would otherwise pick one side silently.
-    #[test]
-    fn a_declared_inbound_value_other_than_refuse_refuses() {
-        let (_tmp, run) = seeded();
-        for value in ["accept", "hold"] {
-            let mut settings = serde_json::Map::new();
-            settings.insert(CROSS_SESSION_INBOUND.to_string(), json!(value));
-            assert_eq!(
-                ClaudeAdapter
-                    .prepare(&profile(), &run, "hi", &floor_with(&["Bash"], settings))
-                    .unwrap_err(),
-                AdapterError::FloorSettingsCollision {
-                    kind: HarnessKind::Claude,
-                    key: CROSS_SESSION_INBOUND.to_string(),
-                },
-                "{value}"
-            );
-        }
-    }
-
-    /// A floor that already says `refuse` agrees with the enforcement and spawns.
-    #[test]
-    fn a_declared_refuse_agrees_and_spawns() {
-        let (_tmp, run) = seeded();
-        let mut settings = serde_json::Map::new();
-        settings.insert(CROSS_SESSION_INBOUND.to_string(), json!("refuse"));
-        let v = settings_json(
-            &ClaudeAdapter
-                .prepare(&profile(), &run, "hi", &floor_with(&["Bash"], settings))
-                .unwrap(),
-        );
-        assert_eq!(v["crossSessionInbound"], json!("refuse"));
-    }
-
-    /// THE AUDIT ORACLE: the floor the adapter reports as applied is the one its generated
-    /// settings carry, so an audit row written from it describes the spawn that ran — the
-    /// enforced keys included. Applying it twice changes nothing.
-    #[test]
-    fn the_applied_floor_is_what_the_generated_settings_carry() {
-        let (_tmp, run) = seeded();
-        let applied = ClaudeAdapter.applied_floor(&declared_floor()).unwrap();
-        assert_eq!(ClaudeAdapter.applied_floor(&applied).unwrap(), applied);
-        let v = settings_json(
-            &ClaudeAdapter
-                .prepare(&profile(), &run, "hi", &declared_floor())
-                .unwrap(),
-        );
-        assert_eq!(v["permissions"]["deny"], json!(applied.as_slice()));
-        let recorded: serde_json::Value = serde_json::from_str(&applied.audit_json()).unwrap();
-        assert_eq!(
-            recorded["deny"],
-            json!(["Bash", "SendMessage", "ListAgents"])
-        );
-        assert_eq!(recorded["settings"][CROSS_SESSION_INBOUND], json!("refuse"));
     }
 
     /// Where `hylla-runtime` writes the agent protocol inside a run tree.
@@ -1222,10 +1053,7 @@ mod tests {
         let v = settings_json(&prep);
         assert_eq!(v["permissions"]["allow"], json!(["mcp__hylla__*"]));
         assert_eq!(v["permissions"]["defaultMode"], json!("plan"));
-        assert_eq!(
-            v["permissions"]["deny"],
-            json!(["Bash", "SendMessage", "ListAgents"])
-        );
+        assert_eq!(v["permissions"]["deny"], json!(["Bash"]));
     }
 
     /// The generated key itself still refuses, named by its dotted path.
