@@ -30,7 +30,7 @@ use crate::manifest::{LockEdge, LockedDep};
 /// `DependsOn` edge MUST name its verb (SPEC §2.10; `Edge::validate` rejects a
 /// verb-less `depends_on`), and it is the label the `trace-dependencies` skill
 /// filters `edge_kinds = ["depends_on"]` on.
-const DEPENDS_ON_KIND: &str = "depends_on";
+pub const DEPENDS_ON_KIND: &str = "depends_on";
 
 /// `<algo-name>@<semver>` stamped on every node/edge this module writes (SPEC
 /// §4.1), so a later change to the dep-nav materializer is distinguishable in

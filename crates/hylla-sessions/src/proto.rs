@@ -1,0 +1,450 @@
+//! The wire between a client and the daemon: one tag byte, a big-endian
+//! `u32` payload length, then the payload. Control frames carry JSON; input
+//! and output frames carry raw terminal bytes, so no escape sequence is ever
+//! re-encoded on the way through.
+
+use std::io::{self, Read, Write};
+
+use serde::{Deserialize, Serialize};
+
+/// A length above this is a corrupt or hostile peer, refused outright. It is
+/// far above one PTY read or one replay chunk. A length at or below it is
+/// still only a claim: the payload buffer grows with the bytes that arrive.
+pub const MAX_FRAME: u32 = 64 * 1024 * 1024;
+
+/// The payload buffer starts no larger than this, so a header's claim alone
+/// never costs more memory than one small read.
+const FIRST_PAYLOAD_ALLOC: usize = 64 * 1024;
+
+/// The replay goes out in frames of at most this many bytes, so a declared
+/// ring of any size stays attachable and no single frame costs more than
+/// this to build. A ring this size or smaller replays as one frame.
+pub const REPLAY_CHUNK: usize = 1024 * 1024;
+
+/// The version of everything after [`Tag::Hello`]. The daemon outlives the
+/// app, so an updated app meets the daemon an older one started; each side
+/// must learn that they differ before either reads the other's frames.
+pub const PROTOCOL: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Tag {
+    /// Client → daemon, the first frame of every connection: [`Hello`]. The
+    /// frame header, this frame, [`Tag::Mismatch`], [`Tag::Identify`] and
+    /// [`Tag::Handover`] with their answers never change, so any two versions
+    /// can tell that they differ and an older daemon can still be moved.
+    Hello = 8,
+    /// Client → daemon, the request after `Hello`: [`Open`].
+    Open = 1,
+    /// Client → daemon: bytes for the shell.
+    Input = 2,
+    /// Client → daemon: [`Resize`]; the shell's window changed size.
+    Resize = 3,
+    /// Client → daemon after attaching, no payload: end the shell. Its exit
+    /// then reaches this client as any exit does.
+    Close = 5,
+    /// Client → daemon, the request after `Hello`, no payload: the daemon
+    /// answers with [`Tag::Listing`] and closes.
+    List = 6,
+    /// Client → daemon, the request after `Hello`: [`AttachOnly`]; attach to a
+    /// session that must already exist, never create one.
+    Attach = 7,
+    /// Client → daemon, the request after `Hello`: [`Dismiss`]; the user is
+    /// done with this session. The daemon answers [`Tag::Dismissed`] or
+    /// [`Tag::NoSession`] and closes.
+    Dismiss = 9,
+    /// Daemon → client: [`Attached`].
+    Attached = 10,
+    /// Daemon → client, straight after `Attached`: what the ring kept, in
+    /// one or more frames that add up to [`Attached::replay_bytes`].
+    Replay = 11,
+    /// Daemon → client: live shell output.
+    Output = 12,
+    /// Daemon → client: [`Exited`]; the shell is gone, and the session stays
+    /// listed as ended until it is dismissed.
+    Exit = 13,
+    /// Daemon → client, in place of `Attached` or at any point after it:
+    /// [`Refused`]; the connection closes and any session keeps running.
+    Refused = 14,
+    /// Daemon → client, no payload: another client attached to this session;
+    /// the connection closes and the session keeps running.
+    TakenOver = 15,
+    /// Daemon → client: [`InputStalled`]; the shell stopped taking input, the
+    /// connection closes and the session keeps running.
+    InputStalled = 16,
+    /// Daemon → client, the whole answer to [`Tag::List`]: a JSON array of
+    /// [`Listed`].
+    Listing = 17,
+    /// Daemon → client, in place of `Attached`: [`NoSession`]; an
+    /// [`Tag::Attach`] named a session this daemon does not hold.
+    NoSession = 18,
+    /// Daemon → client, no payload: the answer to [`Tag::Dismiss`].
+    Dismissed = 19,
+    /// Daemon → client, in place of any answer: [`Mismatch`]; the client's
+    /// `Hello` named another protocol, and the connection closes.
+    Mismatch = 20,
+    /// Daemon → an attached client: [`Moving`]; the session is moving to a
+    /// newer daemon on the same socket. The client sends nothing more on
+    /// this connection, closes its writing side, and attaches again from
+    /// the offset it had reached.
+    Moving = 21,
+    /// Client → daemon, as the first frame in place of `Hello`, no payload:
+    /// the daemon answers [`Tag::Identity`] and closes. Never changes shape,
+    /// so any version can ask any other what it is.
+    Identify = 22,
+    /// Daemon → client: [`Identity`].
+    Identity = 23,
+    /// Client → daemon, as the first frame in place of `Hello`: [`Handover`];
+    /// the daemon hands every session to a new daemon started from its own
+    /// executable, and answers [`Tag::HandoverResult`].
+    Handover = 24,
+    /// Daemon → client: [`HandoverResult`], then the connection closes.
+    HandoverResult = 25,
+    /// Old daemon ↔ new daemon, on their private channel only: one step of
+    /// a handover, as JSON.
+    Step = 26,
+}
+
+impl Tag {
+    fn from_byte(b: u8) -> Option<Self> {
+        Some(match b {
+            21 => Self::Moving,
+            22 => Self::Identify,
+            23 => Self::Identity,
+            24 => Self::Handover,
+            25 => Self::HandoverResult,
+            26 => Self::Step,
+            1 => Self::Open,
+            2 => Self::Input,
+            3 => Self::Resize,
+            5 => Self::Close,
+            6 => Self::List,
+            7 => Self::Attach,
+            8 => Self::Hello,
+            9 => Self::Dismiss,
+            10 => Self::Attached,
+            11 => Self::Replay,
+            12 => Self::Output,
+            13 => Self::Exit,
+            14 => Self::Refused,
+            15 => Self::TakenOver,
+            16 => Self::InputStalled,
+            17 => Self::Listing,
+            18 => Self::NoSession,
+            19 => Self::Dismissed,
+            20 => Self::Mismatch,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol: u32,
+}
+
+/// The daemon's own protocol, and its pid, so a user told that the two differ
+/// can find the daemon to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mismatch {
+    pub protocol: u32,
+    pub pid: u32,
+}
+
+/// End `session`: a running shell is hung up and the session goes when it
+/// does; an ended one goes now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dismiss {
+    pub session: String,
+}
+
+/// Attach to `session`, creating it from `argv` when no such session is
+/// running. An existing session is attached as it is; the rest of the
+/// request only describes how to create one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Open {
+    pub session: String,
+    pub argv: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub cols: u16,
+    pub rows: u16,
+    /// Output kept for the next client to attach. Declared by the caller,
+    /// because the app already holds this setting.
+    pub ring_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attached {
+    pub pid: u32,
+    /// False when an existing session was attached.
+    pub created: bool,
+    /// The replay that follows is not the session's whole history.
+    pub truncated: bool,
+    /// Total length of the replay frames that follow, so a client knows
+    /// where the replay ends and live output begins.
+    pub replay_bytes: u64,
+    /// The terminal's size now, which the replay's newest output was drawn
+    /// at; a client parses the replay at this size.
+    pub cols: u16,
+    pub rows: u16,
+    /// How many bytes the session has printed in all, up to the end of the
+    /// replay. A client counts on from here, so a later attach can ask for
+    /// exactly what it has not seen.
+    #[serde(default)]
+    pub offset: u64,
+    /// The replay starts at the offset the attach asked for, so it follows
+    /// on from what the client already has with nothing missing or repeated.
+    #[serde(default)]
+    pub resumed: bool,
+}
+
+/// Attach to `session` only if it exists: a client restoring what it had
+/// holds no command to start a shell with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachOnly {
+    pub session: String,
+    /// Replay from this offset rather than the whole ring: a client that was
+    /// moved to a new daemon already holds everything before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
+}
+
+/// The session is moving to a newer daemon; see [`Tag::Moving`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moving {
+    /// Bytes of output this client was sent before this frame.
+    pub offset: u64,
+    /// How long the client may take to attach again. The session's output
+    /// is held for it until then, so nothing it has not seen is dropped.
+    pub wait_ms: u64,
+}
+
+/// What a daemon is, for a client deciding whether it should hand over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub protocol: u32,
+    pub pid: u32,
+    /// The executable this daemon started from, and the file it was then:
+    /// a different file at the same path is a newer build.
+    pub exe: Option<String>,
+    pub exe_dev: Option<u64>,
+    pub exe_ino: Option<u64>,
+    /// Whether this daemon can hand its sessions to a new one at all; one
+    /// served inside another program cannot.
+    pub can_hand_over: bool,
+}
+
+/// Hand every session to a new daemon started from `exe`, which must be
+/// the path this daemon started from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handover {
+    pub exe: String,
+    /// The whole handover's bound; past it the old daemon takes everything
+    /// back and keeps serving.
+    pub timeout_ms: u64,
+    /// The new daemon's own bounds; `None` keeps the old daemon's.
+    #[serde(default)]
+    pub client_write_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub open_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub input_timeout_ms: Option<u64>,
+}
+
+/// `new_pid` on success; otherwise `failed` says why, and the old daemon is
+/// still serving every session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverResult {
+    pub new_pid: Option<u32>,
+    pub failed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoSession {
+    pub session: String,
+}
+
+/// One session a daemon holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub session: String,
+    pub pid: u32,
+    /// The output kept for the next attach, as the session was opened with,
+    /// so a client restoring it keeps as much as its opener asked for.
+    pub ring_bytes: usize,
+    /// Set once the shell has ended. The session stays listed, ended, until a
+    /// client dismisses it, so its last output and exit are never lost to a
+    /// client that heard them and then went away.
+    pub exited: Option<Exited>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exited {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    pub message: String,
+}
+
+/// The size the shell's terminal now has, in character cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// The shell took none of the pending input within the daemon's declared
+/// input timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputStalled {
+    /// Bytes of the frame being written that never reached the shell. Any
+    /// input frame sent after it was never read, so it never arrived either.
+    pub undelivered: u64,
+    pub waited_ms: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtoError {
+    #[error("i/o on the session socket: {0}")]
+    Io(#[from] io::Error),
+    #[error("the peer closed the connection partway through a frame")]
+    Truncated,
+    #[error("unknown frame tag {0}")]
+    UnknownTag(u8),
+    #[error("frame of {0} bytes exceeds the {MAX_FRAME}-byte limit")]
+    TooLarge(u32),
+    #[error("{tag:?} frame is not valid JSON: {source}")]
+    Json { tag: Tag, source: serde_json::Error },
+    #[error("expected a {expected:?} frame, got {got:?}")]
+    Unexpected { expected: Tag, got: Tag },
+    #[error("the replay was declared as {declared} bytes but {got} arrived")]
+    ReplayOverrun { declared: u64, got: u64 },
+}
+
+/// One `write_all` per frame, so a frame is never split by a failed write
+/// halfway through its header.
+pub fn write_frame(w: &mut impl Write, tag: Tag, payload: &[u8]) -> Result<(), ProtoError> {
+    let len = u32::try_from(payload.len())
+        .ok()
+        .filter(|&n| n <= MAX_FRAME)
+        .ok_or(ProtoError::TooLarge(
+            u32::try_from(payload.len()).unwrap_or(u32::MAX),
+        ))?;
+    let mut frame = Vec::with_capacity(5 + payload.len());
+    frame.push(tag as u8);
+    frame.extend_from_slice(&len.to_be_bytes());
+    frame.extend_from_slice(payload);
+    w.write_all(&frame)?;
+    Ok(())
+}
+
+/// Always at least one frame, so an empty replay still marks where live
+/// output begins.
+pub fn write_replay(w: &mut impl Write, replay: &[u8]) -> Result<(), ProtoError> {
+    if replay.is_empty() {
+        return write_frame(w, Tag::Replay, replay);
+    }
+    for chunk in replay.chunks(REPLAY_CHUNK) {
+        write_frame(w, Tag::Replay, chunk)?;
+    }
+    Ok(())
+}
+
+pub fn write_json<T: Serialize>(w: &mut impl Write, tag: Tag, value: &T) -> Result<(), ProtoError> {
+    let body = serde_json::to_vec(value).map_err(|source| ProtoError::Json { tag, source })?;
+    write_frame(w, tag, &body)
+}
+
+/// `Ok(None)` is a clean close between frames; a close inside one is
+/// [`ProtoError::Truncated`].
+pub fn read_frame(r: &mut impl Read) -> Result<Option<(Tag, Vec<u8>)>, ProtoError> {
+    let mut header = [0u8; 5];
+    let mut got = 0;
+    while got < header.len() {
+        match r.read(&mut header[got..]) {
+            Ok(0) if got == 0 => return Ok(None),
+            Ok(0) => return Err(ProtoError::Truncated),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let tag = Tag::from_byte(header[0]).ok_or(ProtoError::UnknownTag(header[0]))?;
+    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+    if len > MAX_FRAME {
+        return Err(ProtoError::TooLarge(len));
+    }
+    let mut payload = Vec::with_capacity((len as usize).min(FIRST_PAYLOAD_ALLOC));
+    r.take(u64::from(len)).read_to_end(&mut payload)?;
+    if payload.len() != len as usize {
+        return Err(ProtoError::Truncated);
+    }
+    Ok(Some((tag, payload)))
+}
+
+pub fn parse<T: for<'de> Deserialize<'de>>(tag: Tag, payload: &[u8]) -> Result<T, ProtoError> {
+    serde_json::from_slice(payload).map_err(|source| ProtoError::Json { tag, source })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_round_trips_and_a_clean_close_is_not_an_error() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, Tag::Output, b"\x1b[31mred\x1b[0m").unwrap();
+        let mut r = &buf[..];
+        assert_eq!(
+            read_frame(&mut r).unwrap(),
+            Some((Tag::Output, b"\x1b[31mred\x1b[0m".to_vec()))
+        );
+        assert!(read_frame(&mut r).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_replay_larger_than_a_chunk_splits_and_an_empty_one_is_still_a_frame() {
+        let replay: Vec<u8> = (0..REPLAY_CHUNK * 5 / 2).map(|i| i as u8).collect();
+        let mut buf = Vec::new();
+        write_replay(&mut buf, &replay).unwrap();
+        let mut r = &buf[..];
+        let mut frames = Vec::new();
+        while let Some((tag, body)) = read_frame(&mut r).unwrap() {
+            assert_eq!(tag, Tag::Replay);
+            frames.push(body);
+        }
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames.concat(), replay);
+
+        let mut buf = Vec::new();
+        write_replay(&mut buf, b"").unwrap();
+        assert_eq!(
+            read_frame(&mut &buf[..]).unwrap(),
+            Some((Tag::Replay, vec![]))
+        );
+    }
+
+    #[test]
+    fn a_close_inside_a_frame_and_an_oversized_length_are_refused() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, Tag::Input, b"abcdef").unwrap();
+        let cut = &buf[..buf.len() - 2];
+        assert!(matches!(
+            read_frame(&mut &cut[..]),
+            Err(ProtoError::Truncated)
+        ));
+        let huge = [Tag::Output as u8, 0xff, 0xff, 0xff, 0xff];
+        assert!(matches!(
+            read_frame(&mut &huge[..]),
+            Err(ProtoError::TooLarge(_))
+        ));
+        assert!(matches!(
+            read_frame(&mut &[0x7f, 0, 0, 0, 0][..]),
+            Err(ProtoError::UnknownTag(0x7f))
+        ));
+    }
+}

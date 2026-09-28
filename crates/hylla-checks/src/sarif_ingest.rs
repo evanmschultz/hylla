@@ -29,7 +29,7 @@ const SARIF_INGEST_PROVENANCE: &str = concat!("sarif-ingest@", env!("CARGO_PKG_V
 const FINDING_NODE_KIND: &str = "checks.Finding";
 
 /// The `kind` every SARIF-sourced finding→code edge carries.
-const FLAGS_EDGE_KIND: &str = "flags";
+pub const FLAGS_EDGE_KIND: &str = "flags";
 
 /// Errors [`land_findings`] can fail with.
 #[derive(Debug, Error)]

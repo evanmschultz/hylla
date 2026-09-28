@@ -59,6 +59,7 @@ mod settings;
 mod shipped_review;
 mod skills;
 mod skip_list;
+mod terminal_sessions;
 mod trust;
 mod trust_request;
 mod unit_rules;
@@ -129,6 +130,9 @@ pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
+pub use terminal_sessions::{
+    TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
+};
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use trust_request::TrustRequest;
 pub use unit_rules::{IngestSeedReport, shipped_language_requirements, shipped_unit_rules};
