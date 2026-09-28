@@ -4,7 +4,7 @@
 //! global-git-excludes awareness and deterministic order; what the user's own
 //! ignore rules leave out is theirs. Every file Hylla itself leaves out — the
 //! declared [`crate::skiplist::SkipList`], dot paths, build surfaces,
-//! lockfiles, `.env` — is counted and named in [`Walk::not_read`], never
+//! lockfiles, env files — is counted and named in [`Walk::not_read`], never
 //! dropped silently. Every other file is routed via [`crate::router::route`].
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -40,6 +40,13 @@ pub enum WalkError {
         /// The path the walk yielded.
         path: Utf8PathBuf,
     },
+    /// The walk root is a file. Its root-relative path would be empty, which
+    /// no name rule can judge, so it is never yielded to be read.
+    #[error("walk root {root} is a file, not a directory")]
+    RootNotADirectory {
+        /// The root as the caller spelled it.
+        root: Utf8PathBuf,
+    },
 }
 
 /// One file surviving the gitignore walk + skip-list, paired with its
@@ -71,7 +78,7 @@ pub struct Walk {
 }
 
 impl Walk {
-    fn push(&mut self, path: Utf8PathBuf, skip: &SkipList, ignore: &CallIgnore) {
+    fn push(&mut self, path: Utf8PathBuf, skip: &SkipList, ignore: &CallIgnore, plain_text: bool) {
         let reason = NotReadReason::of(&path, skip);
         // The surface readers honour the call's ignore list too, so an
         // ignored surface file is not read another way.
@@ -84,7 +91,7 @@ impl Walk {
             self.ignored_by_call += 1;
             return;
         }
-        match router::route(&path) {
+        match router::route_declared(&path, plain_text) {
             Some(route) => self.files.push(WalkedFile { path, route }),
             None => self.unsupported.push(path),
         }
@@ -116,6 +123,16 @@ pub fn walk_declared(
     skip: &SkipList,
     ignore: &CallIgnore,
 ) -> Result<Walk, WalkError> {
+    walk_dir(root, skip, ignore, false)
+}
+
+fn walk_dir(
+    root: &Utf8Path,
+    skip: &SkipList,
+    ignore: &CallIgnore,
+    plain_text: bool,
+) -> Result<Walk, WalkError> {
+    refuse_file_root(root)?;
     let mut builder = WalkBuilder::new(root.as_std_path());
     builder.sort_by_file_name(|a, b| a.cmp(b));
     // `ignore` only honors `.gitignore`/local excludes when the walked root
@@ -146,7 +163,7 @@ pub fn walk_declared(
         let walked = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
         // Root-relative, so an ancestor of the checkout named `build` or
         // `target` cannot empty the artifact.
-        found.push(root_relative(root, &walked)?, skip, ignore);
+        found.push(root_relative(root, &walked)?, skip, ignore, plain_text);
     }
     Ok(found)
 }
@@ -175,14 +192,44 @@ pub fn walk_source_declared(
     skip: &SkipList,
     ignore: &CallIgnore,
 ) -> Result<Walk, WalkError> {
+    walk_source_routed(source, skip, ignore, false)
+}
+
+/// [`walk_source_declared`] under this ingest's plain-text declaration: with
+/// `plain_text`, a file Hylla has no parser for is routed to the plain-text
+/// split instead of collected as unsupported (DL-386).
+///
+/// # Errors
+/// As [`walk_source_declared`].
+pub fn walk_source_routed(
+    source: &SourceTree,
+    skip: &SkipList,
+    ignore: &CallIgnore,
+    plain_text: bool,
+) -> Result<Walk, WalkError> {
     let Some(tracked) = source.tracked_files() else {
-        return walk_declared(source.root(), skip, ignore);
+        return walk_dir(source.root(), skip, ignore, plain_text);
     };
     let mut found = Walk::default();
     for path in tracked {
-        found.push(path.to_owned(), skip, ignore);
+        found.push(path.to_owned(), skip, ignore, plain_text);
     }
     Ok(found)
+}
+
+/// Refuses a walk root that is not a directory, judged through any link. The
+/// `ignore` walker yields a file root as its only entry, under the empty
+/// relative path, so no name rule can see it is an env file. Every disk walk
+/// calls this before it builds its walker.
+///
+/// A root that cannot be stat'ed is left to the walk, which fails on it.
+pub(crate) fn refuse_file_root(root: &Utf8Path) -> Result<(), WalkError> {
+    if std::fs::metadata(root).is_ok_and(|meta| !meta.is_dir()) {
+        return Err(WalkError::RootNotADirectory {
+            root: root.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// A path with a dot-named component.
@@ -380,6 +427,37 @@ mod tests {
         let err = root_relative(Utf8Path::new("/repo"), Utf8Path::new("/elsewhere/lib.rs"))
             .expect_err("a path outside the root has no root-relative form");
         assert!(matches!(err, WalkError::OutsideRoot { .. }), "{err:?}");
+    }
+
+    /// A file root, env or not, directly or through a link, is refused rather
+    /// than yielded under an empty path no name rule can see.
+    #[test]
+    fn a_file_root_is_refused_not_walked() {
+        let dir = TempDir::new().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        std::fs::write(base.join(".env.local"), "KEY=secret\n").expect("env");
+        std::fs::write(base.join("notes.txt"), "text\n").expect("txt");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(".env.local", base.join("checkout")).expect("link");
+        let mut roots = vec![base.join(".env.local"), base.join("notes.txt")];
+        if cfg!(unix) {
+            roots.push(base.join("checkout"));
+        }
+        for root in roots {
+            for plain_text in [false, true] {
+                let err = walk_source_routed(
+                    &SourceTree::dir(root.clone()),
+                    &SkipList::shipped(),
+                    &CallIgnore::none(),
+                    plain_text,
+                )
+                .expect_err("a file root is never walked");
+                assert!(
+                    matches!(&err, WalkError::RootNotADirectory { root: r } if *r == root),
+                    "{root}: {err:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -166,6 +166,7 @@ pub async fn land_drift_findings(
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,

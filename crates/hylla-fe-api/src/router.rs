@@ -2350,6 +2350,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "router-fixture".to_string(),
                     latest_version: hylla_model::Snapshot::new(1),
+                    split_label: None,
                 },
             )
             .await

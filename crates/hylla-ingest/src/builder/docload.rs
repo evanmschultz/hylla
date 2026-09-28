@@ -75,6 +75,14 @@ pub enum DocLoadBuildError<E: std::error::Error + Send + Sync + 'static> {
         #[source]
         source: E,
     },
+    /// A page holds one character longer than the declared chunk size.
+    #[error("chunk page {page} of {path}: {source}")]
+    Chunk {
+        path: camino::Utf8PathBuf,
+        page: usize,
+        #[source]
+        source: crate::split::ClusterOverSize,
+    },
 }
 
 /// One page's Layer1 (rendered image) + Layer2 (extracted text) auxiliary
@@ -226,7 +234,12 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
                 version,
                 &page.text,
                 self.split,
-            );
+            )
+            .map_err(|source| DocLoadBuildError::Chunk {
+                path: file_path.to_owned(),
+                page: page.index,
+                source,
+            })?;
             out.nodes.extend(chunks.nodes);
             out.edges.extend(chunks.edges);
 
@@ -253,6 +266,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -274,6 +288,7 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot) -> Nod
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -302,8 +317,9 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
 /// cannot check that claim: it would have to depend on `hylla-ingest`, which
 /// is the wrong direction. So the lockstep is asserted here, where the mint
 /// sites are — `file.Source` (`builder::code::file_node`), `doc.File`
-/// (`builder::doc::file_node`) and `doc.Doc` ([`doc_node`]) — by RESOLVING the
-/// declaration and iterating it. A hand-copied list would go stale silently;
+/// (`builder::doc::file_node`), `doc.Doc` ([`doc_node`]) and the text-route
+/// file kinds (`builder::plain`) — by RESOLVING the declaration and iterating
+/// it. A hand-copied list would go stale silently;
 /// iterating means a kind declared with no mint site, or a mint site that
 /// stops naming its path, reddens.
 #[cfg(test)]
@@ -388,6 +404,10 @@ mod file_root_kind_lockstep_tests {
         std::fs::write(root.join("alpha.rs"), "fn alpha() {}\n").expect("write code fixture");
         std::fs::write(root.join("beta.md"), "# Beta\n\nbody\n").expect("write markdown fixture");
         std::fs::write(root.join("gamma.pdf"), b"%PDF-1.4\n").expect("write paged-doc fixture");
+        std::fs::write(root.join("delta.txt"), "plain text\n").expect("write plain-text fixture");
+        std::fs::write(root.join("eps.jsonl"), "{\"a\":1}\n").expect("write jsonl fixture");
+        std::fs::write(root.join(".env.example"), "# the key\nKEY=\n")
+            .expect("write env template fixture");
 
         let blobs = hylla_blob_fs::FsBlobStore::new(
             Utf8Path::from_path(blob_dir.path())
@@ -397,9 +417,22 @@ mod file_root_kind_lockstep_tests {
         let parser = FileParser::new();
         let artifact = ArtifactRef::new("github.com/me/file-roots", "main").expect("artifact ref");
         let version = Snapshot::committed(1).expect("committed snapshot");
+        let size = crate::split::SplitSize::checked_against_cap(
+            std::num::NonZeroUsize::new(100).expect("positive"),
+            u64::MAX,
+        )
+        .expect("under any cap");
 
-        let walked = walker::walk(root).expect("walk the fixture tree").files;
-        assert_eq!(walked.len(), 3, "one file per route: {walked:?}");
+        // The plain-text route is reached only under its opt-in.
+        let walked = walker::walk_source_routed(
+            &crate::source::SourceTree::dir(root),
+            &crate::skiplist::SkipList::shipped(),
+            &crate::ignore_list::CallIgnore::none(),
+            true,
+        )
+        .expect("walk the fixture tree")
+        .files;
+        assert_eq!(walked.len(), 6, "one file per route: {walked:?}");
 
         let mut minted = Vec::new();
         for file in &walked {
@@ -412,7 +445,7 @@ mod file_root_kind_lockstep_tests {
                 version,
                 &crate::source::SourceTree::dir(root),
                 file,
-                None,
+                Some(size),
             )
             .await
             .expect("every fixture route builds");

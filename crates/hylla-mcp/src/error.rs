@@ -162,7 +162,7 @@ pub enum McpError {
     /// language was DECLARED, never that the server is installed or spawns, so
     /// this refusal absent does NOT mean the GDD-IDE stack can format/lint/serve
     /// the target. Ingest applies the stronger, spawn-proven bar. Doc-class targets
-    /// (`.txt`, `LICENSE`, `.env`, `Dockerfile`, `Cargo.lock`, `.md` — the
+    /// (`.txt`, `LICENSE`, `.env.example`, `Dockerfile`, `Cargo.lock`, `.md` — the
     /// grammar-free whole-file Text fallback + Markdown) AND config grammars
     /// (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`, DL-60 fork 8) need NO server and are
     /// EXEMPT: they proceed in bage's whole-file/structural mode (G12 dogfood

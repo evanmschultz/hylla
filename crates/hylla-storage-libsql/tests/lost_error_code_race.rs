@@ -48,6 +48,7 @@ fn concept(segment: &str, content: &str) -> Node {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
         enrichment: None,

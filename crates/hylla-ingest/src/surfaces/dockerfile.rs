@@ -28,8 +28,8 @@ pub enum DockerfileError {
     /// A yielded path was not valid UTF-8.
     #[error("non-UTF-8 path: {0}")]
     NonUtf8(std::path::PathBuf),
-    /// A yielded path was not under the walk root, so no root-relative id
-    /// exists for it.
+    /// The walk root is a file, or a yielded path was not under it, so no
+    /// root-relative id exists for it.
     #[error(transparent)]
     Root(crate::walker::WalkError),
     /// A Dockerfile could not be read off disk.
@@ -53,8 +53,13 @@ pub enum DockerfileError {
 /// `<suffix>.Dockerfile` (e.g. `frontend.Dockerfile`). Literal prefix/suffix
 /// checks only — no glob/regex — matching the ingest skip-list's own
 /// literal-only convention ([`crate::skiplist`]).
+///
+/// An env file is never one (`Dockerfile.env`, `.env.Dockerfile`): this is
+/// the one name check both walks read by, so it is where the env bar holds
+/// for this surface (DL-408).
 pub(crate) fn is_dockerfile_name(name: &str) -> bool {
-    name == "Dockerfile" || name.starts_with("Dockerfile.") || name.ends_with(".Dockerfile")
+    (name == "Dockerfile" || name.starts_with("Dockerfile.") || name.ends_with(".Dockerfile"))
+        && !hylla_model::is_never_ingested(Utf8Path::new(name))
 }
 
 /// Discovers Dockerfiles anywhere under a repo root and mints one
@@ -71,6 +76,7 @@ impl SurfaceWalker for DockerfileWalker {
         artifact: &ArtifactRef,
         version: Snapshot,
     ) -> Result<BuildOutput, DockerfileError> {
+        crate::walker::refuse_file_root(root).map_err(DockerfileError::Root)?;
         let mut builder = WalkBuilder::new(root.as_std_path());
         builder.sort_by_file_name(|a, b| a.cmp(b));
         // Match `crate::walker::walk`'s own relaxation: fixture trees in
@@ -168,6 +174,7 @@ fn dockerfile_node(
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -192,6 +199,132 @@ mod tests {
         assert!(is_dockerfile_name("frontend.Dockerfile"));
         assert!(!is_dockerfile_name("docker-compose.yml"));
         assert!(!is_dockerfile_name("README.md"));
+    }
+
+    /// An env file named like a Dockerfile is read by neither walk: not off
+    /// disk, and not from a git source's tracked blobs (DL-408).
+    #[test]
+    fn an_env_file_named_like_a_dockerfile_is_never_read() {
+        for name in ["Dockerfile.env", "Dockerfile.ENV", ".env.Dockerfile"] {
+            assert!(!is_dockerfile_name(name), "{name}");
+        }
+        let files = [
+            ("Dockerfile.prod", "FROM scratch\n"),
+            ("Dockerfile.env", "ENV API_KEY=secret\n"),
+        ];
+        let (_dir, root) = crate::source::tests::repo_with(&files, &files);
+        let read = |out: BuildOutput| -> Vec<String> {
+            out.nodes
+                .iter()
+                .map(|n| n.core.locator.as_ref().unwrap().file_path.to_string())
+                .collect()
+        };
+        let disk = DockerfileWalker
+            .walk(&root, &artifact(), Snapshot::new(1))
+            .expect("walk disk");
+        assert_eq!(read(disk), ["Dockerfile.prod", "src/Dockerfile.prod"]);
+        let source = SourceTree::open(&root, "main").expect("open");
+        assert!(source.tracked_files().is_some(), "a git source");
+        let tracked = DockerfileWalker
+            .walk_source(&source, &artifact(), Snapshot::new(1))
+            .expect("walk git source");
+        assert_eq!(read(tracked), ["Dockerfile.prod", "src/Dockerfile.prod"]);
+    }
+
+    /// Every env spelling is left unread by both walks, and a file root is
+    /// refused before anything is read (DL-408). Env files on disk are made
+    /// unreadable, so any attempt to read one fails the walk: the positive
+    /// control shows an unreadable Dockerfile does exactly that.
+    #[cfg(unix)]
+    #[test]
+    fn every_env_file_is_refused_on_both_walks_and_as_the_root() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        // No two names differ only by case: on a case-insensitive disk they
+        // would be one file.
+        let env_named_like_dockerfiles = [
+            "Dockerfile.env",
+            "Dockerfile.prod.ENV",
+            "Dockerfile.stage.Env",
+            ".env.Dockerfile",
+            ".ENV.LOCAL.Dockerfile",
+            ".env.example.Dockerfile",
+        ];
+        let other_env_files = [".env", ".Env.Local", "prod.env", "APP.ENV", ".env.example"];
+        let unreadable = |path: &Utf8Path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        };
+        let paths = |out: BuildOutput| -> Vec<String> {
+            out.nodes
+                .iter()
+                .map(|n| n.core.locator.as_ref().unwrap().file_path.to_string())
+                .collect()
+        };
+
+        let dir = TempDir::new().unwrap();
+        let top = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let root = top.join("repo");
+        std::fs::create_dir_all(root.join("svc")).unwrap();
+        std::fs::write(root.join("Dockerfile"), "FROM scratch\n").unwrap();
+        for name in env_named_like_dockerfiles.iter().chain(&other_env_files) {
+            for at in [root.join(name), root.join("svc").join(name)] {
+                std::fs::write(&at, "API_KEY=secret\n").unwrap();
+                unreadable(&at);
+            }
+        }
+        symlink("../.Env.Local", root.join("svc/Dockerfile")).unwrap();
+
+        let disk = DockerfileWalker
+            .walk(&root, &artifact(), Snapshot::new(1))
+            .expect("no env file is read");
+        assert_eq!(paths(disk), ["Dockerfile"]);
+
+        let control = root.join("svc/Dockerfile.prod");
+        std::fs::write(&control, "FROM scratch\n").unwrap();
+        unreadable(&control);
+        let err = DockerfileWalker
+            .walk(&root, &artifact(), Snapshot::new(1))
+            .expect_err("an unreadable Dockerfile fails the walk");
+        assert!(
+            matches!(&err, DockerfileError::Read { path, .. } if *path == control),
+            "{err:?}"
+        );
+
+        let env_target = top.join(".env.production");
+        std::fs::write(&env_target, "API_KEY=secret\n").unwrap();
+        let linked = top.join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        symlink(&env_target, linked.join("Dockerfile")).unwrap();
+        for file_root in [
+            linked.join("Dockerfile"),
+            root.join(".env"),
+            root.join("Dockerfile.env"),
+            root.join("Dockerfile"),
+        ] {
+            let err = DockerfileWalker
+                .walk(&file_root, &artifact(), Snapshot::new(1))
+                .expect_err("a file root is refused");
+            assert!(
+                matches!(
+                    &err,
+                    DockerfileError::Root(crate::walker::WalkError::RootNotADirectory { root })
+                        if *root == file_root
+                ),
+                "{file_root}: {err:?}"
+            );
+        }
+
+        let mut committed: Vec<(&str, &str)> = vec![("Dockerfile", "FROM scratch\n")];
+        for name in env_named_like_dockerfiles.iter().chain(&other_env_files) {
+            committed.push((name, "API_KEY=secret\n"));
+        }
+        let (_repo, git_root) = crate::source::tests::repo_with(&committed, &committed);
+        let source = SourceTree::open(&git_root, "main").expect("open");
+        assert!(source.tracked_files().is_some(), "a git source");
+        let tracked = DockerfileWalker
+            .walk_source(&source, &artifact(), Snapshot::new(1))
+            .expect("walk git source");
+        assert_eq!(paths(tracked), ["Dockerfile", "src/Dockerfile"]);
     }
 
     #[test]

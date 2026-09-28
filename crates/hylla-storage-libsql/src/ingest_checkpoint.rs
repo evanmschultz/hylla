@@ -377,17 +377,21 @@ impl LibsqlStorage {
         bump_mutation_epoch(&tx, &request.artifact).await?;
 
         // HEAD PUBLICATION: deliberately the final SQL statement before
-        // commit, strict against the recorded absent/present base.
+        // commit, strict against the recorded absent/present base. The split
+        // label rides the same statement, so the head and the label it
+        // describes land or fail together.
+        let split_label = crate::reads::split_label_json(request.split_label.as_ref())?;
         let head_changed = match checkpoint.base_snapshot {
             Some(base) => {
                 tx.execute(
-                    "UPDATE artifacts SET latest_version = ?4
+                    "UPDATE artifacts SET latest_version = ?4, split_label_json = ?5
                      WHERE artifact_id = ?1 AND branch = ?2 AND latest_version = ?3",
                     (
                         request.artifact.artifact_id.as_str(),
                         request.artifact.branch.as_str(),
                         base.value(),
                         request.candidate.value(),
+                        split_label,
                     ),
                 )
                 .await?
@@ -395,14 +399,15 @@ impl LibsqlStorage {
             None => {
                 tx.execute(
                     "INSERT INTO artifacts
-                        (artifact_id, branch, display_name, latest_version)
-                     VALUES (?1, ?2, ?3, ?4)
+                        (artifact_id, branch, display_name, latest_version, split_label_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(artifact_id, branch) DO NOTHING",
                     (
                         request.artifact.artifact_id.as_str(),
                         request.artifact.branch.as_str(),
                         request.artifact.artifact_id.as_str(),
                         request.candidate.value(),
+                        split_label,
                     ),
                 )
                 .await?
@@ -1429,6 +1434,7 @@ mod tests {
             request_digest,
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             result_receipt: receipt,
+            split_label: None,
         }
     }
 
@@ -1915,6 +1921,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "checkpoint".into(),
                     latest_version: base,
+                    split_label: None,
                 },
             )
             .await
@@ -2713,6 +2720,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "Checkpoint".into(),
                     latest_version: c1,
+                    split_label: None,
                 },
             )
             .await
@@ -3375,6 +3383,7 @@ mod tests {
             request_digest,
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             result_receipt: receipt,
+            split_label: None,
         }
     }
 
@@ -3674,6 +3683,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "must not land".to_owned(),
                     latest_version: c1,
+                    split_label: None,
                 },
             )
             .await,
@@ -3738,6 +3748,7 @@ mod tests {
             &ArtifactMeta {
                 display_name: "recovered".to_owned(),
                 latest_version: c1,
+                split_label: None,
             },
         )
         .await

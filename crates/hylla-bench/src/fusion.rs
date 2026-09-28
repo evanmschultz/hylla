@@ -196,6 +196,7 @@ impl Fusion {
                         veracity: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
+                        split_label: None,
                     },
                     version: SnapshotWindow::open(snapshot),
                     enrichment: None,
