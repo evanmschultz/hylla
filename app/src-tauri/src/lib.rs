@@ -1232,7 +1232,8 @@ fn refuse_launch(rendered: &str, file: &str) -> ! {
 
 /// stderr and the refusal file; returns the dialog's text and mode. A malformed
 /// dialog declaration is reported beside the refusal and never hides it: the
-/// native dialog still shows, since only it reaches a Finder launch.
+/// native dialog still shows, since only it reaches a Finder launch, except in
+/// a test process, where nobody is there to dismiss it.
 fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode) {
     let delivered = hylla_config::resolve_data_dirs(&locating_cascade(), None)
         .map_err(|why| why.to_string())
@@ -1248,7 +1249,7 @@ fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode)
         Ok(mode) => (rendered.to_owned(), mode),
         Err(why) => {
             eprintln!("{why}");
-            (format!("{rendered}\n\n{why}"), refusal::DialogMode::Native)
+            (format!("{rendered}\n\n{why}"), refusal::fallback_mode())
         }
     }
 }
