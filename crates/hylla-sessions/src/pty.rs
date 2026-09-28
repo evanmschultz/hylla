@@ -362,6 +362,59 @@ pub fn get_size(master: &File) -> io::Result<(u16, u16)> {
 /// Returns once `pid` has exited, leaving it unreaped: until the caller reaps
 /// it, the pid cannot be reused, so a signal sent meanwhile cannot reach a
 /// stranger.
+///
+/// macOS's `waitid` also returns for a child that only stopped or continued,
+/// whatever the options ask; the caller's reap would then block, holding the
+/// status every handover reads, until the shell really ends. kqueue's
+/// `NOTE_EXIT` fires on the exit alone, and a child already gone refuses the
+/// watch with ESRCH.
+#[cfg(target_os = "macos")]
+pub fn wait_exited(pid: u32) -> io::Result<()> {
+    let kq = {
+        let _opening = opening();
+        // SAFETY: kqueue takes no arguments.
+        let fd = unsafe { libc::kqueue() };
+        if fd == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: kqueue succeeded, so the descriptor is open and ours.
+        let kq = unsafe { OwnedFd::from_raw_fd(fd) };
+        close_on_exec(&kq)?;
+        kq
+    };
+    let watch = libc::kevent {
+        ident: pid as libc::uintptr_t,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: ptr::null_mut(),
+    };
+    // SAFETY: one change and no result slots, from a live local.
+    if unsafe { libc::kevent(kq.as_raw_fd(), &watch, 1, ptr::null_mut(), 0, ptr::null()) } == -1 {
+        let e = io::Error::last_os_error();
+        return if e.raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(e)
+        };
+    }
+    let mut fired = watch;
+    loop {
+        // SAFETY: no changes and one result slot, a live local. The exit is
+        // the only event registered, so any event is it.
+        let n = unsafe { libc::kevent(kq.as_raw_fd(), ptr::null(), 0, &mut fired, 1, ptr::null()) };
+        if n == 1 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if n == -1 && e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn wait_exited(pid: u32) -> io::Result<()> {
     let id = libc::id_t::from(pid);
     loop {

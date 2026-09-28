@@ -893,17 +893,19 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         Ok(Some(Greeting::Handover(request))) => {
             stream.set_write_timeout(Some(timeouts.client_write))?;
             let result = crate::handover::give(core, &request);
-            return proto::write_json(&mut stream, Tag::HandoverResult, &result).map(|()| {
-                if result.new_pid.is_some() {
-                    // Every session now lives in the new daemon, which owns
-                    // the socket; this one has nothing left to do.
-                    log!(
-                        "hylla-sessions: handed over to pid {:?}; exiting",
-                        result.new_pid
-                    );
-                    std::process::exit(0);
+            let told = proto::write_json(&mut stream, Tag::HandoverResult, &result);
+            if let Some(pid) = result.new_pid {
+                // Every session now lives in the new daemon, which owns the
+                // socket. Whether or not the asker is still there to hear it,
+                // this one must go: the copies of the terminals it still holds
+                // would keep a shell the new daemon closes from ever ending.
+                if let Err(e) = &told {
+                    log!("hylla-sessions: telling the asker the handover worked: {e}");
                 }
-            });
+                log!("hylla-sessions: handed over to pid {pid}; exiting");
+                std::process::exit(0);
+            }
+            return told;
         }
         Ok(None) => return Ok(()),
         Err(e) => {
@@ -1373,6 +1375,11 @@ pub(crate) fn start_waiter(
                 (Waiter::Child(mut child), ExitSource::Child(status)) => {
                     if let Err(e) = pty::wait_exited(pid) {
                         log!("hylla-sessions: waiting on pid {pid}: {e}");
+                    }
+                    if crate::handover::fault("slow-reap") {
+                        // Gone but not reaped: no one can watch it, and its
+                        // status is not known here yet.
+                        thread::sleep(Duration::from_secs(2));
                     }
                     // Held across the reap, so a handover that asks for the
                     // status sees either none or the one reaped.

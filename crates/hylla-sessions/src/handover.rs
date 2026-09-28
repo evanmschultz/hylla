@@ -2,8 +2,10 @@
 //! ends a shell. The old daemon starts the new one from its own executable,
 //! passes it every PTY master, the listening socket and the lock over a
 //! private socket pair, and exits only once the new one says it owns them.
-//! Until that commit the new daemon touches nothing, so any failure before
-//! it leaves the old daemon serving exactly as before.
+//! The new daemon reads no terminal until the old one has heard that, so a
+//! failure anywhere before it leaves the old daemon serving exactly as
+//! before, and once it the new daemon keeps every shell whatever becomes of
+//! the old one.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -90,8 +92,13 @@ enum Step {
     Restored,
     /// Old → new: the sessions are yours.
     Commit,
-    /// New → old: reading, serving and watching.
+    /// New → old: it keeps every session from here, whatever becomes of the
+    /// old daemon; it has read nothing from any terminal yet.
     Owned,
+    /// Old → new: heard, and it will never roll back; the new daemon may
+    /// start reading. The old daemon's end of the channel closing says the
+    /// same.
+    Released,
     Abort {
         reason: String,
     },
@@ -396,11 +403,20 @@ fn run_give(
         return Err(unexpected("restored", &restored));
     }
     send(channel, &Step::Commit, deadline)?;
+    if fault("old-dies-after-commit") {
+        // SAFETY: kill(2) on this process's own pid.
+        unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    }
     // Until the new daemon says it owns everything, this one keeps its
-    // copies: a new daemon that dies here is rolled back, not trusted.
+    // copies: a new daemon that dies here is rolled back, not trusted. It has
+    // read no terminal yet, so the rollback loses no output.
     let owned = read_step(channel, deadline, child)?;
     if !matches!(owned, Step::Owned) {
         return Err(unexpected("owned", &owned));
+    }
+    // Its own bound: an answer that came at the deadline still needs this.
+    if let Err(e) = send(channel, &Step::Released, Instant::now() + timeout) {
+        log!("hylla-sessions: telling pid {pid} to start reading: {e}; it starts once this exits");
     }
     log!("hylla-sessions: pid {pid} owns every session now");
     Ok(pid)
@@ -736,6 +752,17 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         // watch, the window its status must still cross.
         thread::sleep(Duration::from_millis(600));
     }
+    if fault("watch-once-gone") {
+        // Watches only once the kernel reports each shell gone, so every
+        // watch meets a shell that ended and is not yet reaped.
+        for &pid in &pids {
+            while Instant::now() < deadline
+                && Watcher::new().is_ok_and(|probe| probe.watch(pid) != Err(libc::ESRCH))
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
     let failed: Vec<(u32, i32)> = pids
         .iter()
         .filter_map(|&pid| watcher.watch(pid).err().map(|errno| (pid, errno)))
@@ -820,8 +847,26 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
     if fault("exit-after-commit") {
         std::process::exit(3);
     }
-    // Committed: from here every failure is this daemon's to report, and
-    // the shells are already its to keep running.
+    if fault("exit-before-owned") {
+        // Where the output a shell prints meanwhile would be lost, had this
+        // daemon started reading before the old one let go.
+        thread::sleep(Duration::from_millis(300));
+        std::process::exit(3);
+    }
+    if fault("wait-before-owned") {
+        thread::sleep(Duration::from_millis(300));
+    }
+    // Committed. The order below keeps both deaths safe: the old daemon rolls back if it never hears
+    // `Owned`, and a rollback kills this daemon, so any byte this one had read
+    // from a terminal by then would be lost with it. So it reads nothing until
+    // the old one has heard `Owned` and said so, or is gone, which is final
+    // either way. From `Owned` on this daemon keeps every shell whatever
+    // becomes of the old one: an `Owned` it cannot deliver means the old
+    // daemon died, and exiting too would hang up every shell.
+    if let Err(e) = send(&channel, &Step::Owned, deadline) {
+        log!("hylla-sessions: telling the old daemon every session is here: {e}; carrying on");
+    }
+    await_release(&channel, deadline, timeout).map_err(fail)?;
     let board = core.board.clone();
     if let Err(e) = watcher.run(board) {
         log!("hylla-sessions: cannot watch adopted shells: {e}; their exits will have no code");
@@ -840,12 +885,50 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
         }
     }
     core.release_held_at(Instant::now() + timeout);
-    send(&channel, &Step::Owned, deadline).map_err(fail)?;
     if fault("slow-accept") {
         // Output keeps coming while moved clients wait to be served.
         thread::sleep(Duration::from_millis(500));
     }
     Ok((Daemon::from_core(core), socket))
+}
+
+/// Returns once the old daemon can no longer roll back: it said `Released`,
+/// or its end of the channel closed, which it does only once it has decided,
+/// having killed this daemon first if it rolls back. Past `deadline` it keeps
+/// waiting: the old daemon's own deadline came first, so it is deciding now,
+/// and reading before it has would risk the very loss this wait prevents.
+fn await_release(channel: &UnixStream, deadline: Instant, timeout: Duration) -> Result<(), String> {
+    let mut at = deadline;
+    loop {
+        let mut reader = crate::daemon::Deadline {
+            stream: channel,
+            at,
+        };
+        match proto::read_frame(&mut reader) {
+            Ok(Some((Tag::Step, body))) => {
+                return match proto::parse::<Step>(Tag::Step, &body) {
+                    Ok(Step::Released) => Ok(()),
+                    Ok(other) => Err(unexpected("released", &other)),
+                    Err(e) => Err(e.to_string()),
+                };
+            }
+            Ok(Some((tag, _))) => {
+                return Err(format!("a {tag:?} frame where a handover step was due"));
+            }
+            Err(ProtoError::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                log!("hylla-sessions: the old daemon has not let go yet; still waiting");
+                at = Instant::now() + timeout;
+            }
+            // Ended, cut off mid-frame or reset: the old daemon is gone.
+            Ok(None) | Err(ProtoError::Io(_) | ProtoError::Truncated) => return Ok(()),
+            Err(e) => return Err(format!("reading from the old terminal service: {e}")),
+        }
+    }
 }
 
 fn read_ring(channel: &UnixStream, len: u64, deadline: Instant) -> Result<Vec<u8>, String> {

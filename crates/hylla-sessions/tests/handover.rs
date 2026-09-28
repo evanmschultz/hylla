@@ -8,6 +8,7 @@
 #![cfg(target_os = "macos")]
 
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_sessions::client::{Reader, Writer};
-use hylla_sessions::{Client, ClientError, Event, Handover, Listed, Open, dismiss, identify, list};
+use hylla_sessions::proto::{self, AttachOnly, Dismiss, Hello, Refused, Tag};
+use hylla_sessions::{
+    Client, ClientError, Event, Handover, Listed, Open, PROTOCOL, dismiss, identify, list,
+};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,6 +31,11 @@ struct Daemon {
 
 impl Daemon {
     fn start(socket: &Path, fault: Option<&str>) -> Self {
+        Self::start_with(socket, fault, "2000")
+    }
+
+    /// With `open_timeout_ms` as the bound on a connection's request.
+    fn start_with(socket: &Path, fault: Option<&str>, open_timeout_ms: &str) -> Self {
         let mut cmd = Command::new(BIN);
         cmd.args(["serve", "--socket"])
             .arg(socket)
@@ -34,7 +43,7 @@ impl Daemon {
                 "--client-write-timeout-ms",
                 "2000",
                 "--open-timeout-ms",
-                "2000",
+                open_timeout_ms,
                 "--input-timeout-ms",
                 "2000",
             ])
@@ -72,6 +81,11 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        // A new daemon a failed test left mid-handover outlives its parent.
+        for pid in imports_of(self.pid()) {
+            // SAFETY: kill(2) on a child this test's daemon started.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
         // Already gone is fine; a kill that fails otherwise leaves nothing to do.
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -113,19 +127,63 @@ fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
-fn hand_over(socket: &Path, timeout_ms: u64) -> Result<u32, ClientError> {
-    let request = Handover {
+fn request(timeout_ms: u64) -> Handover {
+    Handover {
         exe: BIN.into(),
         timeout_ms,
         client_write_timeout_ms: None,
         open_timeout_ms: None,
         input_timeout_ms: None,
-    };
+    }
+}
+
+fn hand_over(socket: &Path, timeout_ms: u64) -> Result<u32, ClientError> {
     hylla_sessions::handover(
         socket,
-        &request,
+        &request(timeout_ms),
         Duration::from_millis(timeout_ms) * 2 + TIMEOUT,
     )
+}
+
+/// The pid of the daemon serving `socket` once it is no longer `old`: for a
+/// handover whose asker never heard the answer.
+fn served_by_other_than(socket: &Path, old: u32) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(identity) = identify(socket, Duration::from_millis(500))
+            && identity.pid != old
+        {
+            return identity.pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no daemon other than pid {old} ever served"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A watched shell ends with SIGHUP when its client closes it: nothing else
+/// holds its terminal open.
+fn close_ends_with_hang_up(watching: &mut Watching, pid: u32) {
+    watching.writer.close().expect("close");
+    let exit = exited(watching);
+    assert_eq!(exit.signal, Some(libc::SIGHUP), "{exit:?}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "pid {pid} outlived its close");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A shell at its prompt, watched, with its pid.
+fn prompt(socket: &Path, name: &str) -> (Watching, u32) {
+    let client = Client::open(socket, &shell(name), TIMEOUT).expect("open");
+    let pid = client.attached().pid;
+    let mut watching = Watching::start(client);
+    watching.writer.send(b"echo re$((2+2))dy\n").expect("send");
+    watching.wait_for("the prompt", |t| t.contains("re4dy"));
+    (watching, pid)
 }
 
 /// Everything a split client has been handed, as it arrives, on a thread of
@@ -741,4 +799,380 @@ fn a_handover_to_another_program_is_refused_and_nothing_moves() {
     let at = last_tick(&count.text());
     count.wait_for("the counter going on", |t| last_tick(t) > at + 20);
     assert_unbroken(&count.text());
+}
+
+/// An asker that stops waiting before the answer still leaves exactly one
+/// daemon: the old one exits once the new one owns everything, so no copy of
+/// a terminal it kept can hold a closed shell open.
+#[test]
+fn the_old_daemon_exits_even_when_the_asker_left_before_the_answer() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, None);
+    let (mut closing, pid) = prompt(&socket, "closing");
+    match hylla_sessions::handover(&socket, &request(10_000), Duration::from_millis(1)) {
+        Err(ClientError::NoReply { .. }) => {}
+        other => panic!("the asker was meant to give up first: {other:?}"),
+    }
+    let new_pid = served_by_other_than(&socket, old.pid());
+    let _new = Adopted(new_pid);
+    assert!(
+        old.gone_within(Duration::from_secs(5)).is_some(),
+        "the old daemon outlived a handover nobody heard the end of"
+    );
+    close_ends_with_hang_up(&mut closing, pid);
+}
+
+/// Once committed, the new daemon keeps every shell whatever becomes of the
+/// old one: here the old one dies before it hears the new one owns them.
+#[test]
+fn an_old_daemon_that_dies_after_the_commit_leaves_the_new_one_serving_everything() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, Some("old-dies-after-commit,wait-before-owned"));
+    let count = counter(&socket, "count");
+    let (mut closing, pid) = prompt(&socket, "closing");
+    let before = list(&socket, TIMEOUT).expect("list");
+    let ticks_before = last_tick(&count.text());
+
+    let asked = hand_over(&socket, 10_000);
+    assert!(
+        asked.is_err(),
+        "the old daemon died before answering: {asked:?}"
+    );
+    let status = old
+        .gone_within(Duration::from_secs(5))
+        .expect("the old daemon died");
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    let new_pid = served_by_other_than(&socket, old.pid());
+    let _new = Adopted(new_pid);
+
+    count.wait_for("ticks after the handover", |t| {
+        last_tick(t) > ticks_before + 150
+    });
+    assert_unbroken(&count.text());
+    assert!(count.ended().is_none(), "{:?}", count.ended());
+    assert_eq!(list(&socket, TIMEOUT).expect("list"), before);
+    for listed in &before {
+        assert!(alive(listed.pid), "{} died", listed.session);
+    }
+    close_ends_with_hang_up(&mut closing, pid);
+}
+
+/// A new daemon that dies after the commit, before it says it owns the
+/// sessions, is rolled back from; nothing a shell printed meanwhile may have
+/// been read by it and lost with it. The counter has no client, so nothing
+/// holds its output back.
+#[test]
+fn a_new_daemon_that_dies_after_the_commit_leaves_no_gap_in_the_output() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, Some("exit-before-owned"));
+    let mut client = Client::open(&socket, &shell("count"), TIMEOUT).expect("open");
+    client
+        .send(b"i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); echo tick-$i; sleep 0.005; done\n")
+        .expect("start the counter");
+    read_until(&mut client, "tick-20\r");
+    drop(client);
+
+    match hand_over(&socket, 10_000) {
+        Err(ClientError::HandoverFailed(why)) => assert!(!why.is_empty(), "no reason"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        old.gone_within(Duration::from_millis(200)).is_none(),
+        "the old daemon exited"
+    );
+    let at = last_tick(&String::from_utf8_lossy(&replay_of(&socket, "count")));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let replay = loop {
+        let replay = String::from_utf8_lossy(&replay_of(&socket, "count")).into_owned();
+        if last_tick(&replay) > at + 50 {
+            break replay;
+        }
+        assert!(Instant::now() < deadline, "the counter stopped at {at}");
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_unbroken(&replay);
+}
+
+/// A handover that fails leaves the daemon free to try again.
+#[test]
+fn a_failed_handover_leaves_the_daemon_free_to_hand_over_next_time() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let _old = Daemon::start(&socket, None);
+    let (_shell, pid) = prompt(&socket, "kept");
+    let mut elsewhere = request(5000);
+    elsewhere.exe = "/bin/sh".into();
+    assert!(matches!(
+        hylla_sessions::handover(&socket, &elsewhere, TIMEOUT),
+        Err(ClientError::HandoverFailed(_))
+    ));
+    let new_pid = hand_over(&socket, 10_000).expect("a handover after a failed one");
+    let _new = Adopted(new_pid);
+    assert!(alive(pid));
+}
+
+/// Input a client sent before its session moved reaches the shell before any
+/// it sends after, and none is lost: an 8 MB paste across three handovers
+/// arrives byte for byte. Each handover starts with the reading program
+/// stopped, so the old daemon still holds input the shell has not taken.
+#[test]
+fn an_eight_megabyte_paste_crosses_three_handovers_byte_for_byte() {
+    const SIZE: usize = 8 * 1024 * 1024;
+    const MIB: u64 = 1024 * 1024;
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let out = dir.path().join("pasted");
+    let _first = Daemon::start(&socket, None);
+    let mut open = shell("paste");
+    open.argv = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!(
+            "stty raw -echo; echo re$((1+1))ady; exec head -c {SIZE} > '{}'",
+            out.display()
+        ),
+    ];
+    let client = Client::open(&socket, &open, TIMEOUT).expect("open");
+    // The shell execs the reader, which keeps its pid.
+    let pid = client.attached().pid as libc::pid_t;
+    let watching = Watching::start(client);
+    watching.wait_for("raw mode", |t| t.contains("re2ady"));
+
+    // Printable bytes and newlines in no repeating run.
+    let mut seed: u32 = 0x2545_f491;
+    let paste: Arc<Vec<u8>> = Arc::new(
+        (0..SIZE)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                match (seed >> 24) as u8 % 96 {
+                    95 => b'\n',
+                    b => b' ' + b,
+                }
+            })
+            .collect(),
+    );
+    let Watching { ended, writer, .. } = watching;
+    let sending = {
+        let paste = paste.clone();
+        let mut writer = writer;
+        thread::spawn(move || {
+            for chunk in paste.chunks(64 * 1024) {
+                writer.send(chunk)?;
+                // Room for the reading half to take the line for a move.
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok::<_, ClientError>(writer)
+        })
+    };
+    let pasted = || std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    let mut daemons = Vec::new();
+    for round in 1..=3u64 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while pasted() < round * 2 * MIB {
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: the paste stalled at {} bytes",
+                pasted()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        // SAFETY: kill(2) on the paste's own reader, which this test started.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        thread::sleep(Duration::from_millis(300));
+        let asking = {
+            let socket = socket.clone();
+            thread::spawn(move || hand_over(&socket, 10_000))
+        };
+        thread::sleep(Duration::from_millis(600));
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+        let new_pid = asking
+            .join()
+            .expect("the asking thread")
+            .unwrap_or_else(|e| panic!("round {round}: {e}"));
+        daemons.push(Adopted(new_pid));
+    }
+    let _writer = sending
+        .join()
+        .expect("the sending thread")
+        .expect("every chunk sent");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exit = loop {
+        if let Some(end) = ended.lock().unwrap().clone() {
+            break end;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the reader never finished: {} bytes arrived",
+            pasted()
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        matches!(exit, Ok(Event::Exit(e)) if e.code == Some(0)),
+        "{exit:?}"
+    );
+    let got = std::fs::read(&out).expect("the pasted file");
+    let first_difference = got.iter().zip(paste.iter()).position(|(a, b)| a != b);
+    assert_eq!(
+        (got.len(), first_difference),
+        (SIZE, None),
+        "the paste arrived as {} bytes",
+        got.len()
+    );
+}
+
+/// A shell that has ended but is not yet reaped cannot be watched by the new
+/// daemon; the old one waits for its status and sends it along, or its exit
+/// code is lost.
+#[test]
+fn a_shell_ended_but_not_yet_reaped_keeps_its_exit_code() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    // The new daemon watches only once the shell has ended, and the old
+    // daemon reaps it two seconds after it ends: the kernel refuses the watch
+    // and the status is not yet known.
+    let _old = Daemon::start(&socket, Some("watch-once-gone,slow-reap"));
+    let mut late = Client::open(&socket, &shell("late"), TIMEOUT).expect("open");
+    late.send(b"exit 6\n").expect("send");
+    drop(late);
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let _new = Adopted(new_pid);
+    let listed = listed_until(&socket, "the late shell ended", |l| {
+        l.iter().any(|s| s.session == "late" && s.exited.is_some())
+    });
+    assert_eq!(
+        listed[0].exited.and_then(|e| e.code),
+        Some(6),
+        "the code of a shell reaped mid-handover: {listed:?}"
+    );
+}
+
+/// A shell stopped by a signal has not ended: a handover carries it like any
+/// other, and it runs on, with its own exit code, once it is continued.
+#[test]
+fn a_stopped_shell_does_not_stall_a_handover() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let _old = Daemon::start(&socket, None);
+    let (mut stopped, pid) = prompt(&socket, "stopped");
+    // SAFETY: kill(2) on the shell this test started.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
+    // Room for the old daemon to hear of the stop.
+    thread::sleep(Duration::from_millis(200));
+    let asked = hylla_sessions::handover(&socket, &request(3000), Duration::from_secs(12));
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) }, 0);
+    let new_pid = asked.expect("a handover while a shell is stopped");
+    let _new = Adopted(new_pid);
+    stopped
+        .writer
+        .send(b"exit 9\n")
+        .expect("send after the move");
+    assert_eq!(exit_code(&stopped), Some(9));
+}
+
+/// One request on a connection that already said hello, and the frame that
+/// answers it.
+fn ask<T: serde::Serialize>(conn: &mut UnixStream, tag: Tag, request: &T) -> (Tag, Vec<u8>) {
+    proto::write_json(conn, tag, request).expect("the request");
+    conn.set_read_timeout(Some(TIMEOUT)).expect("read timeout");
+    proto::read_frame(conn)
+        .expect("an answer")
+        .expect("an answer, not the end")
+}
+
+fn assert_moving((tag, body): (Tag, Vec<u8>), what: &str) {
+    assert_eq!(
+        tag,
+        Tag::Refused,
+        "{what}: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let refused: Refused = proto::parse(Tag::Refused, &body).expect("a refusal");
+    assert!(
+        refused.message.contains("moving to a newer version"),
+        "{what}: {}",
+        refused.message
+    );
+}
+
+/// Once a handover has counted the sessions, a connection it had already
+/// accepted may not open, attach to or dismiss one, or the new daemon would
+/// never hear of it. Each is refused with words the app can show, and
+/// nothing changes.
+#[test]
+fn opening_attaching_or_dismissing_while_a_handover_counts_is_refused() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    // The new daemon never answers, so the old one stays counted until its
+    // timeout; accepted connections may wait long for their request.
+    let _old = Daemon::start_with(&socket, Some("hang-after-ready"), "30000");
+    let (_kept, kept_pid) = prompt(&socket, "kept");
+    let mut pool: Vec<UnixStream> = Vec::new();
+    // In batches well under the listen queue's length, each accepted before
+    // the next: connections are accepted in the order they came, so once the
+    // listing is answered every connection before it is being served.
+    for _ in 0..4 {
+        for _ in 0..50 {
+            let mut conn = UnixStream::connect(&socket).expect("connect");
+            proto::write_json(&mut conn, Tag::Hello, &Hello { protocol: PROTOCOL }).expect("hello");
+            pool.push(conn);
+        }
+        list(&socket, TIMEOUT).expect("list");
+    }
+    let asking = {
+        let socket = socket.clone();
+        thread::spawn(move || hand_over(&socket, 4000))
+    };
+    // Counted once dismissing a session nobody holds is refused rather than
+    // answered.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let mut conn = pool.pop().expect("connections enough to see the count");
+        let nobody = Dismiss {
+            session: "nobody".into(),
+        };
+        match ask(&mut conn, Tag::Dismiss, &nobody) {
+            (Tag::NoSession, _) => {}
+            refused @ (Tag::Refused, _) => {
+                assert_moving(refused, "a dismissal");
+                break;
+            }
+            (tag, _) => panic!("{tag:?}"),
+        }
+        assert!(Instant::now() < deadline, "the handover never counted");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut next = || pool.pop().expect("a connection");
+    assert_moving(ask(&mut next(), Tag::Open, &shell("fresh")), "an open");
+    let kept = AttachOnly {
+        session: "kept".into(),
+        from: None,
+    };
+    assert_moving(ask(&mut next(), Tag::Attach, &kept), "an attach");
+    let kept = Dismiss {
+        session: "kept".into(),
+    };
+    assert_moving(ask(&mut next(), Tag::Dismiss, &kept), "a dismissal");
+
+    assert!(matches!(
+        asking.join().expect("the asking thread"),
+        Err(ClientError::HandoverFailed(_))
+    ));
+    let listed = list(&socket, TIMEOUT).expect("list");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|l| l.session.as_str())
+            .collect::<Vec<_>>(),
+        ["kept"],
+        "nothing opened or dismissed: {listed:?}"
+    );
+    assert!(alive(kept_pid));
+    // Rolled back, the daemon opens again.
+    Client::open(&socket, &shell("fresh"), TIMEOUT).expect("an open after the rollback");
 }
