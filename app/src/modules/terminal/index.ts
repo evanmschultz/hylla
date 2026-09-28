@@ -1,4 +1,8 @@
 export {
+  type FinishedCommand,
+  onCommandFinished,
+} from "./lib/commandClock";
+export {
   findLeafCwd,
   hasLeaf,
   isLeaf,
@@ -14,6 +18,7 @@ export {
   leafHasForegroundProcess,
   leafIdForPty,
   navigateFocusedBlocks,
+  ptyIdForLeaf,
   respawnSession,
   whenSessionReady,
   writeToSession,

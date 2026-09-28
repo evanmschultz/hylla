@@ -211,6 +211,38 @@ async fn each_builds_link_round_trips_and_rides_the_click_header() {
     }
 }
 
+/// A terminal notice rides the same sink under its own fixed heading, and its
+/// tap target names the desktop session and the shell it runs, under this
+/// build's scheme.
+#[tokio::test]
+async fn a_terminal_notice_carries_its_heading_and_session_link() {
+    use hylla_config::DataFlavor;
+    use hylla_mcp::notify::{NotifyHeading, notify_push, terminal_url};
+    use hylla_settings::shipped_question_link;
+
+    let url = terminal_url(&shipped_question_link(DataFlavor::Dev), 42, 81234).unwrap();
+    assert_eq!(url.as_str(), "hylla-dev://terminal?id=42&pid=81234");
+
+    for (heading, title) in [
+        (NotifyHeading::Attention, "A terminal needs you"),
+        (NotifyHeading::LongCommand, "A command finished"),
+    ] {
+        let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+        let push = QuestionSummary::new("cargo test · 3 min", Some(url.clone())).unwrap();
+        let receipt = notify_push(&config(&base, "", 5_000), heading, &push)
+            .await
+            .expect("sent");
+        assert_eq!(receipt, NotifyReceipt::Sent { status: 200 });
+        let seen = log.lock().unwrap();
+        assert_eq!(seen[0].header_values("title"), [title]);
+        assert_eq!(seen[0].header_values("click"), [url.as_str()]);
+        assert_eq!(
+            String::from_utf8(seen[0].body.clone()).unwrap(),
+            "cargo test · 3 min"
+        );
+    }
+}
+
 #[test]
 fn a_blank_or_multi_line_title_is_refused_before_any_send() {
     assert!(matches!(

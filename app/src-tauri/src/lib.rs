@@ -3,6 +3,7 @@ pub mod desktop_settings;
 pub mod hylla;
 pub mod instance;
 pub mod modules;
+pub mod notices;
 pub mod pair_approval;
 pub mod phone_link;
 pub mod refusal;
@@ -1476,6 +1477,7 @@ pub fn run() {
             for failure in agent::migrate_legacy_hooks() {
                 log::error!("agent notifications: {failure}");
             }
+            notices::install(_app.handle());
             // productName is the one source: the dev overlay renames the build, a
             // compiled title would not follow it.
             if let Some(main) = _app.get_webview_window("main") {
@@ -1769,6 +1771,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_shipped_reset,
         settings_cmds::hylla_enrichment_claim_policy_get,
         settings_cmds::hylla_enrichment_claim_policy_set,
+        notices::hylla_notices_get,
+        notices::hylla_notices_set,
+        notices::hylla_notice_post,
+        notices::hylla_system_notice,
     ]
 }
 

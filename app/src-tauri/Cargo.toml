@@ -79,6 +79,9 @@ hylla-config = { path = "../../crates/hylla-config" }
 # `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP
 # server from this binary and a desktop-only install needs no `hylla` on PATH (DL-399).
 hylla-cli = { path = "../../crates/hylla-cli" }
+# The notices a desktop sends to the phone go out through the same declared sink and wire format
+# as board questions; already in this graph through hylla-cli.
+hylla-mcp = { path = "../../crates/hylla-mcp" }
 axum = { version = "=0.8.9", features = ["ws"] }
 getrandom = "=0.4.3"
 uuid = { version = "=1.26.1", features = ["v4"] }
@@ -125,7 +128,14 @@ keyring = { version = "=3.6.3", default-features = false, features = [
 	"apple-native",
 ] }
 objc2 = "=0.6.4"
-objc2-foundation = { version = "=0.3.2", features = ["NSString", "NSUserDefaults"] }
+# NSUserNotification: a notice's click reaches our own delegate, which the notification plugin
+# drops (src/notices/macos.rs).
+objc2-foundation = { version = "=0.3.2", features = [
+	"NSArray",
+	"NSString",
+	"NSUserDefaults",
+	"NSUserNotification",
+] }
 
 # WebKitGTK can't read external clipboard copies; mac/win webviews can.
 [target.'cfg(target_os = "linux")'.dependencies]

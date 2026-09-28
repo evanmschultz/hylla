@@ -1,4 +1,7 @@
+import { sendNotice } from "@/modules/notices/send";
+import { PRIVATE_TITLE, privateNotice } from "@/modules/notices/text";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { ptyIdForLeaf } from "@/modules/terminal";
 import { showAgentToast } from "../components/AgentToast";
 import { useAgentStore } from "../store/agentStore";
 import { osNotify } from "./notify";
@@ -17,6 +20,8 @@ type RouteArgs = {
   allowToast: boolean;
   tabId?: number;
   leafId?: number;
+  /** The terminal is a private tab. */
+  private?: boolean;
   onActivate: () => void;
 };
 
@@ -31,9 +36,49 @@ export function routeAgentNotification({
   allowToast,
   tabId = 0,
   leafId = 0,
+  private: isPrivate = false,
   onActivate,
 }: RouteArgs): void {
+  // The switch someone may have turned off before Notices existed stays an
+  // opt-out for everything an agent says, a terminal's wait included.
   if (!usePreferencesStore.getState().agentNotifications) return;
+
+  const terminal =
+    source === "terminal"
+      ? {
+          kind: "terminal" as const,
+          tabId,
+          leafId,
+          session: ptyIdForLeaf(leafId),
+        }
+      : undefined;
+
+  // A terminal waiting for the person is a notice: the declared Notices
+  // choices decide where it goes, on the desktop and the phone.
+  if (terminal && kind === "attention") {
+    const out = isPrivate
+      ? privateNotice("attention")
+      : { title, body: body ?? "" };
+    void sendNotice(
+      {
+        kind: "attention",
+        title: out.title,
+        body: out.body,
+        durationMs: null,
+        target: terminal,
+        windowFocused: focused,
+        looking: visible,
+        private: isPrivate,
+      },
+      {
+        agent,
+        onOpen: onActivate,
+        showToast: () => showAgentToast({ agent, title, body, onActivate }),
+      },
+    );
+    return;
+  }
+
   if (focused && visible) return;
 
   useAgentStore
@@ -41,7 +86,10 @@ export function routeAgentNotification({
     .pushNotification({ source, agent, kind, tabId, leafId });
 
   if (!focused) {
-    void osNotify(title, body ?? agent);
+    // A system banner can show on a locked or shared screen: a private tab's
+    // names neither the agent nor the tab. A click opens the terminal.
+    if (isPrivate) void osNotify(PRIVATE_TITLE.agent_finished, "", terminal);
+    else void osNotify(title, body ?? agent, terminal);
     return;
   }
   if (allowToast) {
