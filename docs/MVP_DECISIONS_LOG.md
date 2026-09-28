@@ -15224,3 +15224,22 @@ a `plain-text` node without the label field.
 path refuses it before any write. `.env.example` stays ingestible (DL-386 item 4).
 
 Broken if: any `*.env` file reaches the graph by ingest or GDD; `.env.example` refused.
+
+## DL-409 · WAVE-2 FORKS, RULED BY THE ORCHESTRATOR (2026-09-27, HYLLA §4)
+
+1. **Hidden Terax AI (DL-403 item 8):** the `ai_http_*` and `secrets_*` commands also leave the
+   IPC allowlist for MVP; a UI gate alone is one layer. "Hidden from AI" on private terminals stays:
+   it means any AI reading the terminal, harness agents included.
+2. **Whole-app scaling:** UI zoom is the ONE control for all UI text, like browser and editor
+   window zoom; terminal and editor font sizes stay their own settings and say so.
+3. **No process writes into its launch directory:** the GDD write-ahead log defaults under the
+   data dir like blobs, and upstream servers a run starts get a declared or RunDir working
+   directory, as the harness spawn already does.
+4. **CLI install:** `~/.local/bin` (no admin), with the PATH line shown, never a dotfile edit. A
+   link that points into another Hylla app is replaced; a link to anything else is refused.
+5. **Licences:** the About page ships the deduplicated licence and NOTICE texts, not only a list;
+   MIT and Apache-2.0 attribution in a binary requires them (DL-254). Theme credits are verified
+   against each theme's own source before shipping.
+
+Broken if: an AI command reachable over IPC in an MVP build; a `.hylla/` directory created in a
+launch directory; a dotfile edited by the CLI install; a licence list shipped without its texts.
