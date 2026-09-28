@@ -1115,6 +1115,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
@@ -1758,6 +1759,7 @@ mod tests {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 };
                 let digest = hylla_storage::IngestDigest::new("ab".repeat(32))
                     .expect("a canonical lower-hex sha256");
@@ -1808,6 +1810,7 @@ mod tests {
                                 payload_version: 1,
                                 result_receipt: Vec::new(),
                                 split_label: None,
+                                structural_only: false,
                             })
                             .await,
                     ),
@@ -1993,6 +1996,7 @@ mod tests {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -3382,6 +3386,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4067,6 +4072,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4083,6 +4089,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,

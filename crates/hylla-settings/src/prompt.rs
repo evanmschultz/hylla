@@ -12,10 +12,11 @@
 //! user-visible group name is one stored key whichever surface minted it
 //! (DL-297 obligation 2).
 
-use libsql::{Row, Value};
+use libsql::{Row, TransactionBehavior, Value};
 use time::OffsetDateTime;
 
-use crate::retry::{execute_with_lock_retry, query_cursor_with_lock_retry};
+use crate::prompt_profile::{body_clashes, commit};
+use crate::retry::{begin_with_lock_retry, execute_with_lock_retry, query_cursor_with_lock_retry};
 use crate::util::{self, Listing, PREALLOC_CAP};
 use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
@@ -96,9 +97,14 @@ impl SettingsDb {
     /// `(node_type, action)` would need a matching uniqueness constraint, which
     /// is exactly the constraint the group axis forbids.
     ///
+    /// The clash check and the write share one `IMMEDIATE` transaction, so a
+    /// profile or body a rival writes in between cannot slip past the check.
+    ///
     /// # Errors
     /// [`SettingsError::BlankPromptTemplate`] for a body that instructs nothing;
-    /// timestamp formatting or driver failures.
+    /// [`SettingsError::PromptBodyOverlap`] when a stored profile naming `group`
+    /// would then hold two bodies for `(node_type, action)`; timestamp
+    /// formatting or driver failures.
     pub async fn prompt_upsert(
         &self,
         group: &ProfileName,
@@ -108,30 +114,36 @@ impl SettingsDb {
     ) -> Result<(), SettingsError> {
         checked_body(group, node_type, action, template)?;
         let now = util::now_rfc3339()?;
-        // Bound once and cloned per attempt: the retry re-executes the same
-        // statement, so the values must outlive a single call.
-        let params = vec![
-            Value::Text(group.as_str().to_string()),
-            Value::Text(node_type.to_string()),
-            Value::Text(action.to_string()),
-            Value::Text(template.to_string()),
-            Value::Text(now),
-        ];
-        execute_with_lock_retry(
-            || {
-                self.conn().execute(
-                    "INSERT INTO prompt_templates
-                     (prompt_group, node_type, action, template, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(prompt_group, node_type, action) DO UPDATE SET
-                    template = excluded.template, updated_at = excluded.updated_at",
-                    params.clone(),
-                )
-            },
-            |_| std::future::ready(()),
-        )
+        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
+            std::future::ready(())
+        })
         .await?;
-        Ok(())
+        let clashes = body_clashes(&tx, group, node_type, action).await?;
+        if !clashes.is_empty() {
+            return Err(SettingsError::PromptBodyOverlap {
+                prompt_group: group.as_str().to_owned(),
+                node_type: node_type.to_owned(),
+                action: action.to_owned(),
+                clashes,
+            });
+        }
+        tx.execute(
+            "INSERT INTO prompt_templates
+                 (prompt_group, node_type, action, template, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(prompt_group, node_type, action) DO UPDATE SET
+                template = excluded.template, updated_at = excluded.updated_at",
+            [
+                Value::Text(group.as_str().to_string()),
+                Value::Text(node_type.to_string()),
+                Value::Text(action.to_string()),
+                Value::Text(template.to_string()),
+                Value::Text(now),
+            ],
+        )
+        .await
+        .seal()?;
+        commit(tx).await
     }
 
     /// Fetches the template for `(group, node_type, action)`. A miss is the

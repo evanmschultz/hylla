@@ -115,7 +115,9 @@ pub use phone_link_addresses::{
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
-pub use prompt_profile::{Description, DescriptionError, PromptProfile, PromptProfileError};
+pub use prompt_profile::{
+    BodyOverlap, Description, DescriptionError, ProfileClash, PromptProfile, PromptProfileError,
+};
 pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
     SkippedProfile,

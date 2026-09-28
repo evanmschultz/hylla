@@ -47,6 +47,13 @@ pub struct ArtifactMeta {
     /// parsed or built by a declared file rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_label: Option<hylla_model::SplitLabel>,
+    /// `true` when the latest ingest was a declared structural-only ingest
+    /// (DL-320 item 4): the graph it published holds no content embeddings and
+    /// no summaries, so vector search cannot reach its nodes by meaning. Each
+    /// node carries the same label on
+    /// [`hylla_model::NodeCore::structural_only`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub structural_only: bool,
 }
 
 /// One persisted snapshot↔version mapping row (SPEC §3.1.2.2, F4 ruling).
@@ -1475,6 +1482,10 @@ pub struct IngestFinalize {
     /// plain-text split this ingest used, or `None`, which clears a label an
     /// earlier ingest left (DL-386 item 2).
     pub split_label: Option<hylla_model::SplitLabel>,
+    /// Whether this ingest was a declared structural-only ingest, published
+    /// with the head so the artifact's label always describes its latest
+    /// graph (DL-320 item 4).
+    pub structural_only: bool,
 }
 
 /// Result of finalization or idempotent finalized-receipt replay.
@@ -3062,6 +3073,7 @@ mod tests {
                     payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                     result_receipt: vec![1],
                     split_label: None,
+                    structural_only: false,
                 })
                 .await,
             Err(StorageError::IngestCheckpointUnsupported)
@@ -3201,10 +3213,24 @@ mod tests {
             display_name: "foo".to_string(),
             latest_version: Snapshot::new(3),
             split_label: None,
+            structural_only: false,
         };
         let json = serde_json::to_string(&m).unwrap();
+        assert!(
+            !json.contains("structural_only"),
+            "an embedded artifact's metadata keeps its old shape: {json}"
+        );
         let back: ArtifactMeta = serde_json::from_str(&json).unwrap();
         assert_eq!(back, m);
+
+        let labelled = ArtifactMeta {
+            structural_only: true,
+            ..m
+        };
+        let json = serde_json::to_string(&labelled).unwrap();
+        assert!(json.contains("\"structural_only\":true"), "{json}");
+        let back: ArtifactMeta = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, labelled);
     }
 
     #[test]

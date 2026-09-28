@@ -1538,6 +1538,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: enriched.then(|| Enrichment {
@@ -2764,6 +2765,7 @@ mod tests {
                         embedding_rejected: false,
                         external_calls: Vec::new(),
                         split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
                     enrichment: None,

@@ -842,9 +842,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   ingested source. Ingest only trusted code. \
                   Every call names artifact_type and prompt_profile. A file Hylla cannot \
                   parse refuses the whole ingest before any write; leave it out with ignore. \
-                  Hylla does not check language project-config files such as tsconfig.json: \
-                  a malformed one neither fails this call nor appears in its result, and the \
-                  language server's own complaint about it is not relayed.",
+                  Mode structural writes NO embeddings and NO summaries: vector search \
+                  cannot find its nodes, and every node and the artifact say \
+                  structural_only: true. Hylla does not check language project-config files \
+                  such as tsconfig.json: a malformed one neither fails this call nor appears in \
+                  its result, and the language server's own complaint about it is not relayed.",
         category: ToolCategory::Ingest,
         mutating: true,
         authority: AuthorityClass::P,

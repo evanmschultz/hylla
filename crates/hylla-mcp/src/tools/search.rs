@@ -55,6 +55,17 @@ pub(crate) enum ToolError {
         /// Which inventoried input was refused.
         refusal: VectorRefusal,
     },
+    /// A vector search over an artifact whose latest ingest was structural-only
+    /// (DL-320 item 4). It has no embeddings, so an empty answer would read as
+    /// "nothing matches" when nothing COULD match.
+    #[error(
+        "`{artifact}` was ingested structural-only: it has no embeddings, so vector search cannot \
+         answer. Use keyword search, or ingest it again with embeddings."
+    )]
+    StructuralOnlyArtifact {
+        /// The artifact@branch that was asked.
+        artifact: String,
+    },
     /// The embedder answered the query with no vector at all. An upstream
     /// contract violation, not an input the caller can amend — distinct from
     /// [`ToolError::VectorModeUnsupported`] so a caller never retries by
@@ -115,6 +126,10 @@ impl From<ToolError> for rmcp::ErrorData {
                     "hylla_error": "vector-mode-unsupported",
                     "refused_param": refusal.param(),
                 })),
+            ),
+            err @ ToolError::StructuralOnlyArtifact { .. } => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "structural-only-artifact" })),
             ),
             ToolError::EmptyQueryEmbedding => rmcp::ErrorData::internal_error(
                 ToolError::EmptyQueryEmbedding.to_string(),
@@ -207,6 +222,22 @@ impl HyllaServer {
         )
         .await?;
         Ok(bounded)
+    }
+
+    /// Refuses a vector read of an artifact whose latest ingest was
+    /// structural-only. An artifact with no metadata row has had no ingest
+    /// that could have labelled it, so it passes.
+    pub(crate) async fn refuse_structural_only(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+    ) -> Result<(), ToolError> {
+        match self.storage().get_artifact(artifact).await {
+            Ok(meta) if meta.structural_only => Err(ToolError::StructuralOnlyArtifact {
+                artifact: artifact.to_string(),
+            }),
+            Ok(_) | Err(hylla_storage::StorageError::ArtifactNotFound(_)) => Ok(()),
+            Err(other) => Err(other.into()),
+        }
     }
 
     /// True when `bounded` reads the artifact's HEAD — the only pin the vector
@@ -517,7 +548,8 @@ impl HyllaServer {
                        requires `mode.k`. Vector search is exact unless the operator declared \
                        the approximate index; then output `approximate` is true, and the hits \
                        may miss true neighbours and are never complete. Vector mode fails loud, never falling back to keyword, \
-                       on a corpus with no embeddings. It also refuses, rather than discards, \
+                       on a corpus with no embeddings and on an artifact ingested structural-only \
+                       (no embeddings, no summaries). It also refuses, rather than discards, \
                        every request input an unpaged HEAD-only top-k cannot carry: `fields`, \
                        `imports`, `language`, `kind`, `version_range`, `cursor`, and a \
                        `version_pin` behind HEAD."
@@ -585,6 +617,8 @@ impl HyllaServer {
                 }
                 let k = std::num::NonZeroU32::new(mode.k)
                     .ok_or(ToolError::ZeroBound { field: "mode.k" })?;
+                // Before the query embed, which the caller pays for.
+                self.refuse_structural_only(&bounded.artifact_ref).await?;
                 let embedded = self
                     .content_embedding
                     .embedder()
@@ -755,6 +789,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
@@ -1494,6 +1529,71 @@ mod tests {
             "an undeclared server must run the exact path and say so"
         );
         assert!(!keyword.approximate);
+    }
+
+    /// DL-320 item 4: vector mode over an artifact ingested structural-only
+    /// refuses, naming it, instead of answering empty as if nothing matched.
+    /// Keyword search still serves it. The control is an embedded artifact in
+    /// the SAME corpus, which vector mode answers.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_refuses_a_structural_only_artifact() {
+        let embedded =
+            ArtifactRef::new("github.com/hylla-io/mcp-vector-embedded", "main").expect("artifact");
+        let (server, storage, blobs) = ingested_server(&embedded).await;
+        let structural = ArtifactRef::new("github.com/hylla-io/mcp-vector-structural", "main")
+            .expect("artifact");
+        let repo = tempfile::tempdir().expect("repo tempdir");
+        std::fs::write(
+            repo.path().join("lib.rs"),
+            "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
+        )
+        .expect("write fixture");
+        hylla_ingest::IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(
+            storage.clone(),
+            None,
+            hylla_blob_fs::FsBlobStore::new(
+                camino::Utf8PathBuf::from_path_buf(blobs.path().to_path_buf()).expect("utf8"),
+            ),
+        )
+        .with_structural_only()
+        .ingest(
+            &camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8"),
+            structural.clone(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("structural-only ingest");
+
+        let vector = |artifact: &ArtifactRef| SearchParams {
+            mode: Some(VectorMode { k: 64 }),
+            ..params_at("greet", artifact, "@LATEST")
+        };
+        let control = server
+            .run_search(vector(&embedded))
+            .await
+            .expect("the embedded artifact answers vector mode");
+        assert!(!control.items.is_empty(), "control: vectors answered");
+
+        let err = server
+            .run_search(vector(&structural))
+            .await
+            .expect_err("vector mode over a structural-only artifact refuses");
+        assert!(
+            matches!(&err, ToolError::StructuralOnlyArtifact { artifact } if *artifact == structural.to_string()),
+            "{err:?}"
+        );
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            wire.data.as_ref().and_then(|d| d.get("hylla_error")),
+            Some(&serde_json::json!("structural-only-artifact"))
+        );
+
+        let keyword = server
+            .run_search(params_at("greet", &structural, "@LATEST"))
+            .await
+            .expect("keyword search serves a structural-only artifact");
+        assert!(!keyword.items.is_empty(), "keyword found nothing");
     }
 
     /// Vector-mode wire hits carry each node's stored kind and name, so a

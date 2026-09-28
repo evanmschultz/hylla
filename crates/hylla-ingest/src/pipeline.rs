@@ -353,6 +353,25 @@ where
         /// forward — a summary is always embedded (DL-320 item 3).
         eligible_nodes: usize,
     },
+    /// The ingest was declared structural-only AND given a content-embedding
+    /// runtime. The two declarations contradict each other, and choosing
+    /// either would ingest something the caller did not ask for. Raised before
+    /// any read or write.
+    #[error(
+        "ingest refused: declared structural-only (no embeddings, no summaries) and also given a content-embedding route; declare one or the other"
+    )]
+    StructuralOnlyWithEmbedding,
+    /// A structural-only ingest over a graph whose current nodes carry vectors
+    /// or summaries. Publishing it would leave those vectors describing content
+    /// the new graph no longer claims, under an artifact labelled as having
+    /// none. Raised before any node is written.
+    #[error(
+        "ingest refused: {nodes} node(s) of the current graph carry embeddings or summaries, so a structural-only ingest cannot replace it; ingest with embeddings, or structural-only under a new artifact or branch"
+    )]
+    StructuralOnlyOverEmbedded {
+        /// Current nodes that carry, or owe, a content or summary vector.
+        nodes: usize,
+    },
     /// An embedding-stage failure after the mutating working-band reconciliation
     /// sweep. The exact sweep report travels with the error so cleanup cannot
     /// disappear merely because no successful [`IngestReport`] was returned.
@@ -675,6 +694,7 @@ where
     artifact_type: Option<ArtifactTypeCover>,
     skip_list: SkipList,
     plain_text: bool,
+    structural_only: bool,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
 }
@@ -717,9 +737,25 @@ where
             artifact_type: None,
             skip_list: SkipList::shipped(),
             plain_text: false,
+            structural_only: false,
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
+    }
+
+    /// Declares this ingest STRUCTURAL-ONLY (DL-320 item 4, DL-328): nodes and
+    /// edges only, no content embedding and no summary. Eligible content that
+    /// would otherwise refuse for want of an embedding declaration is published
+    /// vector-less, and every node it writes, plus the artifact's metadata,
+    /// carries the `structural_only` label so no reader takes the graph for an
+    /// embedded one.
+    ///
+    /// Refused at ingest time alongside [`Self::with_content_embedding`], and
+    /// over a graph whose nodes already carry vectors or summaries.
+    #[must_use]
+    pub fn with_structural_only(mut self) -> Self {
+        self.structural_only = true;
+        self
     }
 
     /// This ingest's plain-text declaration (DL-386 item 1). With it, a file
@@ -1120,6 +1156,9 @@ where
             report.files_ignored_by_call = left_out.ignored_by_call;
             report.not_read = left_out.not_read;
             report.plain_text = left_out.plain_text;
+            report.structural_only = self
+                .structural_only
+                .then(crate::report::StructuralOnlyReport::new);
             report
         })
     }
@@ -1143,6 +1182,9 @@ where
             publication_mapping,
             operation_identity,
         } = options;
+        if self.structural_only && self.content_embedding.is_some() {
+            return Err(IngestError::StructuralOnlyWithEmbedding);
+        }
         if let Some(mapping) = publication_mapping.as_ref()
             && mapping.snapshot != version
         {
@@ -1580,6 +1622,13 @@ where
                 prior_nodes.insert(node.core.id.clone(), node);
             }
         }
+        // Before any build or provider work, and before the first node write.
+        if self.structural_only {
+            let nodes = prior_nodes.values().filter(|n| carries_vectors(n)).count();
+            if nodes > 0 {
+                return Err(IngestError::StructuralOnlyOverEmbedded { nodes });
+            }
+        }
         let reader = Arc::new(StorageNodeLookup { nodes: prior_nodes });
 
         // One slot per walked file, keyed by walk index so results reassemble
@@ -1900,7 +1949,16 @@ where
         // built nodes are the earliest point eligibility is knowable. Rejecting
         // here also precedes the same-candidate checkpoint replay: a vectorless
         // candidate carrying eligible content must not replay either.
-        if self.content_embedding.is_none() {
+        //
+        // A DECLARED structural-only ingest is the one exception (DL-320 item
+        // 4): its nodes publish vector-less and every one says so. Labelled
+        // here, after the last node is built and before the request digest, so
+        // a checkpoint authenticates the labels it publishes.
+        if self.structural_only {
+            for node in &mut cs.nodes {
+                node.core.structural_only = true;
+            }
+        } else if self.content_embedding.is_none() {
             let eligible_nodes = eligible_content_count(&cs.nodes);
             if eligible_nodes > 0 {
                 return Err(IngestError::MissingEmbeddingDeclaration { eligible_nodes });
@@ -2477,6 +2535,7 @@ where
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 result_receipt,
                 split_label,
+                structural_only: self.structural_only,
             })
             .await
             .map_err(IngestError::CheckpointFinalize)?;
@@ -2525,6 +2584,21 @@ struct LeftOut {
     not_read: crate::not_read::NotRead,
     /// The plain-text split this call took, owed on every report it returns.
     plain_text: Option<crate::report::PlainTextReport>,
+}
+
+/// Whether a published node carries, or owes, a vector: a summary is always
+/// embedded (DL-320 item 3), and eligible content an embedding ingest wrote was
+/// embedded or refused. Only a node a structural-only ingest wrote owes none.
+fn carries_vectors(node: &hylla_model::Node) -> bool {
+    let summarized = node.enrichment.as_ref().is_some_and(|e| {
+        e.status == hylla_model::EnrichmentStatus::Enriched && !e.summary.is_empty()
+    });
+    let embedded_content = !node.core.structural_only
+        && matches!(
+            node.core.embedding_eligibility(),
+            hylla_model::EmbeddingEligibility::Eligible
+        );
+    summarized || embedded_content
 }
 
 /// The split label the artifact's metadata carries after this ingest: the
@@ -4036,6 +4110,212 @@ mod tests {
             .await
             .expect("vector probe");
         assert!(hits.is_empty(), "no eligible content, no vectors: {hits:?}");
+    }
+
+    fn eligible_rust_repo() -> TempDir {
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        dir
+    }
+
+    /// Every open node of the artifact paired with its label, so a failure
+    /// names the node that lost it.
+    async fn open_labels(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<(String, bool)> {
+        node_rows(storage, &Scope::Artifact(artifact.clone()), None)
+            .await
+            .iter()
+            .map(|n| (n.core.id.as_str().to_owned(), n.core.structural_only))
+            .collect()
+    }
+
+    /// DL-320 item 4: a DECLARED structural-only ingest publishes the eligible
+    /// content the undeclared path refuses (the control above), with no vector,
+    /// and every node, the artifact metadata and the report say so. A second
+    /// structural-only ingest over its own graph is allowed.
+    #[tokio::test]
+    async fn structural_only_graph_is_labelled() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/structural-only", "main").unwrap();
+        let storage = vector_store(NonZeroU32::new(2).unwrap()).await;
+        let (blobs, _bd) = blob_store();
+        let pl = pipeline(storage.clone(), blobs).with_structural_only();
+
+        let report = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("a declared structural-only ingest publishes eligible content");
+        assert!(report.embedding.is_vectorless(), "{report:?}");
+        assert_eq!(
+            report.structural_only,
+            Some(crate::report::StructuralOnlyReport::new()),
+            "{report:?}"
+        );
+        let labels = open_labels(&storage, &artifact).await;
+        assert_eq!(
+            u64::try_from(labels.len()).unwrap(),
+            report.nodes_written,
+            "every published node is read back: {labels:?}"
+        );
+        assert_eq!(
+            crate::embedding::eligible_content_count(
+                &node_rows(&storage, &Scope::Artifact(artifact.clone()), None).await
+            ),
+            2,
+            "the file and `f` carry eligible content, or this proves nothing"
+        );
+        assert!(
+            labels.iter().all(|(_, l)| *l),
+            "an unlabelled node: {labels:?}"
+        );
+        assert!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only,
+            "the artifact metadata must say it holds no embeddings"
+        );
+        let hits = Storage::vector(&storage)
+            .expect("vector capability")
+            .top_k(
+                &[0.0, 0.0],
+                NonZeroU32::new(8).unwrap(),
+                Some(&Scope::Artifact(artifact.clone())),
+            )
+            .await
+            .expect("vector probe");
+        assert!(hits.is_empty(), "structural-only wrote a vector: {hits:?}");
+
+        let again = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("structural-only over its own graph is allowed");
+        assert!(again.structural_only.is_some(), "{again:?}");
+        assert!(
+            open_labels(&storage, &artifact)
+                .await
+                .iter()
+                .all(|(_, l)| *l)
+        );
+    }
+
+    /// Declaring structural-only AND an embedding route is a contradiction the
+    /// pipeline refuses before it reads or writes anything.
+    #[tokio::test]
+    async fn structural_only_with_an_embedding_route_refuses_before_any_write() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/structural-contradiction", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let error = embedding_pipeline(storage.clone(), blobs)
+            .with_structural_only()
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("both declarations must refuse");
+        assert!(
+            matches!(error, IngestError::StructuralOnlyWithEmbedding),
+            "{error:?}"
+        );
+        assert!(
+            all_committed_rows(&storage, &Scope::Artifact(artifact))
+                .await
+                .is_empty()
+        );
+    }
+
+    /// A structural-only ingest over an EMBEDDED graph refuses before any node
+    /// is written, counting the nodes that carry vectors, and the embedded
+    /// graph and its metadata stay exactly as they were.
+    #[tokio::test]
+    async fn structural_only_over_an_embedded_graph_refuses_and_keeps_it() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/structural-over-embedded", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        embedding_pipeline(storage.clone(), blobs)
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("embedded ingest");
+        let before = open_labels(&storage, &artifact).await;
+        assert!(before.iter().all(|(_, l)| !*l), "{before:?}");
+
+        let (blobs, _bd2) = blob_store();
+        let error = pipeline(storage.clone(), blobs)
+            .with_structural_only()
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect_err("structural-only must not replace an embedded graph");
+        assert!(
+            // The file node and `f`: the artifact node carries no content.
+            matches!(error, IngestError::StructuralOnlyOverEmbedded { nodes } if nodes == 2),
+            "{error:?}"
+        );
+        assert_eq!(open_labels(&storage, &artifact).await, before);
+        let meta = Storage::get_artifact(&storage, &artifact)
+            .await
+            .expect("artifact metadata");
+        assert!(!meta.structural_only, "{meta:?}");
+        assert_eq!(meta.latest_version, Snapshot::committed(1).unwrap());
+    }
+
+    /// An embedding ingest over a structural-only graph embeds every eligible
+    /// node and clears every label, on the nodes and on the artifact.
+    #[tokio::test]
+    async fn an_embedding_ingest_over_a_structural_graph_clears_every_label() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/embedded-over-structural", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        pipeline(storage.clone(), blobs)
+            .with_structural_only()
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("structural-only ingest");
+        // Precondition: there are labels to clear.
+        assert!(
+            open_labels(&storage, &artifact)
+                .await
+                .iter()
+                .all(|(_, l)| *l)
+        );
+        assert!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only
+        );
+
+        let (blobs, _bd2) = blob_store();
+        let report = embedding_pipeline(storage.clone(), blobs)
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("embedding ingest over a structural graph");
+        assert_eq!(report.structural_only, None, "{report:?}");
+        let labels = open_labels(&storage, &artifact).await;
+        assert!(
+            labels.iter().all(|(_, l)| !*l),
+            "a label survived: {labels:?}"
+        );
+        assert!(
+            !Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only
+        );
+        let hits = Storage::vector(&storage)
+            .expect("vector capability")
+            .top_k(
+                &vec![1.0; crate::testing::dimension().get() as usize],
+                NonZeroU32::new(16).unwrap(),
+                Some(&Scope::Artifact(artifact)),
+            )
+            .await
+            .expect("vector probe");
+        assert!(!hits.is_empty(), "the embedding ingest wrote no vector");
     }
 
     /// An open edit session OUTRANKS the vectorless-declaration reject, and the
