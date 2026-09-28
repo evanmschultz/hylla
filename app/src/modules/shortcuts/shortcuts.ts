@@ -1,5 +1,6 @@
 import { IS_MAC, MOD_PROP } from "@/lib/platform";
 import { VIEW_NAME } from "@/lib/viewNames";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 
 /**
  * Single source of truth for keyboard shortcuts.
@@ -266,7 +267,8 @@ export const SHORTCUTS: Shortcut[] = [
   {
     id: "agent.focusAttention",
     label: "Jump to agent needing attention",
-    group: "AI",
+    // Coding agents run in terminal tabs; the AI group is the in-app chat's.
+    group: "Terminal",
     defaultBindings: [{ [MOD_PROP]: true, shift: true, key: "a" }],
   },
   {
@@ -390,6 +392,27 @@ export const SHORTCUTS: Shortcut[] = [
     defaultBindings: [{ ctrl: true, key: " " }],
   },
 ];
+
+/**
+ * Shortcuts whose only target is the in-app AI chat. A build without the chat
+ * leaves them unbound and unlisted, so no key or settings row leads to it.
+ */
+export const AI_CHAT_SHORTCUTS: ReadonlySet<ShortcutId> = new Set([
+  "ai.toggle",
+  "ai.toggleMini",
+  "ai.askSelection",
+  "editor.aiComplete",
+  "terminal.toggleInput",
+]);
+
+/**
+ * Whether this build binds and lists the shortcut. The key dispatcher and the
+ * Settings list both ask here, so a hidden chat shortcut can neither fire nor
+ * hold a key a user gives to a listed one.
+ */
+export function shortcutOnThisBuild(id: ShortcutId): boolean {
+  return AI_CHAT_ON_THIS_BUILD || !AI_CHAT_SHORTCUTS.has(id);
+}
 
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   "General",
