@@ -480,6 +480,21 @@ impl From<IngestToolError> for rmcp::ErrorData {
                         Some(typed_data("type_does_not_cover", refusal)),
                     );
                 }
+                IngestError::PlainTextNeedsSplitSize(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("plain_text_needs_split_size", refusal)),
+                    );
+                }
+                // The file, the ignore list or the declared size fixes each of
+                // these, and every message names the file and the fix.
+                IngestError::TextRoute(_)
+                | IngestError::Split(_)
+                | IngestError::Build(hylla_ingest::RunFileError::DocLoad(
+                    hylla_ingest::builder::docload::DocLoadBuildError::Chunk { .. },
+                )) => {
+                    return rmcp::ErrorData::invalid_params(message, None);
+                }
                 _ => {}
             }
         }
@@ -910,7 +925,7 @@ const NOT_READ_FILES_NAMED: usize = 20;
 /// mirrors [`hylla_ingest::NotReadGroup`], with the file list folded.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NotReadGroupDto {
-    /// `never_ingested` (`.env`), `skip_list`, `hidden`, `build_surface` or
+    /// `never_ingested` (an env file), `skip_list`, `hidden`, `build_surface` or
     /// `dependency_data` (a lockfile).
     pub reason: &'static str,
     /// `true` when another reader ingests these files (`build_surface`,
@@ -3158,6 +3173,59 @@ mod tests {
             rmcp::ErrorData::from(err).code,
             rmcp::model::ErrorCode::INVALID_PARAMS
         );
+    }
+
+    /// Every split refusal is fixed by the caller — a declared size, the
+    /// ignore list, or the file — so each renders as their input, and the
+    /// missing-size refusal carries its file list as typed data.
+    #[test]
+    fn split_refusals_are_invalid_params() {
+        let over = || hylla_ingest::ClusterOverSize {
+            at_byte: 3,
+            chars: 5,
+            limit: 4,
+        };
+        let missing = IngestToolError::from(IngestError::<DocLoadError>::PlainTextNeedsSplitSize(
+            hylla_ingest::PlainTextNeedsSplitSize {
+                files: vec![Utf8PathBuf::from("notes.txt")],
+            },
+        ));
+        let wire = rmcp::ErrorData::from(missing);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = wire.data.expect("typed data");
+        assert_eq!(data["type"], "plain_text_needs_split_size", "{data}");
+        assert_eq!(data["files"], serde_json::json!(["notes.txt"]), "{data}");
+
+        let unit =
+            NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").expect("artifact"))
+                .segment("a.rs")
+                .build();
+        let cases = [
+            (
+                "a unit over the size",
+                IngestError::<DocLoadError>::Split(hylla_ingest::SplitError::ClusterOverSize {
+                    unit,
+                    source: over(),
+                }),
+            ),
+            (
+                "a PDF page over the size",
+                IngestError::<DocLoadError>::Build(hylla_ingest::RunFileError::DocLoad(
+                    hylla_ingest::builder::docload::DocLoadBuildError::Chunk {
+                        path: Utf8PathBuf::from("paper.pdf"),
+                        page: 2,
+                        source: over(),
+                    },
+                )),
+            ),
+        ];
+        for (case, err) in cases {
+            assert_eq!(
+                rmcp::ErrorData::from(IngestToolError::from(err)).code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "{case}"
+            );
+        }
     }
 
     /// A refusal the caller cannot act on is as bad as a silent one: it must

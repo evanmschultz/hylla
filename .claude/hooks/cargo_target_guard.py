@@ -1,4 +1,5 @@
-"""Refuse a cargo invocation whose build artefacts would land outside the declared scratch root.
+"""Refuse a cargo invocation whose build artefacts would land outside the declared scratch root, or
+that compiles with no CPU bound.
 
 Build output outside CASCADE_SCRATCH_ROOT is invisible to `reap.py sweep` and fills the boot disk; a
 rule in a brief did not stop agents building into session scratch, so the rule sits at the tool call.
@@ -26,8 +27,21 @@ each directory from the cwd up, then CARGO_HOME (`config` over `config.toml` whe
 `include`s followed, the deepest string per key winning. Its `build.target-dir` must land inside
 the root, and a `build.build-dir` or `build.artifact-dir` any config sets must too.
 
-REFUSED as undecidable or as removing coverage: an assignment of CARGO_HOME; `unset`, `export -n` or
-`env -u` of CARGO_HOME or a TARGET_VARS name; `env -i` / `env -`; a cwd the tool call did not name;
+A COMPILING INVOCATION MUST NAME A JOB BOUND. Cargo defaults to one job per core, so every lane
+demands the whole machine and N lanes thrash it. Every invocation that can start rustc (anything
+but the read-only commands and NON_COMPILING_SUBS; an unknown subcommand counts) needs
+CARGO_BUILD_JOBS on the command or in the environment, a whole number from 1 to the core count,
+and any `-j`/`--jobs` (also inside a short-flag cluster), `--config build.jobs=<n>` or
+`--build-jobs` it passes must be one too, since each outranks the variable. Inside nextest's own
+words (`cargo nextest`, and `cargo llvm-cov ... nextest` wherever `nextest` stands) `-j` is test
+threads; when that `nextest` may be an llvm-cov option's value, `-j` there is checked too. Every
+`--config` must be KEY=VALUE with a key cargo documents (CONFIG_KEYS), and must name no existing
+file, since cargo reads a file of that name instead; any `unset`, `env -u`, `export -n` or
+`declare`/`typeset`/`local +x` of CARGO_BUILD_JOBS on the line is refused as unreadable.
+
+REFUSED as undecidable or as removing coverage: an assignment of CARGO_HOME; `unset`, `export -n`,
+`declare +x` or `env -u` of CARGO_HOME or a TARGET_VARS name; `env -i` / `env -`; a cwd the tool
+call did not name; a `--config` naming an existing file, or given after a relocation;
 `cd` / `pushd` / `popd` / `env -C` / `cargo -C` with no target-dir override; an unreadable config; a
 command name built from a value this cannot evaluate; `eval` of a runtime value; `arch -c` /
 `arch -d` as for `env -i` / `env -u`; a shell reading its
@@ -41,7 +55,7 @@ KNOWN OPEN, and this list is the ones that have been LOOKED FOR, never a proof t
   standing for the name (`carg? build`);
 - an assignment credited without proving it reaches cargo: `CARGO_TARGET_DIR=<in-root>; cargo build`
   is allowed although a bare assignment is not exported, and a prefix assignment binds only the one
-  command it prefixes;
+  command it prefixes; CARGO_BUILD_JOBS is credited the same way;
 - an assignment made by `read` or `printf -v` (of CARGO_TARGET_DIR, CARGO_ALIAS_*, any name) is not
   seen;
 - a command name known only at runtime is denied even when it cannot be cargo; loosening it is owed
@@ -90,6 +104,14 @@ CARGO_WORD = re.compile(r"(?:^|[^\w.-])(?:[\w./-]*/)?cargo(?:-[a-z][a-z0-9-]*)?(
 CARGO_BIN = re.compile(r"cargo(?:-[a-z][a-z0-9-]*)?")
 READ_ONLY_SUBS = frozenset({"fmt", "locate-project", "--version", "-V", "--help", "-h", "--list"})
 READ_ONLY_BINS = frozenset({"cargo-fmt"})
+# Built-ins that write artefacts or state but never start rustc, so they need a target dir and no
+# job bound. `package` and `publish` are absent: both verify by building.
+NON_COMPILING_SUBS = frozenset({
+    "add", "clean", "config", "fetch", "generate-lockfile", "git-checkout", "help", "info", "init",
+    "locate-project", "login", "logout", "metadata", "new", "owner", "pkgid", "read-manifest",
+    "remove", "report", "search", "tree", "uninstall", "update", "vendor", "verify-project",
+    "version", "yank"})
+JOBS_VAR = "CARGO_BUILD_JOBS"
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 ASSIGN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 RESERVED = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for",
@@ -128,6 +150,8 @@ WRAPPERS = {
 # Wrappers whose single-dash options are whole words, never clusters of letters.
 WORD_OPTION_WRAPPERS = frozenset({"arch"})
 RELOCATORS = frozenset({"cd", "pushd", "popd"})
+# Builtins whose `+x` un-exports a name (bash `declare`/`typeset`/`local`, zsh `typeset`).
+UNEXPORTERS = frozenset({"declare", "typeset", "local"})
 MAX_DEPTH = 8
 
 
@@ -472,6 +496,8 @@ class Analysis:
         self.relocates = False
         self.env_cleared = False
         self.unset = set()
+        self.expanded = []        # invocations with aliases expanded, once the target rule ran
+        self.assigned = {}        # the command's own assignments
 
 
 def _substitutions(body):
@@ -598,6 +624,12 @@ def _dispatch(argv, assigned, out, depth):
         return
     if base == "export" and "-n" in args:
         out.unset.update(a for a in args if not _is_option(a))
+        return
+    if base in UNEXPORTERS:
+        # `+x` (alone or in a cluster such as `+rx`) takes the export attribute away, so cargo no
+        # longer sees the name, exactly as after `unset`.
+        if any(a[:1] == "+" and "x" in a[1:] for a in args):
+            out.unset.update(a.split("=", 1)[0] for a in args if a[:1] not in ("-", "+"))
         return
     if base == "eval":
         _analyze(" ".join(args), assigned, out, depth + 1)
@@ -1114,15 +1146,272 @@ def _read_only(name, args):
     return bool(rest) and rest[0] in READ_ONLY_SUBS
 
 
+def _compiles(name, args):
+    """Whether this invocation can start rustc. An unknown subcommand counts: an external
+    `cargo-<x>` may build, and refusing a command that does not costs one assignment."""
+    if name != "cargo":
+        return name not in READ_ONLY_BINS
+    sub, _ = _subcommand(args)
+    return sub is not None and sub not in READ_ONLY_SUBS and sub not in NON_COMPILING_SUBS
+
+
+def _jobs_problem(value):
+    """Why `value` is not a job bound, or None."""
+    cores = os.cpu_count() or 1
+    # Cargo reads a negative count as "all cores but N" and `default` as every core: no bound.
+    if not value.isdigit() or not 1 <= int(value) <= cores:
+        return f"{value!r} is not a whole number from 1 to {cores}, the cores here"
+    return None
+
+
+# Cargo's short options that take a value: in a cluster, the rest of the word after one is its
+# value, so a `j` there is not the job flag.
+SHORT_VALUE_OPTS = frozenset("pFZCj")
+CONFIG_JOBS = re.compile(r"\s*build\s*\.\s*jobs\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"']*)\s*")
+# A `--config` value read as KEY=VALUE: bare dotted key segments only. A quoted segment
+# (`build."jobs"`, which cargo reads as build.jobs) does not match and so is refused.
+CONFIG_KEY_VALUE = re.compile(r"\s*([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)\s*=.*", re.S)
+
+
+def _keys(*specs):
+    """Dotted keys from specs such as `build.{jobs,target}`; `*` stands for a user-chosen name."""
+    out = set()
+    for spec in specs:
+        head, brace, rest = spec.partition("{")
+        names = rest.rstrip("}").split(",") if brace else [""]
+        out.update(tuple((head + n).split(".")) for n in names)
+    return out
+
+
+_PROFILE = ("inherits", "opt-level", "debug", "split-debuginfo", "strip", "debug-assertions",
+            "overflow-checks", "lto", "panic", "incremental", "codegen-units", "rpath")
+# Every key the cargo configuration reference documents (Context7 /websites/doc_rust-lang_cargo,
+# reference/config.html, source-replacement.html, registries.html). `alias.*` is left out: the
+# target rule refuses it, since an alias can turn any subcommand into a build.
+CONFIG_KEYS = _keys(
+    "paths",
+    "build.{warnings,jobs,rustc,rustc-wrapper,rustc-workspace-wrapper,rustdoc,target,target-dir,"
+    "build-dir,rustflags,rustdocflags,incremental,dep-info-basedir}",
+    "credential-alias.*", "doc.browser", "env.*", "env.*.{value,force,relative}",
+    "future-incompat-report.frequency", "cache.auto-clean-frequency", "cargo-new.vcs",
+    "http.{debug,proxy,ssl-version,timeout,low-speed-limit,cainfo,proxy-cainfo,check-revoke,"
+    "multiplexing,user-agent}", "http.ssl-version.{max,min}",
+    "install.root", "net.{retry,git-fetch-with-cli,offline}", "net.ssh.known-hosts",
+    "patch.*.*.{path,git,branch,tag,rev,version,package,registry}",
+    "profile.*.{" + ",".join(_PROFILE) + "}",
+    "profile.*.build-override.{" + ",".join(_PROFILE) + "}",
+    "profile.*.package.*.{" + ",".join(_PROFILE) + "}",
+    "resolver.{lockfile-path,incompatible-rust-versions}",
+    "registries.*.{index,token,credential-provider,protocol}",
+    "registry.{default,credential-provider,token,global-credential-providers}",
+    "source.*.{replace-with,registry,local-registry,directory,git,branch,tag,rev}",
+    "target.*.{linker,runner,rustflags,rustdocflags}",
+    "term.{quiet,verbose,color,hyperlinks,unicode}",
+    "term.progress.{when,width,term-integration}")
+
+
+def _documented(key):
+    parts = key.split(".")
+    return any(len(k) == len(parts) and all(s in ("*", p) for s, p in zip(k, parts))
+               for k in CONFIG_KEYS)
+
+
+def _config_values(args):
+    """Every `--config` value in `args`, up to `--`."""
+    for i, a in enumerate(args):
+        if a == "--":
+            return
+        if a == "--config":
+            yield args[i + 1] if i + 1 < len(args) else ""
+        elif a.startswith("--config="):
+            yield a[len("--config="):]
+
+
+def _config_jobs(value):
+    """(the job count a `--config` value sets or None, why it cannot be read or None).
+
+    Only KEY=VALUE with a documented key is read. Anything else may be a config FILE (cargo tries
+    the argument as a path first), whose `build.jobs` this does not read and which outranks
+    CARGO_BUILD_JOBS.
+    """
+    m = CONFIG_KEY_VALUE.fullmatch(value)
+    if not m:
+        return None, (f"`--config {value}` is not KEY=VALUE, so it may be a config file whose "
+                      "build.jobs is not read here")
+    key = re.sub(r"\s+", "", m.group(1))
+    if not _documented(key):
+        return None, (f"`--config {value}` sets `{key}`, which is no key cargo documents, so it "
+                      "may be a config file whose build.jobs is not read here")
+    if key != "build.jobs":
+        return None, None
+    jobs = CONFIG_JOBS.fullmatch(value)
+    if not jobs:
+        return None, f"`--config {value}` sets a job count in a shape this cannot read"
+    return _unquote(jobs.group(1)), None
+
+
+# cargo-llvm-cov flags that take no value, so a `nextest` right after one is the subcommand
+# (measured with cargo-llvm-cov 0.9.1: `--release nextest`, `--no-report nextest`, `-v nextest`).
+LLVM_COV_BARE_FLAGS = frozenset({"--release", "--no-report", "-v", "--verbose", "-q", "--quiet"})
+
+
+def _nextest_at(name, args):
+    """(index where nextest's own words begin, whether that `nextest` is surely the subcommand), or
+    (None, False) when nextest does not run.
+
+    `cargo llvm-cov` takes its options before `nextest` too and still hands nextest's
+    `--build-jobs` on to cargo (measured with cargo-llvm-cov 0.9.1 `-v`). A `nextest` that follows
+    an llvm-cov option this cannot read may be that option's VALUE, so it is not sure.
+    """
+    if name == "cargo-nextest":
+        return 0, True
+    sub, k = _subcommand(args)
+    if sub == "nextest":
+        return k + 1, True
+    if sub != "llvm-cov":
+        return None, False
+    for j in range(k + 1, len(args)):
+        if args[j] == "--":
+            break
+        if args[j] == "nextest":
+            prev = args[j - 1]
+            sure = (j == k + 1 or not _is_option(prev) or "=" in prev
+                    or prev in LLVM_COV_BARE_FLAGS)
+            return j + 1, sure
+    return None, False
+
+
+def _cargo_jobs(a, nxt):
+    """The job counts one word of a cargo argv passes with `-j`/`--jobs`."""
+    if a == "--jobs":
+        return [nxt]
+    if a.startswith("--jobs="):
+        return [a[len("--jobs="):]]
+    if a[:1] == "-" and a[1:2] not in ("", "-"):
+        # A short flag or a cluster (`-rj12`, `-vj 12`): clap reads the `j` inside it.
+        for k in range(1, len(a)):
+            if a[k] == "j":
+                return [a[k + 1:] or nxt]
+            if a[k] in SHORT_VALUE_OPTS:
+                break
+    return []
+
+
+def _job_flags(name, args):
+    """([job counts `args` pass by flag, as texts], why a job setting cannot be read or None).
+
+    The flag and `--config build.jobs` both outrank CARGO_BUILD_JOBS. Inside nextest's words `-j`
+    is its TEST thread count, so there only `--build-jobs` bounds the build; `--build-jobs` is read
+    wherever it appears. Every `--config` must be KEY=VALUE with a documented key.
+    """
+    start, sure = _nextest_at(name, args)
+    out = []
+    for value in _config_values(args):
+        jobs, why = _config_jobs(value)
+        if why:
+            return out, f"{why}, and it outranks CARGO_BUILD_JOBS"
+        if jobs is not None:
+            out.append(jobs)
+    for i, a in enumerate(args):
+        if a == "--":
+            break
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a == "--config":
+            continue
+        if a == "--build-jobs":
+            out.append(nxt)
+        elif a.startswith("--build-jobs="):
+            out.append(a[len("--build-jobs="):])
+        elif start is None or i < start or not sure:
+            out.extend(_cargo_jobs(a, nxt))
+    return out, None
+
+
+def jobs_refusal(invocations, found, assigned):
+    """Why a compiling invocation here runs without a CPU bound, or None.
+
+    Cargo defaults to one job per core, so every lane that compiles demands the whole machine and
+    N lanes thrash it. CARGO_BUILD_JOBS on the command or in the environment is the bound.
+    """
+    compiling = [(n, a) for n, a in invocations if _compiles(n, a)]
+    if not compiling:
+        return None
+    fix = (f"Set {JOBS_VAR}=<n> on the command (`lanes.py env <job>` prints the lane's share) so "
+           "N lanes do not each demand every core.")
+    for name, args in compiling:
+        values, unreadable = _job_flags(name, args)
+        if unreadable:
+            return f"{unreadable}. {fix}"
+        for value in values:
+            why = _jobs_problem(value)
+            if why:
+                return f"`{name}` is given a job count {why}. {fix}"
+    if JOBS_VAR in found.unset:
+        # Whether the removal runs before or after an assignment on the same line is not read, and
+        # `X=4 env -u X cargo` removes the very bound it names.
+        return (f"this command unsets {JOBS_VAR}, so whether cargo still sees a bound cannot be "
+                f"read. {fix}")
+    if JOBS_VAR in assigned:
+        value = assigned[JOBS_VAR]
+        if value is None:
+            return f"{JOBS_VAR} holds a value this cannot evaluate. {fix}"
+    elif JOBS_VAR in os.environ:
+        value = os.environ[JOBS_VAR]
+    else:
+        return (f"this cargo command compiles and names no {JOBS_VAR}: cargo then runs one job per "
+                f"core. {fix}")
+    why = _jobs_problem(value.strip())
+    return f"{JOBS_VAR}={why}. {fix}" if why else None
+
+
 def refusal(command, cwd):
     """Why this command must not run, or None."""
+    why, invocations, found, assigned = _target_refusal(command, cwd)
+    if why or not invocations:
+        return why
+    return jobs_refusal(invocations, found, assigned)
+
+
+def _target_refusal(command, cwd):
+    """(why the build lands outside the root or None, the cargo invocations, the analysis, the
+    command's assignments)."""
     try:
         found = analyze(command)
     except Undecidable as e:
         if not CARGO_WORD.search(command):
-            return None
+            return None, [], None, {}
         return (f"this command names cargo and cannot be read ({e}), so whether it builds is "
-                f"undecidable. Rewrite it plainly with {VAR}=<root>/hylla-gate-lane-<lane>.")
+                f"undecidable. Rewrite it plainly with {VAR}=<root>/hylla-gate-lane-<lane>."), \
+            [], None, {}
+    why = _target_verdict(command, cwd, found)
+    return why, found.expanded, found, found.assigned
+
+
+def _config_file_problem(value, cwd, relocates):
+    """Why a `--config` value may be read as a config FILE, or None.
+
+    Cargo tries the argument as a path before it parses KEY=VALUE, so `j=.toml` or even
+    `net.retry=3` is a file when one of that name exists (measured: a `j=.toml` holding
+    `[build] jobs = 0` failed on the 0 under CARGO_BUILD_JOBS=4). Its contents are not read here,
+    and a config file can set build.target-dir and build.jobs.
+    """
+    fix = "Pass the setting itself as KEY=VALUE, from a dir holding no file of that name."
+    if UNKNOWN in value:
+        return f"`--config` is given a value this cannot evaluate, which may name a file. {fix}"
+    if relocates:
+        return (f"`--config {value}` runs after the working directory moves, so whether it names "
+                f"a config file there cannot be read. {fix}")
+    if not cwd:
+        return f"`--config {value}` may name a file, and the tool call named no cwd. {fix}"
+    for path in {value, os.path.expanduser(value)}:
+        full = os.path.join(cwd, path)
+        if os.path.lexists(full):
+            return (f"`--config {value}` names an existing file ({full}), which cargo reads as a "
+                    f"config file whose build.target-dir and build.jobs are not read here. {fix}")
+    return None
+
+
+def _target_verdict(command, cwd, found):
     if found.undecidable:
         return (f"whether this command runs cargo cannot be read: {found.undecidable[0]}. Name the "
                 f"program literally, with {VAR}=<root>/hylla-gate-lane-<lane>.")
@@ -1134,6 +1423,7 @@ def refusal(command, cwd):
         return None
     root, root_error = _scratch_root()
     assigned = _assignments(command)
+    found.assigned = assigned
     named = overrides(command, assigned)
     invocations = []
     for name, args in found.invocations:
@@ -1149,6 +1439,7 @@ def refusal(command, cwd):
                 if any(a == "-C" or a.startswith("-C") or a.startswith("--chdir") for a in added):
                     found.relocates = True
         invocations.append((name, args))
+    found.expanded = invocations
     for source, target, why in named:
         if why:
             return (f"{source} could not be resolved: {why}. Pass it as a literal absolute "
@@ -1166,6 +1457,12 @@ def refusal(command, cwd):
                     f"Use {root}/hylla-gate-lane-<lane> (or -mut-<unit>).")
     if all(_read_only(name, args) for name, args in invocations):
         return None
+    for name, args in invocations:
+        if not _read_only(name, args):
+            for value in _config_values(args):
+                why = _config_file_problem(value, cwd, found.relocates)
+                if why:
+                    return why
     if HOME_VAR in assigned:
         return (f"this command assigns {HOME_VAR}, which moves the config cargo reads and so where "
                 f"it builds. Drop the assignment, or set {VAR} under the scratch root.")

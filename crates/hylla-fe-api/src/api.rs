@@ -148,6 +148,9 @@ impl IntoResponse for FeError {
             | FeError::LanguageServerMissing(_)
             | FeError::Unparseable(_)
             | FeError::TypeDoesNotCover(_)
+            | FeError::TextRoute(_)
+            | FeError::PlainTextNeedsSplitSize(_)
+            | FeError::Split(_)
             | FeError::CallIgnore(_)
             // Same class: a prompt body this corpus declares it wants and does
             // not hold is the OPERATOR's to write, and the message names the
@@ -194,6 +197,10 @@ impl FeError {
             }
             FeError::TypeDoesNotCover(refusal) => {
                 body["type_does_not_cover"] =
+                    serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            FeError::PlainTextNeedsSplitSize(refusal) => {
+                body["plain_text_needs_split_size"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
             }
             _ => {}
@@ -339,6 +346,9 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
         IngestError::Unparseable(refusal) => FeError::Unparseable(refusal),
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
+        IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
+        IngestError::PlainTextNeedsSplitSize(refusal) => FeError::PlainTextNeedsSplitSize(refusal),
+        IngestError::Split(refusal) => FeError::Split(refusal),
         // The only gate this host installs is [`PromptProfileGate`]'s, and it
         // runs on memory after the walk: every refusal it raises is about the
         // declaration, never a store fault.
@@ -1957,6 +1967,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -1996,6 +2007,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
                     latest_version: Snapshot::new(1),
+                    split_label: None,
                 },
             )
             .await
@@ -3616,6 +3628,72 @@ mod tests {
             )),
             "body carries the pasteable remedy, got {message}"
         );
+    }
+
+    /// A text-route, missing-size or split refusal is fixed by the caller —
+    /// the file, the ignore list or a declared size — so each maps to its own
+    /// variant and answers 400, and the missing-size refusal carries its file
+    /// list as data beside the message.
+    #[tokio::test]
+    async fn text_route_and_split_refusals_are_the_callers_to_fix() {
+        let over = || hylla_ingest::ClusterOverSize {
+            at_byte: 3,
+            chars: 5,
+            limit: 4,
+        };
+        let unit = NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").unwrap())
+            .segment("a.rs")
+            .build();
+        let cases: [(&str, IngestError<CodeOnlyDocLoadError>); 3] = [
+            (
+                "text route",
+                IngestError::TextRoute(hylla_ingest::TextRouteRefusal {
+                    failures: vec![hylla_ingest::builder::plain::TextRouteError::NotJsonLine {
+                        path: "rows.jsonl".into(),
+                        line: 2,
+                        reason: "EOF".into(),
+                    }],
+                }),
+            ),
+            (
+                "no split size",
+                IngestError::PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize {
+                    files: vec!["notes.txt".into()],
+                }),
+            ),
+            (
+                "split",
+                IngestError::Split(hylla_ingest::SplitError::ClusterOverSize {
+                    unit,
+                    source: over(),
+                }),
+            ),
+        ];
+        for (case, ingest_error) in cases {
+            let error = map_code_ingest_error(ingest_error);
+            assert!(
+                matches!(
+                    (case, &error),
+                    ("text route", FeError::TextRoute(_))
+                        | ("no split size", FeError::PlainTextNeedsSplitSize(_))
+                        | ("split", FeError::Split(_))
+                ),
+                "{case}: mapped to {error:?}"
+            );
+            let body = error.wire_body();
+            assert_eq!(
+                error.into_response().status(),
+                StatusCode::BAD_REQUEST,
+                "{case}"
+            );
+            if case == "no split size" {
+                assert_eq!(
+                    body["plain_text_needs_split_size"]["files"],
+                    serde_json::json!(["notes.txt"]),
+                    "{body}"
+                );
+            }
+        }
     }
 
     /// Every OTHER variant keeps the status it had before the explicit

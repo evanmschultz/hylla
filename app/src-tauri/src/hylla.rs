@@ -1093,6 +1093,7 @@ mod tests {
                     &ArtifactMeta {
                         display_name: "persist".to_string(),
                         latest_version: Snapshot::new(1),
+                        split_label: None,
                     },
                 )
                 .await
@@ -1718,6 +1719,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
                     latest_version: Snapshot::new(1),
+                    split_label: None,
                 },
             )
             .await

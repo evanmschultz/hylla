@@ -422,6 +422,7 @@ mod tests {
             &ArtifactMeta {
                 display_name: "must not land".to_owned(),
                 latest_version: c1,
+                split_label: None,
             },
         )
         .await
@@ -457,6 +458,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "unrelated".to_owned(),
                     latest_version: c1,
+                    split_label: None,
                 },
             )
             .await
@@ -472,6 +474,7 @@ mod tests {
                 request_digest: request.request_digest,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 result_receipt: vec![9, 8, 7],
+                split_label: None,
             })
             .await
             .expect("finalize");
@@ -484,6 +487,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "allowed after finalize".to_owned(),
                     latest_version: c1,
+                    split_label: None,
                 },
             )
             .await
@@ -514,6 +518,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "epoch drift".to_owned(),
                     latest_version: c1,
+                    split_label: None,
                 },
             )
             .await
@@ -601,6 +606,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "headed".to_owned(),
                     latest_version: c1,
+                    split_label: None,
                 },
             )
             .await
@@ -704,6 +710,7 @@ mod tests {
             &ArtifactMeta {
                 display_name: "must roll back".to_owned(),
                 latest_version: c1,
+                split_label: None,
             },
         )
         .await

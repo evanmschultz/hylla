@@ -59,6 +59,15 @@ pub enum CoordinatorError {
     /// operate on, distinct from a drift reject.
     #[error("target does not exist: {path:?}")]
     NotFound { path: String },
+    /// The op names an env file: `.env`, any `*.env` or any `.env.*`
+    /// (DL-405, DL-408). Its bytes may be secrets, and a GDD write folds what
+    /// it writes into the graph, so no leg creates, edits, moves or deletes
+    /// one. Refused before any write: nothing is touched. `.env.example` is
+    /// not barred.
+    #[error(
+        "{path:?} is an env file (`.env`, `*.env` or `.env.*`), which GDD never writes: it may hold secrets. Only `.env.example` is allowed. Nothing was written"
+    )]
+    NeverIngested { path: String },
     /// Any other bage session failure (format/lint/parse/IO/WAL, a recovery
     /// that could not run) — passed through unwrapped so a caller can branch
     /// on `SessionError`'s own variants. bage undid the op in full, so the
@@ -187,6 +196,21 @@ fn classify(err: SessionError, path: &str) -> CoordinatorError {
 
 fn session_over(wal_dir: PathBuf) -> Session {
     Session::new(Box::new(Adapter::new()), Box::new(XxHasher), wal_dir)
+}
+
+/// Refuses the op when any path it touches is an env file (DL-405, DL-408). Every
+/// write op calls this first, so the refusal precedes bage's WAL, its lock
+/// and the disk.
+fn refuse_env(paths: &[&str]) -> Result<(), CoordinatorError> {
+    match paths
+        .iter()
+        .find(|path| hylla_model::is_never_ingested(camino::Utf8Path::new(path)))
+    {
+        Some(path) => Err(CoordinatorError::NeverIngested {
+            path: (*path).to_owned(),
+        }),
+        None => Ok(()),
+    }
 }
 
 fn residue_list(residue: &[Residue]) -> String {
@@ -327,6 +351,7 @@ impl Coordinator {
         new_text: impl Into<String>,
     ) -> Result<AppliedEdit, CoordinatorError> {
         let locator = resolver.locate(node_id)?;
+        refuse_env(&[locator.file_path.as_str()])?;
         let edit = region::Edit {
             region: locator_to_region(&locator),
             new_text: new_text.into(),
@@ -370,6 +395,7 @@ impl Coordinator {
     /// written. [`CoordinatorError::LandedWalNotCleared`] means the file was
     /// created; [`CoordinatorError::LeftBehind`] names what the undo left.
     pub fn create_file(&self, path: &str, content: &str) -> Result<EditResult, CoordinatorError> {
+        refuse_env(&[path])?;
         self.session
             .create_file(path, content, None)
             .map_err(|e| classify(e, path))
@@ -435,6 +461,7 @@ impl Coordinator {
         path: &str,
         expected_raw_hash: &str,
     ) -> Result<DeleteResult, CoordinatorError> {
+        refuse_env(&[path])?;
         self.session
             .delete_file(path, expected_raw_hash)
             .map_err(|e| classify(e, path))
@@ -456,6 +483,7 @@ impl Coordinator {
         to: &str,
         expected_raw_hash: &str,
     ) -> Result<MoveResult, CoordinatorError> {
+        refuse_env(&[from, to])?;
         self.session
             .move_file(from, to, expected_raw_hash)
             .map_err(|e| classify(e, to))
@@ -988,6 +1016,185 @@ mod tests {
             raw_hash(&XxHasher, GO_SRC.as_bytes()),
             "whole-file raw_hash matches the landed bytes"
         );
+    }
+
+    /// No op writes a `.env` (DL-405), in any case spelling, and each refusal
+    /// leaves the disk and the WAL as found. `.env.example` is written.
+    #[test]
+    fn every_write_op_refuses_a_env_path_and_touches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+        let is_env = |err: CoordinatorError| matches!(err, CoordinatorError::NeverIngested { .. });
+
+        for name in [".env", ".ENV", "svc/.env"] {
+            let path = root.join(name);
+            let err = coordinator
+                .create_file(path.as_str(), "KEY=secret\n")
+                .unwrap_err();
+            assert!(is_env(err), "{name}");
+            assert!(!path.exists(), "{name} was created");
+        }
+
+        let secret = root.join(".env");
+        fs::write(&secret, "KEY=secret\n").unwrap();
+        let secret_hash = raw_hash(&XxHasher, b"KEY=secret\n");
+        let plain = root.join("notes.go");
+        fs::write(&plain, GO_SRC).unwrap();
+        let plain_hash = raw_hash(&XxHasher, GO_SRC.as_bytes());
+
+        let err = coordinator
+            .delete_file(secret.as_str(), &secret_hash)
+            .unwrap_err();
+        assert!(is_env(err), "delete");
+        let err = coordinator
+            .move_file(
+                plain.as_str(),
+                secret.with_file_name(".Env").as_str(),
+                &plain_hash,
+            )
+            .unwrap_err();
+        assert!(is_env(err), "move onto a .env");
+        let err = coordinator
+            .move_file(
+                secret.as_str(),
+                root.join("public.txt").as_str(),
+                &secret_hash,
+            )
+            .unwrap_err();
+        assert!(is_env(err), "move a .env away");
+
+        let node = node_id(".env/KEY");
+        let (edit_coordinator, resolver) = coordinator_with(
+            wal_dir.path(),
+            node.clone(),
+            locator_for(secret.as_str(), "KEY=secret\n", "secret"),
+        );
+        let err = edit_coordinator
+            .apply_edit(&resolver, &node, "leaked")
+            .unwrap_err();
+        assert!(is_env(err), "edit");
+
+        assert_eq!(read(&secret), "KEY=secret\n", "the .env is as found");
+        assert_eq!(read(&plain), GO_SRC, "the move source is as found");
+        assert!(!root.join("public.txt").exists());
+        assert!(
+            fs::read_dir(wal_dir.path()).map_or(true, |mut d| d.next().is_none()),
+            "a refusal leaves no WAL intent"
+        );
+
+        let template = root.join(".env.example");
+        coordinator
+            .create_file(template.as_str(), "KEY=\n")
+            .expect("an env template is not barred");
+        assert_eq!(read(&template), "KEY=\n");
+    }
+
+    /// DL-408: a file ending in `.env` holds the same secrets as `.env`, so
+    /// no GDD write may create one; `.env.example` stays writable.
+    #[test]
+    fn dl408_every_star_env_file_is_refused_before_any_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        for name in ["prod.env", "app.env", "svc/staging.ENV"] {
+            let path = root.join(name);
+            let refused = coordinator.create_file(path.as_str(), "KEY=secret\n");
+            assert!(
+                matches!(refused, Err(CoordinatorError::NeverIngested { .. })),
+                "{name}: expected NeverIngested, got {refused:?}"
+            );
+            assert!(!path.exists(), "{name} was created");
+        }
+
+        let template = root.join(".env.example");
+        coordinator
+            .create_file(template.as_str(), "KEY=\n")
+            .expect("an env template is not barred");
+    }
+
+    /// A `.env.<suffix>` file is what dotenv loaders read per environment, so
+    /// no op writes one, in any case spelling, and the template is exempt
+    /// only by its exact name.
+    #[test]
+    fn every_dot_env_suffix_file_is_refused_before_any_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+        let is_env = |err: CoordinatorError| matches!(err, CoordinatorError::NeverIngested { .. });
+
+        for name in [
+            ".env.local",
+            "web/.env.production",
+            ".ENV.Development",
+            ".env.json",
+            ".env.Example",
+        ] {
+            let path = root.join(name);
+            let err = coordinator
+                .create_file(path.as_str(), "KEY=secret\n")
+                .unwrap_err();
+            assert!(is_env(err), "{name}");
+            assert!(!path.exists(), "{name} was created");
+        }
+
+        let local = root.join(".env.local");
+        fs::write(&local, "KEY=secret\n").unwrap();
+        let local_hash = raw_hash(&XxHasher, b"KEY=secret\n");
+        let plain = root.join("notes.go");
+        fs::write(&plain, GO_SRC).unwrap();
+        let plain_hash = raw_hash(&XxHasher, GO_SRC.as_bytes());
+
+        let err = coordinator
+            .delete_file(local.as_str(), &local_hash)
+            .unwrap_err();
+        assert!(is_env(err), "delete");
+        let err = coordinator
+            .move_file(
+                plain.as_str(),
+                root.join(".env.staging").as_str(),
+                &plain_hash,
+            )
+            .unwrap_err();
+        assert!(is_env(err), "move onto a .env.staging");
+        let err = coordinator
+            .move_file(
+                local.as_str(),
+                root.join("public.txt").as_str(),
+                &local_hash,
+            )
+            .unwrap_err();
+        assert!(is_env(err), "move a .env.local away");
+
+        let node = node_id(".env.local/KEY");
+        let (edit_coordinator, resolver) = coordinator_with(
+            wal_dir.path(),
+            node.clone(),
+            locator_for(local.as_str(), "KEY=secret\n", "secret"),
+        );
+        let err = edit_coordinator
+            .apply_edit(&resolver, &node, "leaked")
+            .unwrap_err();
+        assert!(is_env(err), "edit");
+
+        assert_eq!(read(&local), "KEY=secret\n", "the .env.local is as found");
+        assert_eq!(read(&plain), GO_SRC, "the move source is as found");
+        assert!(!root.join("public.txt").exists());
+        assert!(!root.join(".env.staging").exists());
+        assert!(
+            fs::read_dir(wal_dir.path()).map_or(true, |mut d| d.next().is_none()),
+            "a refusal leaves no WAL intent"
+        );
+
+        let template = root.join(".env.example");
+        coordinator
+            .create_file(template.as_str(), "KEY=\n")
+            .expect("an env template is not barred");
+        assert_eq!(read(&template), "KEY=\n");
     }
 
     #[test]

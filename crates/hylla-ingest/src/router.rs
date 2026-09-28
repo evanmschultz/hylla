@@ -28,49 +28,79 @@ pub enum Route {
     /// handled by `hylla-doc`'s `DocLoader` (Layer0 raw blob / Layer1 page
     /// images / Layer2 extracted text), landing with `Position == nil`.
     Doc,
+    /// A file Hylla has no parser for, split as plain text because THIS
+    /// ingest declared the opt-in (DL-386). Never reached without it.
+    PlainText,
+    /// A `.jsonl` file: one JSON value per line, one record node per line.
+    Jsonl,
+    /// An env template, `.env.example`: one entry node per variable
+    /// (DL-386 item 4).
+    EnvTemplate,
 }
 
 impl Route {
     /// The kind name a type's `covers` list and a refusal use: the parser
-    /// language, or the document format.
+    /// language, the document format, or the text route's own name.
     #[must_use]
     pub fn kind_name(self, path: &Utf8Path) -> String {
         match self {
             Self::Bage(lang) => lang.name().to_owned(),
             Self::Doc => format_of(path),
+            Self::PlainText => crate::builder::plain::PLAIN_TEXT_LABEL.to_owned(),
+            Self::Jsonl => JSONL_EXTENSION.to_owned(),
+            Self::EnvTemplate => ENV_TEMPLATE_FORMAT.to_owned(),
         }
     }
 }
 
+/// The extension the one-record-per-line rule routes.
+const JSONL_EXTENSION: &str = "jsonl";
+
+/// The format name an env template is covered and refused under.
+const ENV_TEMPLATE_FORMAT: &str = "dotenv";
+
 /// Decides where `path`'s content should be ingested, or `None` when Hylla has
 /// no parse route for it. `None` is never a fallback to plain text: the caller
-/// refuses the whole ingest.
+/// refuses the whole ingest, unless the ingest declared the plain-text opt-in
+/// ([`route_declared`]).
 ///
 /// EPUB has no route: the only document loader reads PDF.
 #[must_use]
 pub fn route(path: &Utf8Path) -> Option<Route> {
-    if let Some(ext) = path.extension()
-        && DOC_ONLY_EXTENSIONS
-            .iter()
-            .any(|doc_ext| doc_ext.eq_ignore_ascii_case(ext))
-    {
-        return Some(Route::Doc);
-    }
-    match Lang::for_path(path.as_str()) {
-        Lang::Text => plain_text_route(path),
-        lang => Some(Route::Bage(lang)),
-    }
+    route_declared(path, false)
 }
 
-/// THE PLAIN-TEXT DECISION, in one place so it can be replaced whole.
+/// [`route`] under this ingest's declaration: with `plain_text`, a file Hylla
+/// has no parser for is split as plain text instead of refusing.
 ///
-/// bage sends every file it has no grammar for to `Lang::Text` — a `.txt`, a
-/// `.jl`, a `LICENSE` alike — so Hylla cannot tell a real text file from an
-/// unsupported format without restating bage's table. Until that is ruled,
-/// every `Lang::Text` file is unsupported and refuses the ingest (INV-218: no
-/// plain-text fallback for an unsupported format).
-fn plain_text_route(_path: &Utf8Path) -> Option<Route> {
-    None
+/// Only the declaration decides: whether the bytes are really text is checked
+/// when they are read, and a file that is not refuses by name.
+#[must_use]
+pub fn route_declared(path: &Utf8Path, plain_text: bool) -> Option<Route> {
+    // The walk already leaves every env file out; refusing them here too
+    // means no caller that routes a path itself, under any opt-in, can hand
+    // their secrets to a builder.
+    if hylla_model::is_never_ingested(path) {
+        return None;
+    }
+    if path.file_name() == Some(crate::not_read::NotReadReason::ENV_TEMPLATE_NAME) {
+        return Some(Route::EnvTemplate);
+    }
+    if let Some(ext) = path.extension() {
+        if DOC_ONLY_EXTENSIONS
+            .iter()
+            .any(|doc_ext| doc_ext.eq_ignore_ascii_case(ext))
+        {
+            return Some(Route::Doc);
+        }
+        if ext.eq_ignore_ascii_case(JSONL_EXTENSION) {
+            return Some(Route::Jsonl);
+        }
+    }
+    match Lang::for_path(path.as_str()) {
+        Lang::Text => plain_text.then_some(Route::PlainText),
+        lang => Some(Route::Bage(lang)),
+    }
 }
 
 /// The format name a refusal groups an unparseable file under: its lowercase
@@ -92,7 +122,7 @@ pub fn format_of(path: &Utf8Path) -> String {
 pub fn node_language(node: &hylla_model::NodeCore) -> Option<&'static str> {
     match route(&node.locator.as_ref()?.file_path)? {
         Route::Bage(lang) => Some(lang.name()),
-        Route::Doc => None,
+        Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
     }
 }
 
@@ -152,6 +182,78 @@ mod tests {
         fn an_extensionless_file_has_no_route() {
             assert_eq!(at("NOTICE"), None);
         }
+
+        /// The opt-in reaches exactly the files that would otherwise refuse:
+        /// a parsed language, a document and a `.jsonl` keep their own route.
+        #[test]
+        fn the_opt_in_routes_only_files_with_no_parser() {
+            let declared = |path: &str| route_declared(Utf8Path::new(path), true);
+            for path in ["notes.txt", "NOTICE", "solver.jl", "page.mdx", "book.epub"] {
+                assert_eq!(declared(path), Some(Route::PlainText), "{path}");
+                assert_eq!(at(path), None, "{path} routes with no opt-in");
+            }
+            assert_eq!(declared("src/lib.rs"), Some(Route::Bage(Lang::Rust)));
+            assert_eq!(declared("README.md"), Some(Route::Bage(Lang::Markdown)));
+            assert_eq!(declared("paper.pdf"), Some(Route::Doc));
+            assert_eq!(declared("rows.jsonl"), Some(Route::Jsonl));
+        }
+
+        /// No env file routes anywhere, with or without the opt-in: a
+        /// `.env.<suffix>` name whose suffix is a parsed extension (`.json`,
+        /// `.yml`, `.pdf`, `.jsonl`) would otherwise take that route.
+        #[test]
+        fn the_opt_in_never_reaches_an_env_file() {
+            for path in [
+                "prod.env",
+                "config/app.ENV",
+                ".env",
+                ".env.local",
+                "web/.ENV.Production",
+                ".env.json",
+                ".env.yml",
+                ".env.ts",
+                ".env.pdf",
+                ".env.jsonl",
+                ".env.Example",
+            ] {
+                for plain_text in [false, true] {
+                    assert_eq!(
+                        route_declared(Utf8Path::new(path), plain_text),
+                        None,
+                        "{path} plain_text={plain_text}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An env template is ingested by its own declared rule, with or without
+    /// the opt-in; no other env file routes, and the template's name is exact.
+    #[test]
+    fn an_env_template_routes_by_name_and_env_never_does() {
+        for plain_text in [false, true] {
+            let declared = |path: &str| route_declared(Utf8Path::new(path), plain_text);
+            assert_eq!(declared(".env.example"), Some(Route::EnvTemplate));
+            assert_eq!(declared("svc/.env.example"), Some(Route::EnvTemplate));
+            assert_eq!(declared(".env"), None, "plain_text={plain_text}");
+            assert_eq!(declared("svc/.ENV"), None, "plain_text={plain_text}");
+        }
+        assert_eq!(
+            Route::EnvTemplate.kind_name(Utf8Path::new(".env.example")),
+            "dotenv"
+        );
+    }
+
+    /// `.jsonl` is a declared file rule, on with or without any opt-in.
+    #[test]
+    fn jsonl_routes_one_record_per_line_without_an_opt_in() {
+        assert_eq!(at("data/rows.jsonl"), Some(Route::Jsonl));
+        assert_eq!(at("ROWS.JSONL"), Some(Route::Jsonl));
+        assert_eq!(Route::Jsonl.kind_name(Utf8Path::new("rows.jsonl")), "jsonl");
+        assert_eq!(
+            Route::PlainText.kind_name(Utf8Path::new("notes.txt")),
+            "plain-text"
+        );
     }
 
     #[test]

@@ -138,6 +138,7 @@ mod tests {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         }
     }
 
@@ -283,6 +284,7 @@ mod durable_completion_survives_restart {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
             enrichment: None,

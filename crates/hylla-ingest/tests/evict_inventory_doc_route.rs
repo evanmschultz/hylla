@@ -286,6 +286,18 @@ async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_in
                         kind: "doc.Doc".into(),
                         paths: vec![Utf8PathBuf::from("paper.pdf")],
                     },
+                    KindRoots {
+                        kind: "plain-text.File".into(),
+                        paths: Vec::new(),
+                    },
+                    KindRoots {
+                        kind: "jsonl.File".into(),
+                        paths: Vec::new(),
+                    },
+                    KindRoots {
+                        kind: "dotenv.File".into(),
+                        paths: Vec::new(),
+                    },
                 ],
             },
             1

@@ -8,7 +8,7 @@
 //! last-wins-clobber inside one `ChangeSet` (orphaned content blob, flipped
 //! kind, no report line — a fail-loud violation, HYLLA.md §3). ONE matcher
 //! decides routing here: the walkers INCLUDE via [`is_dockerfile_name`] /
-//! [`is_workflow_yaml_ext`] and [`crate::walker`] EXCLUDES via the SAME
+//! [`is_workflow_file`] and [`crate::walker`] EXCLUDES via the SAME
 //! predicates through [`is_surface_owned`], so include/exclude agree
 //! one-for-one — no drift, no double-mint, no silent drop.
 //!
@@ -20,7 +20,7 @@
 use camino::Utf8Path;
 
 use super::dockerfile::is_dockerfile_name;
-use super::gh_actions::is_workflow_yaml_ext;
+use super::gh_actions::is_workflow_file;
 use super::lockfile::is_lockfile_name;
 
 /// True when root-relative `path` is owned by a build-surface walker and MUST
@@ -38,7 +38,7 @@ pub(crate) fn is_surface_owned(path: &Utf8Path) -> bool {
     {
         return true;
     }
-    path.parent() == Some(Utf8Path::new(".github/workflows")) && is_workflow_yaml_ext(path)
+    path.parent() == Some(Utf8Path::new(".github/workflows")) && is_workflow_file(path)
 }
 
 #[cfg(test)]

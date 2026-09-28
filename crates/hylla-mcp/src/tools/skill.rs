@@ -1114,6 +1114,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
@@ -1756,6 +1757,7 @@ mod tests {
                 let meta = ArtifactMeta {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
+                    split_label: None,
                 };
                 let digest = hylla_storage::IngestDigest::new("ab".repeat(32))
                     .expect("a canonical lower-hex sha256");
@@ -1805,6 +1807,7 @@ mod tests {
                                 request_digest: digest,
                                 payload_version: 1,
                                 result_receipt: Vec::new(),
+                                split_label: None,
                             })
                             .await,
                     ),
@@ -1989,6 +1992,7 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
+                    split_label: None,
                 },
             )
             .await
@@ -3377,6 +3381,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4061,6 +4066,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4076,6 +4082,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,

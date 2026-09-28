@@ -265,6 +265,10 @@ def remove_worktree(lane: Path) -> int:
     holds nothing but regenerated output, refuse when it holds anything else.
     """
     step = "reap worktree"
+    # `lanes.py new` locks every lane so `recover` can read its owner, and a single --force does
+    # not remove a locked worktree. An unlock that fails (lane not locked, already deregistered)
+    # changes nothing; the remove below is what decides.
+    run(["git", "worktree", "unlock", str(lane)], REPO)
     cmd = ["git", "worktree", "remove", "--force", str(lane)]
     done = run(cmd, REPO)
     if done.returncode == 0:

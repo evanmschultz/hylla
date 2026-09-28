@@ -92,12 +92,15 @@ pub enum GhActionsError {
 }
 
 /// True when `path` carries a workflow YAML extension (`.yml`/`.yaml`,
-/// case-insensitive). The narrow discriminator this walker uses to INCLUDE a
-/// file, shared verbatim with [`crate::surfaces::classify::is_surface_owned`]
-/// so the main walk's EXCLUDE decision cannot drift from this INCLUDE one.
-pub(crate) fn is_workflow_yaml_ext(path: &Utf8Path) -> bool {
+/// case-insensitive) and is not an env file (`.env.yml`, DL-408). The narrow
+/// discriminator this walker uses to INCLUDE a file, shared verbatim with
+/// [`crate::surfaces::classify::is_surface_owned`] so the main walk's EXCLUDE
+/// decision cannot drift from this INCLUDE one. Both walks read by it, so it
+/// is where the env bar holds for this surface.
+pub(crate) fn is_workflow_file(path: &Utf8Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml"))
+        && !hylla_model::is_never_ingested(path)
 }
 
 /// Discovers `.github/workflows/*.yml`/`*.yaml` files under a repo root and
@@ -135,7 +138,7 @@ impl SurfaceWalker for GhActionsWalker {
                 continue;
             }
             let path = Utf8PathBuf::from_path_buf(entry.path()).map_err(GhActionsError::NonUtf8)?;
-            if is_workflow_yaml_ext(&path) {
+            if is_workflow_file(&path) {
                 paths.push(path);
             }
         }
@@ -167,7 +170,7 @@ impl SurfaceWalker for GhActionsWalker {
         };
         let workflows = Utf8Path::new(".github/workflows");
         let paths: Vec<Utf8PathBuf> = tracked
-            .filter(|path| path.parent() == Some(workflows) && is_workflow_yaml_ext(path))
+            .filter(|path| path.parent() == Some(workflows) && is_workflow_file(path))
             .map(Utf8Path::to_path_buf)
             .collect();
         let mut out = BuildOutput::default();
@@ -207,6 +210,7 @@ fn workflow_node(
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -258,5 +262,33 @@ mod tests {
         let names: Vec<&str> = out.nodes.iter().map(|n| n.core.name.as_str()).collect();
         assert!(names.contains(&"ci.yml"));
         assert!(names.contains(&"release.yaml"));
+    }
+
+    /// A workflow-named env file is never read (DL-408). The directory listing
+    /// shows dot files, so without the bar `.env.yml` would be minted with its
+    /// bytes. The git walk reads by the same predicate.
+    #[test]
+    fn an_env_file_in_the_workflows_dir_is_never_read() {
+        for path in [
+            ".github/workflows/.env.yml",
+            ".github/workflows/.ENV.production.yaml",
+        ] {
+            assert!(!is_workflow_file(Utf8Path::new(path)), "{path}");
+        }
+        assert!(is_workflow_file(Utf8Path::new(".github/workflows/ci.yml")));
+
+        let dir = TempDir::new().unwrap();
+        let workflows = dir.path().join(".github/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(workflows.join("ci.yml"), "name: ci\n").unwrap();
+        std::fs::write(workflows.join(".env.yml"), "API_KEY: secret\n").unwrap();
+        std::fs::write(workflows.join(".env.local.yaml"), "API_KEY: secret\n").unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+
+        let out = GhActionsWalker
+            .walk(&root, &artifact(), Snapshot::new(1))
+            .expect("walk workflows dir");
+        let names: Vec<&str> = out.nodes.iter().map(|n| n.core.name.as_str()).collect();
+        assert_eq!(names, ["ci.yml"]);
     }
 }

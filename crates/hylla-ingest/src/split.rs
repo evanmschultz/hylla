@@ -27,6 +27,7 @@ use hylla_model::edge::ANNOTATES_VERB;
 use hylla_model::{ContainsSpan, Edge, EdgeFamily, HashHex, Node, NodeId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Where a node's bytes are: the file, and the half-open range inside it.
 ///
@@ -84,6 +85,42 @@ pub struct SplitIdCollision {
     pub piece: NodeId,
     /// Character length of the unit's content.
     pub chars: usize,
+}
+
+/// One user-perceived character longer than the declared size.
+///
+/// A cut must fall between grapheme clusters (DL-388 item 2) AND leave every
+/// piece within the declared size, and for this cluster both cannot hold. The
+/// size is the user's declaration, so the fix is theirs to make: never a
+/// silently over-size piece, never a cut through the character.
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
+#[error(
+    "one character at byte {at_byte} is {chars} code points long, above the declared split size of {limit}: no cut can keep it whole and within size, so declare a size of at least {chars} — `split_max_chars` for this ingest, or `ingest.split.max_chars` globally"
+)]
+pub struct ClusterOverSize {
+    /// Byte offset of the cluster within the text being split.
+    pub at_byte: usize,
+    /// The cluster's length in code points.
+    pub chars: usize,
+    /// The declared split size in code points.
+    pub limit: usize,
+}
+
+/// Why a split refused. Every refusal is raised before the graph is rewritten.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SplitError {
+    /// A minted piece id is one another node already carries.
+    #[error(transparent)]
+    IdCollision(#[from] SplitIdCollision),
+    /// A unit holds a grapheme cluster longer than the declared size.
+    #[error("splitting {unit}: {source}")]
+    ClusterOverSize {
+        /// The over-size unit that was being split.
+        unit: NodeId,
+        /// Where the cluster is and how long it is.
+        #[source]
+        source: ClusterOverSize,
+    },
 }
 
 impl SplitSize {
@@ -155,14 +192,15 @@ impl SplitReport {
 /// re-derives the identical graph.
 ///
 /// # Errors
-/// [`SplitIdCollision`] when a minted piece id is one another node already
-/// carries.
+/// [`SplitError::IdCollision`] when a minted piece id is one another node
+/// already carries; [`SplitError::ClusterOverSize`] when a unit holds one
+/// character longer than the declared size.
 pub fn split_oversized_content(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
     size: SplitSize,
     content_unit: &dyn Fn(&Node) -> bool,
-) -> Result<SplitReport, SplitIdCollision> {
+) -> Result<SplitReport, SplitError> {
     split_oversized_units(nodes, edges, size, content_unit, &|_| None)
 }
 
@@ -176,16 +214,15 @@ pub fn split_oversized_content(
 /// sub-range, so content is still stored once.
 ///
 /// # Errors
-/// [`SplitIdCollision`] when a minted piece id is one another node already
-/// carries. Raised before `nodes` is rewritten, so a refused split leaves the
-/// graph as it was.
+/// As [`split_oversized_content`]. Raised before `nodes` is rewritten, so a
+/// refused split leaves the graph as it was.
 pub fn split_oversized_units(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
     size: SplitSize,
     content_unit: &dyn Fn(&Node) -> bool,
     region_text: &dyn Fn(&Node) -> Option<String>,
-) -> Result<SplitReport, SplitIdCollision> {
+) -> Result<SplitReport, SplitError> {
     let mut pieces_of: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     let mut piece_bytes: HashMap<NodeId, Extent> = HashMap::new();
     let mut units: BTreeMap<NodeId, SplitUnit> = BTreeMap::new();
@@ -198,7 +235,12 @@ pub fn split_oversized_units(
     let taken: HashSet<&NodeId> = nodes.iter().map(|n| &n.core.id).collect();
     for (index, node) in nodes.iter().enumerate() {
         let Some((fragments, chars, locator_only)) =
-            oversize_fragments(node, size, content_unit, region_text)
+            oversize_fragments(node, size, content_unit, region_text).map_err(|source| {
+                SplitError::ClusterOverSize {
+                    unit: node.core.id.clone(),
+                    source,
+                }
+            })?
         else {
             continue;
         };
@@ -209,7 +251,8 @@ pub fn split_oversized_units(
                     unit: node.core.id.clone(),
                     piece,
                     chars,
-                });
+                }
+                .into());
             }
         }
         plan.insert(index, (fragments, chars, locator_only));
@@ -306,20 +349,27 @@ fn oversize_fragments(
     size: SplitSize,
     content_unit: &dyn Fn(&Node) -> bool,
     region_text: &dyn Fn(&Node) -> Option<String>,
-) -> Option<(Vec<String>, usize, bool)> {
+) -> Result<Option<(Vec<String>, usize, bool)>, ClusterOverSize> {
     if !content_unit(node) {
-        return None;
+        return Ok(None);
     }
     let (text, locator_only) = match node.core.content.as_deref() {
         Some(content) => (content.to_owned(), false),
-        None if node.core.locator.is_some() => (region_text(node)?, true),
-        None => return None,
+        None if node.core.locator.is_some() => match region_text(node) {
+            Some(text) => (text, true),
+            None => return Ok(None),
+        },
+        None => return Ok(None),
     };
     let chars = text.chars().count();
     if chars <= size.chars() {
-        return None;
+        return Ok(None);
     }
-    Some((split_text(&text, size.chars()), chars, locator_only))
+    Ok(Some((
+        split_text(&text, size.chars(), Cuts::Lines)?,
+        chars,
+        locator_only,
+    )))
 }
 
 /// Line and column reached after reading `text` from `(line, col)`.
@@ -354,37 +404,101 @@ fn locator_spans_the_content(node: &Node) -> bool {
         == u64::try_from(content.len()).unwrap_or(u64::MAX)
 }
 
-/// Splits `text` into fragments of at most `limit` characters.
+/// Version of the plain-text splitting rule ([`Cuts::Paragraphs`]). A change
+/// to where it cuts changes this, so a node labelled with it names the rule
+/// that made it.
+pub const SPLITTER_VERSION: u32 = 1;
+
+/// Which boundaries a split prefers inside its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cuts {
+    /// The last line feed, then the last whitespace: the rule an over-size
+    /// code unit, `.jsonl` record and PDF page split under. Kept apart from
+    /// [`Self::Paragraphs`] so the plain-text route's preference never moves
+    /// the `_N` pieces an existing corpus already holds.
+    Lines,
+    /// The last blank line, then line break, then whitespace (DL-386 item 1):
+    /// the plain-text route only.
+    Paragraphs,
+}
+
+/// Splits `text` into fragments of at most `limit` characters under `cuts`.
 ///
-/// Greedy, preferring the last line break and then the last whitespace inside
-/// the window, so a fragment ends where a reader would; a window with neither
-/// cuts at `limit` rather than growing past it. Fragments PARTITION the input:
-/// their concatenation is byte-identical to `text`, which is what makes the
-/// split lossless.
-pub(crate) fn split_text(text: &str, limit: usize) -> Vec<String> {
+/// Greedy, preferring the boundaries `cuts` names in order, so a fragment
+/// ends where a reader would; a window with none of them cuts at the last
+/// grapheme boundary rather than growing past `limit`. A cut NEVER falls
+/// inside a grapheme cluster (DL-388 item 2): a multi-part emoji, a flag, a
+/// base letter and its combining marks and a CRLF pair each stay whole.
+/// Fragments PARTITION the input: their concatenation is byte-identical to
+/// `text`, which is what makes the split lossless.
+///
+/// # Errors
+/// [`ClusterOverSize`] when one cluster alone is longer than `limit`.
+pub(crate) fn split_text(
+    text: &str,
+    limit: usize,
+    cuts: Cuts,
+) -> Result<Vec<String>, ClusterOverSize> {
     let mut out = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        let Some((cut, _)) = rest.char_indices().nth(limit) else {
+    let mut offset = 0;
+    while offset < text.len() {
+        let rest = &text[offset..];
+        if rest.chars().nth(limit).is_none() {
             out.push(rest.to_owned());
             break;
+        }
+        let at_line_start = offset == 0 || text[..offset].ends_with(['\n', '\r']);
+        let Some(boundary) = cut_point(rest, limit, at_line_start, cuts) else {
+            let first = rest.graphemes(true).next().unwrap_or(rest);
+            return Err(ClusterOverSize {
+                at_byte: offset,
+                chars: first.chars().count(),
+                limit,
+            });
         };
-        let window = &rest[..cut];
-        let boundary = window
-            .rfind('\n')
-            .map(|at| at + 1)
-            .or_else(|| {
-                window
-                    .char_indices()
-                    .rfind(|(_, c)| c.is_whitespace())
-                    .map(|(at, c)| at + c.len_utf8())
-            })
-            .filter(|at| *at > 0)
-            .unwrap_or(cut);
         out.push(rest[..boundary].to_owned());
-        rest = &rest[boundary..];
+        offset += boundary;
     }
-    out
+    Ok(out)
+}
+
+/// Where to cut `rest` so the piece holds at most `limit` characters: the end
+/// of a grapheme cluster, preferring the boundaries `cuts` names. `None` when
+/// the first cluster alone is over `limit`.
+///
+/// `at_line_start` says whether `rest` opens a line, so a line the previous
+/// piece began is never mistaken for a blank one.
+fn cut_point(rest: &str, limit: usize, at_line_start: bool, cuts: Cuts) -> Option<usize> {
+    let mut chars = 0;
+    let (mut blank, mut line, mut space, mut any) = (None, None, None, None);
+    let mut line_is_blank = at_line_start;
+    for (at, cluster) in rest.grapheme_indices(true) {
+        chars += cluster.chars().count();
+        if chars > limit {
+            break;
+        }
+        let end = at + cluster.len();
+        any = Some(end);
+        let breaks_line = match cuts {
+            Cuts::Lines => cluster.ends_with('\n'),
+            Cuts::Paragraphs => cluster.ends_with(['\n', '\r']),
+        };
+        if breaks_line {
+            if line_is_blank {
+                blank = Some(end);
+            }
+            line = Some(end);
+            line_is_blank = true;
+        } else if cluster.chars().any(char::is_whitespace) {
+            space = Some(end);
+        } else {
+            line_is_blank = false;
+        }
+    }
+    match cuts {
+        Cuts::Lines => line.or(space).or(any),
+        Cuts::Paragraphs => blank.or(line).or(space).or(any),
+    }
 }
 
 /// Re-points every edge that named a split original, on BOTH sides.
@@ -609,6 +723,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
             enrichment: None,
@@ -861,6 +976,278 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A cut inside a user-perceived character splits one symbol across two
+    /// nodes, and neither half means what the reader saw (DL-388 item 2). Each
+    /// fixture is one cluster repeated with no whitespace, so the only legal
+    /// cuts are at multiples of its byte length, and every limit is at least
+    /// one cluster long, so a legal cut always exists within it.
+    #[test]
+    fn a_hard_cut_never_lands_inside_a_grapheme_cluster() {
+        for (cluster, limit) in [
+            // ZWJ family: five scalar values, one symbol.
+            ("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", 7),
+            // Flag: two regional indicators.
+            ("\u{1F1F8}\u{1F1EA}", 3),
+            // Combining accent after its base letter.
+            ("e\u{301}", 3),
+            // Skin-tone modifier on its base emoji.
+            ("\u{1F44B}\u{1F3FD}", 3),
+        ] {
+            let text = cluster.repeat(6);
+            for cuts in [Cuts::Lines, Cuts::Paragraphs] {
+                let fragments =
+                    split_text(&text, limit, cuts).expect("every cluster fits the limit");
+                assert_eq!(fragments.concat(), text, "{cluster:?}: bytes lost");
+                let mut offset = 0;
+                for fragment in &fragments {
+                    assert!(
+                        fragment.chars().count() <= limit,
+                        "{cluster:?} at limit {limit} under {cuts:?}: {fragment:?} is over size"
+                    );
+                    offset += fragment.len();
+                    assert_eq!(
+                        offset % cluster.len(),
+                        0,
+                        "{cluster:?} at limit {limit} under {cuts:?}: a cut at byte {offset} splits a cluster: {fragments:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The splitter every non-plain-text route used before grapheme-safe cuts
+    /// existed: the last line feed, then the last whitespace, then exactly
+    /// `limit` characters. Kept verbatim as the oracle the next test compares
+    /// against.
+    fn cut_by_the_previous_rule(text: &str, limit: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let Some((cut, _)) = rest.char_indices().nth(limit) else {
+                out.push(rest.to_owned());
+                break;
+            };
+            let window = &rest[..cut];
+            let boundary = window
+                .rfind('\n')
+                .map(|at| at + 1)
+                .or_else(|| {
+                    window
+                        .char_indices()
+                        .rfind(|(_, c)| c.is_whitespace())
+                        .map(|(at, c)| at + c.len_utf8())
+                })
+                .filter(|at| *at > 0)
+                .unwrap_or(cut);
+            out.push(rest[..boundary].to_owned());
+            rest = &rest[boundary..];
+        }
+        out
+    }
+
+    /// Code units, `.jsonl` records and PDF pages keep the `_N` boundaries an
+    /// existing corpus holds (DL-407 item 5): wherever the rule before it cut
+    /// only between grapheme clusters, the line rule cuts exactly where it
+    /// did, blank lines included. Where it tore a cluster (inside a CRLF
+    /// pair), the line rule must differ, because that cut was the defect. The
+    /// plain-text rule, run on the same inputs, moves some untorn boundaries,
+    /// so the comparison can fail.
+    #[test]
+    fn the_line_rule_cuts_where_the_previous_rule_cut() {
+        let texts = [
+            "fn main() {\n    let a = 1;\n\n    let b = 2;\n\n\n    call(a, b);\n}\n",
+            "one two\r\n\r\nthree four\nfive six seven eight nine",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "no-whitespace-anywhere-in-this-run-at-all-so-it-must-hard-cut",
+            "tabs\tand\ttrailing   \n\n\n   spaces\r\nand a lone \r carriage return",
+            "unicode ☃ snowman ☃ repeated ☃ across ☃ many ☃ pieces ☃ here\n\nend",
+        ];
+        let (mut compared, mut torn, mut moved_by_paragraphs) = (0, 0, 0);
+        for text in texts {
+            let boundaries: HashSet<usize> = text
+                .grapheme_indices(true)
+                .map(|(at, _)| at)
+                .chain([text.len()])
+                .collect();
+            // From 2: a CRLF pair is one two-code-point cluster, and size 1
+            // refuses it rather than tear it.
+            for limit in 2..=text.chars().count() {
+                let expected = cut_by_the_previous_rule(text, limit);
+                let lines = split_text(text, limit, Cuts::Lines).expect("no cluster over 2");
+                let mut offset = 0;
+                let tore = expected.iter().any(|piece| {
+                    offset += piece.len();
+                    !boundaries.contains(&offset)
+                });
+                if tore {
+                    torn += 1;
+                    assert_ne!(lines, expected, "limit {limit} kept a torn cut in {text:?}");
+                    continue;
+                }
+                compared += 1;
+                assert_eq!(
+                    lines, expected,
+                    "limit {limit} moved a boundary in {text:?}"
+                );
+                if split_text(text, limit, Cuts::Paragraphs).expect("fits") != expected {
+                    moved_by_paragraphs += 1;
+                }
+            }
+        }
+        assert!(
+            compared > 100 && torn > 0,
+            "precondition: both kinds of case ran ({compared} compared, {torn} torn)"
+        );
+        assert!(
+            moved_by_paragraphs > 0,
+            "the plain-text rule matched the previous rule everywhere, so this comparison cannot tell the two rules apart"
+        );
+    }
+
+    /// Mixed prose with ZWJ emoji, combining marks and CRLF line ends, split
+    /// at every size from the longest cluster up: each cut lands on a boundary
+    /// UAX #29 itself reports, so no emoji, accent or CRLF pair is torn, and
+    /// the pieces still rejoin to the input byte for byte.
+    #[test]
+    fn a_split_of_mixed_text_cuts_only_on_grapheme_boundaries() {
+        let text = concat!(
+            "Team \u{1F469}\u{200D}\u{1F4BB}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+            " shipped\r\n",
+            "Cafe\u{301} na\u{303}o x\u{327}\u{30C}\u{302}\r\n",
+            "\r\n",
+            "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}\u{1F1F8}\u{1F1EA}\u{1F44B}\u{1F3FD}",
+            "\u{1F9D1}\u{1F3FF}\u{200D}\u{1F91D}\u{200D}\u{1F9D1}\u{1F3FB}\r\n",
+            "end\u{301}\u{301}\u{301}",
+        );
+        let boundaries: HashSet<usize> = text
+            .grapheme_indices(true)
+            .map(|(at, _)| at)
+            .chain([text.len()])
+            .collect();
+        let longest = text
+            .graphemes(true)
+            .map(|g| g.chars().count())
+            .max()
+            .expect("non-empty");
+        assert!(longest >= 7, "precondition: a long ZWJ cluster: {longest}");
+        let crlf_at: Vec<usize> = text.match_indices("\r\n").map(|(at, _)| at + 1).collect();
+        assert_eq!(crlf_at.len(), 4, "precondition: four CRLF pairs");
+
+        for cuts in [Cuts::Lines, Cuts::Paragraphs] {
+            for limit in longest..=text.chars().count() {
+                let fragments = split_text(text, limit, cuts).expect("every cluster fits");
+                assert_eq!(fragments.concat(), text, "limit {limit}: bytes lost");
+                let mut offset = 0;
+                for fragment in &fragments {
+                    assert!(
+                        !fragment.is_empty() && fragment.chars().count() <= limit,
+                        "limit {limit} under {cuts:?}: {fragment:?} is empty or over size"
+                    );
+                    offset += fragment.len();
+                    assert!(
+                        boundaries.contains(&offset),
+                        "limit {limit} under {cuts:?}: a cut at byte {offset} tears a cluster: {fragments:?}"
+                    );
+                    assert!(
+                        !crlf_at.contains(&offset),
+                        "limit {limit} under {cuts:?}: a cut at byte {offset} separates CR from LF"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A plain-text window holding a paragraph break, a line break and spaces
+    /// cuts at the paragraph break: the coarsest boundary that fits wins
+    /// (DL-386 item 1). The line rule, on the same window, takes the last line
+    /// break as it always has.
+    #[test]
+    fn a_split_prefers_a_blank_line_then_a_line_then_a_space() {
+        let text = "one two\r\n\r\nthree four\nfive six seven eight nine";
+        let fragments = split_text(text, 24, Cuts::Paragraphs).expect("no cluster is over size");
+        assert_eq!(fragments[0], "one two\r\n\r\n", "{fragments:?}");
+        assert_eq!(fragments[1], "three four\n", "{fragments:?}");
+        assert_eq!(fragments.concat(), text);
+        assert_eq!(
+            split_text(text, 24, Cuts::Lines).expect("fits")[0],
+            "one two\r\n\r\nthree four\n",
+            "the line rule ignores the blank line"
+        );
+
+        let no_blank = "alpha beta\ngamma delta epsilon";
+        assert_eq!(
+            split_text(no_blank, 15, Cuts::Paragraphs).expect("fits")[0],
+            "alpha beta\n",
+            "a line break outranks the later space"
+        );
+    }
+
+    /// An over-size content unit splits under the line rule, never the
+    /// plain-text one: its window's blank line is passed over for the last
+    /// line break, so a re-ingest keeps the pieces the corpus already holds.
+    #[test]
+    fn an_over_size_unit_splits_under_the_line_rule() {
+        let body = "fn f() {\n    a();\n\n    b();\n    c();\n}\n";
+        let mut nodes = vec![node(id(&["lib.rs", "f"]), Some(body), 0)];
+        split_oversized_content(&mut nodes, &mut Vec::new(), size(30), &unit_rule())
+            .expect("no piece id collision");
+        assert_eq!(
+            nodes[0].core.content.as_deref(),
+            Some("fn f() {\n    a();\n\n    b();\n"),
+            "{nodes:?}"
+        );
+    }
+
+    /// A piece that begins mid-line did not open a blank line, even when the
+    /// only thing left on that line is whitespace.
+    #[test]
+    fn a_line_the_previous_piece_began_is_not_a_blank_line() {
+        let text = "abcdefgh   \nij\nklmnopqrst";
+        let fragments = split_text(text, 9, Cuts::Paragraphs).expect("fits");
+        assert_eq!(fragments.concat(), text);
+        assert_eq!(fragments[0], "abcdefgh ", "{fragments:?}");
+        assert_eq!(
+            fragments[1], "  \nij\n",
+            "the tail of line one is no blank line, so the later line break wins: {fragments:?}"
+        );
+    }
+
+    /// One character longer than the declared size cannot be kept whole AND
+    /// within size, so the split refuses by position and length instead of
+    /// tearing it or passing an over-size piece.
+    #[test]
+    fn a_cluster_longer_than_the_size_is_refused_not_torn() {
+        let zalgo = format!("ok {}", "e\u{301}\u{302}\u{303}\u{304}");
+        let error =
+            split_text(&zalgo, 4, Cuts::Lines).expect_err("a 5-code-point cluster at size 4");
+        assert_eq!(
+            error,
+            ClusterOverSize {
+                at_byte: 3,
+                chars: 5,
+                limit: 4
+            }
+        );
+        let message = error.to_string();
+        for needle in ["byte 3", "5 code points", "split_max_chars"] {
+            assert!(message.contains(needle), "{needle}: {message}");
+        }
+        assert!(
+            split_text(&zalgo, 5, Cuts::Lines).is_ok(),
+            "the size that fits is accepted"
+        );
+
+        let mut nodes = vec![node(id(&["lib.rs", "big"]), Some(&zalgo), 0)];
+        let before = nodes.clone();
+        let error = split_oversized_content(&mut nodes, &mut Vec::new(), size(4), &unit_rule())
+            .expect_err("the unit holds the over-size cluster");
+        assert!(
+            matches!(&error, SplitError::ClusterOverSize { unit, .. } if *unit == id(&["lib.rs", "big"])),
+            "{error:?}"
+        );
+        assert_eq!(nodes, before, "a refused split leaves the graph as it was");
     }
 
     /// Property 5: a size the model cannot take is LOUD, never a silent clamp.
@@ -1257,6 +1644,9 @@ mod tests {
 
         let error = split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
             .expect_err("the minted id is taken");
+        let SplitError::IdCollision(error) = error else {
+            panic!("expected an id collision, got {error:?}");
+        };
 
         assert_eq!(error.unit, wide);
         assert_eq!(error.piece, sibling);

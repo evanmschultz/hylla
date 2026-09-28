@@ -182,7 +182,13 @@ fn builder_kind(kind: &str) -> Option<Eligibility> {
         | "doc.File"
         | "doc.Section"
         | "doc.Page"
-        | "doc.Chunk" => Some(Eligibility::Summarizable),
+        | "doc.Chunk"
+        | "plain-text.File"
+        | "plain-text.Chunk"
+        | "jsonl.File"
+        | "jsonl.Record"
+        | "dotenv.File"
+        | "dotenv.Variable" => Some(Eligibility::Summarizable),
         _ => None,
     }
 }
@@ -349,6 +355,7 @@ mod tests {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         }
     }
 
@@ -454,6 +461,14 @@ mod tests {
             ("file.Source", Eligibility::Summarizable),
             ("doc.Doc", Eligibility::Summarizable),
             ("doc.Section", Eligibility::Summarizable),
+            // The text routes (DL-386): a file and each of its pieces is
+            // summarised, so the file's summary is built from its pieces'.
+            ("plain-text.File", Eligibility::Summarizable),
+            ("plain-text.Chunk", Eligibility::Summarizable),
+            ("jsonl.File", Eligibility::Summarizable),
+            ("jsonl.Record", Eligibility::Summarizable),
+            ("dotenv.File", Eligibility::Summarizable),
+            ("dotenv.Variable", Eligibility::Summarizable),
         ];
         for (kind, expect) in cases {
             assert_eq!(policy.classify(&node_with_kind(kind)), Ok(expect), "{kind}");

@@ -8,6 +8,7 @@ CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 
 import atexit
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -25,6 +26,10 @@ os.environ[reap.CONFINE_VAR] = BOX
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
 os.environ["CARGO_NET_OFFLINE"] = "true"
+# A wrapper inherited from the caller's shell would start a compiler-cache daemon per temp root
+# that outlives the suite.
+for _name in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
+    os.environ.pop(_name, None)
 os.environ["PATH"] = lanes.CARGO_BIN + os.pathsep + os.environ["PATH"]
 
 STEPS = {"workspace": [("cli", ["cargo", "build", "--locked", "--offline"])]}
@@ -84,6 +89,175 @@ def attempt(fn):
         return None, e
 
 
+def new(*args, **kw):
+    """`lanes.new` owned by this process: a suite run outside a Claude session has no `claude`
+    ancestor, and the default lookup would refuse every case."""
+    kw.setdefault("owner", os.getpid())
+    return lanes.new(*args, **kw)
+
+
+def owner_process():
+    return subprocess.Popen(["/bin/sleep", "300"])
+
+
+def lane_lock(repo, lane):
+    """The lock reason git holds for `lane`, or None when it is not locked."""
+    block = {}
+    for chunk in git("worktree", "list", "--porcelain", cwd=repo).split("\n\n"):
+        fields = dict(line.partition(" ")[::2] for line in chunk.splitlines() if line)
+        if os.path.realpath(fields.get("worktree", "")) == os.path.realpath(lane):
+            block = fields
+    return block.get("locked")
+
+
+def locked_lane_is_recoverable():
+    """The lane carries its owner's pid in the lock `recover` reads: live while the owner runs,
+    crashed once it is gone."""
+    import worktrees
+    repo, root = make_case("owned")
+    lanes.refresh(repo, ["workspace"], root)
+    owner = owner_process()
+    try:
+        lane, _ = new(repo, "owned", ["workspace"], root, pnpm=False, owner=owner.pid)
+        reason = lane_lock(repo, lane)
+        if reason != worktrees.lock_reason("owned", owner.pid):
+            fail(f"lane lock reason is {reason!r}, not {worktrees.lock_reason('owned', owner.pid)!r}")
+        rep = worktrees.recover(repo)
+        if os.path.realpath(lane) not in {os.path.realpath(p) for p in rep["kept_live"]}:
+            fail(f"recover did not keep a lane whose owner runs: {rep}")
+    finally:
+        owner.kill()
+        owner.wait()
+    rep = worktrees.recover(repo)
+    if os.path.realpath(lane) not in {os.path.realpath(p) for p in rep["removed"]}:
+        fail(f"recover would not remove a clean lane whose owner is gone: {rep}")
+    if not os.path.isdir(lane):
+        fail("recover in report mode removed the lane")
+
+
+def owner_is_never_guessed():
+    dead = owner_process()
+    dead.kill()
+    dead.wait()
+    for bad in (dead.pid, 1, 0, -5):
+        _, err = attempt(lambda b=bad: lanes.owner_pid(b))
+        if err is None:
+            fail(f"owner_pid accepted {bad}, which no running process owns")
+    saved = lanes.OWNER_COMM
+    try:
+        lanes.OWNER_COMM = "no-such-process-name-anywhere"
+        _, err = attempt(lambda: lanes.owner_pid())
+        if err is None or "--owner-pid" not in str(err):
+            fail(f"owner_pid guessed an owner with no such ancestor ({err})")
+        parent = subprocess.run(["ps", "-o", "comm=", "-p", str(os.getppid())],
+                                capture_output=True, text=True).stdout.strip()
+        lanes.OWNER_COMM = os.path.basename(parent)
+        got, err = attempt(lambda: lanes.owner_pid())
+        if got != os.getppid():
+            fail(f"control: owner_pid did not find the named ancestor {parent!r} ({got}, {err})")
+    finally:
+        lanes.OWNER_COMM = saved
+    repo, root = make_case("unowned")
+    lanes.refresh(repo, ["workspace"], root)
+    _, err = attempt(lambda: lanes.new(repo, "unowned", ["workspace"], root, pnpm=False,
+                                       owner=dead.pid))
+    if err is None or os.path.lexists(lanes._lane_path(repo, "unowned")) \
+            or os.path.lexists(lanes.lane_target(root, "unowned", "workspace")):
+        fail(f"new minted a lane for a dead owner ({err})")
+
+
+def short_disk_refused_before_any_write():
+    """Below the declared minimum, new sweeps first (without re-taking the lane lock) and refuses
+    while still short, before any clone or worktree exists."""
+    repo, root = make_case("disk")
+    lanes.refresh(repo, ["workspace"], root)
+    calls = []
+
+    def sweep(**kw):
+        calls.append(kw)
+        return {"deleted": [], "kept": [], "notes": [], "failed": []}
+
+    env = {reap.MIN_FREE_VAR: "10"}
+    saved = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        _, err = attempt(lambda: new(repo, "disk", ["workspace"], root, pnpm=False,
+                                     free=lambda p: 0, sweep=sweep))
+        if not isinstance(err, reap.DiskGuardError):
+            fail(f"a short disk did not refuse the lane with the disk guard ({err!r})")
+        if not calls or calls[0].get("hold_worktrees_lock") is not False:
+            fail(f"a short disk did not sweep first, lock-free ({calls})")
+        if os.path.lexists(lanes._lane_path(repo, "disk")) \
+                or os.path.lexists(lanes.lane_target(root, "disk", "workspace")):
+            fail("a lane refused for disk still left its worktree or build dir")
+        calls.clear()
+        lane, _ = new(repo, "disk", ["workspace"], root, pnpm=False,
+                      free=lambda p: 1 << 50, sweep=sweep)
+        if calls:
+            fail("new swept although every volume had room")
+        if not os.path.isdir(lane):
+            fail("control: a lane with room was not minted")
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def lane_env_matches_the_seed():
+    """The job bound and the gate's profile env reach the env line, every cargo child, and the
+    seed's stamp; a seed stamped under another env is stale."""
+    cores = os.cpu_count() or 1
+    saved = os.environ.pop(lanes.JOBS_VAR, None)
+    try:
+        if lanes.build_jobs() != max(1, cores // lanes.JOBS_SHARE):
+            fail(f"default job share is {lanes.build_jobs()}, not cores // {lanes.JOBS_SHARE}")
+        for bad in ("0", "-1", str(cores + 1), "x", "2.5"):
+            _, err = attempt(lambda b=bad: lanes.build_jobs({lanes.JOBS_VAR: b}))
+            if err is None:
+                fail(f"build_jobs accepted CARGO_BUILD_JOBS={bad}")
+        if lanes.build_jobs({lanes.JOBS_VAR: "2"}) != 2:
+            fail("an exported CARGO_BUILD_JOBS was not the lane's bound")
+        env = lanes.cargo_env("/nowhere")
+        for k, v in {**lanes.PROFILE_ENV, lanes.JOBS_VAR: str(lanes.build_jobs())}.items():
+            if env.get(k) != v:
+                fail(f"cargo_env carries {k}={env.get(k)!r}, not {v!r}")
+        repo, root = make_case("envline")
+        lines = lanes.env_lines("envline", root)
+        for k, v in lanes.lane_env().items():
+            if not all(f"{k}={v}" in line for line in lines[:3]):
+                fail(f"an env line lacks {k}={v}: {lines[:3]}")
+        # No compiler wrapper: sccache keys a Rust unit by its source path and CARGO_TARGET_DIR, so
+        # measured cross-lane reuse was zero, and every lane paid for a server it never hit.
+        wrapped = [k for k in lanes.lane_env() if k == "RUSTC_WRAPPER" or k.startswith("SCCACHE_")]
+        if wrapped or any("SCCACHE" in line or "RUSTC_WRAPPER" in line for line in lines):
+            fail(f"the lane env still wires a compiler cache: {wrapped} {lines}")
+        lanes.refresh(repo, ["workspace"], root)
+        seed =lanes.seed_path(root, "workspace")
+        stamp = lanes.read_stamp(seed)
+        if stamp.get("profile_env") != lanes.PROFILE_ENV:
+            fail(f"the seed stamp records profile env {stamp.get('profile_env')!r}")
+        if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
+            fail("control: a seed just refreshed is not fresh")
+        stamp["profile_env"] = {"CARGO_INCREMENTAL": "0"}
+        with open(os.path.join(seed, lanes.STAMP), "w") as fh:
+            json.dump(stamp, fh)
+        state, why = lanes.seed_status(root, "workspace", repo)
+        if state != "stale" or "profile env" not in why:
+            fail(f"a seed built under another profile env reads {state}: {why}")
+        # A stamp from before the field: measured to reuse fully, so fresh, and said so.
+        del stamp["profile_env"]
+        with open(os.path.join(seed, lanes.STAMP), "w") as fh:
+            json.dump(stamp, fh)
+        state, why = lanes.seed_status(root, "workspace", repo)
+        if state != "fresh" or "profile env not recorded" not in why:
+            fail(f"a seed stamped before the profile env field reads {state}: {why}")
+    finally:
+        if saved is not None:
+            os.environ[lanes.JOBS_VAR] = saved
+
+
 def warm_lane_runs_its_own_code():
     """Deps stay Fresh; both local packages recompile; the binary is the LANE's code.
 
@@ -92,7 +266,7 @@ def warm_lane_runs_its_own_code():
     """
     repo, root = make_case("warm")
     lanes.refresh(repo, ["workspace"], root)
-    lane, targets = lanes.new(repo, "probe", ["workspace"], root, pnpm=False)
+    lane, targets = new(repo, "probe", ["workspace"], root, pnpm=False)
     write(f"{lane}/util/src/lib.rs", "pub fn v() -> u32 { 2 }\n")
     for d, _, files in os.walk(lane):
         if "/.git" in d or "/target" in d:
@@ -131,12 +305,12 @@ def stale_seed_refused():
                    capture_output=True)
     git("commit", "-q", "-am", "feat(x): itoa", cwd=repo)
     lane = lanes._lane_path(repo, "stale")
-    _, err = attempt(lambda: lanes.new(repo, "stale", ["workspace"], root, pnpm=False))
+    _, err = attempt(lambda: new(repo, "stale", ["workspace"], root, pnpm=False))
     if err is None or "STALE" not in str(err):
         fail(f"a seed built from another Cargo.lock was used without --allow-stale-seed ({err})")
     if os.path.lexists(lane) or os.path.lexists(lanes.lane_target(root, "stale", "workspace")):
         fail("a refused stale-seed lane still created its worktree or build dir")
-    _, err = attempt(lambda: lanes.new(repo, "stale", ["workspace"], root, pnpm=False,
+    _, err = attempt(lambda: new(repo, "stale", ["workspace"], root, pnpm=False,
                                        allow_stale=True))
     if err is not None:
         fail(f"--allow-stale-seed still refused: {err}")
@@ -172,7 +346,7 @@ def clone_waits_for_swap():
     fcntl.flock(fh, fcntl.LOCK_EX)
     saved, lanes.LOCK_WAIT_S = lanes.LOCK_WAIT_S, 0.5
     try:
-        _, err = attempt(lambda: lanes.new(repo, "locked", ["workspace"], root, pnpm=False))
+        _, err = attempt(lambda: new(repo, "locked", ["workspace"], root, pnpm=False))
     finally:
         lanes.LOCK_WAIT_S = saved
         fcntl.flock(fh, fcntl.LOCK_UN)
@@ -190,7 +364,7 @@ def refuses_what_it_did_not_mint():
     lanes.refresh(repo, ["workspace"], root)
     taken = lanes.lane_target(root, "taken", "workspace")
     write(os.path.join(taken, "work.txt"), "someone's\n")
-    _, err = attempt(lambda: lanes.new(repo, "taken", ["workspace"], root, pnpm=False))
+    _, err = attempt(lambda: new(repo, "taken", ["workspace"], root, pnpm=False))
     if err is None or not os.path.isfile(os.path.join(taken, "work.txt")):
         fail("new cloned over an existing build dir")
     # Each layer alone: new() refuses before touching anything, and clone() refuses on its own.
@@ -202,7 +376,7 @@ def refuses_what_it_did_not_mint():
     if err is None or not os.path.isfile(os.path.join(taken, "work.txt")) \
             or os.path.lexists(os.path.join(taken, "debug")):
         fail("clone wrote into an existing destination")
-    _, err = attempt(lambda: lanes.new(repo, "dev-phone", ["tauri"], root, pnpm=False))
+    _, err = attempt(lambda: new(repo, "dev-phone", ["tauri"], root, pnpm=False))
     if err is None or "Dev app" not in str(err):
         fail(f"new accepted a job whose build dir is the Dev app's ({err})")
     if os.path.lexists(lanes._lane_path(repo, "dev-phone")):
@@ -234,7 +408,7 @@ def identities_never_collide():
             fail(f"{job!r} did not carry verbatim into its identifier: {ident}")
     repo, root = make_case("ident")
     lanes.refresh(repo, ["workspace"], root)
-    _, err = attempt(lambda: lanes.new(repo, "a_b", ["workspace"], root, pnpm=False))
+    _, err = attempt(lambda: new(repo, "a_b", ["workspace"], root, pnpm=False))
     if err is None or os.path.lexists(lanes._lane_path(repo, "a_b")):
         fail("new created a lane whose name cannot carry an identifier one-to-one")
 
@@ -288,7 +462,8 @@ def main():
     for case in (warm_lane_runs_its_own_code, stale_seed_refused, failed_refresh_keeps_seed,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
-                 seed_child_symlink_refused):
+                 seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
+                 short_disk_refused_before_any_write, lane_env_matches_the_seed):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

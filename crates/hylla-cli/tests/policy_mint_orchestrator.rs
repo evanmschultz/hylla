@@ -84,6 +84,7 @@ fn node(branch: &str, segment: &str) -> Node {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
         enrichment: None,

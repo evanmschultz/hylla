@@ -132,7 +132,14 @@ def decide(command, tool="Bash", env=None, cwd=None):
     child.pop(reap.REQUIRE_MOUNT_VAR, None)
     # CARGO_HOME is the SHALLOWEST config cargo reads, so this machine's own would decide cases here.
     child["CARGO_HOME"] = os.path.join(BOX, "cargo-home-without-a-config")
-    child.update(env or {})
+    # Exported by default so the target-dir cases judge only the target dir; the job cases below
+    # remove it (a None value) to state their own bound.
+    child["CARGO_BUILD_JOBS"] = "1"
+    for name, value in (env or {}).items():
+        if value is None:
+            child.pop(name, None)
+        else:
+            child[name] = value
     # An UNCOVERED cwd by default, so every case states its own coverage.
     payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": cwd or OUTSIDE}
     out = subprocess.run(
@@ -414,6 +421,147 @@ ALLOWED = [
     f"CARGO_ALIAS_B='build --target-dir {LANE}' cargo b",
 ]
 
+# THE JOB BOUND, judged with NO CARGO_BUILD_JOBS exported: every command here lands in the root, so
+# the bound alone decides.
+# Counts derived from this host's cores, never spelled: a two-core CI runner must judge the same.
+CORES = os.cpu_count() or 1
+OK, OVER = 1, CORES + 1
+IN = f"CARGO_TARGET_DIR={LANE}"
+JOBS_DENIED = [
+    f"{IN} cargo build",
+    f"{IN} cargo test",
+    f"{IN} cargo check --workspace --all-targets",
+    f"{IN} cargo clippy --all-targets -- -D warnings",
+    f"{IN} cargo nextest run --workspace --no-run",
+    f"{IN} cargo run -p hylla-cli",
+    f"{IN} cargo doc --no-deps",
+    f"{IN} cargo +stable build",
+    f"{IN} cargo-nextest nextest run",
+    f"{IN} cargo-clippy clippy",
+    # An alias or external subcommand may build: unknown counts as compiling.
+    f"{IN} cargo xtask ci",
+    f"{IN} cargo llvm-cov nextest",
+    f"sh -c '{IN} cargo build'",
+    f"time {IN} cargo build",
+    # A job flag is checked, never credited: the rule names the variable.
+    f"{IN} cargo build -j {OK}",
+    # No bound at all: zero, cargo's "all cores but N", every core, more than the cores.
+    f"{IN} CARGO_BUILD_JOBS=0 cargo build",
+    f"{IN} CARGO_BUILD_JOBS=-2 cargo build",
+    f"{IN} CARGO_BUILD_JOBS=default cargo build",
+    f"{IN} CARGO_BUILD_JOBS={OVER} cargo build",
+    f"{IN} CARGO_BUILD_JOBS= cargo build",
+    f"{IN} CARGO_BUILD_JOBS=$(sysctl -n hw.ncpu) cargo build",
+    f"{IN} CARGO_BUILD_JOBS=$NOT_SET_ANYWHERE cargo build",
+    # The flag outranks the variable, so an unbounded flag defeats a bounded variable.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build -j {OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build -j{OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build --jobs {OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build --jobs=-1",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo nextest run --build-jobs {OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo-nextest nextest run --build-jobs={OVER}",
+    # `--config build.jobs` outranks CARGO_BUILD_JOBS (measured with cargo 1.98.1: env 0 plus
+    # `--config build.jobs=4` builds; env 4 plus `--config build.jobs=0` errors on the 0).
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config build.jobs={OVER} build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build --config 'build.jobs=-1'",
+    # clap reads `-j` inside a short-flag cluster (measured: `-rj0` errors on the 0, `-rj4`
+    # overrides CARGO_BUILD_JOBS=0).
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build -rj{OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build -vj {OVER}",
+    # llvm-cov forwards nextest's `--build-jobs` to cargo as `--jobs` (measured: `--build-jobs 0`
+    # reaches `cargo test ... --jobs 0`).
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov nextest --build-jobs {OVER}",
+    # The prefix exports the bound and `env -u` removes it before cargo starts.
+    f"{IN} CARGO_BUILD_JOBS={OK} env -u CARGO_BUILD_JOBS cargo build",
+    # Spellings of those four this cannot read are refused, not guessed.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config 'build={{jobs={OK}}}' build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config=build.jobs={OVER} build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build -j=-1",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov --release -j {OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov nextest --build-jobs={OVER}",
+    f"CARGO_BUILD_JOBS={OK} {IN} env --unset CARGO_BUILD_JOBS cargo build",
+    f"{IN} CARGO_BUILD_JOBS={OK} sh -c 'unset CARGO_BUILD_JOBS; cargo build'",
+    # llvm-cov takes its own options ahead of `nextest` and still hands `--build-jobs` on
+    # (measured with cargo-llvm-cov: `--release nextest --build-jobs 0` reaches `--jobs 0`).
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov --no-report nextest --build-jobs {OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov --release nextest --build-jobs={OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov -v nextest --build-jobs 0",
+    # A `-j` ahead of `nextest` is not nextest's; `nextest` after an option this cannot read may be
+    # that option's value, so a `-j` after it is checked too.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov -j {OVER} nextest",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov --output-dir nextest -j {OVER}",
+    # `--build-jobs` is read wherever it stands, ahead of `nextest` too.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov --build-jobs {OVER} nextest",
+    # `--config` is read only as KEY=VALUE with a key cargo documents; anything else may be a
+    # config file (cargo tries the path first), whose `build.jobs` outranks the variable.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config j=.toml build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config=j=.toml build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config no-such.key=1 build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config build.jobs.x=1 build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config build=1 build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config 'unstable.x=true' build",
+    # A quoted key segment is TOML cargo reads (`"build".jobs` is build.jobs), and is not read here.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config '\"build\".jobs={OVER}' build",
+    # Un-exporting the variable removes the bound as `unset` does.
+    f"export CARGO_BUILD_JOBS={OK}; declare +x CARGO_BUILD_JOBS; {IN} cargo build",
+    f"export CARGO_BUILD_JOBS={OK}; typeset +x CARGO_BUILD_JOBS; {IN} cargo build",
+    f"export CARGO_BUILD_JOBS={OK}; typeset +rx CARGO_BUILD_JOBS; {IN} cargo build",
+    f"{IN} CARGO_BUILD_JOBS={OK} sh -c 'declare +x CARGO_BUILD_JOBS; cargo build'",
+]
+JOBS_ALLOWED = [
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build",
+    f"CARGO_BUILD_JOBS={OK} {IN} cargo nextest run --workspace --all-features --no-run",
+    f"env {IN} CARGO_BUILD_JOBS={OK} cargo clippy --all-targets -- -D warnings",
+    f"export CARGO_BUILD_JOBS={OK}; {IN} cargo build",
+    f"J={OK}; {IN} CARGO_BUILD_JOBS=$J cargo test",
+    f"{IN} CARGO_BUILD_JOBS={CORES} cargo build",
+    f"{IN} CARGO_BUILD_JOBS={CORES} cargo build -j {OK}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo xtask ci",
+    # nextest's `-j` is its test thread count, not the build's.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo nextest run -j {OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo nextest run --build-jobs {OK}",
+    # After `--` the words belong to the test binary.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo test -- -j {OVER}",
+    # The four spellings that must deny, each with a real bound, still pass.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config build.jobs={OK} build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build --config 'build.jobs = {OK}'",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build -rj{OK}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build -vj {OK}",
+    # A `j` inside a value-taking short option's value is not the job flag.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo build -pj{OVER}",
+    # llvm-cov hands nextest's `-j` through as test threads (measured: `cargo llvm-cov nextest -j 3
+    # -v` runs `cargo nextest run ... -j 3`).
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov nextest -j {OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov nextest --jobs {OVER} --build-jobs {OK}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov -j {OK}",
+    # `nextest` after one of llvm-cov's flags is still the subcommand, so its `-j` is test threads.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov --release nextest -j {OVER}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov --no-report nextest --build-jobs {OK}",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo llvm-cov -j {OK} nextest --build-jobs {OK}",
+    # Documented keys, in the shapes cargo's reference shows.
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config profile.dev.package.image.opt-level=3 build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config \"net.git-fetch-with-cli = true\" build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config 'target.aarch64-apple-darwin.linker=\"cc\"' build",
+    f"{IN} CARGO_BUILD_JOBS={OK} cargo --config env.x=1 --config term.progress.when=never build",
+    # Exporting through `declare`, or un-exporting another name, keeps the bound.
+    f"declare -x CARGO_BUILD_JOBS={OK}; {IN} cargo build",
+    f"declare +x OTHER; {IN} CARGO_BUILD_JOBS={OK} cargo build",
+    # Other env on the line is no reason to refuse.
+    f"{IN} CARGO_BUILD_JOBS={OK} CARGO_INCREMENTAL=0 RUSTC_WRAPPER=sccache cargo build",
+    # Nothing here starts rustc.
+    f"{IN} cargo clean",
+    f"{IN} cargo clean -p hylla-model",
+    f"{IN} cargo metadata --format-version 1",
+    f"{IN} cargo tree -d",
+    f"{IN} cargo update -p serde --precise 1.0.0",
+    "cargo fmt --all -- --check",
+    "cargo --version",
+    "cargo-fmt --all",
+    "rg -n CARGO_BUILD_JOBS .",
+    'git commit -m "fix(guard): cargo build needs CARGO_BUILD_JOBS"',
+]
+
+
 # An `[alias]` in the config cargo reads: (label, want, files, command).
 ALIAS_OUT = f"build --target-dir {OUT_ROOT}"
 ALIAS_CASES = [
@@ -489,6 +637,68 @@ def main():
         verdict, why = decide(command)
         if verdict != "allow":
             failures.append(f"should ALLOW: {command!r} -> {why}")
+
+    unbounded = {"CARGO_BUILD_JOBS": None}
+    for command in JOBS_DENIED:
+        verdict, why = decide(command, env=unbounded)
+        if verdict != "deny":
+            failures.append(f"should DENY without a job bound: {command!r}")
+        elif "CARGO_BUILD_JOBS" not in why:
+            failures.append(f"job denial must name CARGO_BUILD_JOBS: {command!r} -> {why}")
+    for command in JOBS_ALLOWED:
+        verdict, why = decide(command, env=unbounded)
+        if verdict != "allow":
+            failures.append(f"should ALLOW with its own job bound: {command!r} -> {why}")
+    # The environment's bound counts, and removing it on the command does not.
+    lane_build = f"{IN} cargo build"
+    if decide(lane_build, env={"CARGO_BUILD_JOBS": str(CORES)})[0] != "allow":
+        failures.append("should ALLOW: an exported CARGO_BUILD_JOBS bounds the build")
+    for value in ("0", str(OVER), "-1", "lots"):
+        if decide(lane_build, env={"CARGO_BUILD_JOBS": value})[0] != "deny":
+            failures.append(f"should DENY: exported CARGO_BUILD_JOBS={value} is no bound")
+    for command in (f"unset CARGO_BUILD_JOBS; {lane_build}",
+                    f"env -u CARGO_BUILD_JOBS {lane_build}",
+                    f"env --unset=CARGO_BUILD_JOBS {lane_build}"):
+        if decide(command, env={"CARGO_BUILD_JOBS": str(OK)})[0] != "deny":
+            failures.append(f"should DENY: the command removes the exported bound: {command!r}")
+    for command in (f"declare +x CARGO_BUILD_JOBS; {lane_build}",
+                    f"typeset +x CARGO_BUILD_JOBS; {lane_build}"):
+        if decide(command, env={"CARGO_BUILD_JOBS": str(OK)})[0] != "deny":
+            failures.append(f"should DENY: the command un-exports the bound: {command!r}")
+    # A `--config` naming an EXISTING FILE is read as that file (measured: `j=.toml` holding
+    # `[build] jobs = 0` failed on the 0 under CARGO_BUILD_JOBS=4), even in KEY=VALUE shape.
+    files = tree({"j=.toml": "[build]\njobs = 0\n", "net.retry=3": target(OUT_ROOT)})
+    bounded = f"{IN} CARGO_BUILD_JOBS={OK}"
+    for command in (f"{bounded} cargo --config j=.toml build",
+                    f"{bounded} cargo --config net.retry=3 build",
+                    f"{bounded} cargo --config=net.retry=3 build",
+                    f"{bounded} cargo --config {files}/net.retry=3 build",
+                    f"{bounded} cargo --config net.retry=3 metadata"):
+        if decide(command, env=unbounded, cwd=files)[0] != "deny":
+            failures.append(f"should DENY: `--config` names an existing file: {command!r}")
+    # Control: the same KEY=VALUE where no such file exists.
+    if decide(f"{bounded} cargo --config net.retry=3 build", env=unbounded)[0] != "allow":
+        failures.append("should ALLOW: `--config net.retry=3` with no file of that name")
+    # After a relocation, the dir the path resolves against is not the one this can read.
+    if decide(f"cd {files} && {bounded} cargo --config net.retry=3 build", env=unbounded)[0] \
+            != "deny":
+        failures.append("should DENY: `--config` after a relocation may name a file there")
+    # THE APP'S OWN CONFIG, byte for byte: with the per-host pin `reap.py cargo-pin` writes, a build
+    # from app/src-tauri lands in the root; without it nothing is pinned and the build is refused.
+    app_config = (GUARD.parents[2] / "app" / "src-tauri" / ".cargo" / "config.toml").read_text()
+    for pinned in (True, False):
+        files = {"app/src-tauri/.cargo/config.toml": app_config}
+        if pinned:
+            files[".hylla/cargo-tauri.toml"] = target(f"{BOX}/hylla-gate-tauri")
+        verdict, why = decide("cargo build", cwd=os.path.join(tree(files), "app", "src-tauri"))
+        if verdict != ("allow" if pinned else "deny"):
+            failures.append(f"app config with pin={pinned}: got {verdict} {why}")
+
+    # A config-carried target dir does not carry a job bound.
+    if decide("cargo build", cwd=COVERED, env=unbounded)[0] != "deny":
+        failures.append("should DENY: a covering config is not a job bound")
+    if decide(f"CARGO_BUILD_JOBS={OK} cargo build", cwd=COVERED, env=unbounded)[0] != "allow":
+        failures.append("should ALLOW: a covering config plus a job bound")
 
     for command in CONFIG_CARRIED:
         for cwd in (COVERED, COVERED_DEEP):

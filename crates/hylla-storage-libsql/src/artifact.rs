@@ -49,16 +49,19 @@ impl LibsqlStorage {
             .await?;
         reject_applied_checkpoint(&tx, r, "upsert_artifact").await?;
         tx.execute(
-            "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
-                 VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO artifacts
+                 (artifact_id, branch, display_name, latest_version, split_label_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(artifact_id, branch) DO UPDATE SET
                      display_name = excluded.display_name,
-                     latest_version = excluded.latest_version",
+                     latest_version = excluded.latest_version,
+                     split_label_json = excluded.split_label_json",
             (
                 r.artifact_id.as_str(),
                 r.branch.as_str(),
                 m.display_name.as_str(),
                 m.latest_version.value(),
+                crate::reads::split_label_json(m.split_label.as_ref())?,
             ),
         )
         .await?;
@@ -136,7 +139,7 @@ impl LibsqlStorage {
                          THEN excluded.latest_version
                          ELSE latest_version
                      END
-                 RETURNING display_name, latest_version",
+                 RETURNING display_name, latest_version, split_label_json",
                 (
                     r.artifact_id.as_str(),
                     r.branch.as_str(),
@@ -153,6 +156,7 @@ impl LibsqlStorage {
         })?;
         let display_name: String = row.get(0)?;
         let latest_version: i64 = row.get(1)?;
+        let split_label = crate::reads::split_label_from(row.get(2)?)?;
         let mut row_count = 1_u64;
         while rows.next().await?.is_some() {
             row_count += 1;
@@ -165,6 +169,7 @@ impl LibsqlStorage {
         let meta = ArtifactMeta {
             display_name,
             latest_version: Snapshot::new(latest_version),
+            split_label,
         };
         drop(rows);
         bump_mutation_epoch(&tx, r).await?;
@@ -183,7 +188,8 @@ impl LibsqlStorage {
         let mut rows = self
             .conn
             .query(
-                "SELECT display_name, latest_version FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
+                "SELECT display_name, latest_version, split_label_json FROM artifacts
+                 WHERE artifact_id = ?1 AND branch = ?2",
                 (r.artifact_id.as_str(), r.branch.as_str()),
             )
             .await?;
@@ -195,6 +201,7 @@ impl LibsqlStorage {
                 Ok(ArtifactMeta {
                     display_name,
                     latest_version: Snapshot::new(latest_version),
+                    split_label: crate::reads::split_label_from(row.get(2)?)?,
                 })
             }
             None => Err(LibsqlError::ArtifactNotFound(r.clone())),
@@ -246,7 +253,8 @@ impl LibsqlStorage {
         let mut rows = self
             .conn
             .query(
-                "SELECT artifact_id, branch, display_name, latest_version FROM artifacts",
+                "SELECT artifact_id, branch, display_name, latest_version, split_label_json
+                 FROM artifacts",
                 (),
             )
             .await?;
@@ -257,6 +265,7 @@ impl LibsqlStorage {
             let branch: String = row.get(1)?;
             let display_name: String = row.get(2)?;
             let latest_version: i64 = row.get(3)?;
+            let split_label = crate::reads::split_label_from(row.get(4)?)?;
 
             let r = ArtifactRef::new(artifact_id, branch)
                 .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
@@ -265,6 +274,7 @@ impl LibsqlStorage {
                 ArtifactMeta {
                     display_name,
                     latest_version: Snapshot::new(latest_version),
+                    split_label,
                 },
             ));
         }
@@ -292,6 +302,7 @@ mod tests {
         ArtifactMeta {
             display_name: name.to_string(),
             latest_version: Snapshot::new(version),
+            split_label: None,
         }
     }
 

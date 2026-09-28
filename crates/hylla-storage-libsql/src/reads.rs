@@ -45,7 +45,8 @@ use crate::{LibsqlError, LibsqlStorage, scope_columns};
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
      locator_json, version_start, version_end, enrichment_json, \
-     CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json";
+     CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
+     split_label_json";
 
 /// The stored form of a node's external calls: NULL for none, so a node
 /// without any reads the same as every row written before the column.
@@ -59,6 +60,32 @@ pub(crate) fn external_calls_json(
         return Ok(None);
     }
     Ok(Some(serde_json::to_string(calls)?))
+}
+
+/// The stored form of a split label (a node's or an artifact's): NULL for
+/// none, which is what every row written before the column recorded.
+///
+/// # Errors
+/// [`LibsqlError`] when the label cannot serialize.
+pub(crate) fn split_label_json(
+    label: Option<&hylla_model::SplitLabel>,
+) -> Result<Option<String>, LibsqlError> {
+    label
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(Into::into)
+}
+
+/// The label a `split_label_json` column holds.
+///
+/// # Errors
+/// [`LibsqlError`] when the stored JSON is not a label.
+pub(crate) fn split_label_from(
+    json: Option<String>,
+) -> Result<Option<hylla_model::SplitLabel>, LibsqlError> {
+    json.map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(Into::into)
 }
 
 /// The id-only projection `node_ids` reads — named so the guard test can
@@ -1026,6 +1053,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     // write. NOT NULL DEFAULT 0 in the schema, so a legacy row reads `false`.
     let embedding_rejected: bool = row.get::<i64>(12)? != 0;
     let external_calls_json: Option<String> = row.get(13)?;
+    let split_label = split_label_from(row.get(14)?)?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
@@ -1051,6 +1079,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
                 .map(|json| serde_json::from_str(&json))
                 .transpose()?
                 .unwrap_or_default(),
+            split_label,
         },
         version: SnapshotWindow {
             version_start: Snapshot::new(version_start),
@@ -1414,6 +1443,65 @@ mod tests {
         }
     }
 
+    /// A node's split label (DL-386 item 2) round-trips through apply and
+    /// both read paths, and a node with none reads back with none; the
+    /// artifact row carries its own label through upsert, get and list.
+    #[tokio::test]
+    async fn split_labels_round_trip_on_nodes_and_on_the_artifact() {
+        let storage = store().await;
+        let artifact = artifact();
+        let label = hylla_model::SplitLabel {
+            label: "plain-text".into(),
+            splitter_version: 1,
+            size_chars: 800,
+        };
+        let plain = make_node(&artifact, "plain", 1);
+        let mut labelled = make_node(&artifact, "chunk", 1);
+        labelled.core.split_label = Some(label.clone());
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![plain.clone(), labelled.clone()],
+            ),
+        )
+        .await;
+        for node in [&plain, &labelled] {
+            let got = storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .expect("get_node");
+            assert_eq!(&got, node);
+        }
+        let streamed: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect()
+            .await;
+        assert!(
+            streamed
+                .iter()
+                .any(|n| n.core.id == labelled.core.id && n.core.split_label == Some(label.clone())),
+            "the stream read drops the label: {streamed:?}"
+        );
+
+        let meta = hylla_storage::ArtifactMeta {
+            display_name: "labelled".into(),
+            latest_version: hylla_model::Snapshot::committed(1).expect("committed"),
+            split_label: Some(label.clone()),
+        };
+        storage
+            .upsert_artifact(&artifact, &meta)
+            .await
+            .expect("upsert artifact");
+        assert_eq!(storage.get_artifact(&artifact).await.expect("get"), meta);
+        let listed = storage.list_artifacts().await.expect("list");
+        assert!(listed.contains(&(artifact.clone(), meta)), "{listed:?}");
+    }
+
     /// The acceptance test this unit exists for: a fixture well over 100
     /// nodes, drained by the UNLIMITED stream with no `first:100`-shaped cap
     /// anywhere — every row comes back.
@@ -1479,6 +1567,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

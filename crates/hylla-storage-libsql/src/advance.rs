@@ -663,17 +663,19 @@ async fn insert_working_row(
     // committed weight on every first edit.
     let enrichment_json = plan.carried_enrichment.clone();
     let veracity = plan.carried_veracity;
+    let split_label_json = crate::reads::split_label_json(node.core.split_label.as_ref())?;
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
-             enrichment_status, review_due, review_pass, content, veracity)
+             enrichment_status, review_due, review_pass, content, veracity,
+             split_label_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
              json_extract(?10, '$.status'),
              json_extract(?10, '$.review_due'),
              json_extract(?10, '$.review_pass'),
-             ?11, ?12)",
-        (
+             ?11, ?12, ?13)",
+        libsql::params![
             scope_kind,
             artifact_id,
             branch,
@@ -686,7 +688,8 @@ async fn insert_working_row(
             enrichment_json,
             node.core.content.clone(),
             veracity,
-        ),
+            split_label_json,
+        ],
     )
     .await
     .map_err(|e| {
@@ -1544,6 +1547,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
@@ -1920,6 +1924,56 @@ mod tests {
             Snapshot::new(1),
             "the clamp precludes the value-1 fake-committed successor"
         );
+    }
+
+    /// A working row a GDD edit mints keeps the `plain-text` label its node
+    /// carries (DL-386 item 2), on the first-edit successor and on a fresh
+    /// open alike: without it a size-cut node would read as structural until
+    /// the next ingest.
+    #[tokio::test]
+    async fn a_working_row_keeps_its_split_label() {
+        let (store, a) = fresh().await;
+        let label = hylla_model::SplitLabel {
+            label: "plain-text".into(),
+            splitter_version: 1,
+            size_chars: 40,
+        };
+        let labelled = |segment: &str, snapshot: i64, name: &str| {
+            let mut node = located_node(&a, segment, snapshot, name, REGION_A);
+            node.core.split_label = Some(label.clone());
+            node
+        };
+        store
+            .apply(changeset(
+                &a,
+                labelled("n", Snapshot::committed(1).unwrap().value(), "committed"),
+            ))
+            .await
+            .expect("seed a labelled committed row");
+
+        let report = store
+            .advance_working(WorkingAdvance {
+                node: labelled("n", 0, "edit"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit");
+        assert!(report.first_edit);
+        store
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                node: labelled("fresh", Snapshot::working(1, 1).unwrap().value(), "fresh"),
+            })])
+            .await
+            .expect("open a fresh working row");
+
+        let scope = Scope::Artifact(a.clone());
+        for segment in ["n", "fresh"] {
+            let id = NodeIdBuilder::new(&a).segment(segment).build();
+            let got = store.get_node(&scope, &id).await.expect("open row");
+            assert!(got.version.version_start.is_working(), "{segment}");
+            assert_eq!(got.core.split_label.as_ref(), Some(&label), "{segment}");
+        }
     }
 
     /// CORPUS-ADV (DL-71 M2): a FIRST-EDIT advance MINTS a working row, so a
@@ -3837,6 +3891,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,

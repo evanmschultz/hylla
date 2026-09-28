@@ -122,6 +122,9 @@ pub fn plan_kinds(
                 ),
                 None,
             ),
+            Route::PlainText | Route::Jsonl | Route::EnvTemplate => {
+                (KindSource::Format(file.route.kind_name(&file.path)), None)
+            }
         };
         for kind in &kinds.fixed {
             plan.add(*kind, &source);
