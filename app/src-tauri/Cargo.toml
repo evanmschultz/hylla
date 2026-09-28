@@ -116,6 +116,9 @@ libsql = { version = "=0.9.30", default-features = false, features = ["core"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.186"
+# The terminal-session daemon, served from this executable so one install
+# carries it; unix only, since it serves a unix socket.
+hylla-sessions = { path = "../../crates/hylla-sessions" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = [

@@ -1,0 +1,8 @@
+{
+  "connect_timeout_ms": 5000,
+  "start_timeout_ms": 10000,
+  "client_write_timeout_ms": 5000,
+  "open_timeout_ms": 5000,
+  "input_timeout_ms": 10000,
+  "handover_timeout_ms": 15000
+}

@@ -1,0 +1,869 @@
+//! Handing every session to a newer daemon, so updating the daemon never
+//! ends a shell. The old daemon starts the new one from its own executable,
+//! passes it every PTY master, the listening socket and the lock over a
+//! private socket pair, and exits only once the new one says it owns them.
+//! Until that commit the new daemon touches nothing, so any failure before
+//! it leaves the old daemon serving exactly as before.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::daemon::{
+    Core, Daemon, DaemonError, ExitSource, Host, Session, Timeouts, Waiter, lock, log,
+    start_reader, start_waiter,
+};
+use crate::exits::Watcher;
+use crate::proto::{self, Exited, Handover, HandoverResult, PROTOCOL, ProtoError, Tag};
+use crate::ring::Ring;
+
+/// The layout of what the old daemon sends. The new daemon names every
+/// version it can read and the old one picks one it can write, so a pair
+/// that share none roll back rather than half-read each other.
+pub const HANDOVER_VERSION: u32 = 1;
+
+/// Descriptors per message: well under the kernel's per-message cap (about
+/// 250 on macOS and Linux), so no batch is ever cut short.
+const FDS_PER_MESSAGE: usize = 64;
+
+/// The descriptor the new daemon finds its channel on.
+pub const CHANNEL_FD: RawFd = 3;
+
+/// Makes the new daemon fail at a named point, so tests can watch every
+/// rollback happen on the real binary. Passed from the old daemon's
+/// environment to the new one's; debug builds only, so no shipped binary
+/// reads it.
+#[cfg(debug_assertions)]
+pub const FAULT_ENV: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
+
+/// Whether `point` is among the declared test faults, a comma-separated list.
+#[cfg(debug_assertions)]
+pub(crate) fn fault(point: &str) -> bool {
+    std::env::var(FAULT_ENV).is_ok_and(|v| v.split(',').any(|p| p == point))
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn fault(_point: &str) -> bool {
+    false
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+enum Step {
+    /// New → old, first: what it can read.
+    Ready {
+        versions: Vec<u32>,
+        protocol: u32,
+        pid: u32,
+    },
+    /// Old → new: the version chosen, and every shell still running, to
+    /// watch for its exit before anything else is sent.
+    Watch {
+        version: u32,
+        pids: Vec<u32>,
+    },
+    /// New → old: the shells the kernel would not let it watch, with why.
+    Watching {
+        failed: Vec<(u32, i32)>,
+    },
+    /// Old → new: every session, then each ring's bytes in order.
+    Manifest {
+        socket: PathBuf,
+        sessions: Vec<Carried>,
+    },
+    /// Old → new: the next message carries this many descriptors.
+    Fds {
+        count: usize,
+    },
+    /// New → old: built, and nothing touched yet.
+    Restored,
+    /// Old → new: the sessions are yours.
+    Commit,
+    /// New → old: reading, serving and watching.
+    Owned,
+    Abort {
+        reason: String,
+    },
+}
+
+/// One session as the old daemon held it.
+#[derive(Debug, Serialize, Deserialize)]
+struct Carried {
+    name: String,
+    pid: u32,
+    ring_cap: usize,
+    truncated: bool,
+    written: u64,
+    ring_len: u64,
+    /// The exit the old daemon already recorded.
+    exited: Option<Exited>,
+    /// An exit the old daemon knows but has not recorded yet: the shell's
+    /// last output may still be in its terminal.
+    status: Option<Exited>,
+    closed: bool,
+    /// The offset its moved client had reached; its output is held until
+    /// that client attaches again.
+    moved: Option<u64>,
+}
+
+fn failed(reason: impl Into<String>) -> HandoverResult {
+    HandoverResult {
+        new_pid: None,
+        failed: Some(reason.into()),
+    }
+}
+
+/// The old daemon's side, run on the connection that asked for it.
+pub(crate) fn give(core: &Arc<Core>, request: &Handover) -> HandoverResult {
+    if core.handing_over.swap(true, Ordering::AcqRel) {
+        return failed("another handover is already running");
+    }
+    let result = match give_to_new(core, request) {
+        Ok(pid) => HandoverResult {
+            new_pid: Some(pid),
+            failed: None,
+        },
+        Err(reason) => {
+            log!("hylla-sessions: handover failed, every session stays here: {reason}");
+            failed(reason)
+        }
+    };
+    if result.failed.is_some() {
+        core.handing_over.store(false, Ordering::Release);
+    }
+    result
+}
+
+fn give_to_new(core: &Arc<Core>, request: &Handover) -> Result<u32, String> {
+    let host = core.host.as_ref().ok_or(
+        "this terminal service runs inside another program and cannot hand its terminals over",
+    )?;
+    let relaunch = host.relaunch.as_ref().ok_or(
+        "this terminal service runs inside another program and cannot hand its terminals over",
+    )?;
+    let own = host
+        .exe
+        .as_ref()
+        .ok_or("this terminal service cannot tell which program it started from")?;
+    if !same_file(Path::new(&request.exe), &own.path) {
+        return Err(format!(
+            "{} is not the program this terminal service started from ({}), so it will not \
+             start it",
+            request.exe,
+            own.path.display()
+        ));
+    }
+    if request.timeout_ms == 0 {
+        return Err("the handover timeout must be above zero".into());
+    }
+    let timeout = Duration::from_millis(request.timeout_ms);
+    let deadline = Instant::now() + timeout;
+    let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+    let bounds = [
+        request
+            .client_write_timeout_ms
+            .unwrap_or(ms(core.timeouts.client_write)),
+        request.open_timeout_ms.unwrap_or(ms(core.timeouts.open)),
+        request.input_timeout_ms.unwrap_or(ms(core.timeouts.input)),
+    ];
+    let (channel, mut child) = spawn_new(relaunch, request.timeout_ms, bounds)
+        .map_err(|e| format!("the new terminal service did not start: {e}"))?;
+    log!("hylla-sessions: handing over to pid {}", child.id());
+    let mut paused = Paused::default();
+    let outcome = run_give(
+        core,
+        host,
+        &channel,
+        &mut child,
+        deadline,
+        timeout,
+        &mut paused,
+    );
+    match outcome {
+        Ok(pid) => Ok(pid),
+        Err(reason) => {
+            // The new daemon never read a terminal, accepted a connection or
+            // signalled anything before the commit, and after it the old
+            // daemon still holds every master: ending it loses no shell.
+            if let Err(e) = child.kill() {
+                log!("hylla-sessions: stopping the new daemon: {e}");
+            }
+            if let Err(e) = child.wait() {
+                log!("hylla-sessions: reaping the new daemon: {e}");
+            }
+            paused.undo(core, host, timeout);
+            Err(reason)
+        }
+    }
+}
+
+/// What the old daemon stopped, so a rollback starts exactly that again.
+#[derive(Default)]
+struct Paused {
+    accept: bool,
+    frozen: bool,
+    readers: Vec<Arc<Session>>,
+    moved: bool,
+}
+
+impl Paused {
+    fn undo(&mut self, core: &Arc<Core>, host: &Host, timeout: Duration) {
+        if self.moved {
+            // A moved client reattaches here; its session stays held until
+            // it does, so it resumes with nothing missing.
+            core.release_held_at(Instant::now() + timeout);
+        }
+        for session in self.readers.drain(..) {
+            session.reader.resume();
+        }
+        if self.frozen {
+            core.frozen.store(false, Ordering::Release);
+        }
+        if self.accept {
+            host.accept.resume();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_give(
+    core: &Arc<Core>,
+    host: &Host,
+    channel: &UnixStream,
+    child: &mut Child,
+    deadline: Instant,
+    timeout: Duration,
+    paused: &mut Paused,
+) -> Result<u32, String> {
+    let ready = read_step(channel, deadline, child)?;
+    let Step::Ready { versions, pid, .. } = ready else {
+        return Err(unexpected("ready", &ready));
+    };
+    if !versions.contains(&HANDOVER_VERSION) {
+        let reason = format!(
+            "the new terminal service reads handover versions {versions:?}; this one writes \
+             only {HANDOVER_VERSION}"
+        );
+        send(
+            channel,
+            &Step::Abort {
+                reason: reason.clone(),
+            },
+            deadline,
+        )?;
+        return Err(reason);
+    }
+
+    // Connections from here on wait in the kernel's queue for whichever
+    // daemon serves next; none is lost.
+    host.accept.pause();
+    paused.accept = true;
+    if !host.accept.wait_parked(deadline) {
+        return Err("the old terminal service did not stop taking connections in time".into());
+    }
+    // No terminal opens or closes past this point without being carried.
+    {
+        let _map = lock(&core.sessions);
+        core.frozen.store(true, Ordering::Release);
+        paused.frozen = true;
+    }
+    let sessions: Vec<(String, Arc<Session>)> = {
+        let mut all: Vec<_> = lock(&core.sessions)
+            .iter()
+            .map(|(n, s)| (n.clone(), s.clone()))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    };
+    // Watched before the readers pause: a shell that ends while its output
+    // is not being read cannot finish ending, since the kernel drains a
+    // session leader's terminal first. So every exit before the watch
+    // completes here and is known, and every one after it reaches the new
+    // daemon.
+    let running: Vec<u32> = sessions
+        .iter()
+        .filter(|(_, s)| lock(&s.sink).exited.is_none())
+        .map(|(_, s)| s.pid)
+        .collect();
+    send(
+        channel,
+        &Step::Watch {
+            version: HANDOVER_VERSION,
+            pids: running,
+        },
+        deadline,
+    )?;
+    let watching = read_step(channel, deadline, child)?;
+    let Step::Watching { failed } = watching else {
+        return Err(unexpected("watching", &watching));
+    };
+    // Gone before the new daemon could watch it: its status must travel with
+    // it, and the waiter here posts it promptly.
+    for (pid, errno) in &failed {
+        if *errno != libc::ESRCH {
+            log!(
+                "hylla-sessions: the new daemon cannot watch pid {pid} (errno {errno}); its \
+                 exit will have no code"
+            );
+            continue;
+        }
+        if let Some((_, session)) = sessions.iter().find(|(_, s)| s.pid == *pid) {
+            while session.known_exit(&core.board).is_none() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    for (_, session) in &sessions {
+        session.reader.pause();
+        paused.readers.push(session.clone());
+    }
+    for (name, session) in &sessions {
+        if !session.reader.wait_parked(deadline) {
+            return Err(format!("{name}'s output reader did not pause in time"));
+        }
+    }
+    let mut moved = HashMap::new();
+    for (name, session) in &sessions {
+        let wait = deadline.saturating_duration_since(Instant::now()) + timeout;
+        if let Some(offset) = core.move_client(session, wait) {
+            moved.insert(name.clone(), offset);
+            paused.moved = true;
+        }
+    }
+    // A client too busy to answer within the write bound is cut off like any
+    // client that stops reading; it follows on its next read, from the
+    // `Moving` already in its queue.
+    core.wait_moved(deadline.min(Instant::now() + core.timeouts.client_write));
+
+    let mut carried = Vec::with_capacity(sessions.len());
+    let mut rings = Vec::with_capacity(sessions.len());
+    for (name, session) in &sessions {
+        let mut sink = lock(&session.sink);
+        let bytes = sink.ring.contents().to_vec();
+        carried.push(Carried {
+            name: name.clone(),
+            pid: session.pid,
+            ring_cap: sink.ring.cap(),
+            truncated: sink.ring.truncated(),
+            written: sink.ring.written(),
+            ring_len: bytes.len() as u64,
+            exited: sink.exited,
+            status: sink
+                .exited
+                .is_none()
+                .then(|| session.known_exit(&core.board))
+                .flatten(),
+            closed: session.closed.load(Ordering::Acquire),
+            moved: moved.get(name).copied(),
+        });
+        rings.push(bytes);
+    }
+    send(
+        channel,
+        &Step::Manifest {
+            socket: host.socket.clone(),
+            sessions: carried,
+        },
+        deadline,
+    )?;
+    for ring in &rings {
+        for chunk in ring.chunks(proto::REPLAY_CHUNK) {
+            write(channel, Tag::Replay, chunk, deadline)?;
+        }
+    }
+    drop(rings);
+    let mut fds = vec![host.listener.as_raw_fd(), host.lock.as_raw_fd()];
+    fds.extend(sessions.iter().map(|(_, s)| s.control.as_raw_fd()));
+    for batch in fds.chunks(FDS_PER_MESSAGE) {
+        send(channel, &Step::Fds { count: batch.len() }, deadline)?;
+        send_fds(channel, batch, deadline)
+            .map_err(|e| format!("passing terminals to the new terminal service: {e}"))?;
+    }
+    let restored = read_step(channel, deadline, child)?;
+    if !matches!(restored, Step::Restored) {
+        return Err(unexpected("restored", &restored));
+    }
+    send(channel, &Step::Commit, deadline)?;
+    // Until the new daemon says it owns everything, this one keeps its
+    // copies: a new daemon that dies here is rolled back, not trusted.
+    let owned = read_step(channel, deadline, child)?;
+    if !matches!(owned, Step::Owned) {
+        return Err(unexpected("owned", &owned));
+    }
+    log!("hylla-sessions: pid {pid} owns every session now");
+    Ok(pid)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+fn unexpected(wanted: &str, got: &Step) -> String {
+    match got {
+        Step::Abort { reason } => format!("the new terminal service gave up: {reason}"),
+        other => format!("the new terminal service sent {other:?} where {wanted} was due"),
+    }
+}
+
+/// Starts `relaunch import` with the child end of a fresh socket pair on
+/// [`CHANNEL_FD`], an empty environment, and this daemon's stderr.
+fn spawn_new(
+    relaunch: &[std::ffi::OsString],
+    timeout_ms: u64,
+    [client_write, open, input]: [u64; 3],
+) -> io::Result<(UnixStream, Child)> {
+    let (program, prefix) = relaunch
+        .split_first()
+        .ok_or_else(|| io::Error::other("no program to start"))?;
+    let (ours, theirs) = {
+        let _opening = crate::pty::opening();
+        let (ours, theirs) = UnixStream::pair()?;
+        crate::pty::close_on_exec(&ours)?;
+        crate::pty::close_on_exec(&theirs)?;
+        (ours, theirs)
+    };
+    let theirs_fd = theirs.as_raw_fd();
+    let mut cmd = Command::new(program);
+    cmd.args(prefix)
+        .arg("import")
+        .args(["--channel-fd", &CHANNEL_FD.to_string()])
+        .args(["--timeout-ms", &timeout_ms.to_string()])
+        .args(["--client-write-timeout-ms", &client_write.to_string()])
+        .args(["--open-timeout-ms", &open.to_string()])
+        .args(["--input-timeout-ms", &input.to_string()])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    #[cfg(debug_assertions)]
+    if let Some(point) = std::env::var_os(FAULT_ENV) {
+        cmd.env(FAULT_ENV, point);
+    }
+    // SAFETY: runs in the forked child before exec and calls only dup2 and
+    // fcntl, both async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            if theirs_fd == CHANNEL_FD {
+                let flags = libc::fcntl(CHANNEL_FD, libc::F_GETFD);
+                if flags == -1
+                    || libc::fcntl(CHANNEL_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) == -1
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            } else if libc::dup2(theirs_fd, CHANNEL_FD) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    drop(theirs);
+    Ok((ours, child))
+}
+
+fn send(channel: &UnixStream, step: &Step, deadline: Instant) -> Result<(), String> {
+    let body = serde_json::to_vec(step).map_err(|e| format!("encoding {step:?}: {e}"))?;
+    write(channel, Tag::Step, &body, deadline)
+}
+
+fn write(channel: &UnixStream, tag: Tag, payload: &[u8], deadline: Instant) -> Result<(), String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("the handover ran out of time".into());
+    }
+    let mut stream = channel;
+    stream
+        .set_write_timeout(Some(left))
+        .map_err(|e| format!("the handover channel: {e}"))?;
+    proto::write_frame(&mut stream, tag, payload)
+        .map_err(|e| format!("writing to the other terminal service: {e}"))
+}
+
+/// The next step, within `deadline`. With `child`, a new daemon that exits
+/// is reported as that, not as a silent channel.
+fn read_step(channel: &UnixStream, deadline: Instant, child: &mut Child) -> Result<Step, String> {
+    match read_step_raw(channel, deadline) {
+        Ok(step) => Ok(step),
+        Err(e) => match child.try_wait() {
+            Ok(Some(status)) => Err(format!("the new terminal service exited ({status}): {e}")),
+            _ => Err(e),
+        },
+    }
+}
+
+fn read_step_raw(channel: &UnixStream, deadline: Instant) -> Result<Step, String> {
+    let mut reader = crate::daemon::Deadline {
+        stream: channel,
+        at: deadline,
+    };
+    match proto::read_frame(&mut reader) {
+        Ok(Some((Tag::Step, body))) => proto::parse(Tag::Step, &body).map_err(|e| e.to_string()),
+        Ok(Some((tag, _))) => Err(format!("a {tag:?} frame where a handover step was due")),
+        Ok(None) => Err("the other terminal service closed the channel".into()),
+        Err(ProtoError::Io(e))
+            if matches!(
+                e.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            Err("the handover ran out of time".into())
+        }
+        Err(e) => Err(format!("reading from the other terminal service: {e}")),
+    }
+}
+
+/// One message carrying `fds`, with a single byte of payload.
+fn send_fds(channel: &UnixStream, fds: &[RawFd], deadline: Instant) -> io::Result<()> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    channel.set_write_timeout(Some(left))?;
+    let bytes = std::mem::size_of_val(fds);
+    // SAFETY: CMSG_SPACE and CMSG_LEN only compute sizes.
+    let (space, len) = unsafe {
+        (
+            libc::CMSG_SPACE(bytes as libc::c_uint) as usize,
+            libc::CMSG_LEN(bytes as libc::c_uint),
+        )
+    };
+    // u64 words, so the control buffer is aligned for a cmsghdr.
+    let mut control = vec![0u64; space.div_ceil(8)];
+    let payload = [0u8; 1];
+    let mut iov = libc::iovec {
+        iov_base: payload.as_ptr().cast_mut().cast(),
+        iov_len: 1,
+    };
+    // SAFETY: an all-zero msghdr is valid; every pointer set below is to a
+    // live local that outlives the sendmsg call.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = len as _;
+        std::ptr::copy_nonoverlapping(
+            fds.as_ptr(),
+            libc::CMSG_DATA(cmsg).cast::<RawFd>(),
+            fds.len(),
+        );
+        loop {
+            let n = libc::sendmsg(channel.as_raw_fd(), &msg, 0);
+            if n == 1 {
+                return Ok(());
+            }
+            let e = io::Error::last_os_error();
+            if n == -1 && e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(if n == -1 {
+                e
+            } else {
+                io::Error::other("the descriptors were not sent")
+            });
+        }
+    }
+}
+
+/// Exactly `count` descriptors from one message, each close-on-exec at
+/// once. A message the kernel had to cut short (`MSG_CTRUNC`) is refused
+/// whole: its missing descriptors were closed, and a short set would carry
+/// terminals with nothing behind them.
+fn recv_fds(channel: &UnixStream, count: usize, deadline: Instant) -> io::Result<Vec<OwnedFd>> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    channel.set_read_timeout(Some(left))?;
+    let bytes = count * std::mem::size_of::<RawFd>();
+    // SAFETY: CMSG_SPACE only computes a size.
+    let space = unsafe { libc::CMSG_SPACE(bytes as libc::c_uint) } as usize;
+    let mut control = vec![0u64; space.div_ceil(8)];
+    let mut payload = [0u8; 1];
+    let mut iov = libc::iovec {
+        iov_base: payload.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    let _opening = crate::pty::opening();
+    let mut got = Vec::with_capacity(count);
+    // SAFETY: an all-zero msghdr is valid; every pointer is to a live local
+    // that outlives the recvmsg call, and each descriptor the kernel hands
+    // over is owned from here on.
+    let flags = unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        let n = loop {
+            let n = libc::recvmsg(channel.as_raw_fd(), &mut msg, 0);
+            if n == -1 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break n;
+        };
+        if n == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        if n == 0 {
+            return Err(io::Error::other(
+                "the channel closed before the descriptors came",
+            ));
+        }
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let data = libc::CMSG_DATA(cmsg).cast::<RawFd>();
+                let header = libc::CMSG_LEN(0) as usize;
+                let n = ((*cmsg).cmsg_len as usize).saturating_sub(header)
+                    / std::mem::size_of::<RawFd>();
+                for i in 0..n {
+                    got.push(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+        msg.msg_flags
+    };
+    for fd in &got {
+        crate::pty::close_on_exec(fd)?;
+    }
+    if flags & libc::MSG_CTRUNC != 0 {
+        return Err(io::Error::other(
+            "the kernel cut the descriptor message short",
+        ));
+    }
+    if got.len() != count {
+        return Err(io::Error::other(format!(
+            "{} descriptors arrived where {count} were sent",
+            got.len()
+        )));
+    }
+    Ok(got)
+}
+
+/// What the new daemon is started with.
+pub struct Import {
+    pub channel: OwnedFd,
+    pub timeout: Duration,
+    pub client_write_timeout: Duration,
+    pub open_timeout: Duration,
+    pub input_timeout: Duration,
+    pub relaunch: Vec<std::ffi::OsString>,
+}
+
+/// The new daemon's side: takes every session over, then returns the daemon
+/// to serve them. Any failure before the commit returns having touched no
+/// terminal, and the old daemon keeps everything.
+pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
+    let Import {
+        channel,
+        timeout,
+        client_write_timeout,
+        open_timeout,
+        input_timeout,
+        relaunch,
+    } = import;
+    let timeouts = Timeouts::checked(client_write_timeout, open_timeout, input_timeout)?;
+    let channel = UnixStream::from(channel);
+    let deadline = Instant::now() + timeout;
+    let fail = |e: String| DaemonError::Import(e);
+    if fault("exit-at-start") {
+        std::process::exit(3);
+    }
+    let versions = if fault("unknown-version") {
+        vec![HANDOVER_VERSION + 1000]
+    } else {
+        vec![HANDOVER_VERSION]
+    };
+    let watcher = match Watcher::new() {
+        Ok(w) => w,
+        Err(e) => {
+            let reason = format!("this system cannot watch adopted shells: {e}");
+            // The old daemon rolls back on this or on the channel closing.
+            let _ = send(
+                &channel,
+                &Step::Abort {
+                    reason: reason.clone(),
+                },
+                deadline,
+            );
+            return Err(fail(reason));
+        }
+    };
+    send(
+        &channel,
+        &Step::Ready {
+            versions,
+            protocol: PROTOCOL,
+            pid: std::process::id(),
+        },
+        deadline,
+    )
+    .map_err(fail)?;
+    if fault("hang-after-ready") {
+        loop {
+            thread::sleep(Duration::from_secs(3600));
+        }
+    }
+    let watch = read_step_raw(&channel, deadline).map_err(fail)?;
+    let Step::Watch { version, pids } = watch else {
+        return Err(fail(unexpected("watch", &watch)));
+    };
+    if version != HANDOVER_VERSION {
+        return Err(fail(format!("asked to read handover version {version}")));
+    }
+    if fault("slow-watch") {
+        // Room for a shell to exit between the old daemon's count and the
+        // watch, the window its status must still cross.
+        thread::sleep(Duration::from_millis(600));
+    }
+    let failed: Vec<(u32, i32)> = pids
+        .iter()
+        .filter_map(|&pid| watcher.watch(pid).err().map(|errno| (pid, errno)))
+        .collect();
+    send(
+        &channel,
+        &Step::Watching {
+            failed: failed.clone(),
+        },
+        deadline,
+    )
+    .map_err(fail)?;
+    let manifest = read_step_raw(&channel, deadline).map_err(fail)?;
+    let Step::Manifest { socket, sessions } = manifest else {
+        return Err(fail(unexpected("manifest", &manifest)));
+    };
+    let mut rings = Vec::with_capacity(sessions.len());
+    for carried in &sessions {
+        rings.push(read_ring(&channel, carried.ring_len, deadline).map_err(fail)?);
+    }
+    let want = 2 + sessions.len();
+    let mut fds: Vec<OwnedFd> = Vec::with_capacity(want);
+    while fds.len() < want {
+        let step = read_step_raw(&channel, deadline).map_err(fail)?;
+        let Step::Fds { count } = step else {
+            return Err(fail(unexpected("fds", &step)));
+        };
+        if count == 0 || fds.len() + count > want {
+            return Err(fail(format!("a batch of {count} descriptors does not fit")));
+        }
+        // Room for one fewer than sent makes the kernel cut the message.
+        let room = if fault("cut-fds") { count - 1 } else { count };
+        fds.extend(recv_fds(&channel, room, deadline).map_err(|e| fail(e.to_string()))?);
+    }
+    let mut fds = fds.into_iter();
+    let (Some(listener), Some(lock_fd)) = (fds.next(), fds.next()) else {
+        return Err(fail("the socket and its lock did not arrive".into()));
+    };
+    let host = Host::new(
+        socket.clone(),
+        UnixListener::from(listener),
+        File::from(lock_fd),
+        Some(relaunch),
+    )
+    .map_err(|e| fail(format!("the socket that arrived: {e}")))?;
+    let core = Arc::new(Core::new(timeouts, Some(host)));
+    let unwatched: HashMap<u32, i32> = failed.into_iter().collect();
+    let mut built = Vec::with_capacity(sessions.len());
+    for ((carried, ring), master) in sessions.into_iter().zip(rings).zip(fds) {
+        let source = match (carried.status, unwatched.get(&carried.pid)) {
+            (Some(status), _) => {
+                core.board.post(carried.pid, status);
+                ExitSource::Watched
+            }
+            (None, Some(_)) if carried.exited.is_none() => ExitSource::Unwatched,
+            _ => ExitSource::Watched,
+        };
+        let ring = Ring::restore(carried.ring_cap, carried.truncated, carried.written, ring);
+        let (session, output) = Session::new(
+            carried.pid,
+            File::from(master),
+            ring,
+            source,
+            carried.exited,
+        )
+        .map_err(|e| fail(format!("{}: {e}", carried.name)))?;
+        session.closed.store(carried.closed, Ordering::Release);
+        if carried.moved.is_some() {
+            session.reader.hold();
+        }
+        lock(&core.sessions).insert(carried.name.clone(), session.clone());
+        built.push((carried.name, session, output));
+    }
+    send(&channel, &Step::Restored, deadline).map_err(fail)?;
+    if fault("exit-after-restored") {
+        std::process::exit(3);
+    }
+    let commit = read_step_raw(&channel, deadline).map_err(fail)?;
+    if !matches!(commit, Step::Commit) {
+        return Err(fail(unexpected("commit", &commit)));
+    }
+    if fault("exit-after-commit") {
+        std::process::exit(3);
+    }
+    // Committed: from here every failure is this daemon's to report, and
+    // the shells are already its to keep running.
+    let board = core.board.clone();
+    if let Err(e) = watcher.run(board) {
+        log!("hylla-sessions: cannot watch adopted shells: {e}; their exits will have no code");
+    }
+    for (name, session, output) in built {
+        if lock(&session.sink).exited.is_some() {
+            continue;
+        }
+        match start_reader(&session, output) {
+            Ok(reader) => {
+                if let Err(e) = start_waiter(&core, &name, &session, reader, Waiter::Adopted) {
+                    log!("hylla-sessions: {name}: cannot start its exit waiter: {e}");
+                }
+            }
+            Err(e) => log!("hylla-sessions: {name}: cannot start its output reader: {e}"),
+        }
+    }
+    core.release_held_at(Instant::now() + timeout);
+    send(&channel, &Step::Owned, deadline).map_err(fail)?;
+    if fault("slow-accept") {
+        // Output keeps coming while moved clients wait to be served.
+        thread::sleep(Duration::from_millis(500));
+    }
+    Ok((Daemon::from_core(core), socket))
+}
+
+fn read_ring(channel: &UnixStream, len: u64, deadline: Instant) -> Result<Vec<u8>, String> {
+    let mut ring = Vec::new();
+    while (ring.len() as u64) < len {
+        let mut reader = crate::daemon::Deadline {
+            stream: channel,
+            at: deadline,
+        };
+        match proto::read_frame(&mut reader) {
+            Ok(Some((Tag::Replay, bytes))) => ring.extend(bytes),
+            Ok(Some((tag, _))) => return Err(format!("a {tag:?} frame inside a ring")),
+            Ok(None) => return Err("the channel closed inside a ring".into()),
+            Err(e) => return Err(format!("reading a ring: {e}")),
+        }
+        if ring.len() as u64 > len {
+            return Err(format!("a ring of {len} bytes arrived as {}", ring.len()));
+        }
+    }
+    Ok(ring)
+}

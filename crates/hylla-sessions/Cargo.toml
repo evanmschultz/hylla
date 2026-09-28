@@ -1,0 +1,29 @@
+[package]
+name = "hylla-sessions"
+description = "A daemon that owns terminal PTYs so a shell outlives the app that opened it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "hylla-sessions"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+# openpty, setsid and TIOCSCTTY: the PTY calls std does not expose. Same pin
+# hylla-harness already takes, so the lock gains nothing.
+libc = "=0.2.186"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

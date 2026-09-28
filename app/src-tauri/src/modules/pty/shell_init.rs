@@ -185,6 +185,23 @@ fn apply_common(cmd: &mut CommandBuilder, cwd: Option<String>, blocks: bool) {
     // sets its own.
     cmd.env_remove("TMUX");
     cmd.env_remove("TMUX_PANE");
+    // Likewise a Claude Code session that launched Hylla: its markers would
+    // make every Claude Code started in a pane register as that session's
+    // child, and its messaging token would sit in every shell.
+    let launcher: Vec<String> = cmd
+        .iter_full_env_as_str()
+        .map(|(k, _)| k.to_owned())
+        .filter(|k| k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_"))
+        .collect();
+    for key in launcher {
+        cmd.env_remove(key);
+    }
+    // A launch with a stripped environment has no TMPDIR, and programs that
+    // keep sockets or scratch there then disagree about where it is.
+    #[cfg(unix)]
+    if cmd.get_env("TMPDIR").is_none() {
+        cmd.env("TMPDIR", std::env::temp_dir());
+    }
     if blocks {
         cmd.env(BLOCKS_ENV, "1");
     }
@@ -1142,6 +1159,31 @@ mod tests {
     fn empty_or_missing_override_is_none() {
         assert_eq!(sanitize_shell_override(Some("   ".into())), None);
         assert_eq!(sanitize_shell_override(None), None);
+    }
+
+    #[test]
+    fn pane_env_drops_a_launching_claude_code_session_and_always_has_a_tmpdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.env_clear();
+        cmd.env("CLAUDECODE", "1");
+        cmd.env("CLAUDE_CODE_SESSION_ID", "launcher");
+        cmd.env("CLAUDE_CODE_MESSAGING_TOKEN", "secret");
+        cmd.env("CLAUDE_CONFIG_DIR", "/kept/it/is/the/user's");
+        apply_common(&mut cmd, Some(dir.path().display().to_string()), false);
+        let kept: Vec<String> = cmd
+            .iter_full_env_as_str()
+            .map(|(k, _)| k.to_owned())
+            .filter(|k| k.starts_with("CLAUDE"))
+            .collect();
+        assert_eq!(kept, ["CLAUDE_CONFIG_DIR"]);
+        let tmp = cmd.get_env("TMPDIR").expect("a TMPDIR");
+        assert!(std::path::Path::new(tmp).is_dir(), "{tmp:?}");
+
+        let mut declared = CommandBuilder::new("sh");
+        declared.env("TMPDIR", dir.path());
+        apply_common(&mut declared, None, false);
+        assert_eq!(declared.get_env("TMPDIR"), Some(dir.path().as_os_str()));
     }
 
     const OUTER_TMUX: &str = "/tmp/tmux-0/launcher,1,0";
