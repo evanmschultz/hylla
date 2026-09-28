@@ -366,6 +366,18 @@ mod tests {
                         kind: "doc.Doc".into(),
                         paths: Vec::new(),
                     },
+                    KindRoots {
+                        kind: "plain-text.File".into(),
+                        paths: Vec::new(),
+                    },
+                    KindRoots {
+                        kind: "jsonl.File".into(),
+                        paths: Vec::new(),
+                    },
+                    KindRoots {
+                        kind: "dotenv.File".into(),
+                        paths: Vec::new(),
+                    },
                 ],
             }
         );
@@ -728,6 +740,18 @@ mod tests {
                     },
                     KindRoots {
                         kind: "doc.Doc".into(),
+                        paths: Vec::new(),
+                    },
+                    KindRoots {
+                        kind: "plain-text.File".into(),
+                        paths: Vec::new(),
+                    },
+                    KindRoots {
+                        kind: "jsonl.File".into(),
+                        paths: Vec::new(),
+                    },
+                    KindRoots {
+                        kind: "dotenv.File".into(),
                         paths: Vec::new(),
                     },
                 ],

@@ -42,10 +42,62 @@ pub struct Unparseable {
     pub formats: Vec<UnparseableFormat>,
     /// What the walk left out before routing, so the refusal hides nothing.
     pub not_read: crate::not_read::NotRead,
+    /// The declaration that splits unsupported text files as plain text
+    /// instead of refusing (DL-386 item 1); `None` when every file here needs
+    /// a reader, which no text split can stand in for.
+    pub plain_text_opt_in: Option<&'static str>,
 }
 
 /// The setting that binds the PDF reader.
 pub const PDF_READER_SETTING: &str = "doc.pdfium_lib_path";
+
+/// The per-ingest declaration that opts into the plain-text split, spelled as
+/// every route declares it.
+pub const PLAIN_TEXT_OPT_IN: &str = "plain_text";
+
+/// Text-route files that cannot be built as their route, found by reading
+/// them before any write. The whole ingest refuses.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub struct TextRouteRefusal {
+    /// One failure per file, in path order.
+    pub failures: Vec<crate::builder::plain::TextRouteError>,
+}
+
+impl fmt::Display for TextRouteRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Hylla cannot read {} as declared. Nothing was ingested.",
+            files(self.failures.len())
+        )?;
+        for failure in &self.failures {
+            write!(f, "\n- {failure}")?;
+        }
+        f.write_str("\nFix the file, or add it to this call's ignore list.")
+    }
+}
+
+/// The ingest declared the plain-text split but no split size, so there is
+/// nothing to cut at. The caller's to fix: declare a size, or drop the
+/// opt-in. Raised before any write.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+#[error(
+    "{} routed to the plain-text split, which cuts at the declared split size, and none is declared: declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally. Nothing was ingested.",
+    files_are(.files.len())
+)]
+pub struct PlainTextNeedsSplitSize {
+    /// Every file the plain-text route reached, in path order.
+    pub files: Vec<Utf8PathBuf>,
+}
+
+/// `1 file is` / `3 files are`.
+fn files_are(n: usize) -> String {
+    if n == 1 {
+        "1 file is".to_owned()
+    } else {
+        format!("{n} files are")
+    }
+}
 
 impl Unparseable {
     /// Groups `unsupported` and `need_reader` by format; `None` when both are
@@ -64,6 +116,7 @@ impl Unparseable {
         if by_format.is_empty() {
             return None;
         }
+        let plain_text_opt_in = (!unsupported.is_empty()).then_some(PLAIN_TEXT_OPT_IN);
         let formats = by_format
             .into_iter()
             .map(|((format, reader), mut files)| {
@@ -84,6 +137,7 @@ impl Unparseable {
         Some(Self {
             formats,
             not_read: crate::not_read::NotRead::default(),
+            plain_text_opt_in,
         })
     }
 
@@ -150,6 +204,12 @@ impl fmt::Display for Unparseable {
                     ignore_pattern(format)
                 )?,
             }
+        }
+        if let Some(flag) = self.plain_text_opt_in {
+            write!(
+                f,
+                "\nOr split the unsupported text files as plain text, a weaker result: declare `{flag}` on this call."
+            )?;
         }
         if !self.not_read.is_empty() {
             write!(f, "\n{}", self.not_read)?;
@@ -283,9 +343,22 @@ mod tests {
              - no extension: 1 file, e.g. LICENSE. Not supported. Open an issue, or add \
              `LICENSE` to this call's ignore list.\n\
              - .pdf: 1 file, e.g. paper.pdf. Needs a reader. Set `doc.pdfium_lib_path`, or add \
-             `*.pdf` to this call's ignore list."
+             `*.pdf` to this call's ignore list.\n\
+             Or split the unsupported text files as plain text, a weaker result: declare \
+             `plain_text` on this call."
         );
         assert_eq!(refusal.formats[0].files, paths(&["a.jl", "b/solver.jl"]));
+        let json = serde_json::to_value(&refusal).expect("serializes");
+        assert_eq!(json["plain_text_opt_in"], "plain_text", "{json}");
+    }
+
+    /// A refusal holding only documents that need a reader offers no text
+    /// split: none can stand in for a reader.
+    #[test]
+    fn a_reader_only_refusal_names_no_plain_text_opt_in() {
+        let refusal = Unparseable::from_files(&[], &paths(&["paper.pdf"])).expect("refusal");
+        assert_eq!(refusal.plain_text_opt_in, None);
+        assert!(!refusal.to_string().contains("plain_text"), "{refusal}");
     }
 
     #[test]

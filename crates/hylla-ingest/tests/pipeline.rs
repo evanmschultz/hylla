@@ -220,6 +220,7 @@ async fn display_name_is_preserved_through_a_reingest() {
         &ArtifactMeta {
             display_name: "Human Label".to_string(),
             latest_version: Snapshot::committed(1).unwrap(),
+            split_label: None,
         },
     )
     .await
@@ -423,6 +424,7 @@ async fn polluted_meta_latest_version_is_typed_reject() {
         &ArtifactMeta {
             display_name: artifact.artifact_id.to_string(),
             latest_version: Snapshot::new(-1),
+            split_label: None,
         },
     )
     .await

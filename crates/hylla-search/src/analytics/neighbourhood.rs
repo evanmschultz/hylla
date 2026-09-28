@@ -314,6 +314,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(snap).unwrap()),
             enrichment: None,

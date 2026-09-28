@@ -14,7 +14,10 @@ use thiserror::Error;
 use time::OffsetDateTime;
 
 use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
-use crate::seed::{SeedRow, seed_rows};
+use crate::seed::{
+    Conffile, SeedRow, ShippedDifference, canonical_hash, conffile_verdict, record_shipped,
+    seed_rows, shipped_row_id, unreadable,
+};
 use crate::util::{self, Listing, list_drained};
 use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
@@ -516,9 +519,12 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
-    /// Seeds the shipped artifact types and the shipped prompt set's served
-    /// types, each ONCE PER KEY: a deleted or edited row stays as the user left
-    /// it. Returns the count of rows written.
+    /// Seeds the shipped artifact types under the dpkg conffile rule, then the
+    /// shipped prompt set's served types once per key. A type never seeded
+    /// lands; an unedited one (its seeded body, or one listed as
+    /// `previously_shipped`) moves to this release's covers, so a kind a
+    /// release adds reaches an existing install; an edited one is kept; a
+    /// deleted one stays deleted. Returns the count of rows written.
     ///
     /// # Errors
     /// A malformed shipped seed ([`SettingsError::CorruptRow`]), or storage
@@ -526,20 +532,6 @@ impl SettingsDb {
     pub async fn seed_default_artifact_types(&self) -> Result<usize, SettingsError> {
         let (types, served) = shipped_artifact_types()?;
         let now = util::now_rfc3339()?;
-        let type_rows = types
-            .iter()
-            .map(|t| {
-                Ok(SeedRow {
-                    key: t.name.as_str().to_owned(),
-                    params: vec![
-                        Value::Text(t.name.as_str().to_owned()),
-                        Value::Text(t.description.as_str().to_owned()),
-                        Value::Text(serde_json::to_string(&t.covers)?),
-                        Value::Text(now.clone()),
-                    ],
-                })
-            })
-            .collect::<Result<Vec<_>, SettingsError>>()?;
         let served_rows = served
             .iter()
             .map(|(group, t)| SeedRow {
@@ -551,15 +543,27 @@ impl SettingsDb {
             })
             .collect();
         let tx = crate::migrate::begin_migration_tx(self.conn()).await?;
-        let mut written = seed_rows(
-            &tx,
-            "artifact_types",
-            "INSERT INTO artifact_types (name, description, covers, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT(name) DO NOTHING",
-            type_rows,
-            &now,
-        )
-        .await?;
+        let mut written = 0;
+        for t in &types {
+            let shipped = canonical_hash(&type_body(&t.description, &t.covers))?;
+            let current = current_type_hash(&tx, &t.name).await?;
+            let verdict = conffile_verdict(
+                &tx,
+                ARTIFACT_TYPE_SEED_SET,
+                t.name.as_str(),
+                &shipped,
+                &t.previously_shipped,
+                current.as_deref(),
+                &now,
+            )
+            .await?;
+            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                tx.execute(TYPE_UPSERT, type_params(t, &now)?)
+                    .await
+                    .seal()?;
+                written += 1;
+            }
+        }
         // A served row whose type the user deleted cannot land; it is skipped
         // by the WHERE and still recorded, so the deletion holds.
         written += seed_rows(
@@ -575,6 +579,120 @@ impl SettingsDb {
         crate::migrate::commit_migration_tx(tx).await?;
         Ok(written)
     }
+
+    /// Every shipped type whose stored row is not this release's body. A type
+    /// the user deleted is not listed: deleting it was their choice.
+    pub(crate) async fn artifact_types_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for t in shipped_artifact_types()?.0 {
+            let shipped = type_body(&t.description, &t.covers);
+            let yours = match self.artifact_type_get(&t.name).await {
+                Ok(stored) => type_body(&stored.description, &stored.covers),
+                Err(ArtifactTypeError::NotFound { .. }) => continue,
+                Err(ArtifactTypeError::Settings(
+                    e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_)),
+                )) => unreadable(&e),
+                Err(ArtifactTypeError::Settings(e)) => return Err(e),
+                Err(e) => return Err(SettingsError::CorruptRow(e.to_string())),
+            };
+            if canonical_hash(&yours)? != canonical_hash(&shipped)? {
+                out.push(ShippedDifference::new(
+                    ARTIFACT_TYPE_SEED_SET,
+                    t.name.as_str(),
+                    yours,
+                    shipped,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes this release's type `name` over the stored row, bringing back one
+    /// the user deleted, and records it as shipped so the next release moves it
+    /// again.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped type has this name; seed,
+    /// timestamp or driver failures.
+    pub(crate) async fn artifact_type_reset_to_shipped(
+        &self,
+        name: &str,
+    ) -> Result<(), SettingsError> {
+        let t = shipped_artifact_types()?
+            .0
+            .into_iter()
+            .find(|t| t.name.as_str() == name)
+            .ok_or_else(|| SettingsError::NotShipped {
+                id: shipped_row_id(ARTIFACT_TYPE_SEED_SET, name),
+            })?;
+        let hash = canonical_hash(&type_body(&t.description, &t.covers))?;
+        let now = util::now_rfc3339()?;
+        let tx = crate::migrate::begin_migration_tx(self.conn()).await?;
+        tx.execute(TYPE_UPSERT, type_params(&t, &now)?)
+            .await
+            .seal()?;
+        record_shipped(&tx, ARTIFACT_TYPE_SEED_SET, name, &hash, &now).await?;
+        crate::migrate::commit_migration_tx(tx).await?;
+        Ok(())
+    }
+}
+
+/// The `shipped_seed_rows` set the shipped types are recorded under.
+pub(crate) const ARTIFACT_TYPE_SEED_SET: &str = "artifact_types";
+
+/// Writes a whole shipped type, keeping an existing row's uuid and
+/// `created_at`.
+const TYPE_UPSERT: &str =
+    "INSERT INTO artifact_types (name, description, covers, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?4)
+     ON CONFLICT(name) DO UPDATE SET
+        description = excluded.description, covers = excluded.covers,
+        updated_at = excluded.updated_at";
+
+fn type_params(t: &ArtifactTypeSeed, now: &str) -> Result<Vec<Value>, SettingsError> {
+    Ok(vec![
+        Value::Text(t.name.as_str().to_owned()),
+        Value::Text(t.description.as_str().to_owned()),
+        Value::Text(serde_json::to_string(&t.covers)?),
+        Value::Text(now.to_owned()),
+    ])
+}
+
+/// The body the conffile hash covers: everything but the key and the
+/// timestamps. Covers are sorted and deduplicated on every write path, so one
+/// set of covers has one body.
+fn type_body(description: &Description, covers: &[String]) -> serde_json::Value {
+    serde_json::json!({ "description": description.as_str(), "covers": covers })
+}
+
+/// The conffile hash of the stored type `name`, if a row exists. A row that
+/// does not read hashes as no shipped body can, so it is kept as an edit.
+async fn current_type_hash(
+    tx: &Transaction,
+    name: &ProfileName,
+) -> Result<Option<String>, SettingsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {TYPE_COLUMNS} FROM artifact_types WHERE name = ?1"),
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .await
+        .seal()?;
+    let Some(row) = rows.next().await.seal()? else {
+        return Ok(None);
+    };
+    match row_to_type(&row) {
+        Ok(stored) => Ok(Some(canonical_hash(&type_body(
+            &stored.description,
+            &stored.covers,
+        ))?)),
+        Err(SettingsError::CorruptRow(_) | SettingsError::Json(_)) => {
+            Ok(Some("unreadable".to_owned()))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// One shipped type.
@@ -586,17 +704,32 @@ pub struct ArtifactTypeSeed {
     pub description: Description,
     /// Language and format names it covers.
     pub covers: Vec<String>,
+    /// Conffile hashes of the bodies earlier releases wrote, so a row still
+    /// holding one is known unedited although no hash was recorded for it.
+    pub previously_shipped: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SeedFile {
     types: Vec<SeedType>,
     served: Vec<SeedServed>,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SeedType {
     name: String,
+    description: String,
+    covers: Vec<String>,
+    #[serde(default)]
+    previously_shipped: Vec<SeedTypeBody>,
+}
+
+/// One earlier shipped body of a type.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedTypeBody {
     description: String,
     covers: Vec<String>,
 }
@@ -622,10 +755,21 @@ pub fn shipped_artifact_types() -> Result<(Vec<ArtifactTypeSeed>, Vec<ServedType
     for t in file.types {
         let name = ProfileName::parse(&t.name).map_err(|e| bad(e.to_string()))?;
         let covers = checked_covers(&name, &t.covers).map_err(|e| bad(e.to_string()))?;
+        let previously_shipped = t
+            .previously_shipped
+            .iter()
+            .map(|body| {
+                let description =
+                    Description::parse(&body.description).map_err(|e| bad(e.to_string()))?;
+                let covers = checked_covers(&name, &body.covers).map_err(|e| bad(e.to_string()))?;
+                canonical_hash(&type_body(&description, &covers))
+            })
+            .collect::<Result<Vec<_>, SettingsError>>()?;
         types.push(ArtifactTypeSeed {
             description: Description::parse(&t.description).map_err(|e| bad(e.to_string()))?,
             name,
             covers,
+            previously_shipped,
         });
     }
     let mut served = Vec::new();
@@ -724,6 +868,112 @@ mod tests {
                 .expect("served")
                 .contains(&name("ebook"))
         );
+    }
+
+    /// The covers the first release wrote for `code`, before any hash was
+    /// recorded.
+    const FIRST_CODE_COVERS: &[&str] = &[
+        "go",
+        "typescript",
+        "tsx",
+        "javascript",
+        "python",
+        "rust",
+        "java",
+        "c",
+        "cpp",
+        "csharp",
+        "ruby",
+        "json",
+        "html",
+        "css",
+        "yaml",
+        "toml",
+        "xml",
+        "makefile",
+        "bash",
+        "markdown",
+        "dockerfile",
+        "github-actions",
+        "lockfile",
+    ];
+
+    /// Puts `code` back as the first release left it: its covers, and a seed
+    /// record with no hash.
+    async fn as_the_first_release_seeded_it(db: &SettingsDb, covers: &[&str]) {
+        let covers: Vec<String> = covers.iter().map(|c| (*c).to_owned()).collect();
+        let covers = checked_covers(&name("code"), &covers).expect("covers");
+        db.conn()
+            .execute(
+                "UPDATE artifact_types SET covers = ?1 WHERE name = 'code'",
+                [Value::Text(serde_json::to_string(&covers).expect("json"))],
+            )
+            .await
+            .expect("old covers");
+        db.conn()
+            .execute(
+                "UPDATE shipped_seed_rows SET seeded_hash = NULL
+                 WHERE seed_set = 'artifact_types' AND seed_key = 'code'",
+                (),
+            )
+            .await
+            .expect("no recorded hash");
+    }
+
+    /// An install seeded before `code` covered `dotenv` and `jsonl` gets them
+    /// on the next seed, keeping the row's identity; the other shipped types
+    /// are already current and are not rewritten.
+    #[tokio::test]
+    async fn an_unedited_code_type_takes_the_covers_a_release_adds() {
+        let db = seeded().await;
+        let before = db.artifact_type_get(&name("code")).await.expect("code");
+        as_the_first_release_seeded_it(&db, FIRST_CODE_COVERS).await;
+
+        assert_eq!(db.seed_default_artifact_types().await.expect("re-seed"), 1);
+        let after = db.artifact_type_get(&name("code")).await.expect("code");
+        for kind in ["dotenv", "jsonl"] {
+            assert!(after.covers.iter().any(|c| c == kind), "{kind}");
+        }
+        assert_eq!(after.covers, before.covers);
+        assert_eq!(after.uuid, before.uuid);
+        assert_eq!(after.created_at, before.created_at);
+        assert_eq!(db.shipped_differences().await.expect("review"), []);
+        assert_eq!(db.seed_default_artifact_types().await.expect("again"), 0);
+    }
+
+    /// A `code` type the user edited is kept, listed for review, and a reset
+    /// takes the shipped covers.
+    #[tokio::test]
+    async fn an_edited_code_type_is_kept_and_listed_for_review() {
+        let db = seeded().await;
+        let code = db.artifact_type_get(&name("code")).await.expect("code");
+        let mut edited: Vec<String> = FIRST_CODE_COVERS.iter().map(|c| (*c).to_owned()).collect();
+        edited.push("zig".to_owned());
+        db.artifact_type_update(&name("code"), &code.description, &edited)
+            .await
+            .expect("edit");
+
+        assert_eq!(db.seed_default_artifact_types().await.expect("re-seed"), 0);
+        let kept = db.artifact_type_get(&name("code")).await.expect("code");
+        assert!(kept.covers.iter().any(|c| c == "zig"), "the edit is kept");
+        assert!(!kept.covers.iter().any(|c| c == "jsonl"));
+        let review = db.shipped_differences().await.expect("review");
+        let [diff] = review.as_slice() else {
+            panic!("one difference: {review:?}");
+        };
+        assert_eq!(diff.id, "artifact_types/code");
+
+        db.reset_to_shipped("artifact_types/code")
+            .await
+            .expect("reset");
+        assert_eq!(
+            db.artifact_type_get(&name("code"))
+                .await
+                .expect("code")
+                .covers,
+            code.covers
+        );
+        assert_eq!(db.shipped_differences().await.expect("review"), []);
     }
 
     #[tokio::test]

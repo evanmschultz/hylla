@@ -25,7 +25,7 @@ use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, PreparedEmbeddi
 const REQUEST_DOMAIN: &[u8] = b"hylla.ingest.request";
 const WRITE_DOMAIN: &[u8] = b"hylla.ingest.write";
 const PUBLICATION_MAPPING_DOMAIN: &[u8] = b"hylla.ingest.publication-mapping";
-const DIGEST_SCHEMA_VERSION: u32 = 3;
+const DIGEST_SCHEMA_VERSION: u32 = 4;
 const PUBLICATION_MAPPING_SCHEMA_VERSION: u32 = 1;
 
 /// Complete pre-provider identity of one logical ingest request.
@@ -378,6 +378,7 @@ fn encode_node_core(
         veracity,
         embedding_rejected,
         external_calls,
+        split_label,
     } = core;
     encode_node_id(encoder, id);
     encode_scope(encoder, scope);
@@ -404,6 +405,14 @@ fn encode_node_core(
         encoder.u32(*line);
         encoder.u32(*character);
     }
+    // The size a piece was cut at is part of what the request writes: two
+    // sizes can cut a short file into byte-identical pieces that differ only
+    // here.
+    encode_option(encoder, split_label.as_ref(), |encoder, label| {
+        encoder.string(label.label.as_str());
+        encoder.u32(label.splitter_version);
+        encoder.u64(label.size_chars);
+    });
     Ok(())
 }
 
@@ -782,6 +791,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -1129,6 +1139,12 @@ mod tests {
         node_flip!(|node: &mut Node| node.core.kind = SmolStr::from("code.Struct"));
         node_flip!(|node: &mut Node| node.core.content = Some("other".to_owned()));
         node_flip!(|node: &mut Node| node.core.veracity = Some(0.75));
+        let label = hylla_model::SplitLabel {
+            label: "plain-text".into(),
+            splitter_version: 1,
+            size_chars: 40,
+        };
+        node_flip!(|node: &mut Node| node.core.split_label = Some(label.clone()));
         node_flip!(
             |node: &mut Node| node.core.locator.as_mut().unwrap().file_path =
                 Utf8PathBuf::from("src/other.rs")

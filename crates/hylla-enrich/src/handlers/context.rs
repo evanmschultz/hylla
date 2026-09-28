@@ -659,6 +659,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             // Committed band (`% SCALE == 0`): a raw `Snapshot::new(1)` reads as
             // WORKING (`is_working()`), which the snapshot-bounded `read_node_at`

@@ -83,8 +83,8 @@ pub enum LockfileError {
     /// A yielded path was not valid UTF-8.
     #[error("non-UTF-8 path: {0}")]
     NonUtf8(std::path::PathBuf),
-    /// A yielded path was not under the walk root, so no root-relative id
-    /// exists for it.
+    /// The walk root is a file, or a yielded path was not under it, so no
+    /// root-relative id exists for it.
     #[error(transparent)]
     Root(crate::walker::WalkError),
     /// A lockfile could not be read off disk.
@@ -200,6 +200,7 @@ impl LockfileWalker {
         root: &Utf8Path,
         skip: &SkipList,
     ) -> Result<Vec<DiscoveredLockfile>, LockfileError> {
+        crate::walker::refuse_file_root(root).map_err(LockfileError::Root)?;
         let mut builder = WalkBuilder::new(root.as_std_path());
         builder.sort_by_file_name(|a, b| a.cmp(b));
         builder.require_git(false);
@@ -304,6 +305,7 @@ impl LockfileWalker {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -621,6 +623,131 @@ mod tests {
         assert_eq!(ecosystem_for("Cargo.toml"), None);
         assert_eq!(ecosystem_for("go.mod"), None);
         assert_eq!(ecosystem_for("pyproject.toml"), None);
+    }
+
+    /// This surface reads only the exact names in [`LOCKFILES`], so it can
+    /// never read an env file while none of them is one (DL-408). A name added
+    /// that is one fails here, not in the graph.
+    #[test]
+    fn no_lockfile_name_is_an_env_file() {
+        for (name, _) in LOCKFILES {
+            assert!(
+                !hylla_model::is_never_ingested(Utf8Path::new(name)),
+                "{name}"
+            );
+        }
+    }
+
+    /// Every env spelling is left unread by every walk, and a file root is
+    /// refused before anything is read, even one named like a lockfile and
+    /// linked onto an env file (DL-408). Env files on disk are made
+    /// unreadable, so any attempt to read one fails the walk: the positive
+    /// control shows an unreadable lockfile does exactly that.
+    #[cfg(unix)]
+    #[test]
+    fn every_env_file_is_refused_on_every_walk_and_as_the_root() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        // No two names differ only by case: on a case-insensitive disk they
+        // would be one file.
+        let env_files = [
+            ".env",
+            ".env.local",
+            ".Env.Production",
+            ".ENV.TEST",
+            ".env.example.local",
+            "prod.env",
+            "STAGING.ENV",
+            "Cargo.lock.env",
+            ".env.Cargo.lock",
+            ".env.example",
+        ];
+        let unreadable = |path: &Utf8Path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        };
+        let lock = "# lockfile\n";
+        let names = |out: &BuildOutput| -> Vec<String> {
+            out.nodes
+                .iter()
+                .filter(|n| n.core.kind.as_str().starts_with("build.Lockfile"))
+                .map(|n| n.core.locator.as_ref().unwrap().file_path.to_string())
+                .collect()
+        };
+
+        let dir = TempDir::new().unwrap();
+        let top = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let root = top.join("repo");
+        std::fs::create_dir_all(root.join("svc")).unwrap();
+        std::fs::write(root.join("Cargo.lock"), lock).unwrap();
+        for name in env_files {
+            for at in [root.join(name), root.join("svc").join(name)] {
+                std::fs::write(&at, "API_KEY=secret\n").unwrap();
+                unreadable(&at);
+            }
+        }
+        symlink("../.env.local", root.join("svc/Cargo.lock")).unwrap();
+
+        let walked = LockfileWalker
+            .walk(&root, &artifact(), Snapshot::new(1))
+            .expect("no env file is read");
+        assert_eq!(names(&walked), ["Cargo.lock"]);
+        let surface = LockfileWalker
+            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .expect("no env file is read");
+        assert_eq!(names(&surface.output), ["Cargo.lock"]);
+
+        let control = root.join("svc/go.sum");
+        std::fs::write(&control, "").unwrap();
+        unreadable(&control);
+        let err = LockfileWalker
+            .walk(&root, &artifact(), Snapshot::new(1))
+            .expect_err("an unreadable lockfile fails the walk");
+        assert!(
+            matches!(&err, LockfileError::Read { path, .. } if *path == control),
+            "{err:?}"
+        );
+
+        let env_target = top.join(".env.production");
+        std::fs::write(&env_target, "API_KEY=secret\n").unwrap();
+        let linked = top.join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        symlink(&env_target, linked.join("Cargo.lock")).unwrap();
+        let is_refused = |err: &LockfileError, file_root: &Utf8Path| {
+            matches!(
+                err,
+                LockfileError::Root(crate::walker::WalkError::RootNotADirectory { root })
+                    if root == file_root
+            )
+        };
+        for file_root in [
+            linked.join("Cargo.lock"),
+            root.join(".env"),
+            root.join("Cargo.lock"),
+        ] {
+            let err = LockfileWalker
+                .walk(&file_root, &artifact(), Snapshot::new(1))
+                .expect_err("a file root is refused");
+            assert!(is_refused(&err, &file_root), "walk {file_root}: {err:?}");
+            let err = LockfileWalker
+                .walk_surface(&file_root, &artifact(), Snapshot::new(1))
+                .expect_err("a file root is refused");
+            assert!(
+                is_refused(&err, &file_root),
+                "walk_surface {file_root}: {err:?}"
+            );
+        }
+
+        let mut committed: Vec<(&str, &str)> = vec![("Cargo.lock", lock)];
+        for name in env_files {
+            committed.push((name, "API_KEY=secret\n"));
+        }
+        let (_repo, git_root) = crate::source::tests::repo_with(&committed, &committed);
+        let source = SourceTree::open(&git_root, "main").expect("open");
+        assert!(source.tracked_files().is_some(), "a git source");
+        let tracked = LockfileWalker
+            .walk_source(&source, &artifact(), Snapshot::new(1))
+            .expect("walk git source");
+        assert_eq!(names(&tracked), ["Cargo.lock", "src/Cargo.lock"]);
     }
 
     fn fixture(rel: &str) -> Vec<u8> {
@@ -1105,6 +1232,7 @@ version = "2.0.1"
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

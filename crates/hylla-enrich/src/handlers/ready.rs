@@ -248,6 +248,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             // Committed band: raw `Snapshot::new(1)` reads as WORKING, which the
             // snapshot-bounded ready stream now skips.

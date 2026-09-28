@@ -38,6 +38,7 @@ fn node(artifact: &ArtifactRef, segment: &str, name: &str, content: &str) -> Nod
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: None,

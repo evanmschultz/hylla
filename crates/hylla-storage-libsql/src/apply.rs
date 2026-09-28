@@ -2680,7 +2680,8 @@ async fn graft_open_carryforward(
                             CAST(name AS BLOB) AS name,
                             locator_json,
                             CAST(content AS BLOB) AS content,
-                            veracity, embedding_rejected, external_calls_json
+                            veracity, embedding_rejected, external_calls_json,
+                            split_label_json
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
@@ -2696,6 +2697,7 @@ async fn graft_open_carryforward(
                 .map(serde_json::from_str)
                 .transpose()?
                 .unwrap_or_default();
+            node.core.split_label = crate::reads::split_label_from(row.get(7)?)?;
             // `kind`/`name` are NOT NULL in the schema, so a NULL here is
             // corruption rather than an absent value.
             node.core.kind = crate::text::blob_text(&row, 0, "kind")?
@@ -3941,14 +3943,15 @@ async fn apply_node(
     // DEFAULT) so a re-embed that clears it overwrites a prior `1`.
     let embedding_rejected = i64::from(node.core.embedding_rejected);
     let external_calls_json = crate::reads::external_calls_json(&node.core.external_calls)?;
+    let split_label_json = crate::reads::split_label_json(node.core.split_label.as_ref())?;
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
-             embedding_rejected, external_calls_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             embedding_rejected, external_calls_json, split_label_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -3962,7 +3965,8 @@ async fn apply_node(
             content = excluded.content,
             veracity = excluded.veracity,
             embedding_rejected = excluded.embedding_rejected,
-            external_calls_json = excluded.external_calls_json",
+            external_calls_json = excluded.external_calls_json,
+            split_label_json = excluded.split_label_json",
         // `libsql::params!`, not a tuple: libsql's `IntoParams` tuple impls
         // stop at 16 and this binds more.
         libsql::params![
@@ -3984,6 +3988,7 @@ async fn apply_node(
             veracity,
             embedding_rejected,
             external_calls_json,
+            split_label_json,
         ],
     )
     .await?;
@@ -4404,6 +4409,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -5033,6 +5039,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: Some(Enrichment {
@@ -5174,6 +5181,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -5213,6 +5221,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -5438,6 +5447,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -5478,6 +5488,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -5498,6 +5509,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version,
             enrichment: None,
@@ -7505,6 +7517,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -8373,6 +8386,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
@@ -8470,6 +8484,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
@@ -9337,5 +9352,51 @@ mod tests {
             head.core.embedding_rejected,
             "the concurrent embed-reject write survives the submit's stale read"
         );
+    }
+
+    /// A summary submit never drops a node's `plain-text` label (DL-386
+    /// item 2): the label is the stored row's, whatever the submitter's
+    /// payload carries.
+    #[tokio::test]
+    async fn enrichment_submit_keeps_the_stored_split_label() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let committed = Snapshot::committed(1).unwrap().value();
+        let (mut parent, child, edge) = enrichment_seed(committed);
+        let label = hylla_model::SplitLabel {
+            label: "plain-text".into(),
+            splitter_version: 1,
+            size_chars: 40,
+        };
+        parent.core.split_label = Some(label.clone());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge],
+            })
+            .await
+            .expect("seed a labelled parent, its child and the contains edge");
+
+        let mut unlabelled = parent.clone();
+        unlabelled.core.split_label = None;
+        storage
+            .apply_cas(
+                enrichment_submit_cs(&unlabelled, submit_enrichment(1, "grounded summary")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect("the submit lands");
+
+        let head = storage
+            .get_node(&scope, &parent.core.id)
+            .await
+            .expect("HEAD after submit");
+        assert_eq!(
+            head.enrichment.expect("submitted enrichment").summary,
+            "grounded summary"
+        );
+        assert_eq!(head.core.split_label, Some(label), "the label survives");
     }
 }

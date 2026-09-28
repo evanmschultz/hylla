@@ -42,6 +42,11 @@ pub struct ArtifactMeta {
     pub display_name: String,
     /// The highest version this artifact has been ingested at.
     pub latest_version: hylla_model::Snapshot,
+    /// The label of the size-cut split the latest ingest used, when it split
+    /// any file as plain text (DL-386 item 2); `None` when every file was
+    /// parsed or built by a declared file rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_label: Option<hylla_model::SplitLabel>,
 }
 
 /// One persisted snapshot↔version mapping row (SPEC §3.1.2.2, F4 ruling).
@@ -1466,6 +1471,10 @@ pub struct IngestFinalize {
     pub payload_version: u32,
     /// Exact ingest-owned final report bytes; storage carries them opaquely.
     pub result_receipt: Vec<u8>,
+    /// The artifact metadata's split label, published with the head: the
+    /// plain-text split this ingest used, or `None`, which clears a label an
+    /// earlier ingest left (DL-386 item 2).
+    pub split_label: Option<hylla_model::SplitLabel>,
 }
 
 /// Result of finalization or idempotent finalized-receipt replay.
@@ -3052,6 +3061,7 @@ mod tests {
                     request_digest: digest,
                     payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                     result_receipt: vec![1],
+                    split_label: None,
                 })
                 .await,
             Err(StorageError::IngestCheckpointUnsupported)
@@ -3190,6 +3200,7 @@ mod tests {
         let m = ArtifactMeta {
             display_name: "foo".to_string(),
             latest_version: Snapshot::new(3),
+            split_label: None,
         };
         let json = serde_json::to_string(&m).unwrap();
         let back: ArtifactMeta = serde_json::from_str(&json).unwrap();

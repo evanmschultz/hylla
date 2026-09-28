@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
     branch TEXT NOT NULL,
     display_name TEXT NOT NULL,
     latest_version INTEGER NOT NULL,
+    split_label_json TEXT,
     PRIMARY KEY (artifact_id, branch)
 );
 
@@ -152,6 +153,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     veracity REAL,
     embedding_rejected INTEGER NOT NULL DEFAULT 0,
     external_calls_json TEXT,
+    split_label_json TEXT,
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
 
@@ -437,6 +439,7 @@ impl LibsqlStorage {
         self.ensure_edge_span_check().await?;
         self.ensure_embedding_rejected_column().await?;
         self.ensure_external_calls_column().await?;
+        self.ensure_split_label_columns().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
         self.ensure_search_schema_ungated().await?;
         self.ensure_vector_schema_ungated().await?;
@@ -785,6 +788,43 @@ impl LibsqlStorage {
         self.conn
             .execute("ALTER TABLE nodes ADD COLUMN external_calls_json TEXT", ())
             .await?;
+        Ok(())
+    }
+
+    /// Additively grows pre-existing `nodes` and `artifacts` tables with the
+    /// nullable `split_label_json` column (DL-386 item 2). Touches no row:
+    /// NULL reads back as no label, which is what every row written before
+    /// the column recorded, since no route cut by size before it existed.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
+    /// `ALTER TABLE` fails.
+    async fn ensure_split_label_columns(&self) -> Result<(), LibsqlError> {
+        for table in ["nodes", "artifacts"] {
+            let mut present = false;
+            let mut rows = self
+                .conn
+                .query(
+                    &format!("SELECT name FROM pragma_table_info('{table}')"),
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                if row.get::<String>(0)? == "split_label_json" {
+                    present = true;
+                    break;
+                }
+            }
+            drop(rows);
+            if !present {
+                self.conn
+                    .execute(
+                        &format!("ALTER TABLE {table} ADD COLUMN split_label_json TEXT"),
+                        (),
+                    )
+                    .await?;
+            }
+        }
         Ok(())
     }
 

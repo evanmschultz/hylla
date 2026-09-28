@@ -465,6 +465,7 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -490,6 +491,7 @@ mod tests {
             &ArtifactMeta {
                 display_name: "retraction-cli".to_string(),
                 latest_version: Snapshot::committed(1).unwrap(),
+                split_label: None,
             },
         )
         .await

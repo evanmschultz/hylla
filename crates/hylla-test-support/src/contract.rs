@@ -1483,6 +1483,7 @@ fn contract_concept_node(segment: &str, version: Snapshot) -> Node {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -4729,6 +4730,7 @@ where
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
@@ -4773,6 +4775,7 @@ where
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
@@ -4824,6 +4827,7 @@ where
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
@@ -5018,6 +5022,7 @@ where
     let meta = hylla_storage::ArtifactMeta {
         display_name: "x".into(),
         latest_version: Snapshot::committed(1).expect("committed(1)"),
+        split_label: None,
     };
     let err = store
         .upsert_artifact(&bad_ref, &meta)
@@ -5057,6 +5062,7 @@ where
     let meta = hylla_storage::ArtifactMeta {
         display_name: "keep".into(),
         latest_version: Snapshot::committed(1).expect("committed(1)"),
+        split_label: None,
     };
     store
         .upsert_artifact(&good, &meta)
@@ -7533,6 +7539,7 @@ where
             &hylla_storage::ArtifactMeta {
                 display_name: "Named".to_string(),
                 latest_version: Snapshot::committed(3).expect("c3"),
+                split_label: None,
             },
         )
         .await
