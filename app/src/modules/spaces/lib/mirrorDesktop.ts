@@ -65,6 +65,11 @@ export type DesktopSync = {
   attach: (session: DesktopSessionInfo) => void;
   /** Closes a tab the desktop no longer has, and says so. */
   drop: (tab: DesktopTab) => void;
+  /**
+   * False while something else is about to open a desktop terminal, such as
+   * a tapped push, which mirroring the newest too would bury. Absent = true.
+   */
+  mayMirrorNewest?: () => boolean;
 };
 
 /**
@@ -81,7 +86,7 @@ export async function syncDesktopTabs(
   const tabs = sync.tabs();
   const gone = goneDesktopTabs(tabs, sessions);
   let attached: number | null = null;
-  if (gone.length === tabs.length) {
+  if (gone.length === tabs.length && (sync.mayMirrorNewest?.() ?? true)) {
     const newest = newestDesktopSession(sessions);
     if (newest !== null) {
       sync.attach(newest);

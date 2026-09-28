@@ -230,10 +230,11 @@ fn write_by_id(sessions: &Sessions, id: u32, bytes: &[u8]) -> Result<(), String>
     // Recorded, never checked: a phone attached to this session must not
     // interleave into the burst, and nothing may delay the keyboard the user
     // is sitting at.
-    if crate::modules::remote::is_interaction(bytes) {
+    let typed = crate::modules::remote::is_interaction(bytes);
+    if typed {
         crate::modules::remote::typed_locally(id);
     }
-    write_input(&session, bytes).map_err(|e| {
+    write_input(&session, bytes, typed).map_err(|e| {
         // EPIPE is expected if the child already exited.
         log::debug!("pty_write id={id} failed: {e}");
         e.to_string()
@@ -242,7 +243,14 @@ fn write_by_id(sessions: &Sessions, id: u32, bytes: &[u8]) -> Result<(), String>
 
 /// The ONE input path into a PTY: the desktop and a remote typist both land
 /// here, so the two can never diverge in how bytes reach the shell.
-fn write_input(session: &Session, bytes: &[u8]) -> std::io::Result<()> {
+/// `typed`: the bytes hold something a person entered, not only a terminal's
+/// own replies.
+fn write_input(session: &Session, bytes: &[u8], typed: bool) -> std::io::Result<()> {
+    if typed {
+        session
+            .answered
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     // Bind to a local so the MutexGuard temporary drops before `session` —
     // see rustc note on tail-expression temporary drop order.
     let result = session.writer.lock().unwrap().write_all(bytes);
@@ -443,7 +451,8 @@ impl RemoteSession {
     /// Blocking: the PTY writer is a std Mutex over a file descriptor.
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), RemoteWriteError> {
         let session = self.session.upgrade().ok_or(RemoteWriteError::Gone)?;
-        write_input(&session, bytes).map_err(RemoteWriteError::Io)
+        let typed = crate::modules::remote::is_interaction(bytes);
+        write_input(&session, bytes, typed).map_err(RemoteWriteError::Io)
     }
 
     pub(crate) fn size(&self) -> Option<(u16, u16)> {
@@ -523,7 +532,8 @@ pub(crate) fn remote_write(
     phone: PhoneKey,
 ) -> Result<(), String> {
     let session = remote_owned(&state.sessions, "pty_write", id, phone)?;
-    write_input(&session, bytes).map_err(|e| {
+    let typed = crate::modules::remote::is_interaction(bytes);
+    write_input(&session, bytes, typed).map_err(|e| {
         log::debug!("pty_write id={id} failed: {e}");
         e.to_string()
     })

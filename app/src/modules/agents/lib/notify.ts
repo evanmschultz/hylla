@@ -1,7 +1,8 @@
+import type { NoticeTarget } from "@/modules/notices/api";
+import { invoke } from "@tauri-apps/api/core";
 import {
   isPermissionGranted,
   requestPermission,
-  sendNotification,
 } from "@tauri-apps/plugin-notification";
 
 let granted = false;
@@ -16,9 +17,24 @@ async function ensurePermission(): Promise<boolean> {
   return ok;
 }
 
-export async function osNotify(title: string, body: string): Promise<void> {
+/**
+ * One system notice; a click opens `target`, or only brings Hylla forward.
+ * The desktop shows it (`hylla_system_notice`), so every notice the app posts
+ * shares one click path and none takes another's clicks.
+ */
+export async function osNotify(
+  title: string,
+  body: string,
+  target?: NoticeTarget,
+): Promise<void> {
   try {
-    if (await ensurePermission()) sendNotification({ title, body });
+    if (await ensurePermission()) {
+      await invoke("hylla_system_notice", {
+        title,
+        body,
+        target: target ?? null,
+      });
+    }
   } catch (e) {
     console.warn("[hylla] os notification failed:", e);
   }

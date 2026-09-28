@@ -16,10 +16,12 @@ import {
   type VisibleBlocks,
 } from "../block/lib/blockDecorations";
 import type { BlockMode } from "../block/lib/modeMachine";
+import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
 import {
+  type CommandMark,
   createShellIntegrationState,
   registerCwdHandler,
   registerOsc52ClipboardHandler,
@@ -1156,9 +1158,24 @@ async function openPtyForSession(
   return pty;
 }
 
+/** Times a local command for whoever waits on its end. */
+function clockCommand(
+  leafId: number,
+  s: Session,
+  running: boolean,
+  mark: CommandMark,
+): void {
+  clockMark(leafId, running, mark, {
+    skip: s.remote !== null || s.replyMute > 0,
+  });
+}
+
 function applyBlockMode(leafId: number, mode: BlockMode): void {
   const s = sessions.get(leafId);
   if (!s) return;
+  if ((s.blockMode === "prompt") !== (mode === "prompt")) {
+    clockCommand(leafId, s, mode !== "prompt", {});
+  }
   s.blockMode = mode;
   s.commandRunning = mode !== "prompt";
   const slot = getSlotForLeaf(leafId);
@@ -1243,8 +1260,13 @@ function bindLeafToSlot(leafId: number, s: Session): void {
       // 7 emitted by untrusted command output (remote SSH, `cat` of an
       // attacker file, etc.).
       const shellState = createShellIntegrationState();
-      const prompt = registerPromptTracker(term, shellState, (running) =>
-        onLeafCommandState(leafId, running),
+      const prompt = registerPromptTracker(
+        term,
+        shellState,
+        (running, mark) => {
+          onLeafCommandState(leafId, running);
+          clockCommand(leafId, s, running, mark);
+        },
       );
       const cwd = registerCwdHandler(
         term,
@@ -1505,6 +1527,7 @@ export function disposeSession(leafId: number): void {
   const s = sessions.get(leafId);
   if (!s) return;
   s.disposed = true;
+  commandForgotten(leafId);
   cancelHiddenRelease(s);
   releaseGridLock(s);
   releaseOwnerWatch(s);
