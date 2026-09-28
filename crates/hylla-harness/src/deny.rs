@@ -158,6 +158,33 @@ impl BuiltinDenySet {
     pub fn first_non_deny_field(&self) -> Option<&'static str> {
         self.first_unhonoured_field(&[])
     }
+
+    /// This floor with `deny` names appended where absent and `settings` keys set, for an
+    /// adapter's enforcement. Declared order is kept and nothing is removed, so the result only
+    /// ever refuses more. A declared key carrying a DIFFERENT value is returned as `Err(key)`
+    /// rather than overwritten: a silent override would record a declaration that never ran.
+    pub(crate) fn enforced(
+        &self,
+        deny: &[&str],
+        settings: &[(&str, Value)],
+    ) -> Result<Self, String> {
+        let mut out = self.clone();
+        for tool in deny {
+            if !out.deny.iter().any(|t| t == tool) {
+                out.deny.push((*tool).to_string());
+            }
+        }
+        for (key, value) in settings {
+            match out.settings.get(*key) {
+                Some(declared) if declared != value => return Err((*key).to_string()),
+                Some(_) => {}
+                None => {
+                    out.settings.insert((*key).to_string(), value.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The declared floor as the resolve layer hands it over. The stored form and
