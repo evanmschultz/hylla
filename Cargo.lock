@@ -2729,6 +2729,7 @@ dependencies = [
  "hylla-ingest",
  "hylla-mcp",
  "hylla-model",
+ "hylla-search",
  "hylla-settings",
  "hylla-storage",
  "hylla-storage-libsql",
@@ -2975,11 +2976,14 @@ name = "hylla-search"
 version = "0.0.1"
 dependencies = [
  "futures",
+ "hylla-checks",
  "hylla-concept",
+ "hylla-deps",
  "hylla-model",
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
+ "mapeq",
  "pretty_assertions",
  "serde",
  "serde_json",

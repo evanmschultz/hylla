@@ -44,7 +44,7 @@ const CONCEPT_NODE_KIND: &str = "concept.Concept";
 
 /// The edge kind linking an artifact-local node to the concept it expresses
 /// (matches `hylla-concept/src/handlers/submit.rs`'s literal).
-const EXPRESSES_EDGE_KIND: &str = "expresses";
+pub(crate) const EXPRESSES_EDGE_KIND: &str = "expresses";
 
 /// One concept group: the concept node plus every node that expresses it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
