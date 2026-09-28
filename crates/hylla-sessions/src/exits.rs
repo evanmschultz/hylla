@@ -62,32 +62,32 @@ impl Board {
     }
 }
 
-/// A wait status as the shell's exit.
-pub fn decode(status: libc::c_int) -> Exited {
-    if libc::WIFEXITED(status) {
-        Exited {
-            code: Some(libc::WEXITSTATUS(status)),
-            signal: None,
-        }
-    } else if libc::WIFSIGNALED(status) {
-        Exited {
-            code: None,
-            signal: Some(libc::WTERMSIG(status)),
-        }
-    } else {
-        Exited {
-            code: None,
-            signal: None,
-        }
-    }
-}
-
 #[cfg(target_os = "macos")]
 mod imp {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::ptr;
 
     use super::*;
+
+    /// A wait status as the shell's exit.
+    fn decode(status: libc::c_int) -> Exited {
+        if libc::WIFEXITED(status) {
+            Exited {
+                code: Some(libc::WEXITSTATUS(status)),
+                signal: None,
+            }
+        } else if libc::WIFSIGNALED(status) {
+            Exited {
+                code: None,
+                signal: Some(libc::WTERMSIG(status)),
+            }
+        } else {
+            Exited {
+                code: None,
+                signal: None,
+            }
+        }
+    }
 
     pub struct Watcher {
         kq: OwnedFd,
