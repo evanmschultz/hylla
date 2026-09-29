@@ -1,6 +1,7 @@
-//! A tapped question push: iOS opens the app with `<scheme>://question?id=<node id>`
-//! (`crates/hylla-mcp/src/notify.rs` builds it), and the webview opens that
-//! question on the board.
+//! A tapped push: iOS opens the app with `<scheme>://question?id=<node id>` or
+//! `<scheme>://terminal?id=<desktop session>&pid=<its shell's process id>`
+//! (`crates/hylla-mcp/src/notify.rs` builds both), and the webview opens that
+//! question on the board or that desktop terminal.
 //!
 //! The scheme is this BUILD's, read from its Tauri config (`plugins.hylla-link`,
 //! overridden by `tauri.dev.conf.json`) — the same build config that registers it
@@ -20,8 +21,13 @@ pub const CONFIG_KEY: &str = "hylla-link";
 /// The event a link opened while the webview was already listening arrives as.
 pub const EVENT: &str = "hylla://question-link";
 
-const HOST: &str = "question";
+const QUESTION: &str = "question";
+/// `terminal_url` in `crates/hylla-mcp/src/notify.rs`: a desktop terminal.
+const TERMINAL: &str = "terminal";
 const ID: &str = "id";
+/// The shell process the terminal ran when the push was sent: it names the
+/// terminal across a desktop app restart, where the id alone may not.
+const PID: &str = "pid";
 
 /// What an opened link asks for. The raw URL never reaches the webview: a
 /// link it cannot use is only `unknown`.
@@ -30,25 +36,49 @@ const ID: &str = "id";
 pub enum OpenedLink {
     /// Open this work-graph question.
     Question { id: String },
-    /// Not a question link for this build.
+    /// Open the desktop's terminal session `id`, running shell `pid`.
+    Terminal { id: u32, pid: u32 },
+    /// Not a link this build opens.
     Unknown,
 }
 
-/// `url` read against this build's `scheme`: exactly one non-blank `id` under
-/// the `question` host, and nothing else.
+/// A plain decimal `u32`: digits only, so no sign, space or `+` gets through.
+fn number(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// `url` read against this build's `scheme`: under the `question` host,
+/// exactly one non-blank `id`; under the `terminal` host, exactly one `id` and
+/// one `pid`, each a plain number; nothing else.
 pub fn parse(url: &Url, scheme: &str) -> OpenedLink {
-    if url.scheme() != scheme
-        || url.host_str() != Some(HOST)
-        || !matches!(url.path(), "" | "/")
-        || url.fragment().is_some()
-    {
+    if url.scheme() != scheme || !matches!(url.path(), "" | "/") || url.fragment().is_some() {
         return OpenedLink::Unknown;
     }
-    let mut pairs = url.query_pairs();
-    match (pairs.next(), pairs.next()) {
-        (Some((key, id)), None) if key == ID && !id.trim().is_empty() => OpenedLink::Question {
-            id: id.into_owned(),
+    let pairs: Vec<_> = url.query_pairs().collect();
+    let one = |key: &str| {
+        let mut found = pairs.iter().filter(|(k, _)| k == key).map(|(_, v)| v);
+        match (found.next(), found.next()) {
+            (Some(v), None) => Some(v.clone().into_owned()),
+            _ => None,
+        }
+    };
+    match url.host_str() {
+        Some(QUESTION) if pairs.len() == 1 => match one(ID) {
+            Some(id) if !id.trim().is_empty() => OpenedLink::Question { id },
+            _ => OpenedLink::Unknown,
         },
+        Some(TERMINAL) if pairs.len() == 2 => {
+            match (
+                one(ID).as_deref().and_then(number),
+                one(PID).as_deref().and_then(number),
+            ) {
+                (Some(id), Some(pid)) => OpenedLink::Terminal { id, pid },
+                _ => OpenedLink::Unknown,
+            }
+        }
         _ => OpenedLink::Unknown,
     }
 }
@@ -144,6 +174,60 @@ mod tests {
         }
     }
 
+    /// Exactly the form `terminal_url` in `crates/hylla-mcp/src/notify.rs`
+    /// sends, for this build only.
+    #[test]
+    fn a_terminal_link_opens_that_desktop_session_on_its_own_build() {
+        let sent = "hylla-dev://terminal?id=42&pid=81234";
+        let opened = OpenedLink::Terminal { id: 42, pid: 81234 };
+        assert_eq!(parse(&url(sent), "hylla-dev"), opened);
+        assert_eq!(parse(&url(sent), "hylla"), OpenedLink::Unknown);
+        // The order of the two parameters is not part of the link.
+        let swapped = "hylla-dev://terminal?pid=81234&id=42";
+        assert_eq!(parse(&url(swapped), "hylla-dev"), opened);
+        assert_eq!(
+            parse(
+                &url("hylla://terminal?id=4294967295&pid=4294967295"),
+                "hylla"
+            ),
+            OpenedLink::Terminal {
+                id: u32::MAX,
+                pid: u32::MAX
+            }
+        );
+    }
+
+    #[test]
+    fn a_malformed_terminal_link_is_unknown() {
+        for bad in [
+            "hylla://terminal",
+            "hylla://terminal?id=",
+            "hylla://terminal?id=&pid=5",
+            "hylla://terminal?id=-1&pid=5",
+            "hylla://terminal?id=%2B1&pid=5",
+            "hylla://terminal?id=1.5&pid=5",
+            "hylla://terminal?id=x&pid=5",
+            "hylla://terminal?id=4294967296&pid=5",
+            "hylla://terminal?id=1&id=2&pid=5",
+            "hylla://terminal?id=1&pid=5&x=1",
+            "hylla://terminal/extra?id=1&pid=5",
+            "hylla://terminal?id=1&pid=5#frag",
+            // A link without its shell could open whichever terminal holds
+            // that id after the desktop restarted.
+            "hylla://terminal?id=1",
+            "hylla://terminal?id=1&pid=",
+            "hylla://terminal?id=1&pid=5&pid=5",
+            "hylla://terminal?id=1&pid=-5",
+            "hylla://terminal?id=1&pid=+5",
+            "hylla://terminal?id=1&pid=%205",
+            "hylla://terminal?id=1&pid=5x",
+            "hylla://terminal?id=1&pid=4294967296",
+            "hylla://terminal?id=1&launch=5",
+        ] {
+            assert_eq!(parse(&url(bad), "hylla"), OpenedLink::Unknown, "{bad}");
+        }
+    }
+
     #[test]
     fn the_scheme_is_read_from_the_build_config() {
         let mut config = tauri::Config::default();
@@ -161,6 +245,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(OpenedLink::Question { id: "x".into() }).unwrap(),
             serde_json::json!({"kind": "question", "id": "x"})
+        );
+        assert_eq!(
+            serde_json::to_value(OpenedLink::Terminal { id: 7, pid: 70 }).unwrap(),
+            serde_json::json!({"kind": "terminal", "id": 7, "pid": 70})
         );
         assert_eq!(
             serde_json::to_value(OpenedLink::Unknown).unwrap(),

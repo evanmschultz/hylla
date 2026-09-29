@@ -51,5 +51,5 @@ async fn concurrent_opens_of_one_fresh_file_all_succeed_at_the_current_schema() 
          WHERE m.type = 'table' AND p.name = 'uuid'",
     )
     .await;
-    assert_eq!(with_uuid, 5, "every table keeps the v6 uuid column");
+    assert_eq!(with_uuid, 6, "every table carries a uuid column");
 }

@@ -63,6 +63,9 @@ pub struct Session {
     // Set by the waiter once the child exits, so pty_open can reap a shell
     // that died before it was registered.
     pub(super) exited: Arc<AtomicBool>,
+    /// Set when a person typed into this terminal, taken by the output
+    /// reader: an agent that asks again after it is a new wait, not a repeat.
+    pub(super) answered: Arc<AtomicBool>,
     /// `None` when no fanout bound is declared.
     pub fanout: Option<Arc<Fanout>>,
     pub(super) owner: Owner,
@@ -631,6 +634,7 @@ pub(super) fn ended(
             name,
         },
         exited: Arc::new(AtomicBool::new(true)),
+        answered: Arc::new(AtomicBool::new(false)),
         fanout: None,
         owner: Owner::Desktop,
         sink: Arc::new(Mutex::new(Sink {
@@ -704,6 +708,7 @@ fn start_daemon_session(
             name,
         },
         exited: Arc::new(AtomicBool::new(false)),
+        answered: Arc::new(AtomicBool::new(false)),
         fanout,
         owner,
         sink: Arc::new(Mutex::new(Sink {
@@ -844,6 +849,7 @@ pub(super) fn spawn_command(
             master: Mutex::new(pair.master),
         },
         exited: Arc::new(AtomicBool::new(false)),
+        answered: Arc::new(AtomicBool::new(false)),
         fanout,
         owner,
         sink: Arc::new(Mutex::new(Sink {
@@ -862,6 +868,7 @@ pub(super) fn spawn_command(
 fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: Feed, exit: Exit) {
     let sink = session.sink.clone();
     let exited = session.exited.clone();
+    let answered = session.answered.clone();
     let fanout = session.fanout.clone();
     let writer = session.writer.clone();
     let owner = session.owner;
@@ -892,6 +899,11 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                 if !first_byte_r.load(Ordering::Relaxed) {
                     first_byte_r.store(true, Ordering::Release);
                     log::debug!("pty first byte after {}ms", spawn_at.elapsed().as_millis());
+                }
+                // Taken after the read returns: an answer that caused this
+                // output was written before it, so it is seen.
+                if answered.swap(false, Ordering::AcqRel) {
+                    agent_detect.person_answered();
                 }
                 agent_detect.process(bytes, |t| on_agent(t.into_signal(id)));
                 filtered.clear();
@@ -1227,6 +1239,7 @@ mod tests {
                 master: Mutex::new(pair.master),
             },
             exited: Arc::new(AtomicBool::new(false)),
+            answered: Arc::new(AtomicBool::new(false)),
             fanout: None,
             owner: Owner::Desktop,
             sink: Default::default(),
@@ -1281,6 +1294,7 @@ mod tests {
                 master: Mutex::new(pair.master),
             },
             exited: Arc::new(AtomicBool::new(false)),
+            answered: Arc::new(AtomicBool::new(false)),
             fanout: None,
             owner: Owner::Desktop,
             sink: Default::default(),
@@ -1374,6 +1388,55 @@ mod tests {
             "viewer {:?}\ndesktop {:?}",
             String::from_utf8_lossy(&viewer),
             String::from_utf8_lossy(&desktop)
+        );
+    }
+
+    /// Each approval prompt in one agent turn is its own wait. The person
+    /// answering the first one, from the desktop or the phone, is what tells
+    /// the second apart from a repeat of the first.
+    #[test]
+    fn an_answered_wait_then_a_new_one_reads_as_working_in_between() {
+        let signals = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let into = signals.clone();
+        let host = SessionHost {
+            on_agent: Box::new(move |s| into.lock().unwrap().push(s.kind)),
+            on_reaped: Box::new(|| {}),
+            on_lost: Box::new(|_| {}),
+        };
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.arg("-c");
+        cmd.arg(
+            "m='\\033]777;notify;Hylla;attention\\007'; \
+             printf \"$m\"; printf \"$m\"; read _; printf \"$m\"; sleep 5",
+        );
+        let (session, _) = spawn_command(
+            7002,
+            &hylla_config::Cascade::new(),
+            cmd,
+            Owner::Desktop,
+            PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            host,
+            None,
+            Channel::<Response>::new(|_| Ok(())),
+            Channel::<i32>::new(|_| Ok(())),
+        )
+        .expect("spawn");
+
+        wait_until("the first two marks", || signals.lock().unwrap().len() >= 3);
+        super::super::write_input(&session, b"y\r", true).expect("answer");
+        wait_until("the mark after the answer", || {
+            signals.lock().unwrap().len() >= 5
+        });
+        drop(session);
+
+        assert_eq!(
+            signals.lock().unwrap()[..5],
+            ["started", "attention", "attention", "working", "attention"]
         );
     }
 

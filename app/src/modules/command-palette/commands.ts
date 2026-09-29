@@ -185,7 +185,13 @@ export function createCommandItems(
       id: "tab.newPrivate",
       title: "New private terminal",
       group: "Tabs",
-      keywords: ["privacy", "private", "incognito", "hidden from ai"],
+      keywords: [
+        "privacy",
+        "private",
+        "incognito",
+        "not saved",
+        ...(AI_CHAT_ON_THIS_BUILD ? ["hidden from ai"] : []),
+      ],
       icon: IncognitoIcon,
       shortcutId: "tab.newPrivate",
       run: ctx.openNewPrivate,
@@ -346,7 +352,7 @@ export function createCommandItems(
       run: ctx.askAiSelection,
     },
   ];
-  // Phone build has no AI chat, so its AI commands would only reach settings.
+  // No build ships the AI chat, so its commands would only reach settings.
   return AI_CHAT_ON_THIS_BUILD
     ? items
     : items.filter((item) => item.group !== "AI");

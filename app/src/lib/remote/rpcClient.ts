@@ -29,6 +29,11 @@ export class RemoteError extends Error {
     message: string,
     /** The link's own close, when the desktop ended it: what tells a pause or a revocation from a drop. */
     readonly close?: CloseInfo,
+    /**
+     * The call never left the phone, so the desktop did nothing. False when
+     * the link dropped under a call already sent: the desktop may have done it.
+     */
+    readonly unsent: boolean = false,
   ) {
     super(message);
   }
@@ -292,6 +297,8 @@ export function createRpcClient(
           new RemoteError(
             "disconnected",
             `${ended.message}: cannot run \`${cmd}\``,
+            undefined,
+            true,
           ),
         );
       }
@@ -320,6 +327,8 @@ export function createRpcClient(
             new RemoteError(
               "disconnected",
               `\`${cmd}\` could not be sent: ${e instanceof Error ? e.message : String(e)}`,
+              undefined,
+              true,
             ),
           );
         }

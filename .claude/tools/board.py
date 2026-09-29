@@ -11,6 +11,10 @@ Archive is the one way a card leaves the board; nothing is deleted. Labels are
 not on the MCP surface, so `--label` is refused loudly rather than faked.
 `list --column` and `search` filter `hylla_board_get` output client-side.
 
+`ask` exits 3 when the question was written but its phone push was not sent,
+whatever the reason, and says so on stderr: a question nobody was told about
+waits unseen.
+
 Usage: python3 -B .claude/tools/board.py --data-dir DIR [--json] <command> ...
 """
 
@@ -35,6 +39,7 @@ BOARD_PREFIXES = ("hylla_card_", "hylla_board_", "hylla_question_")
 EXIT_OK = 0
 EXIT_SERVER = 1
 EXIT_UNSUPPORTED = 2
+EXIT_NOT_SENT = 3
 
 # Serve colours its log lines; the caller reads them as text, often in a file.
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -390,6 +395,19 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+def unsent_push(asked: object) -> str | None:
+    """Why an `ask` result's push did not go, or None when it was sent. A result
+    with no readable notify status counts as not sent: silence is not delivery."""
+    n = asked.get("notify") if isinstance(asked, dict) else None
+    status = n.get("status") if isinstance(n, dict) else None
+    if status == "sent":
+        return None
+    why = f"notify status {status!r}" if status is not None else "no notify status in the result"
+    if isinstance(n, dict) and n.get("error"):
+        why += f": {n['error']}"
+    return why
+
+
 def add_body(s: argparse.ArgumentParser) -> None:
     body = s.add_mutually_exclusive_group(required=True)
     body.add_argument("--body")
@@ -408,6 +426,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"board.py: data: {json.dumps(e.data)}", file=sys.stderr)
         return e.exit_code
     print(json.dumps(payload, indent=2) if args.json else text)
+    if args.cmd == "ask":
+        why = unsent_push(payload)
+        if why is not None:
+            node = payload.get("node_id", "?") if isinstance(payload, dict) else "?"
+            print(
+                f"board.py: QUESTION PUSH NOT SENT ({why}). Question {node} is on the board, "
+                "but the developer's phone was not told.",
+                file=sys.stderr,
+            )
+            return EXIT_NOT_SENT
     return EXIT_OK
 
 

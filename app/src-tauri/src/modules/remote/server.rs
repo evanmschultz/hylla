@@ -36,6 +36,7 @@ use super::pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing,
 use super::share::{positive, SessionLimits};
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
+use crate::modules::pty::PhoneKey;
 
 /// Absent = the server is OFF and no socket is bound.
 pub const BIND_KEY: &str = "remote_terminal.bind";
@@ -294,6 +295,16 @@ impl RemoteServer {
     }
 }
 
+impl RemoteServer {
+    /// Stops this server for a new one that follows at once, over the same
+    /// key and phones: a phone on the link is told to dial again, where a
+    /// plain drop (the link turned off) refuses it.
+    pub fn stop_to_restart(self) {
+        self.shared.restarting.store(true, Ordering::SeqCst);
+        drop(self);
+    }
+}
+
 impl Drop for RemoteServer {
     fn drop(&mut self) {
         self.task.abort();
@@ -330,6 +341,9 @@ pub(super) struct Shared {
     epoch: watch::Sender<u64>,
     /// Set when the owning server is dropped: every connection it admitted ends.
     stopped: AtomicBool,
+    /// Set before a stop that a new listener follows at once, so a phone on
+    /// the link is told to dial again rather than that it was refused.
+    restarting: AtomicBool,
     /// The user holding the link from the desktop: enrolment stands, nothing
     /// is admitted and nothing admitted survives, until it is cleared.
     paused: AtomicBool,
@@ -382,6 +396,7 @@ impl Shared {
             link: Mutex::new(link),
             epoch: watch::Sender::new(0),
             stopped: AtomicBool::new(false),
+            restarting: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             origins,
             limits,
@@ -722,6 +737,12 @@ pub(super) struct Revocation {
 }
 
 impl Revocation {
+    /// The key this connection's handshake proved: the phone, as nothing it
+    /// says about itself can change.
+    pub(super) fn phone(&self) -> PhoneKey {
+        PhoneKey(self.device)
+    }
+
     /// The enrolled row this connection authenticated as: its id and label.
     /// Absent only for a device unenrolled between admission and this read.
     pub(super) fn device(&self) -> Option<(String, String)> {
@@ -737,12 +758,16 @@ impl Revocation {
     /// server is gone. Cancel-safe: `changed` is, and the check is synchronous.
     pub(super) async fn revoked(&mut self) -> Ended {
         loop {
-            if self.epoch.changed().await.is_err() {
-                return Ended::Revoked;
+            if self.epoch.changed().await.is_err() || self.shared.stopped.load(Ordering::SeqCst) {
+                // A restart leaves every phone enrolled and a listener coming
+                // back: the phone on it dials again rather than being refused.
+                return if self.shared.restarting.load(Ordering::SeqCst) {
+                    Ended::Restarting
+                } else {
+                    Ended::Revoked
+                };
             }
-            if self.shared.stopped.load(Ordering::SeqCst)
-                || !Shared::device_live(&self.shared.store(), &self.device, SystemTime::now())
-            {
+            if !Shared::device_live(&self.shared.store(), &self.device, SystemTime::now()) {
                 return Ended::Revoked;
             }
             // After the two above, so a device revoked during a pause is told
@@ -764,11 +789,16 @@ impl Revocation {
 pub(super) enum Ended {
     Paused,
     Revoked,
+    /// The listener is restarting with the phone still enrolled, as saving
+    /// the phone settings does; the phone dials again by itself.
+    Restarting,
 }
 
 // Post-admission closes travel sealed to a proven phone, so each may say what
-// it is. `CLOSE.PAUSED` in `src/lib/remote/frames.ts` is 4006's twin.
+// it is. `CLOSE.PAUSED` and `CLOSE.RESTARTING` in `src/lib/remote/frames.ts`
+// are 4006's and 4010's twins.
 pub(super) const CLOSE_PAUSED: (u16, &str) = (4006, "desktop_paused");
+pub(super) const CLOSE_RESTARTING: (u16, &str) = (4010, "desktop_restarting");
 pub(super) const CLOSE_REVOKED: (u16, &str) = (CLOSE_REJECTED, REJECTED_REASON);
 
 impl Ended {
@@ -776,6 +806,7 @@ impl Ended {
         match self {
             Self::Paused => CLOSE_PAUSED,
             Self::Revoked => CLOSE_REVOKED,
+            Self::Restarting => CLOSE_RESTARTING,
         }
     }
 }
@@ -1909,6 +1940,51 @@ mod tests {
                 vec![(print.clone(), None)],
                 (4006, "desktop_paused".to_owned()),
                 vec![(print, Some("desktopPaused"))],
+            )
+        );
+    }
+
+    /// Saving the phone settings restarts the listener. A phone on the link is
+    /// still enrolled, so a close that says "rejected" sends its user to pair
+    /// again for nothing; it is told the desktop is restarting, and dials
+    /// again. Turning the link off is still a refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_closes_a_phone_on_the_link_as_restarting_never_as_rejected() {
+        async fn until_closed(phone: &mut testing::Phone) -> testing::Ended {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Err(ended) = phone.recv().await {
+                        return ended;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| (0, "the stop never closed it".to_owned()))
+        }
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut ws = testing::Phone::pair(&server, WS_PATH).await;
+        let mut rpc = testing::Phone::pair(&server, super::rpc::PATH).await;
+        let _dir = server.stop_to_restart();
+        let ws_closed = until_closed(&mut ws).await;
+        let rpc_closed = until_closed(&mut rpc).await;
+
+        let off = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut phone = testing::Phone::pair(&off, super::rpc::PATH).await;
+        let _off_dir = off.stop();
+        let turned_off = until_closed(&mut phone).await;
+
+        assert_eq!(
+            (ws_closed, rpc_closed, turned_off),
+            (
+                (4010, "desktop_restarting".to_owned()),
+                (4010, "desktop_restarting".to_owned()),
+                (4000, "rejected".to_owned()),
             )
         );
     }

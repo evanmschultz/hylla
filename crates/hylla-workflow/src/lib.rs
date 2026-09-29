@@ -55,7 +55,6 @@ pub mod def;
 pub mod defaults;
 pub mod engine;
 pub mod event;
-pub mod fusion;
 pub mod hooks;
 pub mod lineage;
 pub mod selector;
@@ -82,16 +81,12 @@ pub use defaults::{
     shipped_rendered_prompts,
 };
 pub use engine::{
-    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,
-    EngineError, RetryPolicy, RunReport, RunSpec, RunStatus, SpawnAuthority, StepCache, StepResult,
-    SuspendedGate,
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Driven, Engine,
+    EngineError, RetryPolicy, RunReport, RunSpec, RunStart, RunStatus, SpawnAuthority, StepCache,
+    StepResult, SuspendedGate,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,
-};
-pub use fusion::{
-    BlindEval, Contribution, EvalRecord, FusionConfig, FusionCtx, FusionError, FusionOutcome,
-    JudgeVerdict, PanelResponse, Segment, attribute, ensure_eval_gate, fuse, fuse_naive,
 };
 pub use hooks::{
     HookError, HookKind, HookKindDecl, HookKindError, HookKindRegistry, HookLimits, HookRuntime,

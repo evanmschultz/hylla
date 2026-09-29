@@ -49,12 +49,12 @@ pub const CHANNEL_FD: RawFd = 3;
 /// environment to the new one's; debug builds only, so no shipped binary
 /// reads it.
 #[cfg(debug_assertions)]
-pub const FAULT_ENV: &str = "HYLLA_SESSIONS_TEST_IMPORT_FAULT";
+pub const FAULT_ENV: &str = hylla_config::sessions_env::SESSIONS_TEST_FAULT_VAR;
 
 /// Whether `point` is among the declared test faults, a comma-separated list.
 #[cfg(debug_assertions)]
 pub(crate) fn fault(point: &str) -> bool {
-    std::env::var(FAULT_ENV).is_ok_and(|v| v.split(',').any(|p| p == point))
+    hylla_config::sessions_env::sessions_test_fault(point)
 }
 
 #[cfg(not(debug_assertions))]
@@ -601,8 +601,13 @@ fn spawn_new(
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null());
+    // An instrumented build's successor writes its coverage where this one
+    // does, never into its working directory.
+    if let Some(profile) = hylla_config::sessions_env::llvm_profile_file() {
+        cmd.env(hylla_config::sessions_env::LLVM_PROFILE_FILE, profile);
+    }
     #[cfg(debug_assertions)]
-    if let Some(point) = std::env::var_os(FAULT_ENV) {
+    if let Some(point) = hylla_config::sessions_env::sessions_test_faults() {
         cmd.env(FAULT_ENV, point);
     }
     // SAFETY: runs in the forked child before exec and calls only dup2 and

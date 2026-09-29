@@ -2997,6 +2997,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
+ "hylla-config",
  "libc",
  "serde",
  "serde_json",
@@ -6489,6 +6490,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "serde_json",
  "tempfile",
  "toml",
 ]

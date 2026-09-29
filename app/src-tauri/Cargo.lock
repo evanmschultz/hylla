@@ -3722,6 +3722,7 @@ dependencies = [
  "hylla-cli",
  "hylla-config",
  "hylla-fe-api",
+ "hylla-mcp",
  "hylla-model",
  "hylla-remote-link",
  "hylla-runtime",
@@ -4168,7 +4169,9 @@ dependencies = [
  "futures",
  "hylla-model",
  "hylla-storage",
+ "mapeq",
  "serde",
+ "serde_json",
  "thiserror 2.0.20",
  "tokio",
 ]
@@ -4179,6 +4182,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
+ "hylla-config",
  "libc",
  "serde",
  "serde_json",
@@ -5237,6 +5241,10 @@ dependencies = [
  "time",
  "uuid",
 ]
+
+[[package]]
+name = "mapeq"
+version = "0.0.1"
 
 [[package]]
 name = "markup5ever"
