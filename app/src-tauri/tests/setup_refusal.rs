@@ -3,13 +3,14 @@
 //! exit the app; only the running process shows that it did not.
 //!
 //! The config windows are `visible: false` and only the frontend shows them,
-//! which a test build pointed at an absent dev server never loads, so the
-//! spawn opens nothing on the machine running it. The pre-build `none` path
-//! is locked by `desktop_settings_refusal.rs`.
+//! which a test build pointed at an absent dev server never loads. The app
+//! still runs its event loop, which activates it, so it starts in the
+//! background (`background::launch`). The pre-build `none` path is locked by
+//! `desktop_settings_refusal.rs`.
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+mod background;
+
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -43,35 +44,18 @@ fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
         std::fs::write(dir.join(LEGACY_SETTINGS_FILE), SAVED).expect("a forked store");
     }
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla-app"))
-        .env("HOME", home.path())
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("RUST_LOG")
-        .env("HYLLA_DATA_DIR", data_root.path())
-        .env("HYLLA_DESKTOP__REFUSAL_DIALOG", "record")
-        .env("HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD", &record_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the built binary spawns");
-
-    let (lines, seen) = mpsc::channel();
-    let stdout = child.stdout.take().expect("stdout is piped");
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if lines.send(line).is_err() {
-                return;
-            }
-        }
-    });
-    let mut stderr = child.stderr.take().expect("stderr is piped");
-    let stderr = std::thread::spawn(move || {
-        let mut text = String::new();
-        // Diagnostics only: a read error leaves what was read.
-        let _ = stderr.read_to_string(&mut text);
-        text
-    });
+    let log = record.path().join("app.log");
+    let path = |p: &Path| p.to_str().expect("a utf-8 temp dir").to_owned();
+    let mut app = background::launch(
+        Path::new(env!("CARGO_BIN_EXE_hylla-app")),
+        &[
+            ("HOME", path(home.path())),
+            ("HYLLA_DATA_DIR", path(data_root.path())),
+            ("HYLLA_DESKTOP__REFUSAL_DIALOG", "record".to_owned()),
+            ("HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD", path(&record_file)),
+        ],
+        Some(&log),
+    );
 
     let names_row = |line: &str| {
         line.contains("remote terminal:")
@@ -79,38 +63,31 @@ fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
             && line.contains("Settings > Pairing")
     };
     let deadline = Instant::now() + Duration::from_secs(90);
-    let mut logged = Vec::new();
     let mut named = None;
     while named.is_none() && Instant::now() < deadline {
-        match seen.recv_timeout(Duration::from_millis(100)) {
-            Ok(line) => {
-                if names_row(&line) {
-                    named = Some(line.clone());
-                }
-                logged.push(line);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-        if child.try_wait().expect("the child is waitable").is_some() {
+        named = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .find(|line| names_row(line))
+            .map(str::to_owned);
+        if !app.alive() {
             break;
         }
+        std::thread::sleep(Duration::from_millis(100));
     }
     // The line lands in setup; a launch that is going to refuse has exited by
     // the time the app would have settled.
     std::thread::sleep(Duration::from_secs(2));
-    let status = child.try_wait().expect("the child is waitable");
-    // Tidy-up of a child the assertion is already about.
-    let _ = child.kill();
-    let _ = child.wait();
-    let stderr = stderr.join().unwrap_or_default();
+    let running = app.alive();
+    drop(app);
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
     let refused = data_root.path().join("startup-refusal.txt").exists();
     let shown = std::fs::read_to_string(&record_file).unwrap_or_default();
 
     assert_eq!(
-        (named.is_some(), status, refused, shown.as_str()),
-        (true, None, false, ""),
-        "stdout: {logged:#?}\nstderr: {stderr}"
+        (named.is_some(), running, refused, shown.as_str()),
+        (true, true, false, ""),
+        "stdout and stderr: {logged}"
     );
     // The forked store moved from the temp HOME proves the launch read there,
     // and so never the real one.
@@ -127,7 +104,7 @@ fn an_unreadable_phone_link_row_launches_with_the_link_off_and_the_row_named() {
         assert_eq!(
             moved,
             Some(serde_json::from_str(SAVED).expect("json")),
-            "stderr: {stderr}"
+            "stdout and stderr: {logged}"
         );
     }
 }

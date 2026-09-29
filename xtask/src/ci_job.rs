@@ -443,6 +443,8 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
         // The device sweep deletes simulators and containers; its refusals need the same lock.
         cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
+        // The check that fails an agent whose app or simulator takes the developer's front app.
+        cmd(root, "python3", &["-B", ".claude/tools/focus_test.py"]),
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
         // a refusal that has quietly stopped firing.
         cmd(
@@ -1487,6 +1489,7 @@ mod tests {
             ".claude/tools/land_test.py",
             ".claude/tools/targetgc_test.py",
             ".claude/tools/devices_test.py",
+            ".claude/tools/focus_test.py",
             ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
         ] {

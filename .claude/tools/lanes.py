@@ -5,9 +5,21 @@
     python3 -B lanes.py new <job> [--set S]... [--allow-stale-seed] [--no-pnpm] [--owner-pid P]
     python3 -B lanes.py env <job>
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
-    python3 -B lanes.py app <job> [--no-launch]        build + launch the lane's desktop app
+    python3 -B lanes.py app <job> [--no-launch] [--wdio] [--env K=V]...
+                                                       build + launch the lane's desktop app
     python3 -B lanes.py sim <job> --app <path.app> [--device-type T] [--runtime R] [--ttl-minutes N]
+                                  [--show]
+    python3 -B lanes.py focus-check <job> [--seconds N] [--sim]
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
+
+APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, VISIBLE, NEVER IN FRONT (`focus.py`). `app` and `sim`
+watch the front app through the launch and exit 1 if theirs took it; `focus-check` runs the same
+watch around any later step.
+
+A SIMULATOR BOOTS HEADLESS; THE VIEWER IS OPT-IN (`sim --show`). `simctl io <udid> screenshot`
+needs no viewer. `--show` reuses a running viewer (Simulator.app, or Device Hub from Xcode 27) and
+opens one with `open -g` only when none runs; a viewer this lane opened is recorded and `release`
+closes it. One opened per call, never closed, is how Device Hubs piled up.
 
 SETS are the three package sets, each its own cargo resolve and so its own target dir:
     workspace  <root>/hylla-gate-lane-<job>          Cargo.lock
@@ -67,6 +79,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import focus  # noqa: E402
 import lanetest  # noqa: E402
 import reap  # noqa: E402
 import worktrees  # noqa: E402
@@ -657,8 +670,12 @@ def build_cli(repo, job, root=None):
     return os.path.join(target, "debug", "hylla"), data, secs
 
 
-def build_app(repo, job, root=None):
-    """`tauri build --debug --bundles app` under the lane's override. Returns (.app, conf, data)."""
+def build_app(repo, job, root=None, wdio=False):
+    """`tauri build --debug --bundles app` under the lane's override. Returns (.app, conf, data).
+
+    `wdio` adds the in-app WebDriver server (off by default, never in a shipped build), which is
+    how an agent drives the real window while it stays in the background.
+    """
     root = reap._root(root)
     lane = _lane_path(repo, job)
     target = lane_target(root, job, "tauri")
@@ -666,6 +683,8 @@ def build_app(repo, job, root=None):
     # The seed's own argv, so the dependency build is Fresh; only the bundle step is added.
     argv, rel = _argv("tauri", _step("tauri", "app"), override)
     argv = [x for a in argv for x in (["--bundles", "app"] if a == "--no-bundle" else [a])]
+    if wdio:
+        argv += ["--features", "wdio"]
     secs = _run(argv, os.path.join(lane, rel), cargo_env(target, {"HYLLA_VITE_PORT": str(port)}),
                 log=os.path.join(os.path.dirname(override), "app-build.log"))
     bundle = os.path.join(target, "debug", "bundle", "macos", conf["productName"] + ".app")
@@ -674,25 +693,98 @@ def build_app(repo, job, root=None):
     return bundle, conf, data, secs
 
 
-def launch_app(job, bundle, conf, data, root=None):
-    exe = os.path.join(bundle, "Contents", "MacOS", conf["mainBinaryName"])
-    if not os.access(exe, os.X_OK):
-        raise LaneError(f"no executable at {exe}")
-    env = dict(os.environ, HYLLA_DATA_DIR=data)
-    return lanetest.spawn(job, [exe], "app", root, env=env)
+def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH_S):
+    """Launch the lane app in the BACKGROUND and prove it did not take the front.
+
+    Returns (pid, verdict). The app gets launchd's environment plus HYLLA_DATA_DIR and `env`, never
+    this shell's, which may carry a session's tokens. It is recorded before the watch, so a launch
+    that took focus is still stopped by `release`.
+    """
+    root = reap._root(root)
+    path, _ = lanetest.ensure(job, root)
+    w = focus.Watch([conf["identifier"]]).start()
+    try:
+        pid = focus.launch(bundle, {"HYLLA_DATA_DIR": data, **(env or {})},
+                           os.path.join(path, "app.log"))
+        lanetest.record(job, pid, "app", root)
+        w.pids.add(pid)
+        time.sleep(watch_s)
+    finally:
+        verdict = w.stop()
+    return pid, verdict
 
 
-def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=None):
-    """Create an owned simulator, install `app`, launch it. Returns (udid, keeper pid, launch line)."""
+def sim_viewer(runner=None):
+    """The simulator viewer app bundle of the selected Xcode: Simulator.app, or Device Hub."""
+    code, out, err = _run_capture(["xcode-select", "-p"], runner)
+    if code:
+        raise LaneError(f"xcode-select -p: {(err or out).strip()}")
+    dev = out.strip()
+    for app in (os.path.join(dev, "Applications", "Simulator.app"),
+                os.path.join(os.path.dirname(dev), "Applications", "DeviceHub.app")):
+        if os.path.isdir(app):
+            return app
+    raise LaneError(f"no Simulator.app or DeviceHub.app under {dev}; drop --show")
+
+
+def _run_capture(argv, runner=None):
+    if runner is not None:
+        return runner(argv)
+    p = subprocess.run(argv, capture_output=True, text=True)
+    return p.returncode, p.stdout, p.stderr
+
+
+def sim_run(job, app, bundle_id, device_type, runtime, ttl_s, root=None, runner=None, show=False,
+            watch_s=focus.WATCH_S, focus_runner=None, sleep=time.sleep):
+    """Create an owned simulator, install `app`, launch it; with `show`, make it visible without
+    taking the front.
+
+    `simctl boot` starts no viewer, and screenshots need none. `show` reuses a running viewer, or
+    opens one with `open -g` and records it so `release` closes it. Returns (udid, keeper pid,
+    launch line, verdict, viewer) where viewer is None or (pid, opened by this call).
+    """
     import devices
-    keeper = lanetest.spawn_keeper(job, ttl_s, root)
-    udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner, pid=keeper)
-    for argv in (["xcrun", "simctl", "install", udid, app],
-                 ["xcrun", "simctl", "launch", udid, bundle_id]):
-        code, out, err = devices._run(argv, runner)
-        if code:
-            raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
-    return udid, keeper, out.strip()
+    w = focus.Watch(focus.SIM_VIEWERS, runner=focus_runner).start()
+    viewer = None
+    try:
+        keeper = lanetest.spawn_keeper(job, ttl_s, root)
+        udid = devices.sim_create(job, device_type, runtime, boot=True, runner=runner, pid=keeper)
+        for argv in (["xcrun", "simctl", "install", udid, app],
+                     ["xcrun", "simctl", "launch", udid, bundle_id]):
+            code, out, err = devices._run(argv, runner)
+            if code:
+                raise LaneError(f"{' '.join(argv)}: {(err or out).strip()}")
+        line = out.strip()
+        if show:
+            viewer = focus.open_shared(sim_viewer(runner), runner=runner, sleep=sleep)
+            if viewer[1]:
+                lanetest.record(job, viewer[0], "viewer", root)
+        sleep(watch_s)
+    finally:
+        verdict = w.stop()
+    return udid, keeper, line, verdict, viewer
+
+
+def focus_targets(job, root=None):
+    """(bundle ids, app pids) this job launched, from its test dir's records."""
+    root = reap._root(root)
+    path = lanetest.testdir(job, root)
+    why = lanetest.refusal(path, job, root) if os.path.lexists(path) else "no test dir"
+    if why:
+        raise LaneError(f"{path}: {why}; nothing of {job} to watch")
+    pids = [r["pid"] for r in lanetest.records(path)
+            if r.get("role") == "app" and isinstance(r.get("pid"), int)]
+    return lanetest.identifiers(path), pids
+
+
+def focus_check(job, seconds, sim=False, root=None, sleep=time.sleep):
+    """Watch `seconds`; exit 1 if the front moved to this job's app (or, with `sim`, a simulator
+    viewer). For an agent to run around any step that might raise its window."""
+    bundles, pids = focus_targets(job, root)
+    verdict = focus.watch_for(seconds, list(bundles) + (list(focus.SIM_VIEWERS) if sim else []),
+                              pids, sleep=sleep)
+    print(focus.describe(verdict))
+    return 1 if focus.failed(verdict) else 0
 
 
 # ------------------------------------------------------------------ CLI
@@ -719,6 +811,9 @@ def main(argv):
     a = sub.add_parser("app")
     a.add_argument("job")
     a.add_argument("--no-launch", action="store_true")
+    a.add_argument("--env", action="append", metavar="K=V", help="extra env for the app")
+    a.add_argument("--wdio", action="store_true",
+                   help="build with the in-app WebDriver and serve it on a free port")
     s = sub.add_parser("sim")
     s.add_argument("job")
     s.add_argument("--app", required=True)
@@ -726,6 +821,13 @@ def main(argv):
     s.add_argument("--device-type", default="iPhone 17")
     s.add_argument("--runtime", default="com.apple.CoreSimulator.SimRuntime.iOS-26-4")
     s.add_argument("--ttl-minutes", type=float, default=120)
+    s.add_argument("--show", action="store_true",
+                   help="also show the device in the simulator viewer (reused if one runs; "
+                        "`release` closes one this lane opened)")
+    f = sub.add_parser("focus-check")
+    f.add_argument("job")
+    f.add_argument("--seconds", type=float, default=focus.WATCH_S)
+    f.add_argument("--sim", action="store_true", help="also watch the simulator viewer")
     args = ap.parse_args(argv)
     repo = os.path.realpath(args.repo)
 
@@ -754,17 +856,34 @@ def main(argv):
         print(f"built in {secs:.0f}s\nHYLLA_DATA_DIR={data} {exe}")
         return 0
     if args.cmd == "app":
-        bundle, conf, data, secs = build_app(repo, args.job)
+        bundle, conf, data, secs = build_app(repo, args.job, wdio=args.wdio)
         print(f"built {bundle} in {secs:.0f}s ({conf['identifier']})")
         if not args.no_launch:
-            pid = launch_app(args.job, bundle, conf, data)
-            print(f"launched pid {pid}, HYLLA_DATA_DIR={data}; `lanes.py release {args.job}` stops it")
+            env = focus._kv(args.env)
+            if args.wdio:
+                env.setdefault("TAURI_WEBDRIVER_PORT", str(_free_port()))
+            pid, verdict = launch_app(args.job, bundle, conf, data, env=env)
+            print(f"launched pid {pid} in the background, HYLLA_DATA_DIR={data}; "
+                  f"`lanes.py release {args.job}` stops it")
+            if args.wdio:
+                print(f"WebDriver: http://127.0.0.1:{env['TAURI_WEBDRIVER_PORT']}")
+            print(focus.describe(verdict))
+            return 1 if focus.failed(verdict) else 0
         return 0
     if args.cmd == "sim":
-        udid, keeper, line = sim_run(args.job, args.app, args.bundle_id, args.device_type,
-                                     args.runtime, args.ttl_minutes * 60)
+        udid, keeper, line, verdict, viewer = sim_run(args.job, args.app, args.bundle_id,
+                                                      args.device_type, args.runtime,
+                                                      args.ttl_minutes * 60, show=args.show)
         print(f"simulator {udid} owned by keeper pid {keeper}; launched: {line}")
-        return 0
+        if viewer:
+            print(f"viewer pid {viewer[0]} " + ("opened in the background; `release` closes it"
+                                                if viewer[1] else "already ran; reused, not ours"))
+        else:
+            print(f"headless: `xcrun simctl io {udid} screenshot <file.png>` needs no viewer")
+        print(focus.describe(verdict))
+        return 1 if focus.failed(verdict) else 0
+    if args.cmd == "focus-check":
+        return focus_check(args.job, args.seconds, args.sim)
     if args.cmd == "release":
         report = lanetest.release(args.job)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
@@ -775,6 +894,7 @@ def main(argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError) as e:
+    except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
+            focus.FocusError) as e:
         print(f"lanes: {e}", file=sys.stderr)
         sys.exit(1)
