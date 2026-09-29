@@ -1,7 +1,12 @@
 # Golden-fusion tuning run — `hylla_query`'s part weights on the golden set
 
-**The result in one line:** no weight setting in the grid beats the shipped defaults on
-queries it was not chosen on. The shipped weights are MEASURED here, not tuned.
+**The result:** the shipped weights are MEASURED here, not tuned.
+
+- Held out: only the two points the folds chose were scored on queries they were not chosen
+  on, and neither beat the shipped defaults there.
+- On all 40 queries: 302 of the 372 grid points score ABOVE the shipped point. The defaults
+  are not the best setting on this set; this run does not show that any setting generalises
+  better.
 
 ## What ran
 
@@ -27,7 +32,7 @@ queries it was not chosen on. The shipped weights are MEASURED here, not tuned.
 | Setting (keyword, vector, graph) | all | lex | sem |
 | --- | --- | --- | --- |
 | Keyword only, structural ingest | 0.738 | 1.000 | 0.476 |
-| Shipped defaults (1, 1, 0.5) | 0.732 | 0.949 | 0.515 |
+| Shipped defaults (1, 1, 0.5) | 0.732 | 0.949 | 0.514 |
 | Best grid point (0.25, 1, 0) | 0.773 | 0.923 | 0.623 |
 
 - The whole grid spans 0.719 to 0.773.
@@ -39,7 +44,7 @@ The two-fold check picks a point on half the queries and scores it on the other 
 
 | Chosen on | Chosen point | Held-out, chosen | Held-out, shipped |
 | --- | --- | --- | --- |
-| odd positions | (1, 0.75, 0.25), decay 0.25 | 0.715 | 0.739 |
+| odd positions | (1, 0.75, 0.25), decay 0.25 | 0.715 | 0.738 |
 | even positions | (0, 0.25, 0), decay 0.25 | 0.680 | 0.726 |
 
 In both folds the shipped defaults beat the tuned point on queries the tuning never saw.
@@ -54,8 +59,9 @@ In both folds the shipped defaults beat the tuned point on queries the tuning ne
    - Raw code embeds far from plain-English questions. Summaries would help, but this
      ingest has none: summary generation is not reachable from `hylla ingest` today.
 3. **The vector part barely separates candidates.** Cosine maps onto the shared range as
-   (1 + cos) / 2 × 10 (`hylla-search` `normalize_cosine`). In the best run, all 760
-   served nodes' vector scores sit between 5.1 and 8.0, while a keyword miss scores 0.
+   (1 + cos) / 2 × 10 (`hylla-search` `normalize_cosine`). In the best run, 760 of
+   the 800 served nodes carry a vector score, and every one sits between 5.1 and 8.0,
+   while a keyword miss scores 0.
    The vector weight has to be large before it moves a ranking.
 4. **Identifier queries are saturated by keyword alone** (1.000). Adding any other part
    can only cost them, so the set rewards low keyword weight less than it looks.
@@ -63,19 +69,24 @@ In both folds the shipped defaults beat the tuned point on queries the tuning ne
 ## Limits
 
 - One small corpus, one language, one embedding model, no summaries.
-- Hosted embeddings are not bit-stable: an earlier identical run scored the shipped
-  point 0.7317 against 0.7321 here. The best point did not move.
-- The manifests record commit `c4a18389a` with `dirty: true`: the harness ran from an
-  uncommitted lane. The lane's commit is the code that produced these files.
+- Hosted embeddings are not bit-stable: across four runs the shipped point scored
+  0.7317 three times and 0.7321 once. The best point and both folds' chosen points did
+  not move.
+- The manifests record commit `025ea48d3` with `dirty: true`. The uncommitted changes
+  were one test and a doc comment in `hylla-mcp` and this evidence directory; the
+  harness, ingest and query code were the commit's own.
+- The shipped-defaults point is `openrouter.json`. A test in `hylla-mcp`
+  (`query_settings.rs`) fails if a shipped default moves without it.
 - The TREC `score` column is the fused score. An exact-name match ranks above higher
   scores (tier first), so the column is not monotone in rank. The rank is authoritative.
 
 ## Files
 
-- `run.sh` records the commands. This run executed the same two commands with the same
+- `run.sh` records the commands. The run executed its two commands inline with the same
   environment; the session's command gate refuses script operands, so `run.sh` itself
   has not been executed.
 - `runs-2026-09-28/keyword/` — the keyword-only baseline run directory.
+- `runs-2026-09-28/*.stdout` — each command's printed summary.
 - `runs-2026-09-28/sweep/sweep.json` — every point's means, the folds, the ingest report.
 - `runs-2026-09-28/sweep/declared/`, `best/` — full run directories. Each manifest lists
   every served node per query with its keyword, vector and graph score.
