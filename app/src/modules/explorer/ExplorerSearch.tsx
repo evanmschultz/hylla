@@ -316,13 +316,17 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                         >
                           Copy Path
                         </ContextMenuItem>
-                        <ContextMenuSeparator />
-                        <ContextMenuItem
-                          className={COMPACT_ITEM}
-                          onSelect={() => onAttachToAgent?.(hit.path)}
-                        >
-                          Attach to Agent
-                        </ContextMenuItem>
+                        {onAttachToAgent && (
+                          <>
+                            <ContextMenuSeparator />
+                            <ContextMenuItem
+                              className={COMPACT_ITEM}
+                              onSelect={() => onAttachToAgent(hit.path)}
+                            >
+                              Attach to Agent
+                            </ContextMenuItem>
+                          </>
+                        )}
                       </ContextMenuContent>
                     </ContextMenu>
                   );

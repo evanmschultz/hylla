@@ -913,3 +913,93 @@ describe("PairingPanel: faults", () => {
     });
   });
 });
+
+describe("PairingPanel: allowing a phone that may start nothing", () => {
+  const FULL_APP = ["pty_open", "shell_run_command"];
+
+  function saving(commands: string[]) {
+    let row = { ...LISTENING_ROW, commands };
+    const view = () => ({
+      settings: row,
+      unreadable: null,
+      listening: true,
+      stopped: false,
+      problem: null,
+      shipped: { ...LISTENING_ROW, enabled: false, listen: null },
+      fullAppCommands: FULL_APP,
+      suggestedPort: 4960,
+      alwaysAllowed: [],
+    });
+    return {
+      settings: vi.fn(async () => view()),
+      saveSettings: vi.fn(async (s: typeof row) => {
+        row = s;
+        return view();
+      }),
+      addresses: vi.fn(async () => []),
+      commands: () => row.commands,
+    };
+  }
+
+  async function allowWith(settings: PhoneLinkSettingsClient) {
+    const fake = client(on([], [], [ASKING]));
+    vi.mocked(fake.decide).mockResolvedValue(
+      on([{ ...IPHONE, label: ASKING.label }]),
+    );
+    await act(async () => {
+      render(<PairingPanel settingsClient={settings} client={fake} />);
+    });
+    await click("Allow");
+  }
+
+  it("asks right then whether it may use the whole app, and Allow saves that", async () => {
+    const settings = saving([]);
+    await allowWith(settings);
+    const asked = screen.getByTestId("phone-scope-ask").textContent;
+
+    await click("Allow");
+
+    expect({
+      asked,
+      commands: settings.commands(),
+      after: screen.queryByTestId("phone-scope-ask"),
+      emptyLine: screen.queryByTestId("phone-link-starts-nothing"),
+    }).toEqual({
+      asked:
+        "Let “Evan's iPhone” use the whole app?It can open terminals and run commands here.Choose less to pick what it may start.AllowChoose less",
+      commands: FULL_APP,
+      after: null,
+      emptyLine: null,
+    });
+  });
+
+  it("Choose less opens the list and saves nothing", async () => {
+    const settings = saving([]);
+    await allowWith(settings);
+
+    vi.useFakeTimers();
+    try {
+      await click("Choose less");
+      await act(async () => {
+        vi.runAllTimers();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect({
+      saves: settings.saveSettings.mock.calls.length,
+      open: screen.getByTestId("pairing-more").hasAttribute("open"),
+      focused: document.activeElement,
+    }).toEqual({
+      saves: 0,
+      open: true,
+      focused: screen.getByTestId("phone-link-commands"),
+    });
+  });
+
+  it("a phone that may already start something is not asked", async () => {
+    await allowWith(saving(["pty_open"]));
+    expect(screen.queryByTestId("phone-scope-ask")).toBe(null);
+  });
+});

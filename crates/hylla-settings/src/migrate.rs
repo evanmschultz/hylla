@@ -66,7 +66,10 @@
 //! `.ready_signals` and `.ready_failures`, the server status notifications a
 //! declaration watches to know when its server has finished loading, then
 //! [`TRUST_REQUESTS_STEP`] `trust_requests`, the paths a refused GDD leg asks
-//! the owner about, then [`TYPE_SPLIT_STEP`] `artifact_types.splitter` and
+//! the owner about, then [`NOTICES_STEP`] the shipped `notices` row into a file
+//! that predates it, then [`NEEDS_HUMAN_STEP`] `workflow_board_columns.needs_human`,
+//! the declared column property that makes a card entering it ask the
+//! developer, then [`TYPE_SPLIT_STEP`] `artifact_types.splitter` and
 //! `.split_max_chars`, the break points a type declares). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
@@ -86,7 +89,15 @@ pub const SCHEMA_VERSION: i64 = TYPE_SPLIT_STEP;
 
 /// The version the step adding each artifact type's declared splitter and
 /// size stamps. ONE constant, so its place in the sequence moves in one place.
-pub(crate) const TYPE_SPLIT_STEP: i64 = TRUST_REQUESTS_STEP + 1;
+pub(crate) const TYPE_SPLIT_STEP: i64 = NEEDS_HUMAN_STEP + 1;
+
+/// The version the step adding `workflow_board_columns.needs_human` stamps. ONE
+/// constant, so its place in the sequence moves in one place.
+pub(crate) const NEEDS_HUMAN_STEP: i64 = NOTICES_STEP + 1;
+
+/// The version the step writing the shipped `notices` row into an older file
+/// stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const NOTICES_STEP: i64 = TRUST_REQUESTS_STEP + 1;
 
 /// The version the step adding the declared status notifications to
 /// `lsp_servers` stamps. ONE constant, so its place in the sequence moves in
@@ -1089,6 +1100,30 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`NOTICES_STEP`] write: the shipped `notices` row, never replacing one
+/// already there. `?1` the key, `?2` the shipped body, `?3` the timestamp.
+/// Self-idempotent. FROZEN once shipped.
+const DDL_NOTICES_DEFAULT: &str = r#"
+INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+ON CONFLICT(key) DO NOTHING
+"#;
+
+/// The [`NEEDS_HUMAN_STEP`] column: `workflow_board_columns.needs_human`, whether a
+/// board card entering the column asks the developer — a phone push and a question
+/// he can answer. `0` default: a column declared before it asked nobody. FROZEN once
+/// shipped.
+const DDL_NEEDS_HUMAN: &str = r#"
+ALTER TABLE workflow_board_columns ADD COLUMN needs_human INTEGER NOT NULL DEFAULT 0
+    CHECK (needs_human IN (0, 1));
+"#;
+
+/// The [`NEEDS_HUMAN_STEP`] seed: the shipped column that means "needs you" asks.
+/// A seeded default like the v18 rows, and the user may turn it off. FROZEN once
+/// shipped.
+const DDL_NEEDS_HUMAN_SEED: &str = r#"
+UPDATE workflow_board_columns SET needs_human = 1 WHERE name = 'waiting_on_human';
+"#;
+
 /// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
 /// existed gains the shipped value, written into the row where the panel and
 /// MCP show it. Without it every such row reads as corrupt and the link goes
@@ -1818,12 +1853,21 @@ fn stamp_sql(version: i64) -> String {
     format!("PRAGMA user_version = {version}")
 }
 
+/// [`apply_step_on`] as one open of a file found at `from` runs it: a test that
+/// steps a file one version at a time stands for one open per version.
+#[cfg(test)]
+async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+    apply_step_on(tx, from, from == 0).await
+}
+
 /// Applies the ONE step that leaves `from`, inside the step's transaction.
+/// `fresh` is whether this open found the file at version 0, so no host has
+/// ever seeded it.
 ///
 /// Takes the transaction, never the connection: a step running in autocommit
 /// would commit its DDL ahead of the version stamp, and a step opening its own
 /// transaction would be a nested `BEGIN`, which is a driver error.
-async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), SettingsError> {
     match from {
         0 => {
             tx.execute_batch(DDL_V1).await.seal()?;
@@ -2145,6 +2189,35 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&trust_requests_ddl()).await.seal()?;
         }
+        from if from == NOTICES_STEP - 1 => {
+            // An older file can hold no `notices` row even where its seed record says one was
+            // written, and the host seed never writes a recorded key twice, so every question
+            // push from it would be refused. A fresh file gets the row from the host seed, as
+            // every shipped default does. TABLE guard as on the `15` arm.
+            if !fresh && table_exists(tx, "settings").await? {
+                tx.execute(
+                    DDL_NOTICES_DEFAULT,
+                    [
+                        Value::Text(crate::NOTICES_KEY.to_owned()),
+                        Value::Text(crate::notices::shipped_notices_text()?),
+                        Value::Text(util::now_rfc3339()?),
+                    ],
+                )
+                .await
+                .seal()?;
+            }
+        }
+        from if from == NEEDS_HUMAN_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent. The seed
+            // rides the same guard, so a file that already has the column keeps the choice
+            // stored in it.
+            if table_exists(tx, "workflow_board_columns").await?
+                && !column_exists(tx, "workflow_board_columns", "needs_human").await?
+            {
+                tx.execute_batch(DDL_NEEDS_HUMAN).await.seal()?;
+                tx.execute_batch(DDL_NEEDS_HUMAN_SEED).await.seal()?;
+            }
+        }
         from if from == TYPE_SPLIT_STEP - 1 => {
             // Per-column probe as on the `LSP_STATUS_STEP` arm: `ALTER ADD
             // COLUMN` is not self-idempotent.
@@ -2227,7 +2300,7 @@ async fn migrate_with_stamp(
     let mut v = current;
     while v < SCHEMA_VERSION {
         let tx = begin_migration_tx(conn).await?;
-        apply_step(&tx, v).await?;
+        apply_step_on(&tx, v, current == 0).await?;
         tx.execute_batch(&stamp(v + 1)).await.seal()?;
         commit_migration_tx(tx).await?;
         if v == 9 {
@@ -5894,10 +5967,12 @@ mod tests {
                 LAGOM_ASSET_NAMES_STEP,
                 LSP_STATUS_STEP,
                 TRUST_REQUESTS_STEP,
+                NOTICES_STEP,
+                NEEDS_HUMAN_STEP,
                 TYPE_SPLIT_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 42],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 44],
             "a shipped step number never moves; a new step appends"
         );
     }
@@ -5955,12 +6030,12 @@ mod tests {
         assert_every_uuid_mint_is_total(db.conn()).await;
     }
 
-    /// A file a released build left at the trust-requests step gains the two
+    /// A file a released build left at the needs-human step gains the two
     /// split columns; a type it already held reads back declaring no split
     /// until the next seed or edit gives it one.
     #[tokio::test]
     async fn type_split_step_upgrades_a_shipped_file_to_no_declared_split() {
-        assert_eq!(TRUST_REQUESTS_STEP, 41, "a shipped step number never moves");
+        assert_eq!(NEEDS_HUMAN_STEP, 43, "a shipped step number never moves");
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
@@ -5969,7 +6044,7 @@ mod tests {
             .await
             .expect("build");
         let early = raw.connect().expect("connect");
-        for from in 0..TRUST_REQUESTS_STEP {
+        for from in 0..NEEDS_HUMAN_STEP {
             let tx = begin_migration_tx(&early).await.expect("tx");
             apply_step(&tx, from).await.expect("shipped step");
             tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");

@@ -17,6 +17,7 @@ import {
   problemHeadline,
   tauriPhoneLinkSettingsClient,
 } from "./PhoneLinkSettings";
+import { PhoneScopeAsk, startsNothing } from "./PhoneScope";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { type JSX, useEffect, useRef, useState } from "react";
@@ -347,6 +348,10 @@ export function PairingPanel({
   const [justPaired, setJustPaired] = useState<PairedDevice | null>(null);
   const [denied, setDenied] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  /** The phone just allowed while the row lets it start nothing. */
+  const [scopeFor, setScopeFor] = useState<string | null>(null);
+  /** Bumped to open the list of what the phone may start. */
+  const [showCommands, setShowCommands] = useState(0);
   /** Already shown under the switch; repeating it lower down is noise. */
   const [switchProblem, setSwitchProblem] = useState<string | null>(null);
   /** `null` until the row is read, so the dot never guesses. */
@@ -469,11 +474,20 @@ export function PairingPanel({
   /** A Deny leaves nothing behind to show it worked, so it says so, and the
    * new code it minted is put in front even with a phone paired. */
   const answer = async (id: string, allow: boolean) => {
+    const label = asking.find((r) => r.id === id)?.label ?? "";
     const landed = await perform(() => client.decide(id, allow));
     if (landed && !allow) {
       setAnother(true);
       setJustPaired(null);
       setDenied(true);
+    }
+    if (!landed || !allow) return;
+    // Allowed while it may start nothing: asked now, never left silently empty.
+    try {
+      if (startsNothing(await settingsClient.settings())) setScopeFor(label);
+    } catch (e) {
+      setActionError(`Couldn't read what the phone may start.\n${message(e)}`);
+      setScopeFor(label);
     }
   };
 
@@ -573,6 +587,7 @@ export function PairingPanel({
           void reshow();
         }}
         refresh={refresh}
+        showCommands={showCommands}
         onProblem={setSwitchProblem}
         onStatus={setPairing}
         more={more}
@@ -620,6 +635,22 @@ export function PairingPanel({
             <span aria-hidden="true">✓ </span>
             {justPaired.label} is paired.
           </p>
+        )}
+        {scopeFor !== null && (
+          <div className="rounded-lg border border-primary/40 p-4">
+            <PhoneScopeAsk
+              client={settingsClient}
+              label={scopeFor}
+              onDone={() => {
+                setScopeFor(null);
+                setRefresh((n) => n + 1);
+              }}
+              onChooseLess={() => {
+                setScopeFor(null);
+                setShowCommands((n) => n + 1);
+              }}
+            />
+          </div>
         )}
         {on !== null && (
           <div aria-live="polite" className="flex flex-col gap-3">

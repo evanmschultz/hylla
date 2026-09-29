@@ -685,6 +685,35 @@ mod tests {
         );
     }
 
+    /// The link screens show a refusal's message as it is, so an undeclared lock must reach them
+    /// in the declaration's own plain words: never a bare "locked", never a raw store key, and
+    /// before any key is read or written.
+    #[test]
+    fn an_undeclared_lock_refuses_open_and_pair_in_the_declarations_plain_words() {
+        let shipped: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped default");
+        let missing = phone_lock::KEY_KEYCHAIN_POLICY;
+        let lock = PhoneLock::new(LockDeclaration::parse(|k| {
+            (k != missing).then(|| shipped.get(k).cloned()).flatten()
+        }));
+        let expected = json!({
+            "kind": "identity",
+            "message": phone_lock::LockDeclarationError::Missing { key: missing }.to_string(),
+        });
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, _frames) = link_app(store.clone(), lock);
+        let desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let link = desktop.link(*desktop.public(), PSK).to_link_string();
+
+        let opened = refusal(invoke(&webview, "link_open", open_body()));
+        let paired = refusal(invoke(&webview, "link_pair", pair_body(&link)));
+        assert_eq!((&opened, &paired), (&expected, &expected));
+        let message = expected["message"].as_str().expect("message");
+        for key in phone_lock::KEYS {
+            assert!(!message.contains(key), "{message} shows the raw key {key}");
+        }
+        assert_eq!(store.ops().len(), 0, "an undeclared lock touched the store");
+    }
+
     fn open_body() -> InvokeBody {
         InvokeBody::Json(json!({"channel": format!("__CHANNEL__:{CHANNEL_ID}"), "path": PATH}))
     }

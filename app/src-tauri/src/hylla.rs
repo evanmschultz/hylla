@@ -792,6 +792,7 @@ async fn seed_and_capture_donor(
         .collect();
     settings.seed_default_phone_link().await?;
     settings.seed_default_address_order().await?;
+    settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
     let donor = settings
         .harness_list(Some(1))

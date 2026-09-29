@@ -119,6 +119,13 @@ fn read_until(client: &mut Client, needle: &str) -> String {
     }
 }
 
+/// Waits for a new shell's first prompt, which may already be in the replay.
+fn wait_prompt(client: &mut Client) {
+    if !String::from_utf8_lossy(client.replay()).contains("$ ") {
+        read_until(client, "$ ");
+    }
+}
+
 fn wait_exit(client: &mut Client, limit: Duration) -> Option<hylla_sessions::Exited> {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
@@ -329,6 +336,10 @@ fn replay_then_live_output_has_no_gap_and_no_overlap() {
     let timeout = Duration::from_millis(500);
 
     let mut writer = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    // The terminal echoes input the moment it arrives, so a loop sent before
+    // the first prompt puts that prompt on the first counter's line (`$ n1`),
+    // and the check below would read that as a lost start.
+    wait_prompt(&mut writer);
     writer
         .send(b"i=0; while [ $i -lt 400000 ]; do i=$((i+1)); echo n$i; done\n")
         .expect("send");
@@ -353,7 +364,12 @@ fn replay_then_live_output_has_no_gap_and_no_overlap() {
         if let Some(bad) = seen.windows(2).find(|w| w[1] != w[0] + 1) {
             panic!("attempt {attempt}: counter went {} -> {}", bad[0], bad[1]);
         }
-        assert_eq!(seen[0], 1, "attempt {attempt}: replay lost the start");
+        assert_eq!(
+            seen[0],
+            1,
+            "attempt {attempt}: replay lost the start; it began {:?}",
+            String::from_utf8_lossy(&stream[..stream.len().min(160)])
+        );
     }
 }
 
@@ -513,4 +529,50 @@ fn the_exit_reaches_the_client_while_a_background_job_holds_the_pty() {
         exit.is_some(),
         "no exit within 5s while `sleep 30 &` holds the PTY"
     );
+}
+
+/// With a background job holding the PTY, the reader stops at the end of what
+/// the shell left queued rather than at the end of the terminal; everything
+/// the shell printed must still arrive before its exit.
+#[test]
+fn the_shells_last_output_arrives_before_its_exit_while_a_background_job_holds_the_pty() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    for attempt in 0..20 {
+        let mut client = Client::open(
+            &daemon.socket,
+            &shell(&format!("s{attempt}")),
+            Duration::from_millis(500),
+        )
+        .expect("open");
+        wait_prompt(&mut client);
+        // More output than a PTY queues, so the last of it is still in the
+        // kernel when the shell exits; the arithmetic keeps the terminal's
+        // echo of this line from matching.
+        client
+            .send(
+                b"sleep 30 & i=0; while [ $i -lt 2000 ]; do i=$((i+1)); echo line-$i; done; \
+                  echo last-$((40+2)); exit 0\n",
+            )
+            .expect("send");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "attempt {attempt}: no exit within 10s"
+            );
+            match client.next_event() {
+                Ok(Event::Output(bytes)) => seen.extend(bytes),
+                Ok(Event::Exit(_)) => break,
+                Err(ClientError::NoReply { .. }) => {}
+                Err(e) => panic!("attempt {attempt}: {e}"),
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&seen).contains("last-42"),
+            "attempt {attempt}: the exit came before the shell's last output; it ended {:?}",
+            String::from_utf8_lossy(&seen[seen.len().saturating_sub(120)..])
+        );
+    }
 }

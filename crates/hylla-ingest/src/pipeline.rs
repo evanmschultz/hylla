@@ -864,9 +864,9 @@ where
     }
 
     /// The rule this ingest cuts under: the declared type's splitter. A
-    /// pipeline with no declared type — no host builds one — keeps the line
-    /// rule every `_N` piece and page chunk was cut under before types
-    /// declared one.
+    /// pipeline with no declared type — no host builds one — cuts under the
+    /// line rule, so the `_N` pieces and page chunks an existing corpus holds
+    /// keep their ids.
     fn splitter(&self) -> hylla_model::Splitter {
         self.artifact_type
             .as_ref()

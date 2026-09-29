@@ -131,10 +131,24 @@ pub struct ArtifactTypeWriteParams {
     pub covers: Vec<String>,
     /// The rule this type's over-size content is cut under: `lines` (last
     /// line break, then whitespace) or `paragraphs` (last blank line first).
+    #[schemars(schema_with = "splitter_schema")]
     pub splitter: String,
     /// The size, in characters, this type's content is cut at. An ingest of
     /// the type that splits at another size is refused.
     pub split_max_chars: NonZeroUsize,
+}
+
+/// The wire schema of a splitter name: a string naming one of Hylla's rules,
+/// listed from [`Splitter::ALL`] so the schema a caller reads and the names
+/// this build accepts cannot drift apart. The field stays a string on the wire
+/// so a wrong name reaches [`Splitter::parse`] and is refused naming every
+/// rule, rather than as a generic deserialize error.
+fn splitter_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let names: Vec<&str> = Splitter::ALL.into_iter().map(Splitter::name).collect();
+    schemars::json_schema!({
+        "type": "string",
+        "enum": names,
+    })
 }
 
 /// Declares which artifact types one prompt set serves.
@@ -440,6 +454,38 @@ mod tests {
             .await
             .expect("seed types");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)
+    }
+
+    /// The schema a caller reads names every splitter this build accepts, and
+    /// no other, with the field's own description kept: a caller building a
+    /// call from the schema alone picks a name that is accepted.
+    #[test]
+    fn the_write_schema_lists_exactly_the_splitters_this_build_accepts() {
+        let schema = schemars::schema_for!(ArtifactTypeWriteParams);
+        let field = &schema.as_value()["properties"]["splitter"];
+        let listed: Vec<&str> = field["enum"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no enum on splitter: {field}"))
+            .iter()
+            .map(|v| v.as_str().expect("a name"))
+            .collect();
+        assert_eq!(
+            listed,
+            Splitter::ALL.map(Splitter::name),
+            "the schema and the parser must name the same rules"
+        );
+        for name in &listed {
+            assert!(
+                Splitter::parse(name).is_ok(),
+                "{name} is listed but refused"
+            );
+        }
+        assert!(
+            field["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("paragraphs")),
+            "the field keeps its description: {field}"
+        );
     }
 
     #[tokio::test]

@@ -28,7 +28,11 @@ import {
   type HyllaClient,
   type KanbanBoard,
 } from "@/lib/hylla";
-import { settleQuestion, useLinkedQuestion } from "@/lib/questionLink";
+import {
+  leaveLinkedQuestion,
+  settleQuestion,
+  useLinkedQuestion,
+} from "@/lib/questionLink";
 import { VIEW_NAME } from "@/lib/viewNames";
 import {
   type ReactElement,
@@ -139,7 +143,13 @@ export default function KanbanPage({
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
   const { runs, error: feedError, events } = useWorkflowEvents(seam);
-  const { board, error: boardError, refresh } = useKanbanBoard(seam);
+  const {
+    board,
+    error: boardError,
+    reads,
+    misses,
+    refresh,
+  } = useKanbanBoard(seam);
   const loading = board === null && boardError === null;
 
   // By id, so each poll's fresh card replaces the one shown.
@@ -414,8 +424,15 @@ export default function KanbanPage({
             onClose={() => {
               setOpenCardId(null);
               setFocusQuestionId(null);
+              // A tap brought the reader here from another screen; closing
+              // what it opened is going back, as a back swipe says.
+              if (focusQuestionId !== null) leaveLinkedQuestion();
             }}
             onAnswered={refresh}
+            onStale={refresh}
+            reads={reads}
+            misses={misses}
+            boardError={boardError}
             onCloseAutoFocus={(e) => {
               // No Radix Trigger opened it, so return focus to the card itself.
               if (opener.current?.isConnected) {

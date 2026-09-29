@@ -1261,8 +1261,10 @@ fn a_stopped_shell_does_not_stall_a_handover() {
 /// One request on a connection that already said hello, and the frame that
 /// answers it.
 fn ask<T: serde::Serialize>(conn: &mut UnixStream, tag: Tag, request: &T) -> (Tag, Vec<u8>) {
-    proto::write_json(conn, tag, request).expect("the request");
+    // Before the write: a daemon that answers and closes at once leaves a
+    // socket macOS refuses a timeout on (EINVAL).
     conn.set_read_timeout(Some(TIMEOUT)).expect("read timeout");
+    proto::write_json(conn, tag, request).expect("the request");
     proto::read_frame(conn)
         .expect("an answer")
         .expect("an answer, not the end")

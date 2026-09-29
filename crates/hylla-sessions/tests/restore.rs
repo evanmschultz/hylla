@@ -109,6 +109,13 @@ fn read_until(client: &mut Client, needle: &str) {
     }
 }
 
+/// Waits for a new shell's first prompt, which may already be in the replay.
+fn wait_prompt(client: &mut Client) {
+    if !String::from_utf8_lossy(client.replay()).contains("$ ") {
+        read_until(client, "$ ");
+    }
+}
+
 fn listed_until(socket: &Path, what: &str, ready: impl Fn(&[Listed]) -> bool) -> Vec<Listed> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -334,6 +341,10 @@ fn a_shell_gets_exactly_the_openers_environment_never_the_daemons() {
     let mut open = shell("s");
     open.env.push(("MARK".into(), "opener".into()));
     let mut client = Client::open(&daemon.socket, &open, TIMEOUT).expect("open");
+    // The terminal echoes input the moment it arrives, so a command sent before
+    // the first prompt puts that prompt at the start of the answer's line
+    // (`$ [unset|…]`), where the match below never looks.
+    wait_prompt(&mut client);
     client
         .send(b"echo \"[${HYLLA_DAEMON_ONLY-unset}|$MARK|$(env | wc -l | tr -d ' ')]\"\n")
         .expect("send");

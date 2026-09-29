@@ -1,18 +1,18 @@
 /**
- * False in the phone build (`vite build --mode mobile`). Hylla's AI runs as
- * harness agents; the in-app API chat needs provider keys from the desktop
- * keyring and streams through `ai_http_*`, and neither may cross the phone
- * link. A build-time constant, so the phone bundle drops the chat paths
- * rather than carrying them switched off.
+ * False on every build, desktop and phone. The in-app chat calls model APIs
+ * straight from keychain keys, so its runs skip harness agents, lagom and the
+ * audit log that every other Hylla agent goes through. The code stays: it is
+ * the base for a later agent that may change only the front end.
+ *
+ * A build-time constant, so each bundle drops the chat paths rather than
+ * carrying them switched off. Every UI entry point checks it.
  */
-export const AI_CHAT_ON_THIS_BUILD: boolean = import.meta.env.MODE !== "mobile";
+export const AI_CHAT_ON_THIS_BUILD: boolean = false;
 
 export class AiChatUnavailable extends Error {
   override readonly name = "AiChatUnavailable";
 
   constructor(readonly command: string) {
-    super(
-      `the AI chat is not part of the phone build: refusing \`${command}\``,
-    );
+    super(`the AI chat is not part of this build: refusing \`${command}\``);
   }
 }

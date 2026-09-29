@@ -49,6 +49,12 @@ vi.mock("@tauri-apps/api/core", () => ({
     vault.handle(cmd, args),
 }));
 vi.mock("sonner", () => ({ toast }));
+// No build ships the chat. These cover the kept code as it runs once a build
+// turns the chat back on; the shipped value has its own test below.
+vi.mock("./availability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./availability")>()),
+  AI_CHAT_ON_THIS_BUILD: true,
+}));
 
 import { getProvider } from "../config";
 import {
@@ -336,20 +342,22 @@ describe("keyring service", () => {
     expect(vault.calls).toEqual([]);
   });
 
-  it("refuses a DELETE on a build without chat, never reports it done", async () => {
-    vi.stubEnv("MODE", "mobile");
+  it("refuses a DELETE on the shipped build, never reports it done", async () => {
+    inTauriHost(true);
+    vi.doUnmock("./availability");
     vi.resetModules();
     const fresh = await import("./keyring");
 
     await expect(fresh.clearKey("openai")).rejects.toThrow(
-      "the AI chat is not part of the phone build: refusing `secrets_delete`",
+      "the AI chat is not part of this build: refusing `secrets_delete`",
     );
     await expect(fresh.setKey("openai", "sk-a")).rejects.toThrow(
-      "the AI chat is not part of the phone build: refusing `secrets_set`",
+      "the AI chat is not part of this build: refusing `secrets_set`",
     );
+    // A read never reaches the keychain either: no prompt, no key in memory.
+    expect(await fresh.getKey("openai")).toBeNull();
     expect(vault.calls).toEqual([]);
 
-    vi.unstubAllEnvs();
     vi.resetModules();
   });
 
