@@ -413,7 +413,7 @@ impl Coordinator {
     /// [`std::fs::read`] + [`XxHasher`] `raw_hash` bage's own gate uses, so a
     /// pass here and the re-check inside the subsequent `delete_file` agree —
     /// barring an external writer racing in the tiny window between (the
-    /// file-first residual every leg tolerates, backstopped by V7 reconcile).
+    /// file-first residual every leg tolerates).
     ///
     /// A missing path is [`CoordinatorError::NotFound`]; a live-hash mismatch is
     /// [`CoordinatorError::Drift`]; any other read IO error maps through the

@@ -1103,16 +1103,16 @@ pub struct PromoteReport {
     pub restamped_closes: u64,
 }
 
-/// Outcome of a [`Storage::reconcile_working_band`] pre-ingest sweep (V7).
+/// Outcome of a [`Storage::reconcile_working_band`] sweep.
 ///
 /// Working-band rows (`version_start`/`version_end` OFF a committed `SCALE`
-/// boundary) are the on-disk residue of a GDD edit session that crashed or was
-/// abandoned before `hylla_gdd_commit`/abandon ran. An ingest must never let
-/// those partials survive into the new committed graph, so the sweep RESTORES
-/// committed HEAD (re-opens any committed row a first-edit closed into the
-/// working band) and DELETES every working row — reporting the EXACT counts so
-/// nothing is silently discarded (SPEC §1.1.22 NO SILENT CAPS): the caller sees
-/// precisely what stranded state was cleaned.
+/// boundary) are a GDD edit session's rows. The sweep RESTORES committed HEAD
+/// (re-opens any committed row a first-edit closed into the working band) and
+/// DELETES every working row — reporting the EXACT counts so nothing is
+/// silently discarded (SPEC §1.1.22 NO SILENT CAPS).
+///
+/// An ingest report carries one too, and it is always empty there: ingest
+/// refuses on working rows and never sweeps them (SPEC INV-077).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ReconcileReport {
     /// Working rows DELETED — open working edits AND closed mid-session residue
@@ -1233,9 +1233,7 @@ impl AbandonReport {
 pub struct WorkingBandState {
     /// The committed band index `N` the session's working rows scale within
     /// (`version_start / SCALE` of the highest working row). A session edits ONE
-    /// band; a band-ahead crash residual reports the highest observed band (the
-    /// [`Storage::reconcile_working_band`] sweep is the fail-loud backstop for
-    /// that anomaly).
+    /// band; a band-ahead crash residual reports the highest observed band.
     pub band: i64,
     /// The greatest working sub-sequence CONSUMED in the band across BOTH
     /// endpoints of BOTH tables (`value % SCALE` of the max working `version_start`
@@ -1423,8 +1421,8 @@ pub struct IngestCandidateApply {
     pub artifact: ArtifactRef,
     /// Exact artifact head expected inside the transaction.
     pub expected_base: Option<Snapshot>,
-    /// Exact artifact mutation epoch pinned after reconciliation and before
-    /// filesystem walking, planning, or provider execution.
+    /// Exact artifact mutation epoch pinned before graph planning or provider
+    /// execution.
     ///
     /// Storage checks this only for a first physical application. A matching
     /// retained checkpoint replays its first winner regardless of the retry's
@@ -1557,9 +1555,13 @@ pub trait Storage: Send + Sync {
     /// Atomically applies one candidate's structural rows, embedding outcomes,
     /// exact reports, and `Applied` checkpoint.
     ///
-    /// The default performs no writes and fails loudly. Phase 1 exposes the
-    /// frozen port while adapters implement the combined transaction in phase
-    /// 2.
+    /// A first application checks for GDD working rows inside its transaction,
+    /// before any other check, and refuses with
+    /// [`StorageError::IngestWorkingStateDrift`] when any exist, writing
+    /// nothing and leaving the rows as found (SPEC INV-077). The caller's
+    /// earlier check holds no lock, so this is the one that cannot race.
+    ///
+    /// The default performs no writes and fails loudly.
     async fn apply_ingest_candidate(
         &self,
         request: IngestCandidateApply,
@@ -2343,13 +2345,15 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkingAdvanceUnsupported)
     }
 
-    /// Sweeps stranded GDD working-band rows for `r` BEFORE an ingest applies
-    /// (V7 reconcile — the ratified recovery path for a crashed/abandoned edit
-    /// session, F2 disk/graph divergence, and band-ahead crash residual). A
-    /// partial working state can never survive an ingest, so this runs at the
-    /// ingest entry, re-opens any committed row a first-edit closed into the
-    /// working band, deletes every working row, and REPORTS the exact counts
-    /// (see [`ReconcileReport`] — NO SILENT CAP).
+    /// DESTROYS every GDD working-band row for `r`: re-opens any committed row
+    /// a first-edit closed into the working band, deletes every working row,
+    /// and REPORTS the exact counts (see [`ReconcileReport`] — NO SILENT CAP).
+    ///
+    /// **Ingest never calls this (SPEC INV-077).** No row records whether its
+    /// session is alive, so a sweep cannot tell a crashed session from an
+    /// agent mid-edit; ingest refuses on working rows instead, up front and
+    /// again inside [`Self::apply_ingest_candidate`]'s transaction. Discarding
+    /// a live session is an explicit user act ([`Self::abandon_working_band`]).
     ///
     /// `head_band` is the artifact's currently-recorded committed head band
     /// (`0` on a first ingest, no artifact row yet) — used ONLY to flag rows
@@ -2369,8 +2373,8 @@ pub trait Storage: Send + Sync {
     /// - [`StorageError::Validation`] (via [`ArtifactRef::validate`], typed
     ///   `InvalidScope(EmptyArtifactId/EmptyBranch)`) on an empty-field `r` —
     ///   hoisted HERE (was libsql-local) so the empty-key reject is UNIFORM at
-    ///   the port for EVERY adapter (a phantom ArtifactRef never rides an
-    ///   ingest-entry sweep as a silent no-op). The libsql override repeats it
+    ///   the port for EVERY adapter (a phantom ArtifactRef never rides a
+    ///   sweep as a silent no-op). The libsql override repeats it
     ///   before its `BEGIN IMMEDIATE`; the port double inherits it here.
     async fn reconcile_working_band(
         &self,

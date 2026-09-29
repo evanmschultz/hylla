@@ -202,8 +202,8 @@ impl LibsqlStorage {
     /// GDD residue. `max_working` folds the MAX over BOTH endpoints of BOTH tables
     /// (a mid-session delete CLOSES a row at a working `version_end`, consuming that
     /// seq even though no row starts there — a resume must mint strictly above it),
-    /// and `row_count` counts the working START rows (open edits + closed residue)
-    /// across nodes + edges. `band`/`max_seq` derive from the packed `max_working`
+    /// and `row_count` counts every row, nodes + edges, carrying a working stamp
+    /// on EITHER endpoint (open edits, closed residue, and delete-only closes). `band`/`max_seq` derive from the packed `max_working`
     /// through the domain [`Snapshot`] accessors, keeping the scaled-encoding
     /// contract single-sourced in `hylla-model`.
     ///
@@ -222,6 +222,23 @@ impl LibsqlStorage {
                 hylla_model::NodeError::InvalidScope(e),
             ))
         })?;
+        let _read_guard = self.lock_read().await;
+        Self::working_band_state_on(&self.conn, r).await
+    }
+
+    /// The aggregate behind [`Self::working_band_state`], taking any
+    /// connection so a write transaction (which derefs to one) runs the SAME
+    /// predicate under its own lock. One definition of "a working row" serves
+    /// the MCP first-write gate, the ingest pre-check and the candidate-apply
+    /// refusal: two copies of this SQL could drift, and ingest would then
+    /// refuse a band the gate calls fresh, or apply past one the pre-check
+    /// refused.
+    ///
+    /// The caller has validated `r`.
+    pub(crate) async fn working_band_state_on(
+        conn: &Connection,
+        r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, LibsqlError> {
         let scale = Snapshot::SCALE;
         let scope = Scope::Artifact(r.clone());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
@@ -239,9 +256,7 @@ impl LibsqlStorage {
         // edge-remove-only crashed session as FRESH (`row_count = 0` while
         // `max_working` is populated), silently continuing a dead session's band.
         // The `OR` dedupes per row (a row opened AND closed in-session counts once).
-        let _read_guard = self.lock_read().await;
-        let mut rows = self
-            .conn
+        let mut rows = conn
             .query(
                 "SELECT
                      (SELECT COUNT(*) FROM nodes

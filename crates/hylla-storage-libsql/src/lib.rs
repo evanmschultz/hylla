@@ -262,9 +262,9 @@ pub enum LibsqlError {
     /// above band 1 (`>= SCALE`) AND off a committed `SCALE` boundary
     /// (`% SCALE != 0`). Rejected LOUD, zero writes. This predicate is
     /// BYTE-IDENTICAL to [`crate::reconcile`]'s destroy filter, so a
-    /// `ChangeSet` write here is exactly the residue the NEXT ingest's
-    /// `reconcile_working_band` would silently sweep — data loss waiting to
-    /// happen (the F1 shadow-merge raw `v.value()+1` class). Working-band rows
+    /// `ChangeSet` write here would read as an open edit session: every later
+    /// ingest refuses on it, and only an abandon, which deletes it, clears it
+    /// (the F1 shadow-merge raw `v.value()+1` class). Working-band rows
     /// are legitimate ONLY through `advance_working`/`promote_working` (the GDD
     /// edit leg); RAW sub-`SCALE` band-0 snapshots (`Snapshot::new(1..)`) are
     /// committed content, are NOT working-band, and pass — matching what
@@ -461,15 +461,18 @@ pub enum LibsqlError {
         requested_candidate: i64,
     },
 
-    /// Working-band rows appeared after the pipeline's early reconcile.
+    /// The artifact holds GDD working rows at candidate apply: an edit session
+    /// is open, and the candidate refuses rather than write past it.
     #[error(
-        "ingest working-state drift for {artifact}: {rows} working rows remain at candidate apply"
+        "ingest working-state drift for {artifact}: {rows} working rows in band {band} at candidate apply"
     )]
     IngestWorkingStateDrift {
         /// Artifact+branch carrying unexpected working rows.
         artifact: ArtifactRef,
         /// Exact working-row count observed in the transaction.
         rows: u64,
+        /// Committed band the working rows scale within.
+        band: i64,
     },
 
     /// `record_snapshot_version` hit an existing `(artifact_id, branch,
@@ -1072,9 +1075,15 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
-            LibsqlError::IngestWorkingStateDrift { artifact, rows } => {
-                hylla_storage::StorageError::IngestWorkingStateDrift { artifact, rows }
-            }
+            LibsqlError::IngestWorkingStateDrift {
+                artifact,
+                rows,
+                band,
+            } => hylla_storage::StorageError::IngestWorkingStateDrift {
+                artifact,
+                rows,
+                band,
+            },
             LibsqlError::IngestNothingToAbandon {
                 artifact,
                 requested_candidate,
