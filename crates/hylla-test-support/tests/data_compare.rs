@@ -588,11 +588,15 @@ async fn a_corrupt_page_fails_the_integrity_check_and_is_named() {
 /// with both answers.
 #[tokio::test]
 async fn a_changed_pragma_is_named() {
+    // The committed settings.db holds today's schema step; the legacy fixture
+    // guard fails first when it does not.
+    let held = hylla_settings::SCHEMA_VERSION;
+    let moved = held + 1;
     let old = copy_of(&fixture("data"));
     let new = copy_of(&fixture("data"));
     execute_batch(
         &new.path().join("settings.db"),
-        "PRAGMA user_version = 44; PRAGMA application_id = 7;",
+        &format!("PRAGMA user_version = {moved}; PRAGMA application_id = 7;"),
     )
     .await;
     let comparison = compare_data_dirs(old.path(), new.path())
@@ -607,7 +611,7 @@ async fn a_changed_pragma_is_named() {
     assert_eq!(
         differences(&comparison),
         vec![
-            pragma("user_version", "43", "44"),
+            pragma("user_version", &held.to_string(), &moved.to_string()),
             pragma("application_id", "0", "7"),
         ],
         "{comparison}"
