@@ -489,8 +489,139 @@ def sweep_keeps_seeds():
         fail("sweep deleted the warm seeds")
 
 
+HUB_ID = "com.apple.dt.Devices"
+FRONT_ASN = "ASN:0x0-0xd33d33:"
+
+
+class FakeXcode:
+    """simctl, xcode-select, lsappinfo and open for sim_run. The viewer it "opens" is a real
+    `sleep`, so `lanetest.record` can read its identity and `release` has a process to stop."""
+
+    def __init__(self, dev, running=()):
+        self.dev, self.hub, self.calls, self.started = dev, list(running), [], []
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv == ["xcode-select", "-p"]:
+            return (0, self.dev + "\n", "")
+        if argv[:3] == ["xcrun", "simctl", "create"]:
+            return (0, "UDID-SIM\n", "")
+        if argv[:3] in (["xcrun", "simctl", "boot"], ["xcrun", "simctl", "install"]):
+            return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "launch"]:
+            return (0, "io.t.app: 4242\n", "")
+        if argv[0] == "open":
+            viewer = subprocess.Popen(["/bin/sleep", "300"])
+            self.started.append(viewer)
+            self.hub.append(viewer.pid)
+            return (0, "", "")
+        if argv == ["lsappinfo", "front"]:
+            return (0, FRONT_ASN + "\n", "")
+        if argv[:2] == ["lsappinfo", "find"]:
+            pids = self.hub if argv[2] == f"bundleid={HUB_ID}" else []
+            return (0, " ".join(f'ASN:0x0-0x{p:x}-"Device_Hub":' for p in pids) + "\n", "")
+        if argv[:2] == ["lsappinfo", "info"]:
+            if argv[-1] == FRONT_ASN:
+                return (0, '"CFBundleIdentifier"="com.mitchellh.ghostty"\n"pid"=46702\n', "")
+            return (0, f'"pid"={int(argv[-1].split("-0x")[1].rstrip(":"), 16)}\n', "")
+        return (1, "", f"unexpected {argv}")
+
+    def opens(self):
+        return [c for c in self.calls if c[0] == "open"]
+
+    def stop(self):
+        for p in self.started:
+            p.kill()
+            p.wait()
+
+
+def fake_xcode_root(name):
+    """(Developer dir whose sibling Applications/ holds a Device Hub bundle, scratch root)."""
+    import plistlib
+    base = tempfile.mkdtemp(dir=BOX, prefix=name + "-")
+    dev = os.path.join(base, "Xcode.app", "Contents", "Developer")
+    hub = os.path.join(base, "Xcode.app", "Contents", "Applications", "DeviceHub.app", "Contents")
+    os.makedirs(dev)
+    os.makedirs(hub)
+    with open(os.path.join(hub, "Info.plist"), "wb") as fh:
+        plistlib.dump({"CFBundleIdentifier": HUB_ID}, fh)
+    root = os.path.join(base, "scratch")
+    os.makedirs(root)
+    reap.init_root(root, repo="/nonexistent-repo")
+    os.environ[reap.SCRATCH_VAR] = root
+    return dev, root
+
+
+def run_sim(job, root, fake, show):
+    return lanes.sim_run(job, "/x/App.app", "io.t.app", "iPhone 17", "rt", 300, root=root,
+                         runner=fake, show=show, watch_s=0, focus_runner=fake,
+                         sleep=lambda s: None)
+
+
+def pid_alive(pid):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return bool(state.stdout.strip()) and not state.stdout.strip().startswith("Z")
+
+
+def sim_viewer_is_opt_in_reused_and_closed():
+    """Device Hub pile-up: a viewer only on --show, never `-n`, one per host however many runs, and
+    `release` closes the one this lane opened and never one it found running."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    # Nothing under BOX is held open; a real host-wide lsof takes minutes under load.
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    dev, root = fake_xcode_root("simshow")
+    fake = FakeXcode(dev)
+    try:
+        _, _, _, verdict, viewer = run_sim("headless", root, fake, show=False)
+        if viewer is not None or fake.opens() or any(c[:2] == ["lsappinfo", "find"]
+                                                     for c in fake.calls):
+            fail(f"a sim run without --show touched a viewer: {viewer} {fake.calls}")
+        if lanes.focus.failed(verdict):
+            fail(f"control: the fake front failed the watch: {verdict}")
+
+        _, _, _, _, first = run_sim("shown", root, fake, show=True)
+        _, _, _, _, second = run_sim("shown", root, fake, show=True)
+        opens = fake.opens()
+        if len(opens) != 1:
+            fail(f"two --show runs opened {len(opens)} viewers (the pile-up): {opens}")
+        elif opens[0] != ["open", "-g", "-a", os.path.join(os.path.dirname(dev), "Applications",
+                                                           "DeviceHub.app")]:
+            fail(f"the viewer was not opened with `open -g` and without `-n`: {opens[0]}")
+        if not first or first[1] is not True or not second or second[1] is not False \
+                or second[0] != first[0]:
+            fail(f"the second run did not reuse the first run's viewer: {first} {second}")
+        roles = [r["role"] for r in lanetest.records(lanetest.testdir("shown", root))]
+        if roles.count("viewer") != 1:
+            fail(f"the viewer this lane opened is recorded {roles.count('viewer')} times: {roles}")
+        rep = lanetest.release("shown", root, sim_runner=sims, lsof=unheld)
+        if not first or pid_alive(first[0]):
+            fail(f"release left open the viewer this lane opened: {rep}")
+
+        theirs = subprocess.Popen(["/bin/sleep", "300"])
+        found = FakeXcode(dev, running=[theirs.pid])
+        try:
+            _, _, _, _, got = run_sim("reuser", root, found, show=True)
+            if found.opens() or got != (theirs.pid, False):
+                fail(f"a running viewer was not reused as-is: {got} {found.opens()}")
+            lanetest.release("reuser", root, sim_runner=sims, lsof=unheld)
+            if not pid_alive(theirs.pid):
+                fail("release closed a viewer this lane found running, not one it opened")
+        finally:
+            found.stop()
+            theirs.kill()
+            theirs.wait()
+    finally:
+        fake.stop()
+        for job in ("headless", "shown", "reuser"):
+            with contextlib.suppress(Exception):
+                lanetest.release(job, root, sim_runner=sims, lsof=unheld)
+
+
 def main():
-    for case in (warm_lane_runs_its_own_code, stale_seed_refused, failed_refresh_keeps_seed,
+    for case in (sim_viewer_is_opt_in_reused_and_closed,
+                 warm_lane_runs_its_own_code, stale_seed_refused, failed_refresh_keeps_seed,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,

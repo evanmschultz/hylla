@@ -2,31 +2,23 @@
 //! WebDriver to the server it runs inside itself. macOS ships no WKWebView
 //! WebDriver, so this is the only way a test reaches the real window, webview
 //! and `invoke()`.
+//!
+//! The app starts in the BACKGROUND (`background::launch`): its window shows
+//! behind the developer's work and never takes his keyboard.
 
 #![allow(dead_code)]
 
+#[path = "../background/mod.rs"]
+mod background;
+
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+use background::free_port;
+pub use background::Reaped;
 
 /// Path to a binary built with `--features wdio`.
 pub const BIN_ENV: &str = "HYLLA_REALAPP_BIN";
-
-/// Kills the app however the test leaves.
-pub struct Reaped(pub Child);
-
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        // Best effort: the process may already be gone, and a drop cannot fail.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    let sock = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
-    sock.local_addr().expect("local addr").port()
-}
 
 /// One running app and one WebDriver session on it.
 pub struct RealApp {
@@ -41,20 +33,20 @@ impl RealApp {
     pub async fn launch(bin: &str, data_dir: &Path) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
-        let child = Command::new(bin)
-            .env("TAURI_WEBDRIVER_PORT", port.to_string())
-            .env("HYLLA_DATA_DIR", data_dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|e| panic!("spawn {bin}: {e}"));
-        let mut app = Reaped(child);
+        let mut app = background::launch(
+            Path::new(bin),
+            &[
+                ("TAURI_WEBDRIVER_PORT", port.to_string()),
+                ("HYLLA_DATA_DIR", data_dir.display().to_string()),
+            ],
+            None,
+        );
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(5))
             .build()
             .expect("client");
-        wait_for_status(&client, &base, &mut app.0).await;
+        wait_for_status(&client, &base, &mut app).await;
         let session = post_json(
             &client,
             format!("{base}/session"),
@@ -120,7 +112,7 @@ impl RealApp {
         assert!(
             seen["visibility"] == "visible" && seen.get("painted").is_none(),
             "the window is not painting ({seen}); a screenshot now would show a stale frame. \
-             Bring the app's window to the front and re-run."
+             Uncover some of its window and re-run; never bring it to the front."
         );
         let body = self
             .client
@@ -149,11 +141,11 @@ impl RealApp {
     }
 }
 
-async fn wait_for_status(client: &reqwest::Client, base: &str, child: &mut Child) {
+async fn wait_for_status(client: &reqwest::Client, base: &str, app: &mut Reaped) {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            panic!("the app exited before serving WebDriver: {status}");
+        if !app.alive() {
+            panic!("the app ({:?}) exited before serving WebDriver", app.pid);
         }
         if let Ok(resp) = client.get(format!("{base}/status")).send().await {
             if resp.status().is_success() {

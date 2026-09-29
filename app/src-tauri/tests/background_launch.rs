@@ -1,0 +1,203 @@
+//! The suites never take the developer's front app, and the launch wrapper
+//! never damages the binary it wraps.
+//!
+//! A suite that runs the app binary as the APP must start it through
+//! `background::launch`. The others exec it directly, and each is listed below
+//! with why that is safe: measured under `lsappinfo listen +all`, none of them
+//! registered an app with LaunchServices, so there was nothing to activate.
+
+mod background;
+
+use std::path::{Path, PathBuf};
+
+/// Built from pieces so this file does not match its own scan.
+const APP_BIN: &str = concat!("CARGO_BIN_EXE_", "hylla-app");
+const LAUNCH: &str = "background::launch(";
+const DIRECT: &str = concat!("Command::", "new(");
+
+/// Suites that run the app's event loop, so they must launch in the background.
+const IN_BACKGROUND: &[&str] = &["setup_refusal.rs", "startup_migration.rs"];
+
+/// Suites that exec the binary in a mode that never starts the event loop.
+const HEADLESS: &[(&str, &str)] = &[
+    (
+        "app_gate.rs",
+        "the `lagom-gate` argv, answered in `main` over stdio",
+    ),
+    (
+        "app_serve.rs",
+        "the `serve` argv: the MCP server over stdio",
+    ),
+    ("cli_command.rs", "linked as `hylla`: the CLI, which exits"),
+    (
+        "log_refusal.rs",
+        "refuses before `tauri::Builder`, dialog `none`",
+    ),
+    (
+        "desktop_settings_refusal.rs",
+        "refuses before `tauri::Builder`, dialog `none` or `record`",
+    ),
+    (
+        "startup_state_refusal.rs",
+        "refuses before `tauri::Builder`, dialog `none`",
+    ),
+    (
+        "test_process_refusal.rs",
+        "a test-marked launch refuses before `tauri::Builder` with no dialog",
+    ),
+];
+
+/// Every rule a suite breaks, naming the file.
+fn violations(files: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (name, text) in files {
+        if !text.contains(APP_BIN) {
+            continue;
+        }
+        let headless = HEADLESS.iter().any(|(listed, _)| listed == name);
+        let background = IN_BACKGROUND.contains(&name.as_str());
+        if background {
+            if !text.contains(LAUNCH) {
+                found.push(format!(
+                    "{name}: listed as launching in the background, never calls {LAUNCH}"
+                ));
+            }
+            if text.contains(DIRECT) {
+                found.push(format!(
+                    "{name}: launches in the background yet still calls {DIRECT}"
+                ));
+            }
+        } else if !headless {
+            found.push(format!(
+                "{name} runs the app binary but is in neither list: launch it through \
+                 {LAUNCH}, or measure that it never starts the event loop and list it as headless"
+            ));
+        }
+    }
+    for listed in IN_BACKGROUND
+        .iter()
+        .copied()
+        .chain(HEADLESS.iter().map(|(name, _)| *name))
+    {
+        let present = files
+            .iter()
+            .any(|(name, text)| name == listed && text.contains(APP_BIN));
+        if !present {
+            found.push(format!(
+                "{listed}: listed, but no suite of that name runs the app binary"
+            ));
+        }
+    }
+    found
+}
+
+fn suites() -> Vec<(String, String)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("read tests/") {
+        let path: PathBuf = entry.expect("a tests/ entry").path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("a utf-8 name")
+                .to_owned();
+            let text = std::fs::read_to_string(&path).expect("read a suite");
+            files.push((name, text));
+        }
+    }
+    files
+}
+
+#[test]
+fn no_suite_execs_the_app_where_it_could_take_the_front() {
+    let files = suites();
+    assert!(
+        files.iter().filter(|(_, t)| t.contains(APP_BIN)).count() >= 9,
+        "the scan found too few suites to be reading tests/: {:?}",
+        files.iter().map(|(n, _)| n).collect::<Vec<_>>()
+    );
+    let found = violations(&files);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn the_scan_fires_on_a_suite_that_execs_the_app_directly() {
+    let mut files = suites();
+    let direct = format!("let c = {DIRECT}env!(\"{APP_BIN}\"));");
+    files.push(("new_window_suite.rs".to_owned(), direct.clone()));
+    let found = violations(&files);
+    assert!(
+        found.iter().any(|v| v.starts_with("new_window_suite.rs")),
+        "an unlisted direct exec passed: {found:#?}"
+    );
+
+    let mut files = suites();
+    for (name, text) in &mut files {
+        if name == "startup_migration.rs" {
+            text.push_str(&direct);
+        }
+    }
+    let found = violations(&files);
+    assert!(
+        found.iter().any(|v| v.starts_with("startup_migration.rs")),
+        "a background suite that also execs directly passed: {found:#?}"
+    );
+}
+
+fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
+    let bin = dir.join("hylla-app");
+    let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&bin, &bytes).expect("write a fake binary");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    (bin, bytes)
+}
+
+/// The leftover a killed test leaves: a wrapper of the same id whose
+/// executable is a hard link to the binary. Re-wrapping must not write
+/// through that link.
+#[test]
+fn a_leftover_wrapper_of_the_same_id_leaves_the_binary_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (bin, bytes) = fake_binary(dir.path());
+    let id = "app.hylla.test.bg-leftover";
+    let first = background::wrap_in(&bin, dir.path(), id);
+    let second = background::wrap_in(&bin, dir.path(), id);
+    assert_eq!(first, second);
+    let kept = std::fs::read(&bin).expect("read the binary");
+    assert!(
+        kept == bytes,
+        "replacing a leftover wrapper changed the binary: {} bytes, was {}",
+        kept.len(),
+        bytes.len()
+    );
+    let wrapped = std::fs::read(second.join("Contents/MacOS/hylla-app")).expect("read the copy");
+    assert!(
+        wrapped == bytes,
+        "the wrapped binary is {} bytes",
+        wrapped.len()
+    );
+}
+
+#[test]
+fn a_directory_the_suite_did_not_make_is_never_replaced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (bin, _) = fake_binary(dir.path());
+    let id = "app.hylla.test.bg-foreign";
+    let foreign = dir.path().join(format!("{id}.app"));
+    std::fs::create_dir_all(foreign.join("Contents")).expect("a foreign bundle");
+    std::fs::write(foreign.join("Contents/work.txt"), "someone's").expect("their file");
+    let refused = std::panic::catch_unwind(|| background::wrap_in(&bin, dir.path(), id));
+    assert!(
+        refused.is_err(),
+        "a foreign bundle of the same name was replaced"
+    );
+    assert_eq!(
+        std::fs::read_to_string(foreign.join("Contents/work.txt")).expect("their file"),
+        "someone's"
+    );
+}

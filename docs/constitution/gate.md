@@ -192,8 +192,8 @@ only), `lint`, `test`, `frontend-static` and `frontend-unit` (Linux) and `tauri-
 - `lint`: workflow drift, action pins, advisory ignores, case collisions, env-guard,
   test-doubles-guard, exact-pins, `cargo fmt --all -- --check`,
   `cargo clippy --all-targets --all-features --workspace -- -D warnings`, the `.claude/tools/` suites
-  `reap_test.py`, `worktrees_test.py`, `land_test.py`, `targetgc_test.py`, `devices_test.py`, and
-  `.claude/hooks/cargo_target_guard_test.py`.
+  `reap_test.py`, `worktrees_test.py`, `land_test.py`, `targetgc_test.py`, `devices_test.py`,
+  `focus_test.py`, and `.claude/hooks/cargo_target_guard_test.py`.
 - `test`: `cargo nextest run --locked --all-features --workspace --no-run`, the same run excluding
   `hylla-foundation` with `--no-fail-fast`, then the foundation known-red ratchet; the language servers
   come from `.github/actions/language-servers`.
