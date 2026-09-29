@@ -1732,6 +1732,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_ui_layout_reset,
         settings_cmds::hylla_workflow_events,
         settings_cmds::hylla_kanban_board,
+        settings_cmds::hylla_card_delete,
         settings_cmds::hylla_workflow_upsert,
         settings_cmds::hylla_workflow_list,
         settings_cmds::hylla_workflow_get,

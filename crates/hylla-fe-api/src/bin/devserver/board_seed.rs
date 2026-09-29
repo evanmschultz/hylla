@@ -166,8 +166,9 @@ mod tests {
         path
     }
 
-    /// The committed fixture seeds a board card per viewport, each with a
-    /// follow-up the board reads back linked to its original.
+    /// The committed fixture seeds, per viewport, a card to answer with a
+    /// follow-up the board reads back linked to its original, and a card to
+    /// delete with no thread.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
@@ -180,8 +181,17 @@ mod tests {
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 3, "{:?}", board.free_cards);
-        for card in &board.free_cards {
+        let (answer, delete): (Vec<_>, Vec<_>) = board
+            .free_cards
+            .iter()
+            .partition(|c| c.id.contains("/e2e-board-"));
+        assert_eq!(answer.len(), 3, "{:?}", board.free_cards);
+        assert_eq!(delete.len(), 3, "{:?}", board.free_cards);
+        for card in &delete {
+            assert!(card.id.contains("/e2e-delete-"), "{card:?}");
+            assert!(card.questions.is_empty(), "{card:?}");
+        }
+        for card in answer {
             let [first, follow] = card.questions.as_slice() else {
                 panic!("two questions per card: {:?}", card.questions);
             };

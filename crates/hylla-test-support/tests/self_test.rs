@@ -1799,6 +1799,64 @@ impl Storage for InMemoryStorage {
                 ));
             }
         }
+        // Retire's batch shape, mirroring the adapter's `validate_retire_batch`.
+        if let CasIntent::Retire { anchors } = &expect.intent {
+            let malformed = |id: &NodeId, detail: &str| StorageError::CasDrift {
+                id: id.clone(),
+                cause: CasDriftCause::MalformedIntent,
+                detail: detail.to_string(),
+            };
+            if !anchors.contains_key(&expect.node_id) {
+                return Err(malformed(
+                    &expect.node_id,
+                    "Retire anchors map omits the gated node_id",
+                ));
+            }
+            if !cs.evict_file_paths.is_empty() {
+                return Err(malformed(
+                    &expect.node_id,
+                    "Retire batch carries evict_file_paths",
+                ));
+            }
+            if let Some(bad) = working_band_offender(&cs) {
+                return Err(StorageError::WorkingBandApply { version_start: bad });
+            }
+            for node in &cs.nodes {
+                let Some(anchor) = anchors.get(&node.core.id) else {
+                    return Err(malformed(
+                        &node.core.id,
+                        "Retire batch carries a node it does not anchor",
+                    ));
+                };
+                if node.version.version_end.is_none()
+                    || node.version.version_start != anchor.expected_version_start
+                {
+                    return Err(malformed(
+                        &node.core.id,
+                        "Retire node row must close the anchored window",
+                    ));
+                }
+            }
+            if let Some(missing) = anchors
+                .keys()
+                .find(|id| !cs.nodes.iter().any(|n| &n.core.id == *id))
+            {
+                return Err(malformed(
+                    missing,
+                    "Retire batch omits an anchored node's close",
+                ));
+            }
+            if cs.edges.iter().any(|edge| {
+                edge.version.version_end.is_none()
+                    || !(anchors.contains_key(&edge.from) || anchors.contains_key(&edge.to))
+            }) {
+                return Err(malformed(
+                    &expect.node_id,
+                    "Retire edge must be a close touching an anchored node",
+                ));
+            }
+        }
+
         // AF7(c) + W11-5e (DL-77): the Structural arm exempts working-band node
         // OPENs (legit GDD first-edit mint) but rejects two illegal input classes,
         // in the SAME ORDER as the adapter (apply.rs:246-247) so the compound
@@ -1922,6 +1980,16 @@ impl Storage for InMemoryStorage {
                                 "InitializeContent expected no edge sourced at the created node"
                                     .to_string(),
                         });
+                    }
+                    for edge in cs.edges.iter().filter(|edge| edge.to != expect.node_id) {
+                        if open_row(&inner, &edge.to)?.is_none() {
+                            return Err(StorageError::CasDrift {
+                                id: edge.to.clone(),
+                                cause: CasDriftCause::TargetAbsent,
+                                detail: "InitializeContent edge targets a node with no open row"
+                                    .to_string(),
+                            });
+                        }
                     }
                 } else {
                     let Some(row) = current_open else {
@@ -2327,6 +2395,42 @@ impl Storage for InMemoryStorage {
                     }
                 }
             }
+            CasIntent::Retire { anchors } => {
+                for (id, anchor) in anchors {
+                    let Some(row) = open_row(&inner, id)? else {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            cause: CasDriftCause::TargetAbsent,
+                            detail: "no open row for node identity".to_string(),
+                        });
+                    };
+                    let start = row.version.version_start.value();
+                    if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            cause: CasDriftCause::WorkingBandClobber {
+                                remedy: ClobberRemedy::Ingest,
+                            },
+                            detail: "open row is a GDD working band (live edit session)"
+                                .to_string(),
+                        });
+                    }
+                    if row.version.version_start != anchor.expected_version_start {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
+                            detail: "version_start drifted".to_string(),
+                        });
+                    }
+                    if row.core.content_fingerprint() != anchor.expected_content_hash {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            cause: CasDriftCause::AnchorDrift,
+                            detail: "content_hash drifted".to_string(),
+                        });
+                    }
+                }
+            }
         }
 
         // EnrichmentSubmit INVERTS the graft: the caller's enrichment is the ONLY
@@ -2361,12 +2465,39 @@ impl Storage for InMemoryStorage {
                     CasIntent::InitializeContent { .. }
                     | CasIntent::Structural { .. }
                     | CasIntent::ConceptMutation { .. }
-                    | CasIntent::EnrichmentSubmit { .. } => false,
+                    | CasIntent::EnrichmentSubmit { .. }
+                    | CasIntent::Retire { .. } => false,
                 };
                 if !keep_caller_veracity {
                     node.core.veracity = open.core.veracity;
                 }
             }
+        }
+
+        // Staged against a copy: the dangling check reads the state AFTER the
+        // batch, and a refusal must leave nothing behind.
+        if let CasIntent::Retire { anchors } = &expect.intent {
+            let mut staged = inner.clone();
+            let report = apply_locked(&mut staged, &cs)?;
+            if let Some(stored) = staged.edges.iter().find(|stored| {
+                stored.edge.version.is_open()
+                    && stored.edge.scope == cs_scope
+                    && (anchors.contains_key(&stored.edge.from)
+                        || anchors.contains_key(&stored.edge.to))
+            }) {
+                let id = if anchors.contains_key(&stored.edge.from) {
+                    stored.edge.from.clone()
+                } else {
+                    stored.edge.to.clone()
+                };
+                return Err(StorageError::CasDrift {
+                    id,
+                    cause: CasDriftCause::AnchorDrift,
+                    detail: "retiring the node would leave an open edge naming it".to_string(),
+                });
+            }
+            *inner = staged;
+            return Ok(report);
         }
 
         // The corpus leg of the concept substrate. Staged against a copy so the

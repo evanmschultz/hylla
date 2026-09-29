@@ -148,6 +148,11 @@ export default function KanbanPage({
   // The question a tapped push named: its card opens on it.
   const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
   const [linkMissed, setLinkMissed] = useState(false);
+  // What the board last did at the developer's hand, said where focus lands.
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeRef = useRef<HTMLParagraphElement | null>(null);
+  // The card the panel closed on is gone, so focus cannot return to it.
+  const closedOnDelete = useRef(false);
   const linked = useLinkedQuestion();
   // The board on screen when the tap arrived, which may predate the question.
   const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
@@ -287,6 +292,21 @@ export default function KanbanPage({
         )}
       </header>
 
+      {/* Always mounted: a live region inserted with its text is not announced. */}
+      <p
+        ref={noticeRef}
+        role="status"
+        tabIndex={-1}
+        data-testid="kanban-notice"
+        className={
+          notice === null
+            ? "sr-only"
+            : "text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring"
+        }
+      >
+        {notice}
+      </p>
+
       {/* Names are an open registry, so an unseeded one is the user's own and
           its lifecycle meaning is theirs to know — say so instead of guessing. */}
       {selectedRun?.status === "unknown" && (
@@ -372,6 +392,7 @@ export default function KanbanPage({
                   aria-label={`Answer ${card.title}, ${open} open`}
                   onClick={(e) => {
                     opener.current = e.currentTarget;
+                    setNotice(null);
                     setFocusQuestionId(null);
                     setOpenCardId(card.id);
                   }}
@@ -403,6 +424,8 @@ export default function KanbanPage({
             runId={selectedRun?.runId ?? null}
             onOpenCard={(cardId, button) => {
               opener.current = button;
+              // The notice reports the last thing done; opening a card moves on.
+              setNotice(null);
               setFocusQuestionId(null);
               setOpenCardId(cardId);
             }}
@@ -416,7 +439,20 @@ export default function KanbanPage({
               setFocusQuestionId(null);
             }}
             onAnswered={refresh}
+            onDeleted={(title) => {
+              closedOnDelete.current = true;
+              setNotice(`Deleted “${title}”.`);
+              setOpenCardId(null);
+              setFocusQuestionId(null);
+              refresh();
+            }}
             onCloseAutoFocus={(e) => {
+              if (closedOnDelete.current) {
+                closedOnDelete.current = false;
+                e.preventDefault();
+                noticeRef.current?.focus();
+                return;
+              }
               // No Radix Trigger opened it, so return focus to the card itself.
               if (opener.current?.isConnected) {
                 e.preventDefault();

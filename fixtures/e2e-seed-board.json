@@ -52,6 +52,27 @@
           "follows_up": "e2e-board-desktop-1280x800-q1"
         }
       ]
+    },
+    {
+      "key": "e2e-delete-mobile-375x667",
+      "title": "Old spike (phone)",
+      "column": "backlog",
+      "body": "A spike that is no longer needed.",
+      "questions": []
+    },
+    {
+      "key": "e2e-delete-tablet-768x1024",
+      "title": "Old spike (tablet)",
+      "column": "backlog",
+      "body": "A spike that is no longer needed.",
+      "questions": []
+    },
+    {
+      "key": "e2e-delete-desktop-1280x800",
+      "title": "Old spike (desktop)",
+      "column": "backlog",
+      "body": "A spike that is no longer needed.",
+      "questions": []
     }
   ]
 }

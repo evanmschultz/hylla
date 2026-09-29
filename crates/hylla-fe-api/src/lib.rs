@@ -51,13 +51,13 @@ pub use hylla_work::{WorkError, WorkGraph};
 pub use api::SettingsPromptGate;
 pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
 pub use dto::{
-    ArtifactSummary, ArtifactTypeChoice, CardAnswerOutcome, CardAnswerRequest,
-    DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView,
-    GraphViewQuery, IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest,
-    KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanRun,
-    NodeDetail, PromptSetChoice, SearchRequest, UnservedLanguage, VectorMode, VectorRefusal,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
-    passes_decl_level_filter,
+    ArtifactSummary, ArtifactTypeChoice, CardAnswerOutcome, CardAnswerRequest, CardDeleteOutcome,
+    CardDeleteRequest, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphExclusions,
+    GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest, IngestSummary,
+    IngestTypeDefaultRequest, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard,
+    KanbanQuestion, KanbanRun, NodeDetail, PromptSetChoice, SearchRequest, UnservedLanguage,
+    VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
+    WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

@@ -74,6 +74,20 @@ fn create_missing(id: &NodeId) -> CasExpectation {
     }
 }
 
+/// Opens the nodes a create links to: a link to a node with no open row is
+/// refused before anything lands.
+async fn seed_targets(storage: &LibsqlStorage, segments: &[&str]) {
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: segments.iter().map(|s| concept(s, "target")).collect(),
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed link targets");
+}
+
 async fn raw_count(path: &std::path::Path, sql: &str, id: &NodeId) -> i64 {
     let db = libsql::Builder::new_local(path)
         .build()
@@ -421,6 +435,7 @@ async fn initialize_content_creates_the_node_with_its_outgoing_edges_in_one_writ
     let id = concept_id("created-with-links");
     let first = concept_id("link-target-one");
     let second = concept_id("link-target-two");
+    seed_targets(&storage, &["link-target-one", "link-target-two"]).await;
     let cs = ChangeSet {
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
@@ -463,6 +478,7 @@ async fn initialize_content_with_edges_that_fails_mid_write_lands_neither() {
 
     let id = concept_id("doomed-with-links");
     let healthy = concept_id("healthy-target");
+    seed_targets(&storage, &["healthy-target", "poison-target"]).await;
     let cs = ChangeSet {
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
@@ -653,4 +669,105 @@ async fn initialize_content_refuses_an_edge_whose_source_is_not_the_new_node() {
     );
     assert_eq!(node_rows(&path, &id).await, 0);
     assert_eq!(edge_rows_from(&path, &other).await, 0);
+}
+
+/// A forward write, plain or guarded, lands only strictly above everything its
+/// scope recorded — a close with no successor included — and a stale one is
+/// refused by the write transaction itself, naming the row, with nothing
+/// written.
+#[tokio::test]
+async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("forward-landing.db");
+    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    storage.ensure_schema().await.expect("ensure schema");
+    let at = |band: i64| Snapshot::committed(band).expect("band");
+    let placed = |segment: &str, band: i64| Node {
+        version: SnapshotWindow::open(at(band)),
+        ..concept(segment, "grounded content")
+    };
+
+    // The mark is a CLOSE at band 3, which no open row shows.
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![Node {
+                version: SnapshotWindow::open(at(1)).close(at(3)).expect("close"),
+                ..concept("earlier", "closed history")
+            }],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed a closed row");
+
+    let stale = |err: &LibsqlError, id: &NodeId| {
+        matches!(
+            err,
+            LibsqlError::CasDrift {
+                id: named,
+                cause: hylla_storage::CasDriftCause::StaleSnapshot,
+                ..
+            } if named == id
+        )
+    };
+    for band in [2, 3] {
+        let plain = storage
+            .apply_forward(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![placed("late", band)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect_err("a plain write at or below the mark");
+        assert!(stale(&plain, &concept_id("late")), "band {band}: {plain:?}");
+
+        let mut guarded_expect = create_missing(&concept_id("guarded"));
+        guarded_expect.expected_version_start = at(band);
+        let guarded = storage
+            .apply_cas_forward(
+                ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![placed("guarded", band)],
+                    edges: Vec::new(),
+                },
+                guarded_expect,
+            )
+            .await
+            .expect_err("a guarded write at or below the mark");
+        assert!(
+            stale(&guarded, &concept_id("guarded")),
+            "band {band}: {guarded:?}"
+        );
+    }
+    assert_eq!(node_rows(&path, &concept_id("late")).await, 0);
+    assert_eq!(node_rows(&path, &concept_id("guarded")).await, 0);
+
+    storage
+        .apply_forward(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![placed("late", 4)],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("a plain write above the mark lands");
+    let mut guarded_expect = create_missing(&concept_id("guarded"));
+    guarded_expect.expected_version_start = at(5);
+    storage
+        .apply_cas_forward(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![placed("guarded", 5)],
+                edges: Vec::new(),
+            },
+            guarded_expect,
+        )
+        .await
+        .expect("a guarded write above the new mark lands");
+    assert_eq!(node_rows(&path, &concept_id("late")).await, 1);
+    assert_eq!(node_rows(&path, &concept_id("guarded")).await, 1);
 }

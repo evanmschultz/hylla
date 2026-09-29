@@ -2,17 +2,21 @@
 //! and the losers leave no row behind. Counted by reading branch NODES back out
 //! of the database — an orphan mint has no edge, so counting the winner's edges
 //! would report a clean board over a leaking one.
+//!
+//! Also every guarded work write built from a stale head: it lands above what
+//! the head has recorded since, never in a past a read may have pinned.
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
+use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
-    NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex,
@@ -228,8 +232,8 @@ struct StaleOnce {
     inner: Arc<dyn Storage>,
     /// The id whose next HEAD read answers absent.
     hidden: Mutex<Option<NodeId>>,
-    /// The head the next read replays instead of the real one.
-    head: Mutex<Option<GraphHead>>,
+    /// The high-water mark the next read replays instead of the real one.
+    head: Mutex<Option<Snapshot>>,
     /// Guarded writes attempted and refused since arming — the retry's witness.
     writes: Mutex<(usize, usize)>,
 }
@@ -246,7 +250,7 @@ impl StaleOnce {
 
     /// Hide `branch` from the next probe; with `head`, answer the next head read
     /// from it too.
-    fn arm(&self, branch: NodeId, head: Option<GraphHead>) {
+    fn arm(&self, branch: NodeId, head: Option<Snapshot>) {
         *self.hidden.lock().expect("hidden") = Some(branch);
         *self.head.lock().expect("head") = head;
         *self.writes.lock().expect("writes") = (0, 0);
@@ -313,6 +317,20 @@ impl Storage for StaleOnce {
         landed
     }
 
+    async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        let landed = self.inner.apply_cas_forward(cs, expect).await;
+        let mut writes = self.writes.lock().expect("writes");
+        writes.0 += 1;
+        if landed.is_err() {
+            writes.1 += 1;
+        }
+        landed
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         let hide = {
             let mut hidden = self.hidden.lock().expect("hidden");
@@ -362,10 +380,14 @@ impl Storage for StaleOnce {
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+        self.inner.graph_head(scope).await
+    }
+
+    async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
         let stale = self.head.lock().expect("head").take();
         match stale {
             Some(head) => Ok(head),
-            None => self.inner.graph_head(scope).await,
+            None => self.inner.high_water(scope).await,
         }
     }
 
@@ -408,18 +430,28 @@ async fn staged(path: &Utf8PathBuf, keys: &[&str]) -> (Arc<StaleOnce>, WorkGraph
     (stale, work, cards)
 }
 
-/// The retry driven, not awaited: the victim's mint would open BELOW the branch
-/// row a rival committed, the guarded write is refused, and the retry carries
-/// the link with no mint of its own.
+/// The victim built its mint against a head read before two rival writes, so it
+/// aims BELOW the branch row a rival committed. The write transaction refuses
+/// that landing, and the retry lands one band above everything recorded, where
+/// the mint closes and reopens the rival's row intact — never in the past.
 #[tokio::test]
-async fn a_mint_meeting_a_committed_rival_retries_and_lands() {
+async fn a_mint_aimed_below_a_committed_rival_is_refused_and_lands_above_it() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
     let (stale, work, cards) = staged(&path, &["rival", "victim", "spacer"]).await;
 
     // The victim's head, read before the two writes that carry the branch row
     // above it — the race's loser holds exactly this.
-    let stale_head = Storage::graph_head(&*stale, None)
+    let scope = Storage::get_node(
+        &*stale,
+        &Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope")),
+        &cards[1].id,
+    )
+    .await
+    .expect("the victim's row")
+    .core
+    .scope;
+    let stale_head = Storage::high_water(&*stale, &scope)
         .await
         .expect("read the head");
     work.link_branch(&cards[2], orch(), "work/spacer")
@@ -432,6 +464,9 @@ async fn a_mint_meeting_a_committed_rival_retries_and_lands() {
         .id_for(WorkNodeKind::Branch, "work%2Fforced")
         .expect("branch id");
 
+    let recorded = Storage::high_water(&*stale, &scope)
+        .await
+        .expect("read the head");
     stale.arm(branch_id.clone(), Some(stale_head));
     let linked = work
         .link_branch(&cards[1], orch(), "work/forced")
@@ -453,8 +488,152 @@ async fn a_mint_meeting_a_committed_rival_retries_and_lands() {
         }]
     );
     let history = work.history(&branch_id).await.expect("branch history");
-    assert_eq!(history.len(), 1, "the retry carries no mint of its own");
-    assert!(history[0].window.is_open());
+    assert_eq!(history.len(), 2, "the re-mint is a second version");
+    assert_eq!(
+        history[0].window.version_end,
+        Some(history[1].window.version_start),
+        "the two windows meet"
+    );
+    assert!(
+        history[1].window.version_start > recorded,
+        "the retry lands above everything recorded, not at the stale aim"
+    );
+    assert!(history[1].window.is_open());
+}
+
+/// A delete aimed from a head read before two rival creates would close the
+/// card BELOW them, so a read pinned at the second create would see the card
+/// open, then closed. The write transaction refuses that landing and the retry
+/// closes it above everything recorded.
+#[tokio::test]
+async fn a_delete_aimed_below_rival_writes_closes_above_them() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
+    let (stale, work, cards) = staged(&path, &["doomed"]).await;
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
+    let columns = DeclaredColumns::new(["todo"]).expect("declared columns");
+
+    let stale_head = Storage::high_water(&*stale, &scope)
+        .await
+        .expect("read the head");
+    for key in ["rival-x", "rival-y"] {
+        work.create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: orch(),
+                title: key.to_owned(),
+                column: "todo".to_owned(),
+                body: "a rival write".to_owned(),
+            },
+            &columns,
+        )
+        .await
+        .expect("rival create");
+    }
+    let recorded = Storage::high_water(&*stale, &scope)
+        .await
+        .expect("read the head");
+    assert!(recorded > stale_head, "the rivals moved the head");
+
+    let unknown = work
+        .id_for(WorkNodeKind::Branch, "never-probed")
+        .expect("id");
+    stale.arm(unknown, Some(stale_head));
+    let deleted = work.delete_card(&cards[0]).await.expect("delete lands");
+
+    assert!(
+        deleted.closed_at > recorded,
+        "closed at {:?}, at or below the recorded {recorded:?}",
+        deleted.closed_at
+    );
+    assert_eq!(
+        stale.writes(),
+        (2, 1),
+        "one guarded write refused, then the retry"
+    );
+    // Read from the store: the work graph's own history reads HEAD first, and
+    // the card is no longer there.
+    let rows: Vec<Node> = Storage::nodes(
+        &*stale,
+        NodeQuery {
+            scope: Some(scope),
+            snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..NodeQuery::default()
+        },
+    )
+    .try_filter(|node| std::future::ready(node.core.id == cards[0].id))
+    .try_collect()
+    .await
+    .expect("card rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        rows[0].version.version_end,
+        Some(deleted.closed_at),
+        "the report names where the card actually closed"
+    );
+}
+
+/// A create aimed from a stale head lands above everything recorded too: two
+/// creates at one snapshot would change what a read pinned there sees.
+#[tokio::test]
+async fn a_create_aimed_below_a_rival_write_lands_above_it() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
+    let (stale, work, _) = staged(&path, &["rival"]).await;
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
+    let columns = DeclaredColumns::new(["todo"]).expect("declared columns");
+
+    let stale_head = Storage::high_water(&*stale, &scope)
+        .await
+        .expect("read the head");
+    let rival = work
+        .create_card(
+            NewCard {
+                key: "rival-late".to_owned(),
+                author: orch(),
+                title: "rival".to_owned(),
+                column: "todo".to_owned(),
+                body: "lands first".to_owned(),
+            },
+            &columns,
+        )
+        .await
+        .expect("rival create");
+    let rival_at = work.history(&rival.id).await.expect("rival history")[0]
+        .window
+        .version_start;
+    assert!(rival_at > stale_head, "the rival moved the head");
+
+    let unknown = work
+        .id_for(WorkNodeKind::Branch, "never-probed")
+        .expect("id");
+    stale.arm(unknown, Some(stale_head));
+    let created = work
+        .create_card(
+            NewCard {
+                key: "late".to_owned(),
+                author: orch(),
+                title: "late".to_owned(),
+                column: "todo".to_owned(),
+                body: "aimed at the rival's snapshot".to_owned(),
+            },
+            &columns,
+        )
+        .await
+        .expect("create lands");
+
+    let created_at = work.history(&created.id).await.expect("history")[0]
+        .window
+        .version_start;
+    assert!(
+        created_at > rival_at,
+        "created at {created_at:?}, not above the rival's {rival_at:?}"
+    );
+    assert_eq!(
+        stale.writes(),
+        (2, 1),
+        "one guarded write refused, then the retry"
+    );
 }
 
 /// The residual the race leaves only sometimes, forced: a stale probe with a

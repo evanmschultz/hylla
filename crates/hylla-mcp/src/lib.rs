@@ -101,8 +101,8 @@ pub mod tools {
     /// plus `hylla_settings_enrichment_claim_policy_set` /
     /// `hylla_settings_enrichment_claim_policy_get`.
     pub mod settings;
-    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
-    /// the shadow-workspace lifecycle.
+    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` /
+    /// `hylla_shadow_delete` — the shadow-workspace lifecycle.
     pub mod shadow;
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
@@ -2063,23 +2063,24 @@ mod tests {
             }
         }
 
-        // Sanity: `shadow.delete` is the ONLY remaining committed planned
-        // surface — present-and-non-callable. (The 4 Mode-2 graph_edit legs went
-        // LIVE in D3, asserted below.)
-        // Single ghost today — re-loop over an array when a second planned ghost appears.
-        let ghost = "hylla_shadow_delete";
-        let spec = crate::registry::find(ghost).expect("planned ghost registered");
-        assert!(spec.planned, "{ghost} must stay planned");
-        assert!(!routed.contains(ghost), "{ghost} must not be callable");
-        // The 4 Mode-2 legs + `hylla_graph_edit` are ALL live-and-routed (the
-        // previously-false shape: D3 flipped the 4 legs `planned:false` and wired
-        // their handlers).
+        // No committed surface is a ghost: every registry entry is callable.
+        let ghosts: Vec<&str> = crate::registry::REGISTRY
+            .iter()
+            .filter(|spec| spec.planned)
+            .map(|spec| spec.wire_name)
+            .collect();
+        assert!(ghosts.is_empty(), "planned ghosts remain: {ghosts:?}");
+        // The GDD write family, including the shadow lifecycle, is live-and-routed.
         for live in [
             "hylla_graph_edit",
             "hylla_graph_edit_add_node",
             "hylla_graph_edit_add_edge",
             "hylla_graph_edit_update_metadata",
             "hylla_graph_edit_remove_edge",
+            "hylla_shadow_copy",
+            "hylla_shadow_diff",
+            "hylla_shadow_merge",
+            "hylla_shadow_delete",
         ] {
             let spec = crate::registry::find(live).unwrap_or_else(|| panic!("{live} registered"));
             assert!(!spec.planned, "{live} must be live (not planned)");

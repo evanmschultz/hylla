@@ -52,7 +52,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeFamily,
-    EdgeQuery, ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    EdgeQuery, ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
@@ -1497,6 +1497,22 @@ impl Storage for LibsqlStorage {
             .map_err(StorageError::from)
     }
 
+    async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_cas_forward(self, cs, expect)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_forward(self, cs)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn apply_enrichment_submit(
         &self,
         changes: ChangeSet,
@@ -1634,6 +1650,12 @@ impl Storage for LibsqlStorage {
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
         LibsqlStorage::graph_head(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
+        LibsqlStorage::high_water(self, scope)
             .await
             .map_err(StorageError::from)
     }

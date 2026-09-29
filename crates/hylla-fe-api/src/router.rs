@@ -38,12 +38,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
-    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, EnrichmentCoverage, FeApi, FeError,
-    GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail,
-    SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, CardDeleteOutcome, CardDeleteRequest,
+    EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest, IngestSummary,
+    KanbanBoard, NodeDetail, SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
+    WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
-    work_board::{KanbanBoardError, kanban_board},
+    work_board::{CardDeleteError, KanbanBoardError, kanban_board, kanban_card_delete},
     workflow_start::{DeclaredRunError, WorkflowStartError, WorkflowStarter},
 };
 
@@ -246,6 +247,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/workflow_run", post(workflow_run_route))
         .route("/kanban_board", get(kanban_board_route))
         .route("/card_answer", post(card_answer_route))
+        .route("/card_delete", post(card_delete_route))
         .with_state(state)
 }
 
@@ -429,6 +431,16 @@ async fn kanban_board_route(
     Ok(Json(kanban_board(&state.work, &state.settings).await?))
 }
 
+/// `POST /card_delete`: the developer deletes a board card with its thread.
+async fn card_delete_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardDeleteRequest>,
+) -> Result<Json<CardDeleteOutcome>, SettingsHttpError> {
+    Ok(Json(
+        kanban_card_delete(&state.work, &req.card_id, &req.card_version, &req.thread).await?,
+    ))
+}
+
 /// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
 /// that card's gate when the card has one. Held open until the resumed run stops. A host that runs no workflows says so
 /// with a 501 rather than accepting an answer nothing will act on.
@@ -549,6 +561,19 @@ impl From<KanbanBoardError> for SettingsHttpError {
             | KanbanBoardError::Work(_)
             | KanbanBoardError::Storage(_)
             | KanbanBoardError::Model(_)) => SettingsHttpError::Internal(other.to_string()),
+        }
+    }
+}
+
+impl From<CardDeleteError> for SettingsHttpError {
+    fn from(e: CardDeleteError) -> Self {
+        match e {
+            CardDeleteError::UnknownCard { .. } => SettingsHttpError::NotFound(e.to_string()),
+            CardDeleteError::NotABoardCard { .. } => SettingsHttpError::Bad(e.to_string()),
+            CardDeleteError::StillReferenced { .. } | CardDeleteError::Drift { .. } => {
+                SettingsHttpError::Conflict(e.to_string())
+            }
+            CardDeleteError::Work(_) => SettingsHttpError::Internal(e.to_string()),
         }
     }
 }
@@ -2082,6 +2107,96 @@ mod tests {
         let board: KanbanBoard = serde_json::from_slice(&bytes).expect("board json");
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"triage"), "{names:?}");
+    }
+
+    /// `POST /card_delete` deletes a board card, answers 404 for one already gone and 409 for
+    /// one something else still points at or whose thread changed since it was shown.
+    #[tokio::test]
+    async fn card_delete_route_deletes_and_refuses_by_status() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let work = empty_work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("cols");
+        let new = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: hylla_work::Author::new("dev").expect("author"),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+        };
+        let gone = work.create_card(new("gone"), &cols).await.expect("card");
+        let parent = work.create_card(new("parent"), &cols).await.expect("card");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut c = hylla_config::Cascade::new();
+            c.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits"),
+            );
+            c
+        })
+        .expect("limits");
+        work.create_card_referencing(
+            new("child"),
+            &cols,
+            &limits,
+            Vec::new(),
+            &[],
+            Some(&parent.id),
+        )
+        .await
+        .expect("child");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let remark = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: hylla_work::WorkNodeKind::Comment,
+                    key: "late".into(),
+                    author: hylla_work::Author::new("dev").expect("author"),
+                    body: "added after the panel opened".into(),
+                },
+                &[(hylla_work::WorkEdgeKind::On, gone.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let app = router(RouterState::new(api, settings, work).await.expect("state"));
+        let delete = |card: &hylla_work::WorkNode, thread: &[&str]| {
+            let request = axum::http::Request::post("/card_delete")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "card_id": card.id.as_str(),
+                        "card_version": card.uuid.to_string(),
+                        "thread": thread,
+                    })
+                    .to_string(),
+                ))
+                .expect("request");
+            oneshot(app.clone(), request)
+        };
+
+        // The person was shown no comment, so the one added since holds the card.
+        let unseen = delete(&gone, &[]).await.expect("infallible");
+        assert_eq!(unseen.status(), StatusCode::CONFLICT);
+        let response = delete(&gone, &[remark.id.as_str()])
+            .await
+            .expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let outcome: CardDeleteOutcome = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(outcome.card_id, gone.id.as_str());
+        assert_eq!(outcome.nodes_closed, 2);
+
+        let again = delete(&gone, &[]).await.expect("infallible");
+        assert_eq!(again.status(), StatusCode::NOT_FOUND);
+        let held = delete(&parent, &[]).await.expect("infallible");
+        assert_eq!(held.status(), StatusCode::CONFLICT);
     }
 
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout

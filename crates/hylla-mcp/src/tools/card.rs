@@ -1,11 +1,12 @@
 //! Kanban card tools over the work graph: `hylla_card_{get,comment,ask,outcome}`
 //! for a card-pinned agent; `hylla_board_get`, `hylla_card_create`,
-//! `hylla_card_move`, `hylla_card_{archive,unarchive}` and
+//! `hylla_card_move`, `hylla_card_{archive,unarchive}`, `hylla_card_delete` and
 //! `hylla_question_{ask,answer}` for the orchestrator.
 //!
-//! Archive is the one way a card leaves the board: it hides the card from the
-//! default board read and deletes nothing. There is no delete tool, because a
-//! deleted node would take its questions and answers with it.
+//! A card leaves the board two ways. Archive hides it from the default board
+//! read and changes nothing else. Delete closes the card and its whole thread,
+//! questions and answers included, so no board read returns them; their
+//! history stays readable at earlier snapshots.
 //!
 //! The orchestrator-only tools name their target `card_key`, never `card_id`:
 //! the lagom gate treats any tool declaring `card_id` as one needing a card
@@ -187,6 +188,7 @@ impl CardToolError {
             WorkError::NotABoardCard { .. } => "not-a-board-card",
             WorkError::WrongKind { .. } => "wrong-kind",
             WorkError::Drift { .. } => "drift",
+            WorkError::StillReferenced { .. } => "still-referenced",
             WorkError::EmptyAuthor
             | WorkError::InvalidKey { .. }
             | WorkError::PaddedName { .. } => "name-invalid",
@@ -204,10 +206,11 @@ impl CardToolError {
 pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
 
 /// Board-state writes: no agent reaches one, its own card included.
-const BOARD_STATE_WRITES: [&str; 3] = [
+const BOARD_STATE_WRITES: [&str; 4] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
+    "hylla_card_delete",
 ];
 
 pub(crate) fn is_board_state_write(tool: &str) -> bool {
@@ -245,6 +248,7 @@ impl CardToolError {
                 WorkError::UndeclaredColumn { column, .. } => Some(("column", column.clone())),
                 WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
                 WorkError::UnknownParent { id } => Some(("parent", id.to_string())),
+                WorkError::StillReferenced { node, .. } => Some(("node", node.to_string())),
                 WorkError::TooLong { field, .. } | WorkError::EmptyBody { field } => {
                     Some(("field", (*field).to_owned()))
                 }
@@ -328,6 +332,36 @@ pub struct CardArchiveParams {
     pub card_key: String,
     /// Who archives or restores it.
     pub author: String,
+}
+
+/// `hylla_card_delete` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardDeleteParams {
+    /// The card's key, as `card_id` in `hylla_board_get`.
+    pub card_key: String,
+    /// The card's `version` as `hylla_board_get` or `hylla_card_get` returned
+    /// it. A card changed since is refused as `drift`.
+    pub version: String,
+    /// The `node_id` of every comment, question, answer and outcome on the
+    /// card as that read returned them. A thread that differs — one added or
+    /// removed since — is refused as `drift`, so nothing is deleted unread.
+    pub thread: Vec<String>,
+}
+
+/// What `hylla_card_delete` closed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardDeleteOutput {
+    /// Card key.
+    pub card_id: String,
+    /// Card node id.
+    pub node_id: String,
+    /// The card and every node of its thread, each closed.
+    pub nodes_closed: Vec<String>,
+    /// Edges closed with them.
+    pub edges_closed: usize,
+    /// The snapshot they closed at; a read pinned before it still sees them.
+    pub closed_at: i64,
 }
 
 /// A card's board state after a move, archive or unarchive.
@@ -623,6 +657,8 @@ pub struct CardDto {
     pub parent_card_id: Option<String>,
     /// Hidden from the default board read; nothing on it is deleted.
     pub archived: bool,
+    /// The card version this read saw; a new one on every change to the card.
+    pub version: String,
     /// Corpus nodes it concerns.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<CorpusRefWire>,
@@ -751,6 +787,7 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
     Ok(CardDto {
         parent_card_id,
         archived: card.archived,
+        version: card.uuid.to_string(),
         work_refs: targets_from(work, &card.id, WorkEdgeKind::RefersTo).await?,
         refs: card.refs.iter().map(CorpusRefWire::of).collect(),
         card_id: card_key.to_owned(),
@@ -1047,6 +1084,40 @@ impl HyllaServer {
         Ok(card_state(params.card_key, written))
     }
 
+    pub(crate) async fn run_card_delete(
+        &self,
+        params: CardDeleteParams,
+    ) -> Result<CardDeleteOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_delete";
+        self.refuse_pinned(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let mut card = Self::existing_card(work, TOOL, &params.card_key).await?;
+        let drift = |card: &WorkNode| {
+            refuse(WorkError::Drift {
+                id: card.id.clone(),
+                expected: card.uuid,
+            })
+        };
+        // The delete is anchored on the version the caller read, not the one
+        // there now, so a card changed since drifts instead of going unread.
+        card.uuid = uuid::Uuid::parse_str(&params.version).map_err(|_| drift(&card))?;
+        let mut shown = std::collections::BTreeSet::new();
+        for id in params.thread {
+            if !shown.insert(super::search::parse_node_id(id)) {
+                return Err(drift(&card));
+            }
+        }
+        let deleted = work.delete_card_seen(&card, &shown).await.map_err(refuse)?;
+        Ok(CardDeleteOutput {
+            card_id: params.card_key,
+            node_id: deleted.card.to_string(),
+            nodes_closed: deleted.nodes.iter().map(ToString::to_string).collect(),
+            edges_closed: deleted.edges_closed,
+            closed_at: deleted.closed_at.value(),
+        })
+    }
+
     fn notify_for(&self, tool: &'static str) -> Result<&hylla_config::NotifyConfig, CardToolError> {
         self.notify()
             .ok_or(CardToolError::NotifyNotConfigured { tool })
@@ -1309,6 +1380,21 @@ impl HyllaServer {
         Parameters(params): Parameters<CardArchiveParams>,
     ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
         self.run_card_archive("hylla_card_unarchive", false, params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Deletes a board card with its thread.
+    #[tool(
+        name = "hylla_card_delete",
+        description = "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread, and as drift when the card's version or thread is not the one the caller read."
+    )]
+    async fn hylla_card_delete_tool(
+        &self,
+        Parameters(params): Parameters<CardDeleteParams>,
+    ) -> Result<Json<CardDeleteOutput>, rmcp::ErrorData> {
+        self.run_card_delete(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -1679,6 +1765,14 @@ mod tests {
             .run_card_archive("hylla_card_unarchive", false, own_card())
             .await
             .unwrap_err();
+        let deleted = pinned
+            .run_card_delete(CardDeleteParams {
+                card_key: CARD.into(),
+                version: uuid::Uuid::nil().to_string(),
+                thread: Vec::new(),
+            })
+            .await
+            .unwrap_err();
         let ask = pinned
             .run_question_ask(QuestionAskParams {
                 card_id: CARD.into(),
@@ -1705,12 +1799,218 @@ mod tests {
             (moved, BOARD_WRITE_FORBIDDEN),
             (archived, BOARD_WRITE_FORBIDDEN),
             (unarchived, BOARD_WRITE_FORBIDDEN),
+            (deleted, BOARD_WRITE_FORBIDDEN),
             (ask, "settings-admin-forbidden"),
             (answer, "settings-admin-forbidden"),
         ] {
             assert!(matches!(err, CardToolError::OrchOnly { .. }), "{err:?}");
             assert_eq!(err.code(), code, "{err:?}");
         }
+    }
+
+    /// Delete takes the card and its thread off every board read, archived
+    /// ones included; a second delete finds no card.
+    #[tokio::test]
+    async fn delete_takes_a_card_and_its_thread_off_the_board() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let gone = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "gone".into(),
+                    author: author(),
+                    title: "Gone".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let remark = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "gone-remark".into(),
+                    author: author(),
+                    body: "r".into(),
+                },
+                &[(WorkEdgeKind::On, gone.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let gone = work.archive_card(&gone, author()).await.expect("archive");
+        let orch = server(Some(work), None).await;
+
+        let out = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "gone".into(),
+                version: gone.uuid.to_string(),
+                thread: vec![remark.id.to_string()],
+            })
+            .await
+            .expect("delete");
+        assert_eq!(out.card_id, "gone");
+        assert_eq!(out.node_id, gone.id.to_string());
+        assert_eq!(out.nodes_closed.len(), 2, "{:?}", out.nodes_closed);
+        assert_eq!(out.edges_closed, 1);
+
+        let all = orch
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: true,
+            })
+            .await
+            .expect("board");
+        let keys: Vec<&str> = all.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(keys, [CARD], "the deleted card is on no board read");
+
+        let again = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "gone".into(),
+                version: gone.uuid.to_string(),
+                thread: vec![remark.id.to_string()],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(again.code(), "card-not-found", "{again:?}");
+    }
+
+    /// An agent deletes only what it read: a thread node it was not shown, a
+    /// thread node it names that is not there, or a card changed since its
+    /// read each refuse as drift, and nothing closes.
+    #[tokio::test]
+    async fn delete_refuses_a_card_or_thread_changed_since_it_was_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).expect("columns");
+        let read = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "held".into(),
+                    author: author(),
+                    title: "Held".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let unseen = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "held-remark".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "the developer's remark, never read by the agent".into(),
+                },
+                &[(WorkEdgeKind::On, read.id.clone())],
+            )
+            .await
+            .expect("remark");
+        let orch = server(Some(work), None).await;
+        let delete = |version: String, thread: Vec<String>| {
+            orch.run_card_delete(CardDeleteParams {
+                card_key: "held".into(),
+                version,
+                thread,
+            })
+        };
+
+        let blind = delete(read.uuid.to_string(), Vec::new()).await.unwrap_err();
+        let phantom = delete(
+            read.uuid.to_string(),
+            vec![
+                unseen.id.to_string(),
+                "hylla.work@main/comment/phantom".into(),
+            ],
+        )
+        .await
+        .unwrap_err();
+        let garbled = delete("not-a-version".into(), vec![unseen.id.to_string()])
+            .await
+            .unwrap_err();
+        let work = orch.work_graph().expect("work graph");
+        let moved = work
+            .move_card(&read, author(), "done", &cols)
+            .await
+            .expect("move");
+        let stale = delete(read.uuid.to_string(), vec![unseen.id.to_string()])
+            .await
+            .unwrap_err();
+        for err in [&blind, &phantom, &garbled, &stale] {
+            assert_eq!(err.code(), "drift", "{err:?}");
+        }
+        assert_eq!(
+            work.node(&unseen.id)
+                .await
+                .expect("the remark is still open")
+                .id,
+            unseen.id
+        );
+
+        delete(moved.uuid.to_string(), vec![unseen.id.to_string()])
+            .await
+            .expect("the card as read, with the thread as read, deletes");
+    }
+
+    /// A card something else points at is refused by name, with the node it
+    /// would have closed.
+    #[tokio::test]
+    async fn delete_refuses_a_card_still_pointed_at() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut c = Cascade::new();
+            c.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+            c
+        })
+        .expect("limits");
+        let new = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: author(),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+        };
+        let parent = work
+            .create_card(new("parent"), &cols)
+            .await
+            .expect("parent");
+        work.create_card_referencing(
+            new("child"),
+            &cols,
+            &limits,
+            Vec::new(),
+            &[],
+            Some(&parent.id),
+        )
+        .await
+        .expect("child");
+        let orch = server(Some(work), None).await;
+
+        let err = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "parent".into(),
+                version: parent.uuid.to_string(),
+                thread: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "still-referenced", "{err:?}");
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            wire.data.expect("data")["node"],
+            parent.id.to_string(),
+            "the refusal names the node it would have closed"
+        );
     }
 
     async fn work_graph_reopen(dir: &tempfile::TempDir) -> WorkGraph {

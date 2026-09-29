@@ -186,6 +186,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_provider_settings_delete("providerId"),
         settings_cmds::hylla_workflow_events("after", "runId", "limit"),
         settings_cmds::hylla_kanban_board(),
+        settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
         settings_cmds::hylla_workflow_get("id"),
@@ -856,6 +857,15 @@ mod tests {
         let r = p.call("hylla_kanban_board", json!({})).await;
         let d = seen(settings_cmds::hylla_kanban_board(st()).await);
         pairs.push(("hylla_kanban_board", r, d));
+        let gone = json!({
+            "card_id": "hylla.work@main/card/no-such-card",
+            "card_version": "",
+            "thread": [],
+        });
+        let r = p.call("hylla_card_delete", json!({"request": gone})).await;
+        let d = seen(settings_cmds::hylla_card_delete(st(), from(&gone)).await);
+        assert!(r.is_err(), "an unknown card is refused: {r:?}");
+        pairs.push(("hylla_card_delete", r, d));
 
         // Argument handling matches Tauri's own refusals.
         let r = p.call("hylla_search", json!({})).await;

@@ -1,6 +1,7 @@
 /**
  * One card's thread in a side panel: its questions with the answers that settle
- * them, its comments and outcomes, and an answer box on each open question.
+ * them, its comments and outcomes, and an answer box on each open question. A
+ * board card can also be deleted from here, after one confirming question.
  *
  * Two card shapes share it. A run's step card is headed by its step key, and an
  * answer resumes the run waiting at its gate, so the call holds until that run
@@ -16,6 +17,17 @@
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -34,6 +46,8 @@ import type {
   KanbanFreeCard,
   KanbanQuestion,
 } from "@/lib/hylla";
+import { Delete02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -352,10 +366,142 @@ function Entries({
   );
 }
 
+type DeleteState =
+  | { kind: "idle" }
+  | { kind: "deleting" }
+  | { kind: "failed"; message: string };
+
+/** Every thread node a delete takes: questions, their answers, comments, outcomes. */
+export function threadIds(card: KanbanFreeCard): string[] {
+  return [
+    ...card.questions.flatMap((q) => [q.id, ...q.answers.map((a) => a.id)]),
+    ...card.comments.map((c) => c.id),
+    ...card.outcomes.map((o) => o.id),
+  ];
+}
+
+function counted(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** One plain line saying what a delete takes with the card. */
+export function threadSummary(card: KanbanFreeCard): string {
+  const open = card.questions.filter((q) => q.answers.length === 0).length;
+  const parts: string[] = [];
+  if (card.questions.length > 0) {
+    const questions = counted(card.questions.length, "question", "questions");
+    parts.push(open > 0 ? `${questions} (${open} still open)` : questions);
+  }
+  if (card.comments.length > 0) {
+    parts.push(counted(card.comments.length, "comment", "comments"));
+  }
+  if (card.outcomes.length > 0) {
+    parts.push(counted(card.outcomes.length, "outcome", "outcomes"));
+  }
+  if (parts.length === 0) return "Nothing else is attached to it.";
+  const list =
+    parts.length === 1
+      ? parts[0]
+      : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  const one =
+    parts.length === 1 &&
+    card.questions.length + card.comments.length + card.outcomes.length === 1;
+  return `Its ${list} ${one ? "goes" : "go"} with it.`;
+}
+
+/**
+ * Deletes a board card after one plain question. Cancel holds focus, so Enter
+ * alone never deletes; a refusal stays in the panel with the server's reason.
+ * The question is asked about the card as it stood when the dialog opened, and
+ * the delete names that card version and thread, so a change to either since
+ * refuses it rather than going unseen.
+ */
+function DeleteCard({
+  card,
+  client,
+  onDeleted,
+}: {
+  card: KanbanFreeCard;
+  client: HyllaClient;
+  onDeleted: (title: string) => void;
+}): ReactElement {
+  const [state, setState] = useState<DeleteState>({ kind: "idle" });
+  const [asked, setAsked] = useState<KanbanFreeCard | null>(null);
+  const deleting = state.kind === "deleting";
+  const shown = asked ?? card;
+
+  const confirm = async (): Promise<void> => {
+    setState({ kind: "deleting" });
+    try {
+      await client.kanbanCardDelete(shown.id, shown.version, threadIds(shown));
+      setState({ kind: "idle" });
+      onDeleted(shown.title);
+    } catch (err) {
+      setState({
+        kind: "failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 border-t pt-4">
+      {state.kind === "failed" && (
+        <Alert variant="destructive" data-tone="error">
+          <AlertTitle>Delete refused</AlertTitle>
+          <AlertDescription>{refusalReason(state.message)}</AlertDescription>
+        </Alert>
+      )}
+      <AlertDialog onOpenChange={(open) => setAsked(open ? card : null)}>
+        <AlertDialogTrigger asChild>
+          <Button
+            variant="destructive"
+            className="self-start"
+            disabled={deleting}
+          >
+            <HugeiconsIcon icon={Delete02Icon} aria-hidden="true" />
+            {deleting ? "Deleting…" : "Delete card"}
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent
+          onOpenAutoFocus={(e) => {
+            // Land on Cancel: the destructive choice must be a deliberate move.
+            e.preventDefault();
+            (e.currentTarget as HTMLElement)
+              .querySelector<HTMLElement>("[data-delete-cancel]")
+              ?.focus();
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle className="break-words">
+              Delete “{shown.title}”?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This can't be undone.
+              <br />
+              {threadSummary(shown)}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-delete-cancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => void confirm()}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
 /**
  * @param card the card shown; `null` closes the panel
  * @param onClose the developer dismissed the panel (Esc, overlay, close button)
  * @param onAnswered an answer was accepted, so the board is stale
+ * @param onDeleted a board card was deleted; receives its title
  * @param onCloseAutoFocus where focus goes on close; defaults to Radix's own
  * @param focusQuestionId the question a tapped push opened; focus lands on it
  */
@@ -364,6 +510,7 @@ export function KanbanCardDetail({
   client,
   onClose,
   onAnswered,
+  onDeleted,
   onCloseAutoFocus,
   focusQuestionId = null,
 }: {
@@ -371,6 +518,7 @@ export function KanbanCardDetail({
   client: HyllaClient;
   onClose: () => void;
   onAnswered: () => void;
+  onDeleted: (title: string) => void;
   onCloseAutoFocus?: (e: Event) => void;
   focusQuestionId?: string | null;
 }): ReactElement {
@@ -492,6 +640,15 @@ export function KanbanCardDetail({
               entries={card.outcomes}
               empty={board ? null : "No outcome yet."}
             />
+            {/* A run's card is its run's projection; only a board card is deleted. */}
+            {isBoardCard(card) && (
+              <DeleteCard
+                key={card.id}
+                card={card}
+                client={client}
+                onDeleted={onDeleted}
+              />
+            )}
           </div>
         </SheetContent>
       )}

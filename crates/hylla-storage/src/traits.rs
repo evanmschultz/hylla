@@ -357,6 +357,29 @@ pub enum CasIntent {
         /// own [`EnrichmentChildAnchor`].
         children: BTreeMap<NodeId, EnrichmentChildAnchor>,
     },
+    /// Closes a set of nodes together with every edge touching them, leaving
+    /// no open edge that names a closed node. The dangling-edge check runs in
+    /// the write transaction, AFTER the batch lands, so an edge a concurrent
+    /// writer added between the caller's read and this write refuses the
+    /// whole batch instead of surviving it.
+    Retire {
+        /// Every node the batch closes, each with the open row it must still
+        /// be. MUST contain `expect.node_id`, and the batch's node rows must be
+        /// exactly these ids, each closed at its anchored `version_start`.
+        anchors: BTreeMap<NodeId, RetireAnchor>,
+    },
+}
+
+/// One node's pre-write state for [`CasIntent::Retire`]: the open row the
+/// caller read and means to close. Both halves are needed for the reason
+/// [`VeracityAnchor`] gives, but a retire never advances the row, so none of
+/// that type's advance rule applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetireAnchor {
+    /// The `version_start` the node's open row must still carry.
+    pub expected_version_start: Snapshot,
+    /// The [`hylla_model::content_fingerprint`] that open row must still hash to.
+    pub expected_content_hash: HashHex,
 }
 
 /// One containment child's transactional pre-write state for
@@ -1901,7 +1924,7 @@ pub trait Storage: Send + Sync {
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
-    /// serving five writers selected by [`CasExpectation::intent`]:
+    /// serving six writers selected by [`CasExpectation::intent`]:
     ///
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The eviction-free one-node batch
@@ -1909,7 +1932,10 @@ pub trait Storage: Send + Sync {
     ///   open edges FROM the target at the target's `version_start`, written in
     ///   the same transaction so the node and its links land together or not at
     ///   all, and drifting if any edge row (open or closed, any identity) is
-    ///   already sourced at the target, while `Blank` stays edge-free. It lands
+    ///   already sourced at the target, or if an edge's `to` has no open row in
+    ///   the batch scope when the transaction runs (`TargetAbsent`, naming that
+    ///   `to`), so a link never lands on a node closed after the caller read it.
+    ///   `Blank` stays edge-free. It lands
     ///   only when
     ///   its explicit [`InitializeContentExpected`] matches zero physical rows or
     ///   exactly one committed `None`/trim-blank open row at
@@ -1963,6 +1989,15 @@ pub trait Storage: Send + Sync {
     ///   authoritative: every other field of the target is grafted from the
     ///   in-transaction open row, so a same-version structural/veracity/embed
     ///   change is never clobbered by the submitter's stale read.
+    /// - [`CasIntent::Retire`] — closes exactly the anchored nodes, and edges
+    ///   that touch them, in one write. Pre-transaction the batch must carry
+    ///   one committed CLOSED row per anchor at its anchored `version_start`
+    ///   and nothing else, only closed edges each touching an anchored node,
+    ///   no eviction, and no working-band snapshot. In the transaction every
+    ///   anchor's open row must still match its `version_start` and content
+    ///   fingerprint; then, after the batch lands and before commit, no open
+    ///   edge in the batch scope may still start or end at an anchored node,
+    ///   else `AnchorDrift` naming that node and edge, with zero writes.
     ///
     /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
@@ -2099,6 +2134,51 @@ pub trait Storage: Send + Sync {
     ) -> Result<ApplyReport, StorageError> {
         let _ = write;
         Err(StorageError::ConceptRefineUnsupported)
+    }
+
+    /// [`Storage::apply_cas`] for a writer whose every write must land after
+    /// everything its scope already recorded.
+    ///
+    /// Such a writer derives its snapshot from [`Storage::high_water`], read
+    /// before the write. Two writers sharing one file can both read the same
+    /// mark, and the slower one would then land below rows the faster one
+    /// committed since, changing what a read pinned between them sees. So the
+    /// write transaction reads the mark again, before the batch lands, and
+    /// refuses unless every row the batch writes opens or closes strictly
+    /// above it. The caller re-derives its snapshot and tries again.
+    ///
+    /// DEFAULT REFUSES: an adapter that cannot read the mark inside its write
+    /// transaction cannot keep the promise.
+    ///
+    /// # Errors
+    /// [`StorageError::ForwardWriteUnsupported`] from the default; from an
+    /// override, every error [`Storage::apply_cas`] raises, plus
+    /// [`StorageError::CasDrift`] with [`crate::CasDriftCause::StaleSnapshot`]
+    /// naming the gated node when the batch lands at or below the mark.
+    async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        let _ = (cs, expect);
+        Err(StorageError::ForwardWriteUnsupported)
+    }
+
+    /// [`Storage::apply`] with the landing rule of
+    /// [`Storage::apply_cas_forward`]: refused unless every row the batch
+    /// writes opens or closes strictly above the scope's high-water mark as
+    /// the write transaction reads it.
+    ///
+    /// DEFAULT REFUSES, for the same reason.
+    ///
+    /// # Errors
+    /// [`StorageError::ForwardWriteUnsupported`] from the default; from an
+    /// override, every error [`Storage::apply`] raises, plus
+    /// [`StorageError::CasDrift`] with [`crate::CasDriftCause::StaleSnapshot`]
+    /// naming the lowest-landing row (an edge by its source).
+    async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        let _ = cs;
+        Err(StorageError::ForwardWriteUnsupported)
     }
 
     /// Advances a GDD working-band edit for one node IN PLACE (F5 substrate,
@@ -2490,6 +2570,49 @@ pub trait Storage: Send + Sync {
     /// `graph_view` only when it moves, catching writes from ANY process
     /// sharing the db (which a process-lifetime `ingest_status` cannot).
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError>;
+
+    /// The greatest snapshot any node or edge row in `scope` opened OR closed
+    /// at, closed history included, or `0` for a scope with no rows.
+    ///
+    /// A write that must land after everything already recorded derives its
+    /// snapshot from this, never from [`GraphHead::max_snapshot`]: that counts
+    /// open windows only, so after a close that left no open row behind it
+    /// sits below the close, and a write placed there would change what a
+    /// read already pinned between the two reported.
+    ///
+    /// This default drains every historical row in `scope` through
+    /// [`Storage::nodes`] and [`Storage::edges`], so it is right for any
+    /// adapter whose history reads are; an adapter with an aggregate overrides
+    /// it.
+    ///
+    /// # Errors
+    /// Whatever the history reads raise.
+    async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
+        use futures::TryStreamExt;
+        let every_row = Some(hylla_model::SnapshotPredicate::AtOrAfter(Snapshot::new(0)));
+        let reached = |window: hylla_model::SnapshotWindow| {
+            window.version_end.unwrap_or(window.version_start).value()
+        };
+        let mut high = 0_i64;
+        let mut nodes = self.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: every_row,
+            ..NodeQuery::default()
+        });
+        while let Some(node) = nodes.try_next().await? {
+            high = high.max(reached(node.version));
+        }
+        drop(nodes);
+        let mut edges = self.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: every_row,
+            ..EdgeQuery::default()
+        });
+        while let Some(edge) = edges.try_next().await? {
+            high = high.max(reached(edge.version));
+        }
+        Ok(Snapshot::new(high))
+    }
 
     /// Runs `q` against the storage-backed search capability (keyword
     /// and/or vector, adapter-defined blend), returning one bounded page of
@@ -3170,6 +3293,25 @@ mod tests {
                 })
                 .await,
             Err(StorageError::ConceptRefineUnsupported)
+        ));
+        assert!(matches!(
+            store
+                .apply_cas_forward(
+                    changes.clone(),
+                    CasExpectation {
+                        node_id: gated.clone(),
+                        expected_version_start: Snapshot::committed(1).unwrap(),
+                        intent: CasIntent::InitializeContent {
+                            expected: InitializeContentExpected::Missing,
+                        },
+                    },
+                )
+                .await,
+            Err(StorageError::ForwardWriteUnsupported)
+        ));
+        assert!(matches!(
+            store.apply_forward(changes.clone()).await,
+            Err(StorageError::ForwardWriteUnsupported)
         ));
         assert!(matches!(
             store

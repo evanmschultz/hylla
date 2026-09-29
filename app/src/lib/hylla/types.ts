@@ -899,6 +899,13 @@ export interface CardAnswerOutcome {
   run_status: string | null;
 }
 
+/** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
+export interface CardDeleteOutcome {
+  card_id: string;
+  /** The card and every node of its thread. */
+  nodes_closed: number;
+}
+
 /**
  * What the developer presents to start one declared workflow — mirror of
  * `hylla_fe_api::WorkflowStartRequest`.
@@ -952,6 +959,8 @@ export interface KanbanFreeCard {
   /** The branch its work happens on, once linked. */
   branch: string | null;
   body: string;
+  /** The card version this read saw; a new one on every change to the card. */
+  version: string;
   comments: KanbanEntry[];
   questions: KanbanQuestion[];
   outcomes: KanbanEntry[];
