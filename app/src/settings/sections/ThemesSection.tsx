@@ -1363,9 +1363,9 @@ export function ThemesSection() {
       ) : null}
 
       <div className="flex flex-col gap-2" aria-busy={themePendingCount > 0}>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>Theme</Label>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               variant="outline"
@@ -1464,7 +1464,8 @@ export function ThemesSection() {
         >
           Drop a .hylla-theme here or choose a file
         </button>
-        <div className="grid grid-cols-2 gap-2">
+        {/* Two across while a name still reads in each, one once it would not. */}
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(11rem,calc((100%_-_0.5rem)/2))),1fr))] gap-2">
           {themes.map((t) => {
             const v =
               t.variants[resolvedMode] ?? t.variants.dark ?? t.variants.light;
@@ -1555,8 +1556,9 @@ export function ThemesSection() {
       </div>
 
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-col">
+        {/* The picker moves below its words once both do not fit one line. */}
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div className="flex min-w-0 flex-[1_1_9rem] flex-col">
             <Label>Editor theme</Label>
             <span className="text-[11px] text-muted-foreground">
               Syntax colors for the code editor. Auto follows the app theme.
@@ -1566,7 +1568,10 @@ export function ThemesSection() {
             value={editorThemePref}
             onValueChange={(v) => void setEditorTheme(v as EditorThemePref)}
           >
-            <SelectTrigger size="sm" className="h-8 w-44 text-[12px]">
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-44 max-w-full text-[12px]"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1599,9 +1604,9 @@ export function ThemesSection() {
         className="flex flex-col gap-2"
         aria-busy={backgroundPendingCount > 0}
       >
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>Background</Label>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {backgroundKind === "image" && backgroundImageId ? (
               <Button
                 type="button"

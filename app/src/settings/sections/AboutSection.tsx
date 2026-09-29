@@ -246,15 +246,22 @@ export function AboutSection({ loadTexts }: { loadTexts?: LoadTexts } = {}) {
             <button
               type="button"
               onClick={() => void openUrl(REPO_URL)}
-              className="inline-flex items-center gap-1.5 rounded-md underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/30"
+              // Breaks anywhere: the name has no space to wrap at, and the
+              // column is what is left of a zoomed phone's width.
+              className="inline-flex max-w-full items-center gap-1.5 rounded-md text-left [overflow-wrap:anywhere] underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/30"
             >
-              <HugeiconsIcon icon={GithubIcon} size={12} strokeWidth={1.75} />
+              <HugeiconsIcon
+                icon={GithubIcon}
+                size={12}
+                strokeWidth={1.75}
+                className="shrink-0"
+              />
               evanmschultz/hylla
             </button>
           </dd>
         </dl>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
             size="sm"

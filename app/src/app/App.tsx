@@ -65,14 +65,13 @@ import {
   FEATURE_VIEW,
   FeatureLaunchPanel,
   KIND_OF_VIEW,
+  PhoneDrawer,
   PhoneDrawerSection,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_PANELS,
   SidebarDock,
   type SidebarPanelContext,
-  type SidebarViewId,
-  drawerView,
   useSidebarLayout,
 } from "@/modules/sidebar";
 import {
@@ -416,8 +415,6 @@ export default function App() {
     foldView: foldSidebarView,
     toggleExplorerFocus,
   } = useSidebarLayout<SidebarPanelContext>(SIDEBAR_PANELS, explorerRef);
-
-  const [drawerPick, setDrawerPick] = useState<SidebarViewId | null>(null);
 
   const [dockFolded, setDockFolded] = useState<
     Partial<Record<"primary" | "secondary", boolean>>
@@ -1677,18 +1674,6 @@ export default function App() {
       ? [primaryDock, secondaryDock]
       : [secondaryDock, primaryDock];
 
-  // The phone gets ONE drawer listing every panel — never a drawer per side.
-  const drawerPanels = [
-    ...sidebarGroups.primary.panels,
-    ...sidebarGroups.secondary.panels,
-  ];
-  const drawerShows = drawerView(
-    drawerPick,
-    drawerPanels,
-    sidebarGroups.primary.activeView,
-    sidebarGroups.secondary.activeView,
-  );
-
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
@@ -1733,17 +1718,13 @@ export default function App() {
               drawerOpen={drawerOpen}
               onDrawerOpenChange={setDrawerOpen}
               docked={dockedSidebars}
+              // The phone gets ONE drawer listing every panel, never one per side.
               drawer={
-                <SidebarDock
-                  label="Sidebar"
-                  side="left"
-                  panels={drawerPanels}
+                <PhoneDrawer
+                  primary={sidebarGroups.primary}
+                  secondary={sidebarGroups.secondary}
                   ctx={sidebarCtx}
-                  activeView={drawerShows}
-                  onSelectView={(view) => {
-                    setDrawerPick(view);
-                    cycleSidebarView(view);
-                  }}
+                  onSelectView={cycleSidebarView}
                   footer={<PhoneDrawerSection desktop={desktopSessions} />}
                 />
               }

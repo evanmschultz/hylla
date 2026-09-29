@@ -76,7 +76,7 @@ export function ShortcutsSection() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionHeader
           title="Shortcuts"
           description="View and customize keyboard shortcuts."
@@ -193,8 +193,9 @@ function ShortcutRow({
     : [];
 
   return (
-    <div className="group flex items-center justify-between px-3 py-2.5 transition-colors hover:bg-muted/30">
-      <div className="flex flex-col gap-0.5">
+    // The keys move below the name once both do not fit one line.
+    <div className="group flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2.5 transition-colors hover:bg-muted/30">
+      <div className="flex min-w-0 flex-[1_1_8rem] flex-col gap-0.5">
         <span className="text-[12.5px] font-medium">{shortcut.label}</span>
       </div>
 

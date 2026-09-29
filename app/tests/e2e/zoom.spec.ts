@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { collectBrowserErrors } from "./console-collectors";
 import {
   installTauriShellBridge,
   seededStoreWrites,
@@ -105,7 +106,9 @@ for (const [win, zoom] of CASES) {
       await expect(
         menu.getByRole("menuitem", { name: /Spaces and tabs/ }),
       ).toBeVisible();
-      await expect(menu.getByRole("menuitem", { name: /New tab/ })).toBeVisible();
+      await expect(
+        menu.getByRole("menuitem", { name: /New tab/ }),
+      ).toBeVisible();
     }
     // Inside the window, not off its edge.
     const box = await menu.boundingBox();
@@ -127,6 +130,252 @@ test("the smallest window at 200% hides the tab strip behind More", async ({
   // The palette opened from the menu is the same palette the key opens.
   await expect(page.getByRole("dialog")).toBeVisible();
 });
+
+/**
+ * Every control drawn over words that are not its own, and every control that
+ * runs past the panel's right edge. Read from what renders: the words' own
+ * glyph boxes, so words squeezed out of a column that shrank to nothing are
+ * seen where they are drawn, not where their column is.
+ */
+async function crowded(page: Page): Promise<string[]> {
+  return page
+    .getByTestId("phone-settings")
+    .locator("main")
+    .evaluate((main) => {
+      const name = (el: Element) =>
+        el.getAttribute("aria-label") ??
+        el.getAttribute("placeholder") ??
+        (el.textContent?.trim().slice(0, 24) || el.tagName.toLowerCase());
+      // Laid out is not drawn: a closed <details> still lays out its rows.
+      const seen = (el: HTMLElement) =>
+        el.closest('[aria-hidden="true"]') === null &&
+        el.checkVisibility({
+          contentVisibilityAuto: true,
+          opacityProperty: true,
+          visibilityProperty: true,
+        });
+      const drawn = (el: HTMLElement) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1 && seen(el);
+      };
+      type Box = { left: number; right: number; top: number; bottom: number };
+      // What of `r` shows through every box from `from` up that cuts off its
+      // overflow: a truncated line lays out whole and is cut at its box, and
+      // a list scrolling inside the panel lays out rows that do not show.
+      const cuts = (v: string) => v !== "visible";
+      const clipped = (r: Box, from: Element | null): Box => {
+        // Read field by field: a DOMRect's sides are getters, which a
+        // spread does not copy.
+        const out = {
+          left: r.left,
+          right: r.right,
+          top: r.top,
+          bottom: r.bottom,
+        };
+        for (let el = from; el && el !== main; el = el.parentElement) {
+          const s = getComputedStyle(el);
+          const x = cuts(s.overflowX);
+          const y = cuts(s.overflowY);
+          if (!x && !y) continue;
+          const b = el.getBoundingClientRect();
+          if (x) {
+            out.left = Math.max(out.left, b.left);
+            out.right = Math.min(out.right, b.right);
+          }
+          if (y) {
+            out.top = Math.max(out.top, b.top);
+            out.bottom = Math.min(out.bottom, b.bottom);
+          }
+        }
+        return out;
+      };
+      const overlap = (a: Box, b: Box) =>
+        Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+      const controls = [
+        ...main.querySelectorAll<HTMLElement>(
+          'input, textarea, select, button, a[href], [role="switch"], [role="combobox"], [role="slider"]',
+        ),
+      ]
+        .filter(drawn)
+        .map((el) => ({
+          el,
+          at: clipped(el.getBoundingClientRect(), el.parentElement),
+        }));
+      const out = new Set<string>();
+      const edge = main.getBoundingClientRect().right;
+      for (const { el } of controls) {
+        if (el.getBoundingClientRect().right > edge + 0.5)
+          out.add(`${name(el)} runs past the panel's edge`);
+      }
+      if (main.scrollWidth > main.clientWidth + 1)
+        out.add("<the panel scrolls sideways>");
+      const range = document.createRange();
+      const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const words = n.textContent?.trim() ?? "";
+        if (words === "" || n.parentElement === null) continue;
+        range.selectNodeContents(n);
+        const laid = [...range.getClientRects()];
+        // Only words laid out under a control are worth the clipping walk.
+        const under = controls.filter(
+          ({ el, at }) => !el.contains(n) && laid.some((r) => overlap(r, at)),
+        );
+        // Not the words' own box: a column squeezed to nothing still draws
+        // its words, over whatever took its room.
+        if (under.length === 0 || !seen(n.parentElement)) continue;
+        const glyphs = laid.map((r) => clipped(r, n.parentElement));
+        for (const { el, at } of under) {
+          if (glyphs.some((r) => overlap(r, at)))
+            out.add(`${name(el)} covers "${words.slice(0, 30)}"`);
+        }
+      }
+      return [...out];
+    });
+}
+
+/**
+ * The phone zooms by laying its page out `1/zoom` as wide and scaling it up,
+ * so a phone at 150% is this page at two thirds of the phone's width. The
+ * settings are the phone sheet's own embedded app; rows only the phone build
+ * shows are not here, since this page is not that build.
+ */
+const PHONE_SETTINGS: [string, number, number, number][] = [
+  ["iPhone 17 Pro", 402, 874, 1],
+  ["iPhone 17 Pro", 402, 874, 1.5],
+  ["iPhone SE", 375, 667, 1.5],
+  ["iPhone 17 Pro", 402, 874, 2],
+];
+
+/** The settings tabs the phone shows that open without a backend of their own. */
+const PHONE_TABS = ["general", "editor", "themes", "shortcuts", "about"];
+
+for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
+  test(`Settings on an ${phone} at ${zoom * 100}%: no control covers its words or runs off the edge`, async ({
+    page,
+  }, info) => {
+    desktopOnly(info);
+    test.setTimeout(120_000);
+    const css = {
+      width: Math.round(width / zoom),
+      height: Math.round(height / zoom),
+    };
+    await page.setViewportSize(css);
+    await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES, {
+      store: "settings",
+      entries: [],
+    });
+    const errors = collectBrowserErrors(page);
+    const found: string[] = [];
+    for (const tab of PHONE_TABS) {
+      await page.goto("/settings.html", { waitUntil: "load" });
+      // With the phone's own text floor, as its entry loads it: fields never
+      // under 16px, which widens them.
+      await page.addScriptTag({
+        type: "module",
+        content: [
+          'import "/src/mobile/phoneInputs.css";',
+          'import { mountSettingsSheet } from "/tests/e2e/mount/settingsSheet.tsx";',
+          `mountSettingsSheet(${JSON.stringify(tab)});`,
+        ].join("\n"),
+      });
+      const sheet = page.getByTestId("phone-settings");
+      await expect
+        .poll(
+          async () =>
+            errors.length > 0
+              ? errors.join("\n")
+              : await sheet
+                  .locator(`[data-settings-tab="${tab}"]`)
+                  .getAttribute("aria-selected", { timeout: 1_000 })
+                  .catch(() => "not mounted"),
+          { timeout: 30_000 },
+        )
+        .toBe("true");
+      await expect(sheet.locator("main [role=tabpanel]")).not.toBeEmpty();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              getComputedStyle(document.documentElement).touchAction ===
+              "manipulation",
+          ),
+        )
+        .toBe(true);
+      // Folded sections open, so the rows inside them are measured too.
+      await sheet.locator("details").evaluateAll((all) => {
+        for (const d of all) (d as HTMLDetailsElement).open = true;
+      });
+      await page.evaluate(() => document.fonts.ready);
+      for (const problem of await crowded(page))
+        found.push(`${tab}: ${problem}`);
+      await page.screenshot({
+        path: info.outputPath(`settings-${tab}-${width}-${zoom * 100}.png`),
+      });
+      if (tab === "general") {
+        await sheet
+          .getByText("Font family", { exact: true })
+          .scrollIntoViewIfNeeded();
+        await page.screenshot({
+          path: info.outputPath(`settings-terminal-${width}-${zoom * 100}.png`),
+        });
+      }
+    }
+    expect(found).toEqual([]);
+  });
+}
+
+for (const zoom of [1, 1.5, 2]) {
+  test(`the phone's drawer at ${zoom * 100}% keeps every panel's name on the drawer`, async ({
+    page,
+  }, info) => {
+    desktopOnly(info);
+    const css = {
+      width: Math.round(402 / zoom),
+      height: Math.round(874 / zoom),
+    };
+    await page.setViewportSize(css);
+    await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES, {
+      store: "settings",
+      entries: [],
+    });
+    await page.goto("/settings.html?tab=about", { waitUntil: "load" });
+    await page.addScriptTag({
+      type: "module",
+      content:
+        'import { mountPhoneDrawer } from "/tests/e2e/mount/phoneDrawer.tsx"; mountPhoneDrawer();',
+    });
+    const rail = page
+      .getByTestId("phone-drawer")
+      .getByRole("toolbar", { name: "Sidebar panels" });
+    await expect(rail.getByRole("button")).toHaveCount(4, { timeout: 30_000 });
+    await page.evaluate(() => document.fonts.ready);
+
+    const off = await rail.evaluate((el) => {
+      const edge = el.getBoundingClientRect();
+      const out: string[] = [];
+      for (const b of el.querySelectorAll("button")) {
+        const r = b.getBoundingClientRect();
+        const name = b.getAttribute("aria-label") ?? "?";
+        if (r.left < edge.left - 0.5 || r.right > edge.right + 0.5)
+          out.push(`${name} runs off the drawer`);
+        if (b.scrollWidth > b.clientWidth + 1) out.push(`${name} is cut short`);
+      }
+      if (el.scrollWidth > el.clientWidth + 1) out.push("<the rail scrolls>");
+      return out;
+    });
+    await page.screenshot({
+      path: info.outputPath(`phone-drawer-${zoom * 100}.png`),
+    });
+    expect(off).toEqual([]);
+    // Every name is still one tap away, however the rail wrapped.
+    await rail.getByRole("button", { name: "Board" }).click();
+    await expect(rail.getByRole("button", { name: "Board" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+}
 
 test.describe("the zoom card in Settings", () => {
   async function openGeneral(page: Page): Promise<void> {

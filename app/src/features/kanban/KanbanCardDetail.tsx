@@ -961,7 +961,10 @@ export function KanbanCardDetail({
                     from the question. Only a board card is deleted; a run's
                     card is its run's projection. */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <SheetDescription className="min-w-0 flex-1">
+                  {/* Delete moves below the column once both do not fit one
+                      line: a column name has no space to wrap at, and would
+                      run under the button. */}
+                  <SheetDescription className="min-w-0 flex-[1_1_9rem] [overflow-wrap:anywhere]">
                     In {card.column}
                     {card.branch !== null && <> · branch {card.branch}</>}
                   </SheetDescription>
@@ -1039,7 +1042,6 @@ export function KanbanCardDetail({
               empty={board ? null : "No outcome yet."}
             />
             <div aria-hidden className="h-2 shrink-0" />
-
           </div>
           {widthChoice && (
             <ResizeHandle

@@ -183,6 +183,59 @@ async function expectLineShown(page: Page, what: string): Promise<void> {
     .toBe("shown");
 }
 
+/**
+ * The answer's Send wholly inside what shows above the keyboard, and nothing
+ * drawn over it: a Send under the keyboard's bar cannot be pressed until the
+ * keyboard is put away.
+ */
+async function expectSendShown(page: Page, what: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const box = document.activeElement;
+          if (!(box instanceof HTMLTextAreaElement)) return "no box focused";
+          const send = box
+            .closest("form")
+            ?.querySelector<HTMLButtonElement>('button[type="submit"]');
+          if (!send) return "no Send in the answer's form";
+          const at = send.getBoundingClientRect();
+          const scroller = box
+            .closest('[data-testid="kanban-card-body"]')
+            ?.getBoundingClientRect();
+          const vv = window.visualViewport;
+          if (!scroller || !vv) return "no scroller or visual viewport";
+          const top = Math.max(scroller.top, vv.offsetTop);
+          const bottom = Math.min(scroller.bottom, vv.offsetTop + vv.height);
+          const form = box.closest("form");
+          const where = JSON.stringify({
+            send: [at.top, at.bottom],
+            shown: [top, bottom],
+            scroller: [scroller.top, scroller.bottom],
+            box: [
+              box.getBoundingClientRect().top,
+              box.getBoundingClientRect().bottom,
+            ],
+            form: form ? getComputedStyle(form).position : null,
+          });
+          if (at.bottom > bottom + 0.5)
+            return `Send under the keyboard: ${where}`;
+          if (at.top < top - 0.5) return `Send above what shows: ${where}`;
+          const hit = document.elementFromPoint(
+            at.left + at.width / 2,
+            at.top + at.height / 2,
+          );
+          // A disabled Send takes no pointer, so the point then finds what
+          // holds it; anything else there is drawn over it.
+          if (hit === null || !(send.contains(hit) || hit.contains(send)))
+            return `Send covered by ${hit?.outerHTML.slice(0, 80)}: ${where}`;
+          return "shown";
+        }),
+      { message: what, timeout: 3_000 },
+    )
+    .toBe("shown");
+}
+
 async function openOnPhone(page: Page, card: FreeCard) {
   await page.addInitScript(fakeKeyboard);
   await page.goto(KANBAN_URL);
@@ -232,10 +285,11 @@ function keyboardFor(size: { width: number; height: number }): number {
   return Math.round(size.height * (size.height > size.width ? 0.45 : 0.5));
 }
 
-async function typeLines(page: Page): Promise<void> {
+async function typeLines(page: Page, send = false): Promise<void> {
   for (const [i, line] of LINES.entries()) {
     await page.keyboard.type(i === 0 ? line : `\n${line}`);
     await expectLineShown(page, `after line ${i + 1}`);
+    if (send) await expectSendShown(page, `Send after line ${i + 1}`);
   }
 }
 
@@ -255,7 +309,8 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       `${height - Math.round(height * 0.45)}px`,
     );
     await expectLineShown(page, "on opening the keyboard");
-    await typeLines(page);
+    await expectSendShown(page, "Send on opening the keyboard");
+    await typeLines(page, true);
     await expect(box).toHaveValue(LINES.join("\n"));
     await page.screenshot({
       path: testInfo.outputPath(`phone-typing-${testInfo.project.name}.png`),
@@ -269,6 +324,62 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await page.keyboard.type(" More.");
     await expectLineShown(page, "typing after scrolling up to read");
 
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * The iPhone 17 Pro where Send was seen under the keyboard's bar: 402 x 874
+   * points, its keyboard with the bar above it 405 points tall. The phone
+   * zooms by laying the page out `1/zoom` as wide and tall and scaling it up,
+   * so 150% is this page at two thirds of the screen's size.
+   */
+  test("on an iPhone at 150%, the line being typed and Send both stay above the keyboard", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      !testInfo.project.name.endsWith("375x667"),
+      "sets its own phone size; one project per engine runs it",
+    );
+    const errors = collectBrowserErrors(page);
+    const card = await longCard(page, testInfo);
+    const zoomed = {
+      width: Math.round(402 / 1.5),
+      height: Math.round(874 / 1.5),
+    };
+    await page.setViewportSize(zoomed);
+    const { detail } = await openOnPhone(page, card);
+
+    // The card's column, a name with no space to wrap at, clear of Delete.
+    const under = await detail.evaluate((panel) => {
+      const del = [...panel.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Delete card"),
+      );
+      const words = [...panel.querySelectorAll("p")].find((p) =>
+        p.textContent?.startsWith("In "),
+      );
+      if (!del || !words) return "no Delete or no column line";
+      const b = del.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const hit = [...range.getClientRects()].some(
+        (r) =>
+          Math.min(r.right, b.right) - Math.max(r.left, b.left) > 1 &&
+          Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > 1,
+      );
+      return hit ? `"${words.textContent}" runs under Delete` : "clear";
+    });
+    expect(under).toBe("clear");
+
+    await showKeyboard(page, Math.round(405 / 1.5));
+    await expectLineShown(page, "on opening the keyboard");
+    await expectSendShown(page, "Send on opening the keyboard");
+    await typeLines(page, true);
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `phone-typing-150-${testInfo.project.name}.png`,
+      ),
+    });
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
