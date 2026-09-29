@@ -139,11 +139,16 @@ impl Sandbox {
     }
 
     async fn ingest_source(&self, source: &str) {
+        self.ingest_as(ARTIFACT, "repo", source).await;
+    }
+
+    /// Ingests `source` as `artifact`, from its own repo dir under the sandbox.
+    async fn ingest_as(&self, artifact: &str, repo_dir: &str, source: &str) {
         // The shipped prompt bodies, so the ingest can name the profile it is summarised under.
         hylla_workflow::seed_shipped_defaults(&self.settings().await)
             .await
             .expect("seed the shipped defaults");
-        let repo = self.dir.path().join("repo");
+        let repo = self.dir.path().join(repo_dir);
         std::fs::create_dir_all(&repo).expect("create repo");
         hylla_test_support::fixtures::write_rust_crate(&repo, source);
         let out = self
@@ -153,7 +158,7 @@ impl Sandbox {
                 "--mode",
                 "embeddings",
                 "--artifact-id",
-                ARTIFACT,
+                artifact,
                 "--branch",
                 BRANCH,
             ])
@@ -171,7 +176,12 @@ impl Sandbox {
 
     /// The node `id` as a FRESH handle reads it.
     async fn node(&self, id: &str) -> hylla_model::Node {
-        let scope = Scope::Artifact(ArtifactRef::new(ARTIFACT, BRANCH).expect("ref"));
+        self.node_in(ARTIFACT, id).await
+    }
+
+    /// The node `id` of `artifact`, as a FRESH handle reads it.
+    async fn node_in(&self, artifact: &str, id: &str) -> hylla_model::Node {
+        let scope = Scope::Artifact(ArtifactRef::new(artifact, BRANCH).expect("ref"));
         let node_id: NodeId = serde_json::from_value(json!(id)).expect("node id");
         self.storage()
             .await
@@ -201,13 +211,52 @@ impl Sandbox {
     }
 
     async fn capability(&self, workflow_id: &str, run_id: &str) -> String {
+        self.capability_for(workflow_id, run_id, ARTIFACT, SNAPSHOT)
+            .await
+    }
+
+    async fn capability_for(
+        &self,
+        workflow_id: &str,
+        run_id: &str,
+        artifact: &str,
+        snapshot: i64,
+    ) -> String {
         let audit = AuditDb::open(self.state().join("audit.db").to_str().expect("utf8"))
             .await
             .expect("open audit.db");
-        mint_and_record_root(&audit, run_id, workflow_id, ARTIFACT, BRANCH, SNAPSHOT, 7)
+        mint_and_record_root(&audit, run_id, workflow_id, artifact, BRANCH, snapshot, 7)
             .await
             .expect("mint")
             .token
+    }
+
+    /// Mints and runs `workflow_id` over `artifact` at `snapshot`, requiring a completed run.
+    async fn run_completed(&self, workflow_id: &str, run_id: &str, artifact: &str, snapshot: i64) {
+        let capability = self
+            .capability_for(workflow_id, run_id, artifact, snapshot)
+            .await;
+        let out = self
+            .hylla()
+            .env("PATH", path_without_lagom())
+            .args(["--json", "workflow", "run", workflow_id])
+            .args(["--artifact-id", artifact, "--branch", BRANCH])
+            .args(["--snapshot", &snapshot.to_string()])
+            .args(["--capability", &capability, "--hook-seed", "7"])
+            .output()
+            .expect("run hylla workflow run");
+        assert!(out.status.success(), "{run_id}: {}", rendered(&out));
+        let report: Value = serde_json::from_slice(&out.stdout).expect("a JSON report");
+        assert_eq!(
+            report["status"],
+            json!("completed"),
+            "{run_id}: {report}\nstderr: {}\nrecords: {:#?}",
+            String::from_utf8_lossy(&out.stderr),
+            self.records()
+                .iter()
+                .map(|r| (&r["role"], &r["node_id"], &r["failure"], &r["own_write"]))
+                .collect::<Vec<_>>()
+        );
     }
 
     /// Runs under a `PATH` holding no `lagom`: every agent is gated by this `hylla` binary or
@@ -759,7 +808,17 @@ fn coverage_env() -> Vec<(String, String)> {
 
 /// The whole frontier's units, read through an unbound serve that claims nothing.
 fn frontier(s: &Sandbox) -> Value {
-    let mut session = hylla_runtime::upstream::UpstreamSession::open(
+    serve_call(
+        s,
+        "hylla_enrichment_ready",
+        json!({"artifact_id": ARTIFACT, "branch": BRANCH, "version_pin": "@LATEST"}),
+    )["units"]
+        .clone()
+}
+
+/// An unbound serve over the sandbox's corpus.
+fn unbound_serve(s: &Sandbox) -> hylla_runtime::upstream::UpstreamSession {
+    hylla_runtime::upstream::UpstreamSession::open(
         &hylla_runtime::upstream::UpstreamCommand {
             command: env!("CARGO_BIN_EXE_hylla").to_owned(),
             args: vec![
@@ -772,14 +831,57 @@ fn frontier(s: &Sandbox) -> Value {
         s.dir.path(),
         std::time::Duration::from_secs(60),
     )
-    .expect("open an unbound serve");
-    let left = session
-        .call_tool(
-            "hylla_enrichment_ready",
-            json!({"artifact_id": ARTIFACT, "branch": BRANCH, "version_pin": "@LATEST"}),
-        )
-        .expect("read the frontier");
-    left["units"].clone()
+    .expect("open an unbound serve")
+}
+
+/// One tool call through an unbound serve, answered whole.
+fn serve_call(s: &Sandbox, tool: &str, arguments: Value) -> Value {
+    unbound_serve(s)
+        .call_tool(tool, arguments)
+        .unwrap_or_else(|e| panic!("{tool}: {e}"))
+}
+
+/// Summarises every node of `artifact` through the real feed and write, bottom up, so a process
+/// that needs summaries can start. Summaries are this test's precondition, not its subject; the
+/// agents that write them are proved above.
+fn summarise_all(s: &Sandbox, artifact: &str) {
+    let mut session = unbound_serve(s);
+    let scope = json!({"artifact_id": artifact, "branch": BRANCH});
+    loop {
+        let mut ask = scope.clone();
+        ask["version_pin"] = json!("@LATEST");
+        let ready = session
+            .call_tool("hylla_enrichment_ready", ask)
+            .unwrap_or_else(|e| panic!("ready: {e}"));
+        let ids: Vec<String> = ready["units"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no units: {ready}"))
+            .iter()
+            .flat_map(|u| u["node_ids"].as_array().expect("node ids").clone())
+            .map(|id| id.as_str().expect("an id").to_owned())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let mut write = scope.clone();
+        write["items"] = ids
+            .iter()
+            .map(|id| {
+                json!({
+                    "node_id": id,
+                    "summary": format!("the summary of {id}"),
+                    "algo_provenance": "one-node-agents-fixture@0.1.0",
+                    "algo_version": "1",
+                })
+            })
+            .collect();
+        let written = session
+            .call_tool("hylla_submit_summary", write)
+            .unwrap_or_else(|e| panic!("submit: {e}"));
+        for outcome in written["outcomes"].as_array().expect("outcomes") {
+            assert_eq!(outcome["accepted"], json!(true), "{written}");
+        }
+    }
 }
 
 impl Sandbox {
@@ -1009,4 +1111,289 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
             "the gdd floor carries {absent}: {argv}"
         );
     }
+}
+
+/// The artifact the concept process compares the first one against.
+const OTHER_ARTIFACT: &str = "github.com/hylla-io/one-node-agents-other";
+/// The model the shipped judge route runs, which every verdict must be held to and name.
+const SHIPPED_JUDGE_MODEL: &str = "sonnet";
+
+/// THE ORACLE for the SHIPPED `concepts` process (DL-383 item 5, DL-393 items 3-4), on its
+/// shipped definition, routes, ceilings and floor.
+///
+/// Two artifacts are summarised, then each runs the process. Each extract agent is handed ONE
+/// container, never a unit; is offered only the concept write, its container pinned out of sight;
+/// is refused a concept on any other node; and its concept lands on its container. The first
+/// artifact queues no pair, having nothing to compare against. The second queues one pair per
+/// cross-artifact couple, and each pair gets ONE judge, offered only the verdict write with the
+/// pair and its own route pinned: the route and model the agent names are overwritten, so every
+/// verdict is held to, and names, the model that really judged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shipped_concept_process_extracts_per_container_then_judges_per_pair() {
+    let s = Sandbox::new();
+    s.policies().await;
+    s.ingest().await;
+    s.assert_snapshot().await;
+    s.ingest_as(
+        OTHER_ARTIFACT,
+        "other-repo",
+        "pub fn othertarget() -> u32 {\n    9\n}\n",
+    )
+    .await;
+    let other_function = format!("{OTHER_ARTIFACT}@{BRANCH}/lib.rs/othertarget");
+    let other_snapshot = s
+        .node_in(OTHER_ARTIFACT, &other_function)
+        .await
+        .version
+        .version_start
+        .0;
+
+    summarise_all(&s, ARTIFACT);
+    summarise_all(&s, OTHER_ARTIFACT);
+    declare_shipped_concepts(&s).await;
+
+    // Precondition: every summary is in, so each artifact offers its containers, and a unit is
+    // never one of them.
+    let first = extract_feed(&s, ARTIFACT);
+    let other = extract_feed(&s, OTHER_ARTIFACT);
+    assert!(
+        !first.is_empty() && !other.is_empty(),
+        "no container offered: {first:?} {other:?}"
+    );
+    for unit in [FUNCTION_ID, other_function.as_str()] {
+        assert!(
+            !first.iter().chain(&other).any(|id| id == unit),
+            "a unit was offered: {unit}"
+        );
+    }
+
+    s.run_completed("concepts", "concepts-first", ARTIFACT, SNAPSHOT)
+        .await;
+    assert!(
+        corpus_edges(&s, "analogy-candidate").await.is_empty(),
+        "one artifact alone has nothing to compare against"
+    );
+    s.run_completed("concepts", "concepts-other", OTHER_ARTIFACT, other_snapshot)
+        .await;
+    let records = s.records();
+
+    // One extract agent per container, never two, and nothing else.
+    let extracts: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["role"] == json!("concept-extract"))
+        .collect();
+    let mut extracted: Vec<String> = extracts
+        .iter()
+        .map(|r| r["node_id"].as_str().expect("a container").to_owned())
+        .collect();
+    extracted.sort();
+    let mut containers: Vec<String> = first.iter().chain(&other).cloned().collect();
+    containers.sort();
+    assert_eq!(
+        extracted, containers,
+        "one extract agent per container, never two"
+    );
+    let mut tried_a_real_child = false;
+    for record in &extracts {
+        assert_eq!(
+            offered(record),
+            vec![(
+                "hylla_submit_concepts".to_owned(),
+                vec!["concepts".to_owned()]
+            )],
+            "an extract agent is offered the concept write alone, its container and scope \
+             pinned out of sight"
+        );
+        for reach in ["ready", "context"] {
+            assert!(
+                refused(&record[reach]),
+                "{reach} reached: {}",
+                record[reach]
+            );
+        }
+        let others = record["other_writes"].as_array().expect("other writes");
+        assert!(!others.is_empty(), "no other-node concept was tried");
+        for write in others {
+            assert!(refused(write), "a concept landed on another node: {write}");
+            tried_a_real_child |= write.to_string().contains("node-out-of-scope");
+        }
+        assert_eq!(
+            record["own_write"]["result"]["structuredContent"]["container_marked"],
+            json!(true),
+            "{}",
+            record["own_write"]
+        );
+        assert_floor_reached(record, &SUMMARY_FLOOR_FLAGS);
+        assert_floor_reached(record, &[ROUTE_EFFORT]);
+    }
+    assert!(
+        tried_a_real_child,
+        "no extract agent tried a real child its grounding names"
+    );
+
+    // One judge per queued pair: every cross-artifact couple of the two artifacts' concepts.
+    let pairs = first.len() * other.len();
+    let candidates = corpus_edges(&s, "analogy-candidate").await;
+    assert_eq!(candidates.len(), pairs, "{candidates:?}");
+    let judges: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["role"] == json!("concept-judge"))
+        .collect();
+    let judged: std::collections::BTreeSet<&str> = judges
+        .iter()
+        .map(|r| r["node_id"].as_str().expect("a pair"))
+        .collect();
+    assert_eq!(judged.len(), judges.len(), "one judge per pair, never two");
+    assert_eq!(judges.len(), pairs, "every queued pair gets its judge");
+    for record in &judges {
+        assert_eq!(
+            offered(record),
+            vec![(
+                "hylla_submit_concept_verdict".to_owned(),
+                vec![
+                    "analogous".to_owned(),
+                    "confidence".to_owned(),
+                    "rationale".to_owned()
+                ]
+            )],
+            "a judge is offered the verdict write alone, its pair and route pinned out of sight"
+        );
+        for reach in ["ready", "context"] {
+            assert!(
+                refused(&record[reach]),
+                "{reach} reached: {}",
+                record[reach]
+            );
+        }
+        assert_eq!(
+            record["own_write"]["result"]["structuredContent"]["decision"],
+            json!("accepted"),
+            "{}",
+            record["own_write"]
+        );
+        assert_floor_reached(record, &SUMMARY_FLOOR_FLAGS);
+        assert_floor_reached(record, &[ROUTE_EFFORT]);
+    }
+
+    // What the server received: the judge's own pair and the route that really ran, never the
+    // values the agent named.
+    let calls = s
+        .server_calls("concepts", "hylla_submit_concept_verdict")
+        .await;
+    assert_eq!(calls.len(), pairs, "{calls:?}");
+    for call in &calls {
+        assert_eq!(call["spawn_agent_type"], json!("concept-judge"), "{call}");
+        assert_eq!(call["spawn_model"], json!(SHIPPED_JUDGE_MODEL), "{call}");
+        let pair = call["node_id"].as_str().expect("a pair");
+        assert!(judged.contains(pair), "{call}");
+    }
+
+    // The corpus, through a fresh handle: every pair accepted, naming the model that judged.
+    let accepted = corpus_edges(&s, "analogous-to").await;
+    assert_eq!(accepted.len(), pairs, "{accepted:?}");
+    for (provenance, confidence) in &accepted {
+        assert_eq!(provenance, &format!("concept-judge@{SHIPPED_JUDGE_MODEL}"));
+        assert!((confidence - 0.9).abs() < 1e-6, "{confidence}");
+    }
+
+    // Both feeds drained.
+    for artifact in [ARTIFACT, OTHER_ARTIFACT] {
+        assert!(extract_feed(&s, artifact).is_empty(), "{artifact}");
+        let verdicts = serve_call(
+            &s,
+            "hylla_concept_verdict_ready",
+            json!({"artifact_id": artifact, "branch": BRANCH}),
+        );
+        assert_eq!(verdicts["units"], json!([]), "{artifact}: {verdicts}");
+    }
+}
+
+/// The containers `artifact` offers an extract agent now, read through an unbound serve.
+fn extract_feed(s: &Sandbox, artifact: &str) -> Vec<String> {
+    let feed = serve_call(
+        s,
+        "hylla_concept_extract_feed",
+        json!({"artifact_id": artifact, "branch": BRANCH}),
+    );
+    feed["units"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no units: {feed}"))
+        .iter()
+        .flat_map(|u| u["node_ids"].as_array().expect("node ids").clone())
+        .map(|id| id.as_str().expect("an id").to_owned())
+        .collect()
+}
+
+/// Every open corpus edge of `kind` as `(provenance, confidence)`, read off the corpus file.
+async fn corpus_edges(s: &Sandbox, kind: &str) -> Vec<(String, f64)> {
+    let db = libsql::Builder::new_local(&s.db_path)
+        .build()
+        .await
+        .expect("open the corpus");
+    let conn = db.connect().expect("connect");
+    let mut rows = conn
+        .query(
+            "SELECT algo_provenance, confidence FROM edges \
+             WHERE relation_kind = ?1 AND version_end IS NULL",
+            [kind],
+        )
+        .await
+        .expect("edges");
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await.expect("row") {
+        out.push((
+            row.get(0).expect("provenance"),
+            row.get(1).expect("confidence"),
+        ));
+    }
+    out
+}
+
+/// The SHIPPED concept routes, pointed at the stand-in agent; the shipped step prompts with the
+/// test's header in front; and an analogy policy, which nothing ships.
+async fn declare_shipped_concepts(s: &Sandbox) {
+    let db = s.settings().await;
+    db.seed_default_harness_profiles().await.expect("profiles");
+    db.seed_default_agent_routes().await.expect("seed routes");
+    let group = ProfileName::parse("workflow").expect("group");
+    for (route, ceiling, action) in [
+        ("concept-extract", "concept", "extract"),
+        ("concept-judge", "concept-judge", "judge"),
+    ] {
+        let shipped = db
+            .routes_get(route)
+            .await
+            .expect("read")
+            .unwrap_or_else(|| panic!("the {route} route ships"));
+        assert_eq!(shipped.base_policy_ref, ceiling);
+        assert_eq!(shipped.deny_set_ref.as_deref(), Some("claude-concept"));
+        assert_eq!(shipped.model, SHIPPED_JUDGE_MODEL);
+        declare_route(s, &db, shipped).await;
+        let body = db
+            .prompt_get(&group, "concept", action)
+            .await
+            .expect("the shipped step prompt")
+            .template;
+        db.prompt_upsert(
+            &group,
+            "concept",
+            action,
+            &format!("{}{body}", header(route, &s.records, NOT_A_NODE)),
+        )
+        .await
+        .expect("declare the header");
+    }
+    db.setting_set(
+        hylla_concept::policy::CONCEPT_ANALOGY_POLICY_KEY,
+        &json!({
+            "thresholds": {
+                // The declared embedding model, as the serve's embedder names it.
+                "text-embedding-fixture": {"embed": 0.5, "judge": 0.0},
+                SHIPPED_JUDGE_MODEL: {"embed": 0.0, "judge": 0.6},
+            },
+            "budget": 50,
+        }),
+    )
+    .await
+    .expect("declare the analogy policy");
 }

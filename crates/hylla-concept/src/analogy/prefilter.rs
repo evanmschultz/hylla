@@ -223,24 +223,64 @@ pub async fn embed_and_rank(
     if concepts.is_empty() {
         return Err(AnalogyError::EmptyBatch);
     }
+    let guarded = embed_guarded(embedder, concepts, guard).await?;
+
+    // `rank_pairs` tolerates empty slices (every concept over-cap → no pairs),
+    // and guards its own length invariant, so this stays correct even when
+    // ranking sees a shorter batch than the caller supplied.
+    let mut outcome = rank_pairs(
+        &guarded.concepts,
+        &guarded.embeddings,
+        embed_threshold,
+        budget,
+    )?;
+    outcome.fallback_events = guarded.fallback_events;
+    Ok(outcome)
+}
+
+/// The concepts that embedded, index-aligned with their vectors, plus a
+/// REPORTED event for every one the guard held back.
+pub(crate) struct GuardedEmbeddings<'a> {
+    /// Concepts whose summary embedded, in input order.
+    pub(crate) concepts: Vec<PrefilterConcept<'a>>,
+    /// One vector per entry of [`Self::concepts`].
+    pub(crate) embeddings: Vec<Vec<f32>>,
+    /// Every over-cap concept, excluded from the vectors but never dropped.
+    pub(crate) fallback_events: Vec<FallbackEvent>,
+}
+
+/// Embeds every concept's summary through the input-cap guard.
+///
+/// Shared by [`embed_and_rank`], which ranks every cross-domain pair of a
+/// batch, and the verdict queue, which scores only the pairs it was asked
+/// about — one guard, so both report an over-cap summary the same way.
+///
+/// # Errors
+/// [`AnalogyError::Llm`] on a batch-fatal embedder fault;
+/// [`AnalogyError::Fallback`] if the policy is invalid for the summary phase.
+pub(crate) async fn embed_guarded<'a>(
+    embedder: &dyn Embedder,
+    concepts: &[PrefilterConcept<'a>],
+    guard: &EmbedGuard,
+) -> Result<GuardedEmbeddings<'a>, AnalogyError> {
     let summaries: Vec<&str> = concepts.iter().map(|c| c.summary).collect();
     let counter = guard.counter;
     let outcomes = guard_embed(embedder, &summaries, &guard.config, |s| counter.count(s)).await?;
 
-    // Partition the index-preserving outcomes: `Embedded` slots feed ranking;
-    // `TooLong` slots become REPORTED fallbacks, excluded from ranking (siblings
-    // still rank). `guard_embed` guarantees one outcome per concept in order.
-    let mut kept_concepts: Vec<PrefilterConcept<'_>> = Vec::new();
-    let mut kept_embeddings: Vec<Vec<f32>> = Vec::new();
-    let mut fallback_events: Vec<FallbackEvent> = Vec::new();
+    // `guard_embed` guarantees one outcome per concept, in order.
+    let mut guarded = GuardedEmbeddings {
+        concepts: Vec::new(),
+        embeddings: Vec::new(),
+        fallback_events: Vec::new(),
+    };
     for (concept, outcome) in concepts.iter().zip(outcomes) {
         match outcome {
             EmbedOutcome::Embedded(vec) => {
-                kept_concepts.push(*concept);
-                kept_embeddings.push(vec);
+                guarded.concepts.push(*concept);
+                guarded.embeddings.push(vec);
             }
             EmbedOutcome::TooLong { tokens, cap } => {
-                fallback_events.push(over_cap_event(
+                guarded.fallback_events.push(over_cap_event(
                     concept,
                     tokens,
                     cap,
@@ -250,13 +290,7 @@ pub async fn embed_and_rank(
             }
         }
     }
-
-    // `rank_pairs` tolerates empty slices (every concept over-cap → no pairs),
-    // and guards its own length invariant, so this stays correct even when
-    // ranking sees a shorter batch than the caller supplied.
-    let mut outcome = rank_pairs(&kept_concepts, &kept_embeddings, embed_threshold, budget)?;
-    outcome.fallback_events = fallback_events;
-    Ok(outcome)
+    Ok(guarded)
 }
 
 /// Builds the REPORTED [`FallbackEvent`] for one over-cap concept summary.
@@ -298,7 +332,7 @@ fn over_cap_event(
 /// to one width. Returns `0.0` for a zero-length or all-zero vector rather than
 /// dividing by zero — a degenerate/empty embedding is not meaningfully similar
 /// to anything, not an error state this pure function should propagate.
-fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
+pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     let dot: f64 = a
         .iter()
         .zip(b)

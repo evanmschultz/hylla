@@ -69,6 +69,11 @@ pub mod tools {
     /// `hylla_card_{get,comment,ask,outcome}` for a card-pinned agent and the
     /// orch-only `hylla_board_get`, over the work graph in `work.db`.
     pub mod card;
+    /// The concept workflow's feeds, contexts and writes:
+    /// `hylla_concept_extract_{feed,context}`,
+    /// `hylla_concept_verdict_{ready,context}`, `hylla_submit_concept_verdict`
+    /// and the orch-only `hylla_concept_refine`.
+    pub mod concept_flow;
     /// `hylla_submit_concepts` / `hylla_link_corpus` — the concept
     /// submission + cross-domain analogy pipeline.
     pub mod concepts;
@@ -1059,6 +1064,7 @@ impl HyllaServer {
             + Self::query_tool_router()
             + Self::enrich_tool_router()
             + Self::concepts_tool_router()
+            + Self::concept_flow_tool_router()
             + Self::skill_tool_router()
             + Self::gdd_tool_router()
             + Self::shadow_tool_router()
@@ -3879,6 +3885,10 @@ mod tests {
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
             ("tools/card.rs", include_str!("tools/card.rs")),
+            (
+                "tools/concept_flow.rs",
+                include_str!("tools/concept_flow.rs"),
+            ),
             ("tools/concepts.rs", include_str!("tools/concepts.rs")),
             ("tools/enrich.rs", include_str!("tools/enrich.rs")),
             ("tools/gdd.rs", include_str!("tools/gdd.rs")),
