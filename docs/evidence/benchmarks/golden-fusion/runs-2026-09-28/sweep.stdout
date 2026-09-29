@@ -1,0 +1,5 @@
+points: 372 (skipped 3 that weigh nothing)
+declared	Weights { keyword_weight: 1.0, vector_weight: 1.0, graph_weight: 0.5, graph_hop_decay: 0.5 }	ndcg@5	0.731686
+best	Weights { keyword_weight: 0.25, vector_weight: 1.0, graph_weight: 0.0, graph_hop_decay: 0.25 }	ndcg@5	0.773303
+fold	chosen Weights { keyword_weight: 1.0, vector_weight: 0.75, graph_weight: 0.25, graph_hop_decay: 0.25 }	held-out 0.714897	declared held-out 0.737831
+fold	chosen Weights { keyword_weight: 0.0, vector_weight: 0.25, graph_weight: 0.0, graph_hop_decay: 0.25 }	held-out 0.679797	declared held-out 0.725542
