@@ -10,7 +10,8 @@ import {
 
 /**
  * Automated accessibility floor (RULE ZERO §2), run against the LIVE devserver
- * on both real windows — the main window at `/` and `/graph.html`.
+ * on the app window at `/` and on the standalone graph route `/graph.html`,
+ * which only the dev server serves.
  *
  * EVERY TEST HERE STATES ITS SCOPE, and the scope is the claim. Two kinds are
  * used, and the difference matters: a REGION scope (the welcome pane) narrows

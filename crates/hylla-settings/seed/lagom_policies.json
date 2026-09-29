@@ -136,6 +136,12 @@
           "presence": "drop",
           "description": "passthrough"
         },
+        "hylla_card_delete": {
+          "presence": "keep",
+          "description": {
+            "override": "Deletes a board card with its thread: gone from every board read, history kept at earlier snapshots."
+          }
+        },
         "hylla_card_get": {
           "presence": "drop",
           "description": "passthrough"

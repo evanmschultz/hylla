@@ -3732,6 +3732,7 @@ dependencies = [
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
+ "hylla-work",
  "hylla-workflow",
  "ignore",
  "keyring",

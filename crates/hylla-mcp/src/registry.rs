@@ -595,8 +595,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     // Board state writes. `Sm` like create: they take the card as a free
     // argument, so an agent's card-pinned serve reaches none of them, not even
-    // for its own card. Archive is the one way a card leaves the board; there
-    // is no delete.
+    // for its own card.
     ToolSpec {
         wire_name: "hylla_card_move",
         summary: "Orch-only: moves a board card to a declared column. Refuses an undeclared column. Entering a column declared needs_human makes the card ask the developer, once while that question is open.",
@@ -616,6 +615,14 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_card_unarchive",
         summary: "Orch-only: returns an archived board card to the default board read.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_delete",
+        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread, and as drift when the card's version or thread is not the one the caller read.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -814,9 +821,6 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     // The four §1.1.3-LOCKED Mode-2 `hylla_graph_edit_*` metadata legs are LIVE
     // (D3): each routes a `#[tool]` handler over the D3s working-band substrate.
-    // `hylla_shadow_delete` (below) is the only remaining SPEC-committed surface
-    // (§1.1.3, §6.7 shadow discriminator) kept `planned` — documented WITHOUT
-    // being callable (§1.1.26).
     ToolSpec {
         wire_name: "hylla_graph_edit_add_node",
         summary: "Mode-2 metadata: mints a working-band node (graph-only, no file leg).",
@@ -892,13 +896,16 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
+    // `hylla_shadow_delete` closes a whole branch, so it refuses any name
+    // outside the `shadow/` namespace, any branch an ingest recorded, and
+    // every bound spawn.
     ToolSpec {
         wire_name: "hylla_shadow_delete",
-        summary: "Discards a shadow workspace.",
+        summary: "Discards a shadow workspace: closes every open node and edge of a shadow/ branch at one new committed snapshot.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
-        planned: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_shadow_diff",
@@ -1106,8 +1113,7 @@ mod tests {
     /// tool added without wiring the gate fails this LOUD (name/count mismatch),
     /// closing the silent-authority-bypass class the shadow legs slipped through.
     /// `hylla_shadow_diff` is WgS but NON-mutating (a read riding the shadow
-    /// identity), `hylla_shadow_delete` is `planned` (not callable) — both
-    /// correctly OUT of the gated write surface.
+    /// identity), so it is correctly OUT of the gated write surface.
     #[test]
     fn wgs_mutating_write_surface_is_exactly_the_authority_gated_set() {
         let gated: std::collections::BTreeSet<&str> = REGISTRY
@@ -1125,6 +1131,7 @@ mod tests {
             "hylla_gdd_abandon",
             "hylla_gdd_resume",
             "hylla_shadow_copy",
+            "hylla_shadow_delete",
             "hylla_shadow_merge",
         ]
         .into_iter()
@@ -1191,6 +1198,7 @@ mod tests {
             "hylla_card_move",
             "hylla_card_archive",
             "hylla_card_unarchive",
+            "hylla_card_delete",
             "hylla_question_ask",
             "hylla_board_batch",
             "hylla_question_answer",
@@ -1339,6 +1347,7 @@ mod tests {
             ("hylla_card_move", Sm),
             ("hylla_card_archive", Sm),
             ("hylla_card_unarchive", Sm),
+            ("hylla_card_delete", Sm),
             ("hylla_question_ask", Sm),
             ("hylla_board_batch", Sm),
             ("hylla_card_batch", Wc),

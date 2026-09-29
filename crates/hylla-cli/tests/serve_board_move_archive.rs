@@ -1,7 +1,7 @@
 //! Integration test: through the real binary, the orchestrator moves a card
-//! between declared columns, archives and unarchives it, and creates a card
-//! under a parent. A card-pinned agent serve reaches none of the three writes,
-//! not even for its own card, and is never offered one.
+//! between declared columns, archives, unarchives and deletes it, and creates a
+//! card under a parent. A card-pinned agent serve reaches none of the board
+//! writes, not even for its own card, and is never offered one.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -12,10 +12,11 @@ use serde_json::{Value, json};
 mod settings_rows;
 
 const ORCH: &str = "orchestrator";
-const BOARD_STATE_WRITES: [&str; 3] = [
+const BOARD_STATE_WRITES: [&str; 4] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
+    "hylla_card_delete",
 ];
 
 struct Env {
@@ -119,6 +120,30 @@ fn card<'a>(cards: &'a [Value], key: &str) -> Option<&'a Value> {
     cards.iter().find(|c| c["card_id"] == json!(key))
 }
 
+/// `hylla_card_delete` arguments naming the card and its thread as a board
+/// read returns them now.
+fn delete_args(data_dir: &Path, key: &str) -> Value {
+    let cards = board(data_dir, true);
+    let read = card(&cards, key).unwrap_or_else(|| panic!("{key} on the board"));
+    let ids = |field: &str| {
+        read[field]
+            .as_array()
+            .expect("thread entries")
+            .iter()
+            .map(|entry| entry["node_id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let mut thread = ids("comments");
+    thread.extend(ids("outcomes"));
+    for question in read["questions"].as_array().expect("questions") {
+        thread.push(question["node_id"].clone());
+        for answer in question["answers"].as_array().expect("answers") {
+            thread.push(answer["node_id"].clone());
+        }
+    }
+    json!({"card_key": key, "version": read["version"], "thread": thread})
+}
+
 fn create(data_dir: &Path, key: &str, parent: Option<&str>) -> Value {
     let mut args = json!({
         "card_id": key, "author": ORCH, "column": "backlog", "title": key, "body": "b",
@@ -130,7 +155,7 @@ fn create(data_dir: &Path, key: &str, parent: Option<&str>) -> Value {
 }
 
 #[test]
-fn the_three_board_writes_are_listed_with_their_generated_docs() {
+fn the_board_writes_are_listed_with_their_generated_docs() {
     let env = env();
     let listed = serve(&env.data_dir, &[], &[("tools/list", json!({}))]).remove(0);
     let tools = listed["result"]["tools"].as_array().expect("tools");
@@ -232,6 +257,67 @@ fn archive_hides_a_card_keeps_its_thread_and_unarchive_brings_it_back() {
 }
 
 #[test]
+fn delete_takes_a_card_and_its_thread_off_every_board_read() {
+    let env = env();
+    create(&env.data_dir, "gone", None);
+    create(&env.data_dir, "stays", None);
+    ok(
+        &env.data_dir,
+        "hylla_question_ask",
+        json!({"card_id": "gone", "author": ORCH, "title": "Still needed?", "body": "b"}),
+    );
+    let read = delete_args(&env.data_dir, "gone");
+    let unread = serve(
+        &env.data_dir,
+        &[],
+        &[(
+            "hylla_card_delete",
+            json!({"card_key": "gone", "version": read["version"], "thread": []}),
+        )],
+    );
+    refused(&unread[0], "drift");
+    let deleted = ok(&env.data_dir, "hylla_card_delete", read.clone());
+    assert_eq!(deleted["card_id"], json!("gone"), "{deleted}");
+    assert_eq!(
+        deleted["nodes_closed"].as_array().map(Vec::len),
+        Some(2),
+        "the card and its question: {deleted}"
+    );
+
+    let all = board(&env.data_dir, true);
+    assert!(
+        card(&all, "gone").is_none(),
+        "gone from every read: {all:?}"
+    );
+    assert!(card(&all, "stays").is_some(), "the other card stays");
+
+    let again = serve(&env.data_dir, &[], &[("hylla_card_delete", read)]);
+    refused(&again[0], "card-not-found");
+}
+
+#[test]
+fn delete_refuses_a_parent_with_a_child_and_writes_nothing() {
+    let env = env();
+    create(&env.data_dir, "decision", None);
+    create(&env.data_dir, "lane", Some("decision"));
+    let refusal = serve(
+        &env.data_dir,
+        &[],
+        &[("hylla_card_delete", delete_args(&env.data_dir, "decision"))],
+    );
+    refused(&refusal[0], "still-referenced");
+    let cards = board(&env.data_dir, false);
+    assert!(
+        card(&cards, "decision").is_some(),
+        "a refusal closes nothing"
+    );
+    assert_eq!(
+        card(&cards, "lane").expect("lane")["parent_card_id"],
+        json!("decision")
+    );
+}
+
+#[test]
 fn a_card_names_its_parent_and_an_unknown_parent_is_refused() {
     let env = env();
     create(&env.data_dir, "decision", None);
@@ -260,9 +346,10 @@ fn a_card_names_its_parent_and_an_unknown_parent_is_refused() {
 }
 
 #[test]
-fn a_card_pinned_agent_cannot_move_or_archive_even_its_own_card() {
+fn a_card_pinned_agent_cannot_move_archive_or_delete_even_its_own_card() {
     let env = env();
     create(&env.data_dir, "mine", None);
+    let delete = delete_args(&env.data_dir, "mine");
     let pinned = serve(
         &env.data_dir,
         &["--card-id", "mine", "--agent-id", "builder"],
@@ -279,6 +366,7 @@ fn a_card_pinned_agent_cannot_move_or_archive_even_its_own_card() {
                 "hylla_card_unarchive",
                 json!({"card_key": "mine", "author": "builder"}),
             ),
+            ("hylla_card_delete", delete),
         ],
     );
     for response in &pinned {

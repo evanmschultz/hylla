@@ -25,6 +25,8 @@ import {
   type DetailCard,
   KanbanCardDetail,
   refusalReason,
+  threadIds,
+  threadSummary,
 } from "./KanbanCardDetail";
 
 afterEach(cleanup);
@@ -91,6 +93,7 @@ function boardCard(): KanbanFreeCard {
     column: "waiting_on_human",
     branch: "work/release",
     body: "The next build needs a name.",
+    version: "v-release",
     comments: [],
     questions: [
       {
@@ -138,25 +141,29 @@ const boardOutcome: CardAnswerOutcome = {
 
 function clientWith(
   kanbanCardAnswer: HyllaClient["kanbanCardAnswer"],
+  kanbanCardDelete: HyllaClient["kanbanCardDelete"] = vi.fn(),
 ): HyllaClient {
-  return { kanbanCardAnswer } as unknown as HyllaClient;
+  return { kanbanCardAnswer, kanbanCardDelete } as unknown as HyllaClient;
 }
 
 function renderPanel(
   answer: HyllaClient["kanbanCardAnswer"],
   shown: DetailCard = card(),
+  remove: HyllaClient["kanbanCardDelete"] = vi.fn(),
 ) {
   const onAnswered = vi.fn();
   const onClose = vi.fn();
+  const onDeleted = vi.fn();
   render(
     <KanbanCardDetail
       card={shown}
-      client={clientWith(answer)}
+      client={clientWith(answer, remove)}
       onAnswered={onAnswered}
       onClose={onClose}
+      onDeleted={onDeleted}
     />,
   );
-  return { onAnswered, onClose };
+  return { onAnswered, onClose, onDeleted };
 }
 
 describe("KanbanCardDetail with the keyboard up", () => {
@@ -360,6 +367,192 @@ describe("KanbanCardDetail on a board card", () => {
   });
 });
 
+describe("deleting a card", () => {
+  const DELETE = "Delete card";
+  const CONFIRM = "Delete “Release name”?";
+
+  it("is offered on a board card and never on a run's card", () => {
+    renderPanel(vi.fn());
+    expect(screen.queryByRole("button", { name: DELETE })).toBeNull();
+    cleanup();
+    renderPanel(vi.fn(), boardCard());
+    expect(screen.getByRole("button", { name: DELETE })).toBeTruthy();
+  });
+
+  it("never takes focus when the panel opens", async () => {
+    renderPanel(vi.fn(), {
+      ...boardCard(),
+      questions: [],
+    });
+    const panel = screen.getByRole("dialog", { name: "Release name" });
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+  });
+
+  // Below the thread it would sit under the pinned answer box, and a long
+  // question would push it out of reach.
+  it("sits in the header, outside what scrolls", () => {
+    renderPanel(vi.fn(), boardCard());
+    const body = screen.getByTestId("kanban-card-body");
+    expect(body.contains(screen.getByRole("button", { name: DELETE }))).toBe(
+      false,
+    );
+  });
+
+  it("asks first, and Cancel deletes nothing", async () => {
+    const remove = vi.fn();
+    const { onDeleted } = renderPanel(vi.fn(), boardCard(), remove);
+    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+
+    const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
+    expect(ask.textContent).toContain("This can't be undone.");
+    expect(ask.textContent).toContain(
+      "Its 3 questions (2 still open) go with it.",
+    );
+    // The safe choice holds focus, so Enter never deletes by accident.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(ask).getByRole("button", { name: "Cancel" }),
+      ),
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(remove).not.toHaveBeenCalled();
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
+
+  it("confirming deletes the card through the client and hands back its title", async () => {
+    const remove = vi
+      .fn()
+      .mockResolvedValue({ card_id: BOARD_ID, nodes_closed: 4 });
+    const { onDeleted } = renderPanel(vi.fn(), boardCard(), remove);
+    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+    const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+    });
+
+    expect(remove).toHaveBeenCalledWith(BOARD_ID, "v-release", [
+      FIRST_Q,
+      FOLLOW_Q,
+      "hylla.work@main/question/elsewhere",
+      "a9",
+    ]);
+    expect(onDeleted).toHaveBeenCalledWith("Release name");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks about the card as it stood when asked, and deletes only that version and thread", async () => {
+    const remove = vi
+      .fn()
+      .mockResolvedValue({ card_id: BOARD_ID, nodes_closed: 5 });
+    const props = {
+      client: clientWith(vi.fn(), remove),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+    };
+    const { rerender } = render(
+      <KanbanCardDetail card={boardCard()} {...props} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+    const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
+
+    // A poll lands a comment and a new card version while the question is open.
+    const later = boardCard();
+    later.version = "v-later";
+    later.comments = [
+      { id: "hylla.work@main/comment/late", author: "agent", body: "wait" },
+    ];
+    rerender(<KanbanCardDetail card={later} {...props} />);
+    expect(ask.textContent).toContain(
+      "Its 3 questions (2 still open) go with it.",
+    );
+
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+    });
+    expect(remove).toHaveBeenCalledWith(BOARD_ID, "v-release", [
+      FIRST_Q,
+      FOLLOW_Q,
+      "hylla.work@main/question/elsewhere",
+      "a9",
+    ]);
+  });
+
+  it("a refusal renders an alert with the server's reason and keeps the card", async () => {
+    const remove = vi
+      .fn()
+      .mockRejectedValue(
+        new HyllaClientError(
+          "http",
+          '409 /card_delete: {"error":"still pointed at by \\"child\\""}',
+          { status: 409 },
+        ),
+      );
+    const { onDeleted } = renderPanel(vi.fn(), boardCard(), remove);
+    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+    const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+    });
+
+    const alert = screen.getByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Delete refused");
+    expect(alert.textContent).toContain('still pointed at by "child"');
+    expect(onDeleted).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Release name" })).toBeTruthy();
+  });
+});
+
+describe("threadSummary", () => {
+  const empty = (): KanbanFreeCard => ({
+    ...boardCard(),
+    questions: [],
+    comments: [],
+    outcomes: [],
+  });
+  const entry = (id: string) => ({ id, author: "a", body: "b" });
+
+  it("says plainly when nothing else goes", () => {
+    expect(threadSummary(empty())).toBe("Nothing else is attached to it.");
+  });
+
+  it("counts each kind, and a single item takes a single verb", () => {
+    expect(threadSummary({ ...empty(), comments: [entry("c")] })).toBe(
+      "Its 1 comment goes with it.",
+    );
+    expect(
+      threadSummary({
+        ...boardCard(),
+        comments: [entry("c1"), entry("c2")],
+        outcomes: [entry("o")],
+      }),
+    ).toBe(
+      "Its 3 questions (2 still open), 2 comments and 1 outcome go with it.",
+    );
+  });
+});
+
+describe("threadIds", () => {
+  it("lists questions with their answers, then comments and outcomes", () => {
+    expect(
+      threadIds({
+        ...boardCard(),
+        comments: [{ id: "c", author: "a", body: "b" }],
+        outcomes: [{ id: "o", author: "a", body: "b" }],
+      }),
+    ).toEqual([
+      FIRST_Q,
+      FOLLOW_Q,
+      "hylla.work@main/question/elsewhere",
+      "a9",
+      "c",
+      "o",
+    ]);
+  });
+});
+
 describe("an answer that fails", () => {
   const timeout = () =>
     new HyllaClientError(
@@ -383,6 +576,7 @@ describe("an answer that fails", () => {
       client: clientWith(answer),
       onAnswered: vi.fn(),
       onClose: vi.fn(),
+      onDeleted: vi.fn(),
       onStale,
     };
     let reads = 3;

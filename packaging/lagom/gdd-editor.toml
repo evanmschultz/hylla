@@ -27,9 +27,8 @@ description = "File-first two-phase GDD edit leg: stage a region-anchored edit i
 
 # --- shadow workspace lifecycle -------------------------------------------
 #
-# The real server implements shadow_copy/shadow_diff/shadow_merge only —
-# there is no `hylla_shadow_delete` tool (grep for `shadow_delete` across
-# crates/hylla-mcp/src/tools/*.rs returns zero matches).
+# `hylla_shadow_delete` is not kept: discarding a shadow closes a whole
+# branch, and this role only needs to copy, diff and merge one.
 
 [tools.hylla_shadow_copy]
 presence = "keep"

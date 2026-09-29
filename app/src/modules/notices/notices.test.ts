@@ -240,6 +240,7 @@ describe("open questions", () => {
           title: "t",
           branch: null,
           body: "",
+          version: "v",
         },
       ],
     };

@@ -644,6 +644,28 @@ impl Storage for StorageAdapter {
         self.0.apply_cas(cs, expect).await
     }
 
+    async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0.apply_cas_forward(cs, expect).await
+    }
+
+    async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        self.0.apply_forward(cs).await
+    }
+
+    async fn apply_forward_at_epoch(
+        &self,
+        cs: ChangeSet,
+        expected_mutation_epoch: u64,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0
+            .apply_forward_at_epoch(cs, expected_mutation_epoch)
+            .await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         self.0.get_node(scope, id).await
     }
@@ -687,6 +709,10 @@ impl Storage for StorageAdapter {
         scope: Option<Scope>,
     ) -> Result<hylla_storage::GraphHead, StorageError> {
         self.0.graph_head(scope).await
+    }
+
+    async fn high_water(&self, scope: &Scope) -> Result<hylla_model::Snapshot, StorageError> {
+        self.0.high_water(scope).await
     }
 
     async fn record_external_facts(

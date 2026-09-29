@@ -35,8 +35,10 @@ use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
 use hylla_config::{AlgoModelSetting, ProviderSetting};
-use hylla_fe_api::work_board::kanban_board;
-use hylla_fe_api::{KanbanBoard, WorkflowEvent, WorkflowEventPage};
+use hylla_fe_api::work_board::{kanban_board, kanban_card_delete};
+use hylla_fe_api::{
+    CardDeleteOutcome, CardDeleteRequest, KanbanBoard, WorkflowEvent, WorkflowEventPage,
+};
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
     strip_provider_setting_prefix, AgentRouteRow, ApiAuthMode, EnrichmentClaimPolicy, EventRow,
@@ -467,6 +469,23 @@ pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBo
     kanban_board(state.work(), state.settings())
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /card_delete`: deletes a board card
+/// with its thread.
+#[tauri::command]
+pub async fn hylla_card_delete(
+    state: State<'_, HyllaState>,
+    request: CardDeleteRequest,
+) -> Result<CardDeleteOutcome, String> {
+    kanban_card_delete(
+        state.work(),
+        &request.card_id,
+        &request.card_version,
+        &request.thread,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 // --- model settings ---------------------------------------------------------

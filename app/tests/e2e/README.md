@@ -42,7 +42,7 @@ project only: `kanban_demo`'s event ids carry no entropy, so two seeders on one
 
 ## The accessibility scan, and why it carries its own control
 
-`a11y.spec.ts` runs over both real windows — `/` and `/graph.html` — at all three
+`a11y.spec.ts` runs over the app window `/` and the dev-only graph route `/graph.html` at all three
 breakpoints, pinned to the seeded fixture scope.
 
 **Every test states its scope, and the scope is the claim.** Two kinds, and the difference
