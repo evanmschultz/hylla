@@ -216,7 +216,7 @@ impl From<EnrichToolError> for rmcp::ErrorData {
 /// type ( `Storage::apply`/`get_node` already return the concrete
 /// `hylla_storage::StorageError`, which is exactly what `Self::Error` is set
 /// to here).
-struct StorageAdapter<'a>(&'a dyn hylla_storage::Storage);
+pub(crate) struct StorageAdapter<'a>(pub(crate) &'a dyn hylla_storage::Storage);
 
 #[async_trait]
 impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
@@ -970,7 +970,7 @@ impl HyllaServer {
     /// The profile this artifact's nodes are asked under: the one it was
     /// ingested under, else the serve's pin. Both present and different is a
     /// refusal, never a silent pick.
-    async fn enrichment_prompt_profile(
+    pub(crate) async fn enrichment_prompt_profile(
         &self,
         artifact: &hylla_model::ArtifactRef,
     ) -> Result<Option<hylla_settings::ProfileName>, EnrichToolError> {

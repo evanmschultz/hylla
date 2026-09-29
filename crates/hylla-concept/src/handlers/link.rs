@@ -59,24 +59,8 @@ struct ResolvedConcept<'a> {
     concept: &'a LinkConcept,
 }
 
-/// The edge kind minted for an accepted pairwise analogy verdict.
-pub const ANALOGOUS_TO: &str = "analogous-to";
-/// The edge kind a demoted (human-curated-lost) candidate is persisted
-/// under — a DIFFERENT kind than [`ANALOGOUS_TO`] so it never collides with
-/// the canonical edge's `(from, to, kind)` identity triple, matching
-/// [`crate::mint::MintedEdges`]'s "retained, never discarded" contract.
-pub const ANALOGOUS_TO_CANDIDATE: &str = "analogous-to-candidate";
-/// The fixed corpus-scope version every analogy edge is written at — COMMITTED
-/// band 1 (`1 * SCALE`), same idempotent-re-run rationale as
-/// `handlers::submit::CONCEPT_VERSION`.
-///
-/// **BC1 (DL-18/DL-25): committed-band, never raw band-0.** A raw `Snapshot(1)`
-/// is `is_working()`-true (`1 % SCALE != 0`) and a reconcile / GDD residue sweep
-/// could destroy these analogy edges as stranded working state. `Snapshot::SCALE`
-/// is committed-by-construction. Raw committed literal (not
-/// `Snapshot::committed(1)`) for the same fixed-band/const reason spelled out on
-/// `CONCEPT_VERSION`.
-const ANALOGY_VERSION: hylla_model::Snapshot = hylla_model::Snapshot(hylla_model::Snapshot::SCALE);
+pub use crate::handlers::verdict::{ANALOGOUS_TO, ANALOGOUS_TO_CANDIDATE};
+use crate::handlers::verdict::ANALOGY_VERSION;
 
 /// Counts describing what [`link_corpus`] did.
 ///

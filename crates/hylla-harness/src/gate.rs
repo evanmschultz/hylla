@@ -139,6 +139,15 @@ pub enum GateError {
         tool: String,
     },
 
+    /// A kept tool takes the spawn's route, and the [`SpawnScope`] binds no
+    /// route or a blank one. Minting it unpinned would let the agent name any
+    /// route, and so any model's threshold.
+    #[error("kept tool `{tool}` takes the spawn's route but the spawn scope binds none")]
+    UnboundRouteTool {
+        /// The kept route-shaped tool.
+        tool: String,
+    },
+
     /// The spawn scope binds one node, but no tool the ceiling keeps declares a
     /// top-level `node_id` to pin it to. The binding would then bind nothing, so
     /// a one-node agent would run under a limit nobody applied.
@@ -711,9 +720,18 @@ const ARG_CALLER_ID: &str = "caller_id";
 /// (`hylla_submit_concepts`): a band `N`, not a raw snapshot. Left open, the
 /// agent chooses the version its writes carry.
 const ARG_EDGE_VERSION: &str = "edge_version";
+/// Wire arg name of the agent type the spawn's route is keyed by. Pinned so a
+/// write that depends on who wrote it (a verdict held to its judge's
+/// threshold) names the route that really ran, never one the agent picks.
+const ARG_SPAWN_AGENT_TYPE: &str = "spawn_agent_type";
+/// Wire arg name of the model the spawn's route runs, pinned for the same
+/// reason as [`ARG_SPAWN_AGENT_TYPE`].
+const ARG_SPAWN_MODEL: &str = "spawn_model";
+/// The route pair, each pinned wherever a kept tool declares it.
+const ROUTE_ARGS: [&str; 2] = [ARG_SPAWN_AGENT_TYPE, ARG_SPAWN_MODEL];
 /// Every arg a mint pins from the [`SpawnScope`] — the exact set
 /// [`AuthorityAdmission`] admits and [`verify_authority_pins`] re-checks.
-const SCOPE_PINNED: [&str; 8] = [
+const SCOPE_PINNED: [&str; 10] = [
     ARG_ARTIFACT_ID,
     ARG_BRANCH,
     ARG_VERSION_PIN,
@@ -722,6 +740,8 @@ const SCOPE_PINNED: [&str; 8] = [
     ARG_NODE_ID,
     ARG_CALLER_ID,
     ARG_EDGE_VERSION,
+    ARG_SPAWN_AGENT_TYPE,
+    ARG_SPAWN_MODEL,
 ];
 
 /// `hylla serve --artifact-id` (the CLI spelling of [`ARG_ARTIFACT_ID`]).
@@ -794,6 +814,20 @@ pub struct SpawnScope {
     /// item 1). `None` pins neither: a read tool's `node_id` is then the agent's
     /// to choose.
     pub node: Option<NodeScope>,
+    /// The route the spawn runs under. `Some` pins `spawn_agent_type` and
+    /// `spawn_model` on every kept tool declaring them; `None` with such a tool
+    /// kept refuses ([`GateError::UnboundRouteTool`]).
+    pub route: Option<RouteScope>,
+}
+
+/// The route half of a [`SpawnScope`]: the agent type the step declared, and
+/// the model its route runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteScope {
+    /// The `agent_routes` key the spawn was routed by (non-blank).
+    pub agent_type: String,
+    /// The model that route runs (non-blank).
+    pub model: String,
 }
 
 /// The node half of a [`SpawnScope`].
@@ -1026,6 +1060,7 @@ pub fn compile_authority_overlay(
     pin_card_tools(scope, upstream, &kept, &mut overlay)?;
     pin_node_tools(scope, upstream, &kept, &mut overlay)?;
     pin_edge_version(scope, upstream, &kept, &mut overlay)?;
+    pin_route_tools(scope, upstream, &kept, &mut overlay)?;
 
     let merged = merge(base, &overlay)?;
     validate(&merged, upstream).map_err(|errs| GateError::SchemaDrift(join_drift(&errs)))?;
@@ -1116,6 +1151,46 @@ fn pin_node_tools(
             node_id: node.node_id.clone(),
         })
     }
+}
+
+/// Pin the scope's route on every KEPT tool declaring a top-level
+/// [`ARG_SPAWN_AGENT_TYPE`] or [`ARG_SPAWN_MODEL`], each arg the tool declares.
+///
+/// # Errors
+/// [`GateError::UnboundRouteTool`] when such a tool is kept and the scope binds
+/// no route, or a blank one.
+fn pin_route_tools(
+    scope: &SpawnScope,
+    upstream: &[ToolDef],
+    kept: &BTreeSet<String>,
+    overlay: &mut Policy,
+) -> Result<(), GateError> {
+    for tool in upstream.iter().filter(|tool| kept.contains(&tool.name)) {
+        let declared: Vec<&'static str> = ROUTE_ARGS
+            .into_iter()
+            .filter(|arg| schema_has_arg(&tool.input_schema, arg))
+            .collect();
+        if declared.is_empty() {
+            continue;
+        }
+        let route = scope
+            .route
+            .as_ref()
+            .filter(|r| !r.agent_type.trim().is_empty() && !r.model.trim().is_empty())
+            .ok_or_else(|| GateError::UnboundRouteTool {
+                tool: tool.name.clone(),
+            })?;
+        let args = &mut overlay.tools.entry(tool.name.clone()).or_default().args;
+        for arg in declared {
+            let value = if arg == ARG_SPAWN_AGENT_TYPE {
+                &route.agent_type
+            } else {
+                &route.model
+            };
+            args.insert(arg.to_string(), ArgPolicy::Pin(json!(value)));
+        }
+    }
+    Ok(())
 }
 
 /// Pin the scope's committed band on every KEPT tool declaring a top-level
@@ -1962,6 +2037,7 @@ mod tests {
             snapshot: SnapshotPin::Concrete(n),
             card: None,
             node: None,
+            route: None,
         }
     }
 
@@ -2579,6 +2655,96 @@ mod tests {
             snapshot: SnapshotPin::Concrete(n),
             card: None,
             node: None,
+            route: None,
+        }
+    }
+
+    /// A judge ceiling keeping one tool that takes the spawn's route.
+    fn route_base() -> Policy {
+        serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": { "hylla_submit_concept_verdict": { "presence": "keep" } }
+        }))
+        .unwrap()
+    }
+
+    fn route_upstream() -> Vec<ToolDef> {
+        vec![ToolDef::new(
+            "hylla_submit_concept_verdict",
+            None,
+            json!({
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "spawn_agent_type": {"type": "string"},
+                    "spawn_model": {"type": "string"},
+                    "confidence": {"type": "number"}
+                },
+                "required": ["artifact_id", "branch", "spawn_agent_type", "spawn_model"]
+            }),
+        )]
+    }
+
+    /// A route-bound scope pins the agent type and model the spawn really runs
+    /// under, and the pins persist through the free-text refusal; with no
+    /// route, or a blank one, a kept route tool refuses rather than leaving the
+    /// agent to name the model its verdict is held to.
+    #[tokio::test]
+    async fn route_scope_pins_the_spawns_own_route() {
+        let scope = SpawnScope {
+            route: Some(RouteScope {
+                agent_type: "concept-judge".into(),
+                model: "sonnet".into(),
+            }),
+            ..scope_snap(3)
+        };
+        let c = compile_authority_overlay(&scope, &route_base(), &route_upstream()).unwrap();
+        let args = &c.overlay.tools["hylla_submit_concept_verdict"].args;
+        assert_eq!(args["spawn_agent_type"], ArgPolicy::Pin(json!("concept-judge")));
+        assert_eq!(args["spawn_model"], ArgPolicy::Pin(json!("sonnet")));
+        assert!(!args.contains_key("confidence"), "only scope args are pinned");
+
+        let (_tmp, run) = seeded().await;
+        let gate = mint_and_seed(
+            &run,
+            "route-mint",
+            &route_base(),
+            Some(&c.overlay),
+            UpstreamCommand {
+                command: "hylla".into(),
+                args: vec!["serve".into()],
+                env: vec![],
+            },
+            "hylla",
+            &program(),
+        )
+        .await
+        .expect("admitted route pins persist");
+        let loaded = load_mint(&gate.record_path).await.unwrap();
+        verify_authority_pins(&scope, &route_base(), &route_upstream(), &loaded)
+            .expect("the persisted route pins match the scope");
+
+        for route in [
+            None,
+            Some(RouteScope {
+                agent_type: "concept-judge".into(),
+                model: " ".into(),
+            }),
+        ] {
+            let err = compile_authority_overlay(
+                &SpawnScope {
+                    route,
+                    ..scope_snap(3)
+                },
+                &route_base(),
+                &route_upstream(),
+            )
+            .expect_err("no route to pin");
+            assert!(
+                matches!(&err, GateError::UnboundRouteTool { tool } if tool == "hylla_submit_concept_verdict"),
+                "{err:?}"
+            );
         }
     }
 

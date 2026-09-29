@@ -938,6 +938,7 @@ mod tests {
             names,
             [
                 "concept",
+                "concept-judge",
                 "enrichment",
                 "gdd-editor",
                 "orchestrator",

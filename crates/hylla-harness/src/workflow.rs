@@ -61,7 +61,8 @@ use hylla_workflow::{
 use crate::adapters::{AdapterError, HarnessKind, SeedFile, adapter_for};
 use crate::deny::BuiltinDenySet;
 use crate::gate::{
-    CardScope, GateError, NodeScope, Policy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
+    CardScope, GateError, NodeScope, Policy, RouteScope, SnapshotPin, SpawnScope, ToolDef,
+    UpstreamCommand,
     compile_authority_overlay, load_mint, materialize_authority_upstream, mint_and_seed,
     verify_authority_pins, verify_upstream_authority,
 };
@@ -503,6 +504,10 @@ async fn spawn_one(
             agent_id: route.agent_id.clone(),
         }),
         node: route.node.clone(),
+        route: Some(RouteScope {
+            agent_type: req.agent_type.clone(),
+            model: route.model.clone(),
+        }),
     };
     let compiled = compile_authority_overlay(&scope, &route.base_policy, &route.pin_tools)
         .map_err(as_spawn)?;
