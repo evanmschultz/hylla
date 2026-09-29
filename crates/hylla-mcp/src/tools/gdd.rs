@@ -1115,7 +1115,7 @@ pub(crate) enum GddToolError {
     /// self-refuse on the second edit (the guard then probes `head_band`), AND
     /// orphan the band-`band` rows below the head. Fail LOUD to `hylla_gdd_abandon`
     /// (discard the orphan, restoring committed head) — never a silent misreport.
-    /// V7 reconcile is the machine backstop; this is the interim caller-facing gate.
+    /// Ingest refuses on the orphan too and never sweeps it (SPEC INV-077).
     #[error(
         "stranded GDD working band {band} on {artifact}@{branch} sits BEHIND committed \
          head band {head_band} ({rows} orphaned row(s)) — resume cannot continue a band \
@@ -2294,8 +2294,8 @@ impl HyllaServer {
     /// that claims first revokes-and-refuses while the sibling reads its in-flight
     /// claim and proceeds. That is OUT of the ratified single-writer-per-serve model
     /// (HYLLA.md §14.1: ONE stdio serve per agent, requests SEQUENTIAL; cross-process
-    /// concurrency on one band is the V7 reconcile sweep's job, not this in-process
-    /// gate). Under that model (sequential first edits) the gate is exact: each
+    /// concurrency on one band is not this in-process gate's job, and nothing
+    /// else guards it today). Under that model (sequential first edits) the gate is exact: each
     /// refuses until a resume|abandon lands.
     ///
     /// [`gdd_adopted_bands`]: crate::HyllaServer::gdd_adopted_bands
@@ -2375,8 +2375,8 @@ impl HyllaServer {
     /// only BOUND-vs-BOUND — an UNBOUND serve ([`Self::enforce_write_session`]
     /// returns [`SessionPinGuard::inert`], no identity to compare) still clears a
     /// pin a rival BOUND serve holds. That is the cross-process leg (two
-    /// independently spawned serves on one settings.db), which is V7 reconcile's job,
-    /// not this in-process gate; a MVP single-serve-per-agent deployment (HYLLA.md
+    /// independently spawned serves on one settings.db), which this in-process
+    /// gate does not cover; a MVP single-serve-per-agent deployment (HYLLA.md
     /// §14.1) never runs a bound and unbound serve on one band concurrently.
     /// Tracked: DEFERRED.md band-mutating-remedy cross-process gate. Takes NO
     /// file/trust-path arg — resume touches no disk, only session state.
@@ -3070,8 +3070,7 @@ impl HyllaServer {
             // Disk unlink LAST — only after the graph close committed. bage
             // re-checks the drift gate under its per-file lock; an external writer
             // racing the tiny window since `verify_raw_hash` is the file-first
-            // residual every leg tolerates (V7 reconcile backstop), never a
-            // single-writer divergence.
+            // residual every leg tolerates, never a single-writer divergence.
             self.gdd().delete_file(&disk, &expected_raw_hash)?;
 
             Ok(GraphEditOutput {
@@ -4657,7 +4656,7 @@ impl HyllaServer {
         // via `expected_raw_hash`; the commit leg did not). Mirrors the delete
         // leg's decoupled `verify_raw_hash` pre-gate; a mismatch is a LOUD
         // `Drift` reject with ZERO commit/promote. The tiny verify->stage window
-        // is the file-first residual every leg tolerates (V7 reconcile backstop).
+        // is the file-first residual every leg tolerates.
         for sp in &session_paths {
             if let SessionPath::Upsert {
                 rel,
@@ -5763,7 +5762,7 @@ fn git_commit_session(
             // is a LOUD `read` error, NEVER a silent tree removal: the drift gate
             // already confirmed this path exists + matches its `file_raw_hash`, so
             // an absence here is a raced external delete in the verify->stage
-            // window, surfaced (V7 reconcile) rather than laundered into a phantom
+            // window, surfaced rather than laundered into a phantom
             // deletion of a file the session actually wrote.
             SessionPath::Upsert { rel, .. } => {
                 let abs = workdir.join(rel.as_std_path());

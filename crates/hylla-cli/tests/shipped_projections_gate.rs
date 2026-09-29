@@ -17,8 +17,8 @@ use std::time::Duration;
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_harness::{
-    CardScope, GateProgram, NodeScope, Policy, RunDir, SnapshotPin, SpawnScope, ToolDef,
-    UpstreamCommand, compile_authority_overlay, kept_tools, load_mint,
+    CardScope, GateProgram, NodeScope, Policy, RouteScope, RunDir, SnapshotPin, SpawnScope,
+    ToolDef, UpstreamCommand, compile_authority_overlay, kept_tools, load_mint,
     materialize_authority_upstream, mint_and_seed, verify_authority_pins, verify_narrows,
     verify_upstream_authority,
 };
@@ -199,6 +199,10 @@ impl Fixture {
             node: declares("node_id").then(|| NodeScope {
                 node_id: node_id(),
                 caller_id: CALLER.to_owned(),
+            }),
+            route: (declares("spawn_agent_type") || declares("spawn_model")).then(|| RouteScope {
+                agent_type: format!("projection-{name}"),
+                model: "projection-model".to_owned(),
             }),
         };
         let unbound = kept.iter().any(|tool| {

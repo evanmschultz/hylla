@@ -9,8 +9,9 @@
 //! directory behind.
 //!
 //! The `hylla-fusion` retriever plus `tests/fixtures/golden` is the golden-query harness
-//! DL-374 item 4 requires before fusion weights may be called tuned. The committed set is
-//! SMALL and hand-built: it proves the harness measures, not that any weight is good.
+//! DL-374 item 4 requires before fusion weights may be called tuned: a real code fixture
+//! through Hylla's real ingest, judged queries, and [`sweep`] to measure every weight
+//! setting of a declared grid against them.
 
 mod declaration;
 pub mod fusion;
@@ -21,6 +22,7 @@ pub mod prep;
 mod provenance;
 mod retriever;
 pub mod search;
+pub mod sweep;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -32,7 +34,10 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::declaration::{Declaration, check_corpus_path, resolve};
-use crate::retriever::Retriever;
+use crate::judgments::{Qrels, Query};
+use crate::retriever::{Hit, Retriever};
+
+pub use crate::sweep::sweep;
 
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const RUN_FILE: &str = "run.trec";
@@ -89,6 +94,8 @@ pub enum BenchError {
     FusionNotAllowed(String),
     #[error("hylla-fusion retriever: {reason}")]
     Fusion { reason: String },
+    #[error("weight sweep: {reason}")]
+    Sweep { reason: String },
     #[error("retriever kind trec-run requires both `run` and `run_sha256`")]
     RunFileRequired,
     #[error("retriever kind {0:?} reads no run file; `run`/`run_sha256` would be ignored")]
@@ -226,6 +233,9 @@ pub struct Manifest {
     pub embedding_dimension: Option<u32>,
     pub hardware: Hardware,
     pub git: GitRecord,
+    /// What the `hylla-fusion` retriever ingested and how each query ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fusion: Option<fusion::FusionReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,6 +279,46 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Runs the declared benchmark and writes its run directory. `repo` is the tree whose
 /// commit is recorded as the code under test.
 pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord, BenchError> {
+    let (loaded, retriever) = load(declaration)?;
+    // Before the retriever runs: an ingest is too expensive to throw away on a name clash.
+    if run_dir.exists() {
+        return Err(BenchError::RunDirExists(run_dir.to_path_buf()));
+    }
+    let (retriever, fusion) = retriever.prepare(&loaded.queries, &loaded.docs, loaded.depth)?;
+    let provenance = Provenance::now(repo)?;
+    let (trec, report) = score(&loaded, &loaded.retriever_decl.kind, |q| {
+        retriever.retrieve(q, &loaded.docs, loaded.depth)
+    });
+    let manifest = loaded.manifest(loaded.retriever_decl.clone(), fusion, provenance);
+    write_run_dir(run_dir, &manifest, &trec, &report)?;
+    Ok(RunRecord {
+        run_dir: run_dir.to_path_buf(),
+        manifest,
+        metrics: report,
+    })
+}
+
+/// A declaration with every input read, hashed and cross-checked: everything a run
+/// consumes, validated before anything is written.
+pub(crate) struct Loaded {
+    pub name: String,
+    pub declaration: InputRecord,
+    pub corpus_root: PathBuf,
+    pub files: Vec<FileHash>,
+    pub docs: BTreeMap<String, Vec<u8>>,
+    pub queries: Vec<Query>,
+    pub queries_record: InputRecord,
+    pub qrels: Qrels,
+    pub qrels_record: InputRecord,
+    pub retriever_decl: RetrieverDecl,
+    pub depth: usize,
+    pub metric_specs: Vec<metrics::Metric>,
+    pub metrics: Vec<String>,
+    pub models: Vec<ModelId>,
+    pub embedding_dimension: Option<u32>,
+}
+
+pub(crate) fn load(declaration: &Path) -> Result<(Loaded, Retriever), BenchError> {
     // Canonical, so every path recorded in the manifest is absolute and means the same
     // thing whatever directory the run was launched from.
     let declaration = &std::fs::canonicalize(declaration).map_err(|source| BenchError::Io {
@@ -304,13 +354,14 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
     let mut retriever_decl = decl.retriever;
     retriever_decl.run = retriever_decl.run.map(|p| resolve(base, &p));
     if let Some(fusion) = retriever_decl.fusion.as_mut() {
-        fusion.links = fusion.links.as_ref().map(|p| resolve(base, p));
+        fusion.ingest.route = fusion.ingest.route.as_ref().map(|p| resolve(base, p));
     }
-    let links = retriever_decl
+    let route = retriever_decl
         .fusion
         .as_ref()
-        .and_then(|f| f.links.as_deref());
-    let retriever = Retriever::from_decl(&retriever_decl, retriever_decl.run.as_deref(), links)?;
+        .and_then(|f| f.ingest.route.as_deref());
+    let retriever = Retriever::from_decl(&retriever_decl, retriever_decl.run.as_deref(), route)?;
+    retriever.check_declaration(&decl.models, decl.embedding_dimension, decl.depth)?;
 
     let corpus_root = resolve(base, &decl.corpus.root);
     let docs = verify_corpus(&corpus_root, &decl.corpus.files)?;
@@ -323,83 +374,119 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
     let qrels = judgments::parse_qrels(&qrels_path, &qrels_text)?;
     judgments::cross_check(&queries, &qrels, |d| docs.contains_key(d))?;
     retriever.check(&queries, &docs)?;
-    let retriever = retriever.prepare(&queries, &docs, decl.depth)?;
 
-    if run_dir.exists() {
-        return Err(BenchError::RunDirExists(run_dir.to_path_buf()));
+    let loaded = Loaded {
+        name: decl.name,
+        declaration: InputRecord {
+            path: declaration.to_path_buf(),
+            sha256: sha256_hex(&decl_bytes),
+        },
+        corpus_root,
+        files: decl.corpus.files,
+        docs,
+        queries,
+        queries_record: InputRecord {
+            path: queries_path,
+            sha256: sha256_hex(queries_text.as_bytes()),
+        },
+        qrels,
+        qrels_record: InputRecord {
+            path: qrels_path,
+            sha256: sha256_hex(qrels_text.as_bytes()),
+        },
+        retriever_decl,
+        depth: decl.depth,
+        metric_specs,
+        metrics: decl.metrics,
+        models: decl.models,
+        embedding_dimension: decl.embedding_dimension,
+    };
+    Ok((loaded, retriever))
+}
+
+/// When, where and on which commit a run happened.
+pub(crate) struct Provenance {
+    pub started_at: String,
+    pub hardware: Hardware,
+    pub git: GitRecord,
+}
+
+impl Provenance {
+    pub(crate) fn now(repo: &Path) -> Result<Self, BenchError> {
+        let started_at =
+            OffsetDateTime::now_utc()
+                .format(&Rfc3339)
+                .map_err(|e| BenchError::Provenance {
+                    what: "clock".into(),
+                    reason: e.to_string(),
+                })?;
+        Ok(Self {
+            started_at,
+            hardware: provenance::hardware()?,
+            git: provenance::git(repo)?,
+        })
     }
-    let started_at =
-        OffsetDateTime::now_utc()
-            .format(&Rfc3339)
-            .map_err(|e| BenchError::Provenance {
-                what: "clock".into(),
-                reason: e.to_string(),
-            })?;
-    let hardware = provenance::hardware()?;
-    let git = provenance::git(repo)?;
+}
 
+impl Loaded {
+    pub(crate) fn manifest(
+        &self,
+        retriever: RetrieverDecl,
+        fusion: Option<fusion::FusionReport>,
+        provenance: Provenance,
+    ) -> Manifest {
+        Manifest {
+            name: self.name.clone(),
+            started_at: provenance.started_at,
+            declaration: self.declaration.clone(),
+            corpus: CorpusRecord {
+                root: self.corpus_root.clone(),
+                files: self.files.clone(),
+            },
+            queries: self.queries_record.clone(),
+            qrels: self.qrels_record.clone(),
+            retriever,
+            depth: self.depth,
+            metrics: self.metrics.clone(),
+            models: self.models.clone(),
+            embedding_dimension: self.embedding_dimension,
+            hardware: provenance.hardware,
+            git: provenance.git,
+            fusion,
+        }
+    }
+}
+
+/// The ONE scorer: every retriever's ranked lists, every sweep point, go through here.
+pub(crate) fn score(
+    loaded: &Loaded,
+    tag: &str,
+    hits_of: impl Fn(&Query) -> Vec<Hit>,
+) -> (String, MetricsReport) {
     let mut trec = String::new();
     let mut per_query: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
     let mut sums: BTreeMap<String, f64> = BTreeMap::new();
-    for q in &queries {
-        let hits = retriever.retrieve(q, &docs, decl.depth);
+    for q in &loaded.queries {
+        let hits = hits_of(q);
         for h in &hits {
-            let _ = writeln!(
-                trec,
-                "{} Q0 {} {} {} {}",
-                q.id, h.doc, h.rank, h.score, retriever_decl.kind
-            ); // writing to a String cannot fail
+            let _ = writeln!(trec, "{} Q0 {} {} {} {tag}", q.id, h.doc, h.rank, h.score); // writing to a String cannot fail
         }
         let ranked: Vec<&str> = hits.iter().map(|h| h.doc.as_str()).collect();
-        let judged = &qrels[&q.id];
+        let judged = &loaded.qrels[&q.id];
         let scores = per_query.entry(q.id.clone()).or_default();
-        for m in &metric_specs {
+        for m in &loaded.metric_specs {
             let v = metrics::score(m, &ranked, judged);
             scores.insert(m.name.clone(), v);
             *sums.entry(m.name.clone()).or_default() += v;
         }
     }
-    let n = queries.len();
+    let n = loaded.queries.len();
     let report = MetricsReport {
         query_count: n,
         mean: sums.into_iter().map(|(k, s)| (k, s / n as f64)).collect(),
         per_query,
     };
-
-    let manifest = Manifest {
-        name: decl.name,
-        started_at,
-        declaration: InputRecord {
-            path: declaration.to_path_buf(),
-            sha256: sha256_hex(&decl_bytes),
-        },
-        corpus: CorpusRecord {
-            root: corpus_root,
-            files: decl.corpus.files,
-        },
-        queries: InputRecord {
-            path: queries_path,
-            sha256: sha256_hex(queries_text.as_bytes()),
-        },
-        qrels: InputRecord {
-            path: qrels_path,
-            sha256: sha256_hex(qrels_text.as_bytes()),
-        },
-        retriever: retriever_decl,
-        depth: decl.depth,
-        metrics: decl.metrics,
-        models: decl.models,
-        embedding_dimension: decl.embedding_dimension,
-        hardware,
-        git,
-    };
-
-    write_run_dir(run_dir, &manifest, &trec, &report)?;
-    Ok(RunRecord {
-        run_dir: run_dir.to_path_buf(),
-        manifest,
-        metrics: report,
-    })
+    (trec, report)
 }
 
 /// Reads every declared file and refuses the first whose bytes differ from the declared
@@ -430,7 +517,7 @@ fn verify_corpus(root: &Path, files: &[FileHash]) -> Result<BTreeMap<String, Vec
     Ok(docs)
 }
 
-fn write_run_dir(
+pub(crate) fn write_run_dir(
     run_dir: &Path,
     manifest: &Manifest,
     trec: &str,
@@ -469,6 +556,6 @@ fn write_run_dir(
 
 /// These records hold only strings, numbers and string-keyed maps, for which serde_json
 /// serialization has no failure path.
-fn pretty<T: Serialize>(v: &T) -> String {
+pub(crate) fn pretty<T: Serialize>(v: &T) -> String {
     serde_json::to_string_pretty(v).expect("plain-data record serializes")
 }

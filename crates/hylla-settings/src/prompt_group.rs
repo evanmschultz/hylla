@@ -26,7 +26,9 @@ use time::OffsetDateTime;
 
 use crate::prompt_profile::{commit, profiles_naming, stored_description};
 use crate::prompt_seed::shipped_layer_on;
-use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
+use crate::retry::{
+    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
+};
 use crate::util::{self, Listing, list_drained};
 use crate::{ComponentSeed, Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
@@ -156,12 +158,13 @@ impl SettingsDb {
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
         let params = vec![Value::Text(name.as_str().to_string()), Value::Text(now)];
-        let inserted = execute_with_lock_retry(
+        let inserted = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "INSERT INTO prompt_groups (name, updated_at)
                      VALUES (?1, ?2)
-                     ON CONFLICT(name) DO NOTHING",
+                     ON CONFLICT(name) DO NOTHING
+                     RETURNING name",
                     params.clone(),
                 )
             },
@@ -200,11 +203,15 @@ impl SettingsDb {
         {
             return Err(GroupCreateError::AlreadyExists { name: name.clone() });
         }
-        let inserted = tx
-            .execute(
+        // The inserted row is counted from RETURNING, not the connection's
+        // count: the handle is shared, so another task's statement can replace
+        // that count between this step and the read.
+        let mut returned = tx
+            .query(
                 "INSERT INTO prompt_groups (name, description, updated_at)
                  VALUES (?1, ?2, ?3)
-                 ON CONFLICT(name) DO NOTHING",
+                 ON CONFLICT(name) DO NOTHING
+                 RETURNING name",
                 [
                     Value::Text(name.as_str().to_string()),
                     Value::Text(description.as_str().to_string()),
@@ -213,6 +220,10 @@ impl SettingsDb {
             )
             .await
             .seal()?;
+        let mut inserted = 0;
+        while returned.next().await.seal()?.is_some() {
+            inserted += 1;
+        }
         // A refusal drops the transaction open, which rolls it back.
         created(name, inserted)?;
         commit(tx).await?;
@@ -235,10 +246,11 @@ impl SettingsDb {
             Value::Text(description.as_str().to_string()),
             Value::Text(now),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "UPDATE prompt_groups SET description = ?2, updated_at = ?3 WHERE name = ?1",
+                self.conn().query(
+                    "UPDATE prompt_groups SET description = ?2, updated_at = ?3 WHERE name = ?1
+                     RETURNING name",
                     params.clone(),
                 )
             },

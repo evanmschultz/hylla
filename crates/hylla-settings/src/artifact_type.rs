@@ -13,7 +13,9 @@ use libsql::{Row, Transaction, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
-use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
+use crate::retry::{
+    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
+};
 use crate::seed::{
     Conffile, SeedRow, ShippedDifference, canonical_hash, conffile_verdict, record_shipped,
     seed_rows, shipped_row_id, unreadable,
@@ -506,10 +508,11 @@ impl SettingsDb {
         artifact_type: &ProfileName,
     ) -> Result<bool, SettingsError> {
         let params = vec![Value::Text(artifact_type.as_str().to_owned())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM artifact_type_default_prompt WHERE artifact_type = ?1",
+                self.conn().query(
+                    "DELETE FROM artifact_type_default_prompt WHERE artifact_type = ?1
+                     RETURNING artifact_type",
                     params.clone(),
                 )
             },

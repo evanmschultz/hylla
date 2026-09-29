@@ -361,8 +361,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         | IngestError::ReadCheckpoint(source)
         | IngestError::ReadCheckpointBase(source)
         | IngestError::CheckpointApply(source)
-        | IngestError::CheckpointFinalize(source)
-        | IngestError::Reconcile(source) => FeError::Storage(source),
+        | IngestError::CheckpointFinalize(source) => FeError::Storage(source),
         other => FeError::Storage(StorageError::Backend(Box::new(other))),
     }
 }

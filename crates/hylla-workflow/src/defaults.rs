@@ -27,9 +27,10 @@ use crate::def::{CompositeError, CompositeLibrary, Graph, Node, PromptKey, Workf
 use crate::validate::{ValidationError, validate};
 
 /// Our shipped default workflow definitions.
-const SHIPPED_DEFINITIONS: [&str; 2] = [
+const SHIPPED_DEFINITIONS: [&str; 3] = [
     include_str!("../definitions/workflows/plan-build-review.json"),
     include_str!("../definitions/workflows/enrich.json"),
+    include_str!("../definitions/workflows/concepts.json"),
 ];
 
 /// Prompt bodies DELIVERED VERBATIM as a spawned agent's task text.

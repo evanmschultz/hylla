@@ -6,8 +6,11 @@
 //! install that never changed it. Every value a query ran with is reported with
 //! where it came from, so a caller can tell a shipped default from a declaration.
 //!
-//! **DECLARED DEFAULTS, NOT TUNED VALUES.** No golden query set has measured these
-//! numbers (DL-374 item 4); `hylla-bench`'s golden harness is where that happens.
+//! **DECLARED DEFAULTS, MEASURED BUT NOT TUNED.** `hylla-bench`'s golden harness
+//! measures the leg weights and hop decay against judged queries (DL-374 item 4,
+//! `docs/evidence/benchmarks/golden-fusion/`). On its one 40-query set, the point
+//! chosen on either half scored below them on the other half; a set that small
+//! cannot tune them.
 
 use std::num::NonZeroU32;
 
@@ -317,5 +320,37 @@ mod tests {
         ));
         assert_eq!(validate("query.weights.keyword", &json!(0)).unwrap(), 0.0);
         assert_eq!(validate("query.k", &json!(1)).unwrap(), 1.0);
+    }
+
+    /// The golden benchmark's `openrouter.json` is the measured "shipped defaults"
+    /// point. A default moved here without it would leave the published numbers
+    /// describing values no install runs.
+    #[test]
+    fn the_golden_benchmark_measures_exactly_the_shipped_defaults() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../hylla-bench/tests/fixtures/golden/openrouter.json");
+        let decl: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read the golden declaration"))
+                .expect("parse the golden declaration");
+        let fusion = &decl["retriever"]["fusion"];
+        for (key, field) in [
+            ("query.weights.keyword", &fusion["keyword_weight"]),
+            ("query.weights.vector", &fusion["vector_weight"]),
+            ("query.weights.graph", &fusion["graph_weight"]),
+            ("query.weights.graph_hop_decay", &fusion["graph_hop_decay"]),
+            ("query.k", &fusion["k"]),
+            ("query.graph.max_hops", &fusion["graph"]["max_hops"]),
+            ("query.graph.max_nodes", &fusion["graph"]["max_nodes"]),
+            ("query.graph.seed_count", &fusion["graph"]["seed_count"]),
+        ] {
+            let declared = field
+                .as_f64()
+                .unwrap_or_else(|| panic!("{key}: {field} in {}", path.display()));
+            assert_eq!(
+                declared,
+                spec(key).expect("known key").default,
+                "{key}: the golden benchmark measures a value the query surface does not ship"
+            );
+        }
     }
 }

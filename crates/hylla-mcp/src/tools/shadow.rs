@@ -316,8 +316,8 @@ impl HyllaServer {
 
         // BC1: copies land at committed band 1 (`SCALE`), NOT a raw band-0
         // `Snapshot::new(1)`. A raw sub-`SCALE` value on a committed graph is
-        // what `reconcile_working_band` DESTROYS as working residue on the
-        // next ingest (DL-18/DL-25). Band is a FIXED compile-time const `1`, so
+        // legacy-shaped, and every new write refuses it (DL-18/DL-25). Band is
+        // a FIXED compile-time const `1`, so
         // the const-literal `Snapshot(Snapshot::SCALE)` (== `committed(1)`) is
         // used rather than the fallible `committed(1)?` — a literal `1` can
         // never overflow, so the fallible form only adds a structurally-dead
@@ -530,10 +530,10 @@ impl HyllaServer {
 
         // The merge lands as ONE new COMMITTED version on the live branch: the
         // band just past every existing live window, so each merged node closes
-        // its prior row (real time-travel) at a committed `SCALE` boundary. The
-        // old raw `v.value() + 1` minted a WORKING-band snapshot (`N*SCALE + 1`)
-        // on a committed graph — which `reconcile_working_band` DESTROYS on the
-        // next ingest, stranding the merged edges (F1 data loss). A shadow merge
+        // its prior row (real time-travel) at a committed `SCALE` boundary. A
+        // raw `v.value() + 1` would mint a WORKING-band snapshot (`N*SCALE + 1`)
+        // on a committed graph, which reads as an open edit session that blocks
+        // every ingest and that an abandon deletes (F1 data loss). A shadow merge
         // is a graph mutation, NEVER a GDD edit session, so it commits. On a
         // legacy raw sub-`SCALE` live graph (band 0) this yields `committed(1)`,
         // still forward of every raw prior.

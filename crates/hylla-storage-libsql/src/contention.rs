@@ -142,12 +142,12 @@ enum Failure {
     Other,
 }
 
-/// Masks to the PRIMARY result code so extended forms (`SQLITE_BUSY_SNAPSHOT`,
+/// Reads the PRIMARY result code so extended forms (`SQLITE_BUSY_SNAPSHOT`,
 /// `SQLITE_BUSY_TIMEOUT`, `SQLITE_LOCKED_SHAREDCACHE`, …) classify with their
 /// family.
 fn classify(err: &LibsqlError) -> Failure {
     match err {
-        LibsqlError::Backend(source) => match source.sqlite_code().map(|code| code & 0xff) {
+        LibsqlError::Backend(source) => match source.code().map(|code| code.primary) {
             Some(5 | 6) => Failure::Lock,
             Some(0 | 100 | 101) => Failure::LostCode,
             _ => Failure::Other,
@@ -251,10 +251,34 @@ mod tests {
         for code in [0, 100, 101] {
             assert_eq!(classify(&failure(code)), Failure::LostCode, "code {code}");
         }
-        for code in [1, 11, 19, 787, 2067] {
+        // -251 masks to primary 5 and -256 to 0: only the sign keeps a
+        // driver-internal marker from reading as a lock or a lost code.
+        for code in [1, 11, 19, 787, 2067, -1, -251, -256] {
             assert_eq!(classify(&failure(code)), Failure::Other, "code {code}");
         }
         assert_eq!(classify(&drift()), Failure::Other);
+    }
+
+    /// The classifiers read the pair, so the split is the contract the driver
+    /// seam must honour.
+    #[test]
+    fn a_driver_code_splits_into_its_primary_family_and_extended_kind() {
+        use crate::SqliteCode;
+        for (extended, primary) in [(5, 5), (261, 5), (517, 5), (262, 6), (1555, 19), (2067, 19)] {
+            assert_eq!(
+                SqliteCode::of(&libsql::Error::SqliteFailure(extended, "x".into())),
+                Some(SqliteCode { primary, extended }),
+                "{extended}"
+            );
+        }
+        for marker in [-1, -251, -256] {
+            assert_eq!(
+                SqliteCode::of(&libsql::Error::SqliteFailure(marker, "x".into())),
+                None,
+                "{marker}"
+            );
+        }
+        assert_eq!(SqliteCode::of(&libsql::Error::Misuse("x".into())), None);
     }
 
     /// The observed ordering: the loser's attempt fails with a code a
@@ -292,7 +316,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 4);
         assert!(
-            matches!(err, LibsqlError::Backend(ref e) if e.sqlite_code() == Some(100)),
+            matches!(err, LibsqlError::Backend(ref e) if e.code().map(|code| code.primary) == Some(100)),
             "{err:?}"
         );
     }
@@ -308,7 +332,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 1);
         assert!(
-            matches!(err, LibsqlError::Backend(ref e) if e.sqlite_code() == Some(101)),
+            matches!(err, LibsqlError::Backend(ref e) if e.code().map(|code| code.primary) == Some(101)),
             "{err:?}"
         );
     }
@@ -327,7 +351,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 2);
         assert!(
-            matches!(err, LibsqlError::Backend(ref e) if e.sqlite_code() == Some(19)),
+            matches!(err, LibsqlError::Backend(ref e) if e.code().map(|code| code.primary) == Some(19)),
             "{err:?}"
         );
     }

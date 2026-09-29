@@ -3,109 +3,142 @@
 //!
 //! [`hylla_model::Cursor`] is deliberately an opaque newtype (see its own
 //! module doc): only the adapter that produced a token may interpret it.
-//! This adapter's resume key mirrors the `ORDER BY` clause `reads.rs` uses
-//! for pagination — a single `node_id` for nodes, and the composite
-//! `(from_id, to_id, edge_family, relation_kind)` identity tuple for edges —
-//! so a page's
-//! `next_cursor` always resumes exactly where the previous page's ordering
-//! left off (SPEC §1.1.22 NO SILENT CAPS: `truncated` + `next_cursor` must
-//! actually let a caller walk the rest of the result set).
+//! A token carries EVERY key the page's read orders by — the same keys its
+//! stream resumes on — so a page resumes exactly where the previous one left
+//! off (SPEC §1.1.22 NO SILENT CAPS: `truncated` + `next_cursor` must let a
+//! caller walk the whole result set). A token naming only the identity would
+//! skip every later window of that identity in a history read.
 
 use hylla_model::Cursor;
+use libsql::Value;
 
 use crate::LibsqlError;
 
-/// The unit-separator byte (`\x1f`) delimits this token's fields.
-///
-/// Chosen because it is a C0 control character that can never appear inside
-/// a `node_id`/`from_id`/`to_id`/`edge_family`/`relation_kind` string (all of
-/// those are built from printable path segments and structural identifiers),
-/// so splitting on it is unambiguous without needing to escape the identity
-/// strings themselves. The `relation_kind` field may be the empty-string
-/// sentinel (contains / defines_value_of edges), which the encoding handles.
-const SEP: char = '\u{1f}';
+/// Which read a token belongs to, so one read's token is refused by the
+/// other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResumeKind {
+    /// A `nodes_page` token.
+    Node,
+    /// An `edges_page` token.
+    Edge,
+}
 
-/// The adapter-internal resume position a paged read continues from.
+impl ResumeKind {
+    fn tag(self) -> char {
+        match self {
+            Self::Node => 'n',
+            Self::Edge => 'e',
+        }
+    }
+}
+
+/// The key values of the last row a page returned, in the read's key order.
 ///
-/// Kept as an enum (rather than always encoding the edge tuple) so a node
-/// cursor stays a single short string instead of empty trailing fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ResumeKey {
-    /// Resume after this `node_id`.
-    Node(String),
-    /// Resume after this `(from_id, to_id, edge_family, relation_kind)` edge
-    /// identity. `relation_kind` is the empty-string sentinel for non-
-    /// `depends_on` edges.
-    Edge(String, String, String, String),
+/// Every value is TEXT or INTEGER: those are the only types a key column
+/// holds, and a value of any other type is refused rather than encoded.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResumeKey {
+    kind: ResumeKind,
+    values: Vec<Value>,
 }
 
 impl ResumeKey {
-    /// Encodes this resume position as the opaque [`Cursor`] a `Page`
-    /// carries in its `next_cursor` field.
+    /// # Errors
+    /// [`LibsqlError::CorruptRow`] for a key value that is neither TEXT nor
+    /// INTEGER.
+    pub(crate) fn new(kind: ResumeKind, values: Vec<Value>) -> Result<Self, LibsqlError> {
+        if let Some(bad) = values
+            .iter()
+            .find(|v| !matches!(v, Value::Text(_) | Value::Integer(_)))
+        {
+            return Err(LibsqlError::CorruptRow(format!(
+                "a page key holds {bad:?}, which is neither text nor an integer"
+            )));
+        }
+        Ok(Self { kind, values })
+    }
+
+    /// The values to resume strictly after.
+    pub(crate) fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    /// Encodes this position as the opaque [`Cursor`] a `Page` carries.
+    ///
+    /// Each text is length-prefixed, so no byte it holds can be mistaken for
+    /// a delimiter.
     pub(crate) fn into_cursor(self) -> Cursor {
-        match self {
-            ResumeKey::Node(id) => Cursor::new(format!("n{SEP}{id}")),
-            ResumeKey::Edge(from, to, family, relation) => {
-                Cursor::new(format!("e{SEP}{from}{SEP}{to}{SEP}{family}{SEP}{relation}"))
+        let mut token = String::from(self.kind.tag());
+        for value in &self.values {
+            match value {
+                Value::Text(text) => {
+                    token.push('t');
+                    token.push_str(&text.len().to_string());
+                    token.push(':');
+                    token.push_str(text);
+                }
+                Value::Integer(n) => {
+                    token.push('i');
+                    token.push_str(&n.to_string());
+                    token.push(';');
+                }
+                // `new` admits only the two arms above.
+                Value::Null | Value::Real(_) | Value::Blob(_) => {
+                    unreachable!("ResumeKey::new refuses {value:?}")
+                }
             }
         }
+        Cursor::new(token)
     }
 
-    /// Decodes a cursor previously produced by [`Self::into_cursor`] for a
-    /// node page back into the `node_id` to resume after.
+    /// Decodes a token [`Self::into_cursor`] produced for a `kind` read whose
+    /// keys are `keys`.
     ///
     /// # Errors
-    /// [`LibsqlError::CorruptRow`] if `cursor` was not produced by this
-    /// adapter's node encoding (wrong tag, wrong field count) — a cursor is
-    /// caller-supplied input, so a malformed one is reported loudly rather
-    /// than silently resuming from the wrong position.
-    pub(crate) fn node_id_from(cursor: &Cursor) -> Result<String, LibsqlError> {
-        let raw = cursor.as_str();
-        let mut parts = raw.splitn(2, SEP);
-        match (parts.next(), parts.next()) {
-            (Some("n"), Some(id)) if !id.is_empty() => Ok(id.to_string()),
-            _ => Err(LibsqlError::CorruptRow(format!(
-                "malformed node page cursor: {raw:?}"
-            ))),
-        }
-    }
-
-    /// Decodes a cursor previously produced by [`Self::into_cursor`] for an
-    /// edge page back into the `(from_id, to_id, edge_family, relation_kind)`
-    /// tuple to resume after. `relation_kind` may legitimately be empty (the
-    /// non-`depends_on` sentinel), so only the other three fields are
-    /// non-empty-checked.
-    ///
-    /// # Errors
-    /// [`LibsqlError::CorruptRow`] under the same condition as
-    /// [`Self::node_id_from`].
-    pub(crate) fn edge_key_from(
+    /// [`LibsqlError::CorruptRow`] when the token is not this adapter's, is a
+    /// token of the other read, or does not carry exactly one value of the
+    /// right type per key — a cursor is caller input, and resuming from a
+    /// position it does not state would skip rows or repeat them silently.
+    pub(crate) fn decode(
         cursor: &Cursor,
-    ) -> Result<(String, String, String, String), LibsqlError> {
+        kind: ResumeKind,
+        keys: &[&str],
+    ) -> Result<Self, LibsqlError> {
         let raw = cursor.as_str();
-        let mut parts = raw.split(SEP);
-        match (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) {
-            (Some("e"), Some(from), Some(to), Some(family), Some(relation), None)
-                if !from.is_empty() && !to.is_empty() && !family.is_empty() =>
-            {
-                Ok((
-                    from.to_string(),
-                    to.to_string(),
-                    family.to_string(),
-                    relation.to_string(),
-                ))
+        let corrupt = || LibsqlError::CorruptRow(format!("malformed page cursor: {raw:?}"));
+        let mut rest = raw.strip_prefix(kind.tag()).ok_or_else(corrupt)?;
+        let mut values = Vec::new();
+        while let Some(tag) = rest.chars().next() {
+            let body = &rest[tag.len_utf8()..];
+            match tag {
+                't' => {
+                    let (len, body) = body.split_once(':').ok_or_else(corrupt)?;
+                    let len: usize = len.parse().map_err(|_| corrupt())?;
+                    let text = body.get(..len).ok_or_else(corrupt)?;
+                    values.push(Value::Text(text.to_owned()));
+                    rest = &body[len..];
+                }
+                'i' => {
+                    let (n, body) = body.split_once(';').ok_or_else(corrupt)?;
+                    values.push(Value::Integer(n.parse().map_err(|_| corrupt())?));
+                    rest = body;
+                }
+                _ => return Err(corrupt()),
             }
-            _ => Err(LibsqlError::CorruptRow(format!(
-                "malformed edge page cursor: {raw:?}"
-            ))),
         }
+        let fits = values.len() == keys.len()
+            && values.iter().zip(keys).all(|(value, key)| {
+                if *key == "version_start" {
+                    matches!(value, Value::Integer(_))
+                } else {
+                    matches!(value, Value::Text(_))
+                }
+            });
+        if !fits {
+            return Err(corrupt());
+        }
+        Ok(Self { kind, values })
     }
 }
 
@@ -115,58 +148,83 @@ mod tests {
 
     use super::*;
 
+    const EDGE_KEYS: [&str; 8] = [
+        "scope_kind",
+        "artifact_id",
+        "branch",
+        "from_id",
+        "to_id",
+        "edge_family",
+        "relation_kind",
+        "version_start",
+    ];
+
+    fn text(raw: &str) -> Value {
+        Value::Text(raw.to_owned())
+    }
+
+    /// Every key survives the round trip, including an empty text, a text
+    /// holding the characters the encoding itself uses, and a negative
+    /// integer.
     #[test]
-    fn node_resume_key_round_trips_through_a_cursor() {
-        let cursor = ResumeKey::Node("github.com/me/foo@main/a".to_string()).into_cursor();
-        let decoded = ResumeKey::node_id_from(&cursor).expect("decode");
-        assert_eq!(decoded, "github.com/me/foo@main/a");
+    fn a_resume_key_round_trips_every_key_through_a_cursor() {
+        let values = vec![
+            text("artifact"),
+            text("github.com/me/foo"),
+            text("main"),
+            text("a:1;t2:\u{1f}"),
+            text("b"),
+            text("depends_on"),
+            text(""),
+            Value::Integer(-7),
+        ];
+        let key = ResumeKey::new(ResumeKind::Edge, values.clone()).expect("key");
+        let decoded =
+            ResumeKey::decode(&key.into_cursor(), ResumeKind::Edge, &EDGE_KEYS).expect("decode");
+        assert_eq!(decoded.values(), values.as_slice());
     }
 
     #[test]
-    fn edge_resume_key_round_trips_through_a_cursor() {
-        let cursor = ResumeKey::Edge(
-            "a".to_string(),
-            "b".to_string(),
-            "depends_on".to_string(),
-            "imports".to_string(),
-        )
-        .into_cursor();
-        let decoded = ResumeKey::edge_key_from(&cursor).expect("decode");
-        assert_eq!(
-            decoded,
-            (
-                "a".to_string(),
-                "b".to_string(),
-                "depends_on".to_string(),
-                "imports".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn node_decode_rejects_an_edge_cursor() {
-        let cursor = ResumeKey::Edge(
-            "a".to_string(),
-            "b".to_string(),
-            "depends_on".to_string(),
-            "imports".to_string(),
-        )
-        .into_cursor();
-        let err = ResumeKey::node_id_from(&cursor).unwrap_err();
+    fn one_reads_cursor_is_refused_by_the_other() {
+        let cursor = ResumeKey::new(ResumeKind::Node, vec![text("x")])
+            .expect("key")
+            .into_cursor();
+        let err = ResumeKey::decode(&cursor, ResumeKind::Edge, &["node_id"]).unwrap_err();
         assert!(matches!(err, LibsqlError::CorruptRow(_)));
     }
 
+    /// A cursor from a read keyed differently — a HEAD page's cursor handed to
+    /// a history read, or a scoped one to an unscoped read — is refused rather
+    /// than resumed from a position it does not state.
     #[test]
-    fn edge_decode_rejects_a_node_cursor() {
-        let cursor = ResumeKey::Node("x".to_string()).into_cursor();
-        let err = ResumeKey::edge_key_from(&cursor).unwrap_err();
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+    fn a_cursor_for_other_keys_is_refused() {
+        let cursor = ResumeKey::new(ResumeKind::Node, vec![text("x")])
+            .expect("key")
+            .into_cursor();
+        for keys in [&["node_id", "version_start"][..], &[][..]] {
+            let err = ResumeKey::decode(&cursor, ResumeKind::Node, keys).unwrap_err();
+            assert!(matches!(err, LibsqlError::CorruptRow(_)), "{keys:?}");
+        }
+        let err = ResumeKey::decode(&cursor, ResumeKind::Node, &["version_start"]).unwrap_err();
+        assert!(matches!(err, LibsqlError::CorruptRow(_)), "wrong type");
     }
 
     #[test]
-    fn node_decode_rejects_a_foreign_cursor() {
-        let foreign = Cursor::new("rowid:42");
-        let err = ResumeKey::node_id_from(&foreign).unwrap_err();
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+    fn a_foreign_or_truncated_cursor_is_refused() {
+        for raw in ["rowid:42", "n", "nt5:ab", "nt:ab", "ni12", "nx", "n\u{e9}"] {
+            let decoded = ResumeKey::decode(&Cursor::new(raw), ResumeKind::Node, &["node_id"]);
+            assert!(
+                matches!(decoded, Err(LibsqlError::CorruptRow(_))),
+                "{raw}: {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_value_that_is_neither_text_nor_integer_is_refused() {
+        for bad in [Value::Null, Value::Real(1.0), Value::Blob(vec![1])] {
+            let err = ResumeKey::new(ResumeKind::Node, vec![bad]).unwrap_err();
+            assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        }
     }
 }

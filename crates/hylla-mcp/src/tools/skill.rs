@@ -3881,6 +3881,7 @@ mod tests {
         assert!(
             refused.contains(
                 &crate::authority_gate::WorkingBandPinRefused {
+                    arg: "version_pin",
                     pin: working.value(),
                     band: 1,
                     seq: 1,

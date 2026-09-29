@@ -17,6 +17,9 @@ const DEFAULT_ID: &str = "plan-build-review";
 /// The enrichment entry point. Sorts before [`DEFAULT_ID`].
 const ENRICH_ID: &str = "enrich";
 
+/// The concept entry point. Sorts before [`ENRICH_ID`].
+const CONCEPTS_ID: &str = "concepts";
+
 /// A settings file in its own tempdir: nothing here resolves the platform data
 /// dir, so no test can reach real state.
 async fn fresh_db(dir: &tempfile::TempDir) -> SettingsDb {
@@ -67,7 +70,7 @@ async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
     );
 
     let report = seed_shipped_defaults(&db).await.expect("seed");
-    assert_eq!(report.definitions_inserted, 2);
+    assert_eq!(report.definitions_inserted, 3);
     assert!(report.prompts_inserted >= 9, "{report:?}");
 
     // Listed. Exact, so a definition added without a test stating its entry
@@ -76,7 +79,7 @@ async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
     assert!(!listed.truncated);
     let mut ids: Vec<&str> = listed.items.iter().map(|d| d.id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!(ids, vec![ENRICH_ID, DEFAULT_ID]);
+    assert_eq!(ids, vec![CONCEPTS_ID, ENRICH_ID, DEFAULT_ID]);
 
     // Returned by the settings read and validated by the typed load gate.
     let def = WorkflowDefinition::load_declared(
@@ -183,7 +186,78 @@ async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
     let shipped = shipped_default_definitions().expect("shipped");
     let mut shipped_ids: Vec<&str> = shipped.iter().map(|d| d.id.as_str()).collect();
     shipped_ids.sort_unstable();
-    assert_eq!(shipped_ids, vec![ENRICH_ID, DEFAULT_ID]);
+    assert_eq!(shipped_ids, vec![CONCEPTS_ID, ENRICH_ID, DEFAULT_ID]);
+}
+
+/// The concept process: one extract agent per container, THEN one judge per
+/// queued pair — each a declared fan-out over its own feed, context and route,
+/// so the engine carries no concept vocabulary.
+#[tokio::test]
+async fn the_concept_process_extracts_per_container_then_judges_per_pair() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = fresh_db(&dir).await;
+    seed_shipped_defaults(&db).await.expect("seed");
+    let def = WorkflowDefinition::load_declared(
+        &db,
+        CONCEPTS_ID,
+        &CompositeLibrary::shipped().expect("lib"),
+    )
+    .await
+    .expect("load")
+    .expect("present");
+    validate(&def).expect("the concept process validates");
+
+    let steps: Vec<(&str, &str, &str, &str)> = def
+        .graph
+        .nodes
+        .iter()
+        .map(|n| match n {
+            Node::Agent {
+                id,
+                agent_type,
+                for_each: Some(fe),
+                ..
+            } => (
+                id.as_str(),
+                agent_type.as_str(),
+                fe.feed_tool.as_str(),
+                fe.context_tool.as_str(),
+            ),
+            other => panic!("not a fan-out step: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            (
+                "extract",
+                "concept-extract",
+                "hylla_concept_extract_feed",
+                "hylla_concept_extract_context"
+            ),
+            (
+                "judge",
+                "concept-judge",
+                "hylla_concept_verdict_ready",
+                "hylla_concept_verdict_context"
+            ),
+        ]
+    );
+    assert!(
+        def.graph
+            .edges
+            .iter()
+            .any(|e| e.from == "extract" && e.to == "judge"),
+        "the judge runs after extraction queued its pairs"
+    );
+    for action in ["extract", "judge"] {
+        let key = PromptKey::new("workflow", "concept", action);
+        let body = resolves(&db, &key).await.expect("the step prompt resolves");
+        assert!(
+            !body.contains("⟦HYLLA_CONTENT⟧"),
+            "{action}: a delivered body carries no slot"
+        );
+    }
 }
 
 #[tokio::test]
