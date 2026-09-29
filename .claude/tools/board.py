@@ -7,6 +7,10 @@ board the desktop app and phone see. Nothing is cached or invented locally.
 Card-scoped tools (`hylla_card_get/comment/outcome`) only run on a serve pinned
 to that card, so those calls spawn `hylla serve --card-id --agent-id`.
 
+`--attach PATH` on create, comment, outcome and ask records a file by path,
+size and hash; the file is never copied. Every path is checked before the
+first write.
+
 Archive is the one way a card leaves the board; nothing is deleted. Labels are
 not on the MCP surface, so `--label` is refused loudly rather than faked.
 `list --column` and `search` filter `hylla_board_get` output client-side.
@@ -237,11 +241,14 @@ def render_card(c: dict) -> str:
     if c.get("parent_card_id"):
         lines.append(f"parent: {c['parent_card_id']}")
     lines += ["", c.get("body", "")]
+    lines += attachment_lines(c.get("attachments", []), "- ")
     for e in c.get("comments", []):
         lines.append(f"- comment ({e['author']}): {e['body']}")
+        lines += attachment_lines(e.get("attachments", []), "    ")
     for q in c.get("questions", []):
         state = "OPEN" if q.get("open") else "answered"
         lines.append(f"- question {q['node_id']} [{state}] ({q['author']}): {q.get('title') or q['body']}")
+        lines += attachment_lines(q.get("attachments", []), "    ")
         for a in q.get("answers", []):
             lines.append(f"    answer ({a['author']}): {a['body']}")
     for e in c.get("outcomes", []):
@@ -265,6 +272,30 @@ def read_body(args: argparse.Namespace) -> str:
         ) from e
 
 
+def attach_paths(args: argparse.Namespace) -> list[str]:
+    """`--attach` files as absolute paths, each checked before anything is
+    written: the server records a path, so a relative one would name a
+    different file in the serve's working directory."""
+    paths = []
+    for raw in getattr(args, "attach", None) or []:
+        path = Path(raw).expanduser().resolve()
+        if not path.is_file():
+            raise BoardError(
+                f"--attach {raw}: no readable file there; nothing was written",
+                {"board_py": "attach-missing", "path": str(path)},
+            )
+        paths.append(str(path))
+    return paths
+
+
+def attached_note(paths: list[str]) -> str:
+    return f"; attached {len(paths)} file(s)" if paths else ""
+
+
+def attachment_lines(items: list[dict], indent: str) -> list[str]:
+    return [f"{indent}attachment {a['file_name']} ({a['media_type']}, {a['size']} bytes): {a['path']}" for a in items]
+
+
 def run(args: argparse.Namespace) -> tuple[object, str]:
     """Returns (json payload, human text)."""
     cmd = args.cmd
@@ -272,6 +303,7 @@ def run(args: argparse.Namespace) -> tuple[object, str]:
         raise Unsupported(f"{cmd} --label: cards carry no labels on the MCP surface")
 
     board = Board(args)
+    attach = attach_paths(args)
     if cmd == "tools":
         tools = board.tools()
         return tools, "\n".join(f"{t['name']}: {t.get('description', '')}" for t in tools)
@@ -310,8 +342,10 @@ def run(args: argparse.Namespace) -> tuple[object, str]:
             params["card_id"] = args.id
         if args.parent:
             params["parent_card_id"] = args.parent
+        if attach:
+            params["attachments"] = attach
         out = board.call("hylla_card_create", params)
-        return out, f"created {out['card_id']} in {args.column}"
+        return out, f"created {out['card_id']} in {args.column}" + attached_note(attach)
     if cmd in ("comment", "outcome"):
         tool = f"hylla_card_{cmd}"
         out = board.call(
@@ -319,20 +353,32 @@ def run(args: argparse.Namespace) -> tuple[object, str]:
             {"card_id": args.id, "agent_id": board.author, "body": read_body(args)},
             card=args.id,
         )
-        return out, f"{cmd} {out['node_id']} on {args.id}"
+        if attach:
+            # The pinned write tools take no files, so the files ride the
+            # orchestrator's attach tool onto the node just written.
+            out["attached"] = board.call(
+                "hylla_card_attach",
+                {
+                    "card_key": args.id,
+                    "target_id": out["node_id"],
+                    "author": board.author,
+                    "paths": attach,
+                },
+            )
+        return out, f"{cmd} {out['node_id']} on {args.id}" + attached_note(attach)
     if cmd == "ask":
-        out = board.call(
-            "hylla_question_ask",
-            {
-                "card_id": args.card,
-                "author": board.author,
-                "title": args.title,
-                "body": read_body(args),
-            },
-        )
+        params = {
+            "card_id": args.card,
+            "author": board.author,
+            "title": args.title,
+            "body": read_body(args),
+        }
+        if attach:
+            params["attachments"] = attach
+        out = board.call("hylla_question_ask", params)
         n = out.get("notify") or {}
         note = n.get("status", "?") + (f" ({n['error']})" if n.get("error") else "")
-        return out, f"asked {out['node_id']} on {args.card}; notify: {note}"
+        return out, f"asked {out['node_id']} on {args.card}; notify: {note}" + attached_note(attach)
     if cmd == "answer":
         params = {"question_id": args.id, "author": board.author, "body": read_body(args)}
         if args.follow_up_title:
@@ -365,6 +411,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--work-ref", action="append", help="related work node id")
     s.add_argument("--label", action="append")
     s.add_argument("--parent", help="key of the card this one belongs to")
+    add_attach(s)
     s = sub.add_parser("move", help="move a card to a declared column (orchestrator)")
     s.add_argument("id")
     s.add_argument("column")
@@ -372,10 +419,12 @@ def parser() -> argparse.ArgumentParser:
         s = sub.add_parser(name, help=f"add a {name} to a card")
         s.add_argument("id")
         add_body(s)
+        add_attach(s)
     s = sub.add_parser("ask", help="question to the developer on a card")
     s.add_argument("--card", required=True)
     s.add_argument("--title", required=True, help="one line; what the push shows")
     add_body(s)
+    add_attach(s)
     s = sub.add_parser("answer", help="answer a question by node id")
     s.add_argument("id")
     add_body(s)
@@ -388,6 +437,15 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("text")
     s.add_argument("--archived", action="store_true", help="include archived cards")
     return p
+
+
+def add_attach(s: argparse.ArgumentParser) -> None:
+    s.add_argument(
+        "--attach",
+        action="append",
+        metavar="PATH",
+        help="attach a file on this machine by reference (repeatable); never copied",
+    )
 
 
 def add_body(s: argparse.ArgumentParser) -> None:

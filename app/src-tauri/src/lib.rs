@@ -1,4 +1,5 @@
 pub mod app_store;
+pub mod attachments;
 pub mod desktop_settings;
 pub mod hylla;
 pub mod modules;
@@ -1732,6 +1733,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_ui_layout_reset,
         settings_cmds::hylla_workflow_events,
         settings_cmds::hylla_kanban_board,
+        attachments::hylla_attachment_read,
+        attachments::hylla_attachment_open_pdf,
+        attachments::hylla_attachment_limits_get,
+        attachments::hylla_attachment_limits_set,
         settings_cmds::hylla_workflow_upsert,
         settings_cmds::hylla_workflow_list,
         settings_cmds::hylla_workflow_get,

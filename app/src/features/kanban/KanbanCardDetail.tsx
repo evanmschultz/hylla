@@ -46,6 +46,15 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  AttachmentContext,
+  AttachmentList,
+  type AttachmentStore,
+  AttachmentViewer,
+  createAttachmentStore,
+  LINK_NOTE,
+  type Viewing,
+} from "./Attachments";
 import { isBoardCard, questionText } from "./board";
 
 /** Either card the board shows. */
@@ -53,8 +62,12 @@ export type DetailCard = KanbanCard | KanbanFreeCard;
 
 function Entry({ entry }: { entry: KanbanEntry }): ReactElement {
   return (
-    <li data-entry-id={entry.id} className="rounded-md border px-2 py-1.5">
+    <li
+      data-entry-id={entry.id}
+      className="flex flex-col gap-1.5 rounded-md border px-2 py-1.5"
+    >
       <p className="whitespace-pre-wrap">{entry.body}</p>
+      <AttachmentList attachments={entry.attachments} />
       <p className="text-xs text-muted-foreground">{entry.author}</p>
     </li>
   );
@@ -307,6 +320,7 @@ function QuestionItem({
         </p>
       )}
       {detail !== null && <More summary="Show full question">{detail}</More>}
+      <AttachmentList attachments={question.attachments} />
       {open ? (
         <AnswerForm
           cardId={cardId}
@@ -384,6 +398,20 @@ export function KanbanCardDetail({
   const board = card !== null && isBoardCard(card);
   const savedText =
     saved !== null && saved.cardId === card?.id ? saved.text : null;
+  const cardId = card?.id ?? null;
+  // One store per open card: its blobs are released when the card closes.
+  const [store, setStore] = useState<AttachmentStore | null>(null);
+  const [viewing, setViewing] = useState<Viewing | null>(null);
+  useEffect(() => {
+    setViewing(null);
+    if (cardId === null) return;
+    const opened = createAttachmentStore(client);
+    setStore(opened);
+    return () => {
+      opened.dispose();
+      setStore((s) => (s === opened ? null : s));
+    };
+  }, [client, cardId]);
 
   // A tap naming another question on the card already open: no open event
   // fires, so focus moves here.
@@ -401,100 +429,119 @@ export function KanbanCardDetail({
     onAnswered();
   };
 
+  const cardFiles = card?.attachments ?? [];
+
   return (
-    <Sheet open={card !== null} onOpenChange={(open) => !open && onClose()}>
-      {card !== null && (
-        <SheetContent
-          data-testid="kanban-card-detail"
-          data-card-id={card.id}
-          data-card-kind={board ? "board" : "step"}
-          className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-md"
-          onOpenAutoFocus={(e) => {
-            // A tapped push named one question: land there first.
-            if (
-              focusQuestionId !== null &&
-              focusLinkedQuestion(focusQuestionId)
-            ) {
-              e.preventDefault();
-              return;
-            }
-            // An open question is why the developer is here: land on its box.
-            if (firstBox.current !== null) {
-              e.preventDefault();
-              firstBox.current.focus();
-            }
-          }}
-          onCloseAutoFocus={onCloseAutoFocus}
-        >
-          <SheetHeader className="pr-12">
-            {isBoardCard(card) ? (
-              <>
-                <SheetTitle className="text-lg break-words">
-                  {card.title}
-                </SheetTitle>
-                <SheetDescription>
-                  In {card.column}
-                  {card.branch !== null && <> · branch {card.branch}</>}
-                </SheetDescription>
-              </>
-            ) : (
-              <>
-                <SheetTitle>{card.step_key}</SheetTitle>
-                <SheetDescription>
-                  Run {card.run_id} · {card.column}
-                </SheetDescription>
-              </>
-            )}
-            {/* Always mounted: a live region inserted with its text is not announced. */}
-            <p
-              ref={statusRef}
-              role="status"
-              tabIndex={-1}
-              data-testid="kanban-answer-status"
-              className="text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              {savedText}
-            </p>
-          </SheetHeader>
-          <div className="flex flex-col gap-4 px-6 pb-6">
-            {isBoardCard(card) && card.body.trim() !== "" && (
-              <More summary="About this card">{card.body}</More>
-            )}
-            <Section title={`Questions (${card.questions.length})`}>
-              {card.questions.length === 0 ? (
-                <p className="text-muted-foreground">No questions.</p>
+    <AttachmentContext.Provider
+      value={{
+        store,
+        open: (attachment, opener) => setViewing({ attachment, opener }),
+      }}
+    >
+      <Sheet open={card !== null} onOpenChange={(open) => !open && onClose()}>
+        {card !== null && (
+          <SheetContent
+            data-testid="kanban-card-detail"
+            data-card-id={card.id}
+            data-card-kind={board ? "board" : "step"}
+            className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-md"
+            onOpenAutoFocus={(e) => {
+              // A tapped push named one question: land there first.
+              if (
+                focusQuestionId !== null &&
+                focusLinkedQuestion(focusQuestionId)
+              ) {
+                e.preventDefault();
+                return;
+              }
+              // An open question is why the developer is here: land on its box.
+              if (firstBox.current !== null) {
+                e.preventDefault();
+                firstBox.current.focus();
+              }
+            }}
+            onCloseAutoFocus={onCloseAutoFocus}
+          >
+            <SheetHeader className="pr-12">
+              {isBoardCard(card) ? (
+                <>
+                  <SheetTitle className="text-lg break-words">
+                    {card.title}
+                  </SheetTitle>
+                  <SheetDescription>
+                    In {card.column}
+                    {card.branch !== null && <> · branch {card.branch}</>}
+                  </SheetDescription>
+                </>
               ) : (
-                <ul className="flex flex-col gap-3">
-                  {card.questions.map((q, i) => (
-                    <QuestionItem
-                      key={q.id}
-                      cardId={card.id}
-                      question={q}
-                      index={i}
-                      questions={card.questions}
-                      client={client}
-                      onAnswered={(outcome) => answered(card.id, outcome)}
-                      boxRef={q === firstOpen ? firstBox : undefined}
-                      linked={q.id === focusQuestionId}
-                    />
-                  ))}
-                </ul>
+                <>
+                  <SheetTitle>{card.step_key}</SheetTitle>
+                  <SheetDescription>
+                    Run {card.run_id} · {card.column}
+                  </SheetDescription>
+                </>
               )}
-            </Section>
-            {/* A board card's empty thread is noise; a step's says it has none. */}
-            <Entries
-              title="Comments"
-              entries={card.comments}
-              empty={board ? null : "No comments."}
+              {/* Always mounted: a live region inserted with its text is not announced. */}
+              <p
+                ref={statusRef}
+                role="status"
+                tabIndex={-1}
+                data-testid="kanban-answer-status"
+                className="text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {savedText}
+              </p>
+            </SheetHeader>
+            <div className="flex flex-col gap-4 px-6 pb-6">
+              {isBoardCard(card) && card.body.trim() !== "" && (
+                <More summary="About this card">{card.body}</More>
+              )}
+              {cardFiles.length > 0 && (
+                <Section title={`Linked files (${cardFiles.length})`}>
+                  <p className="text-muted-foreground">{LINK_NOTE}</p>
+                  <AttachmentList attachments={cardFiles} />
+                </Section>
+              )}
+              <Section title={`Questions (${card.questions.length})`}>
+                {card.questions.length === 0 ? (
+                  <p className="text-muted-foreground">No questions.</p>
+                ) : (
+                  <ul className="flex flex-col gap-3">
+                    {card.questions.map((q, i) => (
+                      <QuestionItem
+                        key={q.id}
+                        cardId={card.id}
+                        question={q}
+                        index={i}
+                        questions={card.questions}
+                        client={client}
+                        onAnswered={(outcome) => answered(card.id, outcome)}
+                        boxRef={q === firstOpen ? firstBox : undefined}
+                        linked={q.id === focusQuestionId}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </Section>
+              {/* A board card's empty thread is noise; a step's says it has none. */}
+              <Entries
+                title="Comments"
+                entries={card.comments}
+                empty={board ? null : "No comments."}
+              />
+              <Entries
+                title="Outcome"
+                entries={card.outcomes}
+                empty={board ? null : "No outcome yet."}
+              />
+            </div>
+            <AttachmentViewer
+              viewing={viewing}
+              onClose={() => setViewing(null)}
             />
-            <Entries
-              title="Outcome"
-              entries={card.outcomes}
-              empty={board ? null : "No outcome yet."}
-            />
-          </div>
-        </SheetContent>
-      )}
-    </Sheet>
+          </SheetContent>
+        )}
+      </Sheet>
+    </AttachmentContext.Provider>
   );
 }

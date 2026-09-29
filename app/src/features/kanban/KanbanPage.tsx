@@ -28,7 +28,11 @@ import {
   type HyllaClient,
   type KanbanBoard,
 } from "@/lib/hylla";
-import { settleQuestion, useLinkedQuestion } from "@/lib/questionLink";
+import {
+  returnFromLink,
+  settleQuestion,
+  useLinkedQuestion,
+} from "@/lib/questionLink";
 import { VIEW_NAME } from "@/lib/viewNames";
 import {
   type ReactElement,
@@ -147,6 +151,9 @@ export default function KanbanPage({
   const opener = useRef<HTMLButtonElement | null>(null);
   // The question a tapped push named: its card opens on it.
   const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
+  // The tap that opened the card shown, so closing it goes back where the
+  // tap found the person; `null` when the board itself opened it.
+  const [openedByTap, setOpenedByTap] = useState<number | null>(null);
   const [linkMissed, setLinkMissed] = useState(false);
   const linked = useLinkedQuestion();
   // The board on screen when the tap arrived, which may predate the question.
@@ -212,6 +219,7 @@ export default function KanbanPage({
     if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
     opener.current = null;
     setFocusQuestionId(linked.id);
+    setOpenedByTap(linked.seq);
     setOpenCardId(holder.id);
   }, [linked, board, refresh]);
 
@@ -373,6 +381,7 @@ export default function KanbanPage({
                   onClick={(e) => {
                     opener.current = e.currentTarget;
                     setFocusQuestionId(null);
+                    setOpenedByTap(null);
                     setOpenCardId(card.id);
                   }}
                   className="h-auto max-w-full whitespace-normal text-left"
@@ -404,6 +413,7 @@ export default function KanbanPage({
             onOpenCard={(cardId, button) => {
               opener.current = button;
               setFocusQuestionId(null);
+              setOpenedByTap(null);
               setOpenCardId(cardId);
             }}
           />
@@ -414,6 +424,8 @@ export default function KanbanPage({
             onClose={() => {
               setOpenCardId(null);
               setFocusQuestionId(null);
+              setOpenedByTap(null);
+              if (openedByTap !== null) returnFromLink(openedByTap);
             }}
             onAnswered={refresh}
             onCloseAutoFocus={(e) => {

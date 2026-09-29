@@ -3,6 +3,7 @@
 import {
   pendingQuestion,
   requestQuestion,
+  returnFromLink,
   settleQuestion,
   useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
@@ -61,7 +62,7 @@ function BoardOpener({
   onOpen,
   shown = false,
 }: {
-  onOpen: () => void;
+  onOpen: () => (() => void) | undefined;
   shown?: boolean;
 }) {
   useOpenBoardOnLinkedQuestion(onOpen, shown);
@@ -89,6 +90,30 @@ describe("useOpenBoardOnLinkedQuestion", () => {
     rerender(<BoardOpener onOpen={onOpen} shown />);
     rerender(<BoardOpener onOpen={onOpen} shown={false} />);
     expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+
+  // The session tab that steals the front is not where the person was; the
+  // screen the tap first left is.
+  it("remembers the screen the tap first left, and goes back there once", () => {
+    const toTerminal = vi.fn();
+    const toSession = vi.fn();
+    const onOpen = vi
+      .fn<() => (() => void) | undefined>()
+      .mockReturnValueOnce(toTerminal)
+      .mockReturnValueOnce(toSession);
+    const { rerender } = render(<BoardOpener onOpen={onOpen} />);
+    act(() => requestQuestion(Q));
+    const seq = pendingQuestion()?.seq ?? -1;
+    rerender(<BoardOpener onOpen={onOpen} shown />);
+    rerender(<BoardOpener onOpen={onOpen} shown={false} />);
+    expect(onOpen).toHaveBeenCalledTimes(2);
+
+    expect(returnFromLink(seq + 1)).toBe(false);
+    expect(returnFromLink(seq)).toBe(true);
+    expect(toTerminal).toHaveBeenCalledTimes(1);
+    expect(toSession).not.toHaveBeenCalled();
+    expect(returnFromLink(seq)).toBe(false);
+    expect(toTerminal).toHaveBeenCalledTimes(1);
   });
 });
 

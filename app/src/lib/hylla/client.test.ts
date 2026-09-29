@@ -1045,3 +1045,57 @@ describe("kanbanCardAnswer client seam (offline)", () => {
     });
   });
 });
+
+describe("attachmentRead over the tauri arm (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => invokeMock.mockReset());
+
+  /** Answers each read with the bytes of `file` from `offset`, `part` at a time. */
+  function serve(file: Uint8Array, part: number) {
+    invokeMock.mockImplementation(async (_cmd, args) => {
+      const { offset } = args as { offset: number };
+      return file.slice(offset, offset + part).buffer;
+    });
+  }
+
+  const file = Uint8Array.from({ length: 10 }, (_, i) => i);
+
+  it("asks for parts in turn until it holds the recorded size, and joins them", async () => {
+    // The phone's link carries one frame per answer, so a file larger than
+    // one frame arrives as parts.
+    serve(file, 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = new Uint8Array(await client.attachmentRead("att-1", 10));
+    expect([...got]).toEqual([...file]);
+    expect(invokeMock.mock.calls).toEqual([
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 0 }],
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 4 }],
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 8 }],
+    ]);
+  });
+
+  it("takes a whole file in one answer when the desktop sends it whole", async () => {
+    serve(file, Number.MAX_SAFE_INTEGER);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = new Uint8Array(await client.attachmentRead("att-1", 10));
+    expect(got.byteLength).toBe(10);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks once for an empty file", async () => {
+    serve(new Uint8Array(0), 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = await client.attachmentRead("att-1", 0);
+    expect(got.byteLength).toBe(0);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails loud when the parts end short of the recorded size", async () => {
+    serve(file, 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(client.attachmentRead("att-1", 12)).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "decode",
+    });
+  });
+});

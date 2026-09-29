@@ -614,6 +614,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     for row in routes.edited_kept.iter().chain(&ingest.edited_kept) {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
+    // Insert-if-absent: an attachment read refuses without a declared limit.
+    settings.seed_default_attachment_limits().await?;
     Ok(())
 }
 

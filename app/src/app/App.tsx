@@ -152,6 +152,7 @@ import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
   useBothSidebarsFit,
@@ -607,11 +608,17 @@ export default function App() {
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
-  // A tapped question push lands on the board; the board opens the question.
-  useOpenBoardOnLinkedQuestion(
-    () => openHyllaFeature("kanban"),
-    activeTab?.kind === "kanban",
+  // Back with nothing drawn over the tabs returns to the tab before.
+  const tabTrail = useTabTrail(activeId, setActiveId, (id) =>
+    tabsRef.current.some((t) => t.id === id),
   );
+  // A tapped question push lands on the board; the board opens the question.
+  // Closing that card is a step back to the tab the tap found the person on.
+  useOpenBoardOnLinkedQuestion(() => {
+    const returnThere = tabTrail.returnHere();
+    openHyllaFeature("kanban");
+    return returnThere;
+  }, activeTab?.kind === "kanban");
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
   useDraftNotice(isPhoneBuild(), (path) => {

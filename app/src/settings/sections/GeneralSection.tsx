@@ -51,6 +51,7 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { useEffect, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
 import { ReplayRingSetting } from "./ReplayRingSetting";
 import { UpdatesSettings } from "./UpdatesSettings";
 
@@ -445,6 +446,14 @@ export function GeneralSection() {
         {/* Only the desktop reloads a page over running shells. */}
         {!phone && <ReplayRingSetting />}
       </div>
+
+      {/* The desktop holds the files and checks their size. */}
+      {!phone && (
+        <div className="flex flex-col gap-2">
+          <Label>Board</Label>
+          <AttachmentLimitSetting />
+        </div>
+      )}
 
       <div className="flex flex-col gap-2">
         <Label>Agents</Label>

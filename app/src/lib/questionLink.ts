@@ -50,20 +50,48 @@ export function useLinkedQuestion(): LinkedQuestion | null {
   return React.useSyncExternalStore(subscribe, pendingQuestion);
 }
 
+/** How to go back to the screen a tap left, for the tap that left it. */
+let linkReturn: { seq: number; run: () => void } | null = null;
+
+/**
+ * Records how to return to the screen tap `seq` took the person from. Only
+ * the first screen counts: a tab that steals the front afterwards is not
+ * where the person was.
+ */
+export function rememberLinkReturn(seq: number, run: () => void): void {
+  if (linkReturn?.seq === seq) return;
+  linkReturn = { seq, run };
+}
+
+/**
+ * The card tap `seq` opened has closed: go back to where the tap found the
+ * person. `false`, and nothing moves, when that tap left no screen behind.
+ */
+export function returnFromLink(seq: number): boolean {
+  if (linkReturn?.seq !== seq) return false;
+  const { run } = linkReturn;
+  linkReturn = null;
+  run();
+  return true;
+}
+
 /**
  * Brings the board to the front while a tapped question waits for it. Another
  * tab taking the front before the board has read — the phone attaching the
  * desktop's session on connect — brings it back, until the board settles the
- * question or the person dismisses it.
+ * question or the person dismisses it. `openBoard` may return how to go back
+ * to the screen it left, so closing the card returns there.
  */
 export function useOpenBoardOnLinkedQuestion(
-  openBoard: () => void,
+  openBoard: () => (() => void) | undefined,
   boardShown: boolean,
 ): void {
   const linked = useLinkedQuestion();
   const open = React.useRef(openBoard);
   open.current = openBoard;
   React.useEffect(() => {
-    if (linked !== null && !boardShown) open.current();
+    if (linked === null || boardShown) return;
+    const back = open.current();
+    if (back !== undefined) rememberLinkReturn(linked.seq, back);
   }, [linked, boardShown]);
 }

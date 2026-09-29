@@ -3,6 +3,7 @@
 import type { HyllaClient, KanbanBoard } from "@/lib/hylla";
 import {
   pendingQuestion,
+  rememberLinkReturn,
   requestQuestion,
   settleQuestion,
 } from "@/lib/questionLink";
@@ -280,6 +281,46 @@ describe("KanbanPage linked question", () => {
         ?.getAttribute("data-question-id"),
     ).toBe(BOARD_Q2);
     expect(pendingQuestion()).toBeNull();
+  });
+
+  it("closing the card a tap opened goes back to the screen the tap left", async () => {
+    requestQuestion(BOARD_Q2);
+    const toTerminal = vi.fn();
+    // As App does when the tap brings the board forward.
+    rememberLinkReturn(pendingQuestion()?.seq ?? -1, toTerminal);
+    render(<KanbanPage client={linkClient(async () => twoQuestions())} />);
+    const card = await screen.findByRole("dialog", { name: "Release name" });
+
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing a card opened from the board stays on the board", async () => {
+    const elsewhere = vi.fn();
+    requestQuestion(BOARD_Q2);
+    rememberLinkReturn(pendingQuestion()?.seq ?? -1, elsewhere);
+    render(<KanbanPage client={linkClient(async () => twoQuestions())} />);
+    const linked = await screen.findByRole("dialog", { name: "Release name" });
+    fireEvent.click(within(linked).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    elsewhere.mockClear();
+
+    // The same card again, now opened by a tap on the board itself.
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Open Release name, 2 open questions",
+      }),
+    );
+    const card = await screen.findByRole("dialog", { name: "Release name" });
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(elsewhere).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", {
+        name: "Open Release name, 2 open questions",
+      }),
+    ).toBeTruthy();
   });
 
   it("re-reads a board older than the tap before deciding", async () => {

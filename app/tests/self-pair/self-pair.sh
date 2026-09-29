@@ -5,6 +5,8 @@
 #   SELFPAIR_ROOT=/scratch/dir SELFPAIR_TARGET=/scratch/cargo-target \
 #   APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX self-pair.sh <agent-tag>
 #
+# Add SELFPAIR_HOLD_SECONDS=<n> to keep both alive for a walkthrough.
+#
 # Why it exists: the phone app shows the pair screen and NOTHING else until it
 # is paired, so no agent could see the terminal, the header or the modifier bar.
 # `remote_pairing_show` is a Tauri command, and the real-app WebDriver tier
@@ -22,6 +24,12 @@ team=${APPLE_DEVELOPMENT_TEAM:?a signed build needs a team id; an unsigned app c
 # The runtime the phone app runs on. iOS 27 refuses to launch it: the Tauri iOS
 # template has not adopted the UIScene life cycle, which that SDK requires.
 runtime=${SELFPAIR_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-4}
+# How long to keep the paired phone and its desktop alive after the checks,
+# for a walkthrough driven from outside. Bounded, so a forgotten hold still
+# ends and still deletes the simulator. 0 = exit at once.
+hold=${SELFPAIR_HOLD_SECONDS:-0}
+[[ $hold =~ ^[0-9]+$ ]] ||
+  { echo "self-pair: SELFPAIR_HOLD_SECONDS must be a whole number of seconds, not '$hold'" >&2; exit 2; }
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 work="$root/$tag"
@@ -177,3 +185,15 @@ say "READ THIS SCREENSHOT: $shots/terminal.png"
 grep -c 'remote rpc: attached session' "$work/desktop.log" >/dev/null ||
   { echo "self-pair: the desktop logged no attached session" >&2; exit 1; }
 say "paired: $(grep 'admitted' "$work/desktop.log" | tail -1)"
+
+# 9. The hold. Everything a walkthrough needs is printed; removing the marker
+#    file ends the hold early, and the cleanup trap runs either way.
+if (( hold > 0 )); then
+  marker="$work/holding"
+  : >"$marker"
+  say "holding ${hold}s: simulator $udid, webdriver http://127.0.0.1:$wd_port session $sid"
+  say "remove $marker to end the hold now"
+  deadline=$(( SECONDS + hold ))
+  while (( SECONDS < deadline )) && [[ -e "$marker" ]]; do sleep 1; done
+  rm -f "$marker"
+fi

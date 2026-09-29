@@ -451,6 +451,72 @@ fn a_kept_edit_is_warned_reviewed_and_reset() {
     }
 }
 
+/// The attachment size limit is a whole row the CLI reads, sets and resets:
+/// a fresh root reads the shipped limit and mints nothing, a zero or an
+/// unknown field writes nothing, and reset returns to the shipped limit rather
+/// than to no limit, which would refuse every attach.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_attachment_limit_is_read_set_and_reset() {
+    const KEY: &str = "board.attachment_limits";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let shipped = hylla_settings::shipped_attachment_limits()
+        .expect("shipped")
+        .max_bytes
+        .get();
+
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(
+        field(&got, "board.attachment_limits.max_bytes")["value"],
+        json!(shipped)
+    );
+    assert_eq!(
+        field(&got, "board.attachment_limits.max_bytes")["source"],
+        "shipped"
+    );
+    let listed = json_out(data, &["list"]);
+    assert!(
+        listed["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .any(|r| r["key"] == json!(KEY)),
+        "{listed}"
+    );
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    settings_set(data, KEY, r#"{"max_bytes": 5242880}"#);
+    assert_eq!(
+        stored(data, KEY).await,
+        Some(json!({"max_bytes": 5_242_880}))
+    );
+    let got = json_out(data, &["get", KEY]);
+    let max = field(&got, "board.attachment_limits.max_bytes");
+    assert_eq!(max["value"], json!(5_242_880));
+    assert_eq!(max["source"], format!("settings:{KEY}"));
+
+    for bad in [
+        r#"{"max_bytes": 0}"#,
+        r#"{"max_bytes": 5, "maxbytes": 1}"#,
+        r#"{}"#,
+        "5MB",
+    ] {
+        let stderr = refused(data, KEY, bad);
+        assert!(stderr.contains("nothing was written"), "{bad}: {stderr}");
+        assert_eq!(
+            stored(data, KEY).await,
+            Some(json!({"max_bytes": 5_242_880})),
+            "{bad}: a refusal wrote"
+        );
+    }
+
+    json_out(data, &["reset", KEY]);
+    assert_eq!(stored(data, KEY).await, Some(json!({"max_bytes": shipped})));
+}
+
 #[test]
 fn an_unknown_key_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");

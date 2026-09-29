@@ -898,12 +898,38 @@ pub struct KanbanFreeCard {
     pub branch: Option<String>,
     /// Free text.
     pub body: String,
+    /// Files attached to the card itself, in id order.
+    #[serde(default)]
+    pub attachments: Vec<KanbanAttachment>,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.
     pub questions: Vec<KanbanQuestion>,
     /// Outcomes recorded on the card, in id order.
     pub outcomes: Vec<KanbanEntry>,
+}
+
+/// A file on the desktop a card or its thread points at. A reference, never a
+/// copy: its bytes are read by `attachment_id` alone, and only while they still
+/// hash to `sha256`.
+///
+/// It carries no desktop path. The same board read reaches the phone, where a
+/// path means nothing and tells whoever holds it how the desktop's folders are
+/// laid out; the desktop finds the file from the work graph by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanAttachment {
+    /// Work-graph node id of the attachment.
+    pub attachment_id: String,
+    /// The file's name, its last path segment, for a label.
+    pub file_name: String,
+    /// Size in bytes when attached.
+    pub size: u64,
+    /// Lowercase hex SHA-256 when attached.
+    pub sha256: String,
+    /// Media type, e.g. `image/png`.
+    pub media_type: String,
+    /// Who attached it.
+    pub author: String,
 }
 
 /// One declared board column.
@@ -937,6 +963,9 @@ pub struct KanbanCard {
     pub step_key: String,
     /// The column the card's open window records.
     pub column: String,
+    /// Files attached to the card itself, in id order.
+    #[serde(default)]
+    pub attachments: Vec<KanbanAttachment>,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.
@@ -954,6 +983,9 @@ pub struct KanbanEntry {
     pub author: String,
     /// Its text.
     pub body: String,
+    /// Files attached to it, in id order.
+    #[serde(default)]
+    pub attachments: Vec<KanbanAttachment>,
 }
 
 /// One question on a card with the answers that settle it.
@@ -971,6 +1003,9 @@ pub struct KanbanQuestion {
     pub caused_by: Option<String>,
     /// Answers, in id order; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
+    /// Files attached to the question, in id order.
+    #[serde(default)]
+    pub attachments: Vec<KanbanAttachment>,
 }
 
 /// The developer's answer to one question on one card.
