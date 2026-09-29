@@ -1005,3 +1005,55 @@ describe("PhoneLinkSettingsForm", () => {
     });
   });
 });
+
+describe("PhoneLinkSettingsForm: a link on with nothing a phone may start", () => {
+  const ON = { ...SHIPPED, enabled: true, listen: "100.101.102.103:4960" };
+
+  it("says so under the switch, not only under More settings", async () => {
+    await mount(accepting(ON));
+
+    const line = screen.getByTestId("phone-link-starts-nothing");
+    expect({
+      says: line.textContent,
+      folded: screen.getByTestId("pairing-more").hasAttribute("open"),
+    }).toEqual({
+      says: "A phone may start nothing yet.It can only watch and type in terminals opened here.Choose what it may start",
+      folded: false,
+    });
+  });
+
+  it("Choose opens the list and puts focus on it", async () => {
+    vi.useFakeTimers();
+    try {
+      await mount(accepting(ON));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Choose what it may start" }),
+      );
+      await act(async () => {
+        vi.runAllTimers();
+      });
+
+      expect({
+        open: screen.getByTestId("pairing-more").hasAttribute("open"),
+        focused: document.activeElement,
+      }).toEqual({
+        open: true,
+        focused: screen.getByTestId("phone-link-commands"),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays quiet once the row allows something, or the link is off", async () => {
+    await mount(accepting({ ...ON, commands: ["pty_open"] }));
+    const allowed = screen.queryByTestId("phone-link-starts-nothing");
+    cleanup();
+    await mount(accepting(SHIPPED));
+
+    expect({
+      allowed,
+      off: screen.queryByTestId("phone-link-starts-nothing"),
+    }).toEqual({ allowed: null, off: null });
+  });
+});

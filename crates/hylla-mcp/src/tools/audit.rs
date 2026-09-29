@@ -91,6 +91,12 @@ pub struct RunMetaDto {
     /// Why a run that did not succeed stopped, in the agent's own words, bounded with any cut
     /// stated; `None` for a run that succeeded or recorded no reason.
     pub failure_detail: Option<String>,
+    /// The workflow RUN that spawned the agent (`workflow_id` names only its definition), or
+    /// `None` for a run no workflow run spawned.
+    pub workflow_run_id: Option<String>,
+    /// Bytes of the terminal answer the agent returned, or `None` for a run that recorded no
+    /// count.
+    pub output_bytes: Option<i64>,
 }
 
 impl From<RunMeta> for RunMetaDto {
@@ -115,6 +121,8 @@ impl From<RunMeta> for RunMetaDto {
             transcript_xxh64,
             applied_deny_json,
             failure_detail,
+            workflow_run_id,
+            output_bytes,
         } = r;
         Self {
             run_id,
@@ -131,6 +139,8 @@ impl From<RunMeta> for RunMetaDto {
             transcript_xxh64,
             applied_deny_json,
             failure_detail,
+            workflow_run_id,
+            output_bytes,
         }
     }
 }
@@ -353,6 +363,8 @@ mod tests {
             transcript_xxh64: "deadbeef".to_owned(),
             applied_deny_json: None,
             failure_detail: None,
+            workflow_run_id: None,
+            output_bytes: None,
         }
     }
 

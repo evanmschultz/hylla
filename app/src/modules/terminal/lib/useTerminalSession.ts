@@ -1,6 +1,8 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
+import { isPtyGone } from "@/lib/remote/ptyGone";
+import { isLinkFailure } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { terminalBaseFontSize } from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
@@ -14,10 +16,12 @@ import {
   type VisibleBlocks,
 } from "../block/lib/blockDecorations";
 import type { BlockMode } from "../block/lib/modeMachine";
+import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
 import {
+  type CommandMark,
   createShellIntegrationState,
   registerCwdHandler,
   registerOsc52ClipboardHandler,
@@ -61,6 +65,7 @@ import {
   setLeafOwnsSize,
   setSlotFocused,
 } from "./rendererPool";
+import { applySoftKeyboard, subscribeSoftKeyboard } from "./softKeyboard";
 import { ownedByAnother, type Screen, watchOwnership } from "./terminalOwner";
 
 type Callbacks = {
@@ -129,9 +134,22 @@ type Session = {
   replyMute: number;
   // The replay went to the dormant ring, so the next bind parses it.
   replayInRing: boolean;
+  // The write failure last said in the pane, until a write lands again: one
+  // line per fault, never one per keystroke.
+  writeFault: string | null;
 };
 
 const sessions = new Map<number, Session>();
+
+// The reader's keyboard choice is one choice for every terminal on screen. A
+// split leaf beside the active one is focused by the very tap that would make
+// it active, so it must carry the choice before that tap, not after. A leaf
+// off screen gets it when it binds again.
+subscribeSoftKeyboard(() => {
+  for (const [leafId, s] of sessions) {
+    if (s.hasSlot) applySoftKeyboard(getLiveSlotForLeaf(leafId)?.term.textarea);
+  }
+});
 
 // Block-overlay viewport listeners, keyed by leafId at module scope so the
 // overlay (a child) can subscribe before the parent effect creates the session.
@@ -182,11 +200,102 @@ function queuePendingInput(s: Session, data: string): void {
   s.pendingInput += data;
 }
 
+/** Views that close a leaf whose terminal the desktop no longer has. */
+const ptyGoneListeners = new Set<(leafId: number) => void>();
+
+export function subscribePtyGone(cb: (leafId: number) => void): () => void {
+  ptyGoneListeners.add(cb);
+  return () => {
+    ptyGoneListeners.delete(cb);
+  };
+}
+
+/**
+ * Every keystroke's way into `pty`. A write that fails is said in the pane: a
+ * keystroke that reached nobody must never look typed.
+ */
+function writePty(
+  leafId: number,
+  s: Session,
+  pty: PtySession,
+  data: string,
+): void {
+  pty.write(data).then(
+    () => {
+      if (s.pty === pty) s.writeFault = null;
+    },
+    (e: unknown) => writeFailed(leafId, s, pty, e),
+  );
+}
+
+// Link words are the phone's: RemoteNotConnected and a dropped link's
+// RemoteError only ever come from its router.
+const LINK_AWAY_WORDS =
+  "Not sent: the phone can't reach your computer. Type it again once it's back.";
+
+function writeFailed(
+  leafId: number,
+  s: Session,
+  pty: PtySession,
+  e: unknown,
+): void {
+  // A shell this leaf already let go of: its failures are not this one's.
+  if (s.disposed || (s.pty !== null && s.pty !== pty)) return;
+  if (isPtyGone(e)) {
+    terminalGone(leafId, s);
+    return;
+  }
+  const link = isLinkFailure(e);
+  const fault = link
+    ? LINK_AWAY_WORDS
+    : `Typing did not reach this shell: ${String(e)
+        .replace(/[\x00-\x1f\x7f]/g, " ")
+        .slice(0, 300)}`;
+  if (s.writeFault === fault) return;
+  s.writeFault = fault;
+  const tone = link ? 33 : 31;
+  deliverPtyBytes(
+    leafId,
+    textEncoder.encode(`\r\n\x1b[${tone}m[hylla] ${fault}\x1b[0m\r\n`),
+  );
+}
+
+/**
+ * The desktop no longer has this leaf's terminal: its restart ended it, and
+ * its number is never handed out again. Said in the pane, where Enter starts a
+ * new shell, and handed to whoever closes such tabs.
+ */
+function terminalGone(leafId: number, s: Session): void {
+  if (s.shellExited) return;
+  sayGone(leafId, s, "The desktop no longer has this terminal.");
+  for (const cb of ptyGoneListeners) cb(leafId);
+}
+
+/**
+ * Asks the desktop whether it still has each terminal this window opened
+ * itself, by an empty write that types nothing. A mirrored leaf is the
+ * desktop's own and is checked against its listing instead.
+ */
+export function probeOwnTerminals(): void {
+  for (const [leafId, s] of sessions) {
+    const pty = s.pty;
+    if (!pty || s.remote || s.shellExited || s.disposed) continue;
+    pty.write("").catch((e: unknown) => {
+      if (s.disposed || s.pty !== pty) return;
+      if (isPtyGone(e)) terminalGone(leafId, s);
+      // Nothing was typed, so a failed ask has nothing to un-type: the link
+      // dot says a link failure, and anything else is for the log.
+      else if (!isLinkFailure(e))
+        console.error("[hylla] could not ask after terminal", pty.id, e);
+    });
+  }
+}
+
 export function writeToSession(leafId: number, data: string): boolean {
   const s = sessions.get(leafId);
   if (!s || s.shellExited) return false;
   if (s.pty) {
-    void s.pty.write(data);
+    writePty(leafId, s, s.pty, data);
     return true;
   }
   queuePendingInput(s, data);
@@ -201,12 +310,13 @@ export function submitToLeaf(leafId: number, text: string): void {
   const data = text.includes("\n")
     ? `\x1b[200~${text}\x1b[201~\r`
     : `${text}\r`;
-  if (s.pty) void s.pty.write(data);
+  if (s.pty) writePty(leafId, s, s.pty, data);
   else queuePendingInput(s, data);
 }
 
 export function interruptLeaf(leafId: number): void {
-  sessions.get(leafId)?.pty?.write("\x03");
+  const s = sessions.get(leafId);
+  if (s?.pty) writePty(leafId, s, s.pty, "\x03");
 }
 
 export function leafCwd(leafId: number): string | null {
@@ -451,7 +561,7 @@ configureRendererPool({
           return;
         }
         const data = applyTypedModifiers(typed);
-        if (s.pty) void s.pty.write(data);
+        if (s.pty) writePty(leafId, s, s.pty, data);
         else queuePendingInput(s, data);
       },
       resizePty: (cols, rows) => {
@@ -563,6 +673,7 @@ function ensureSession(
     ownerWatch: null,
     replyMute: 0,
     replayInRing: false,
+    writeFault: null,
   };
   sessions.set(leafId, session);
 
@@ -593,11 +704,17 @@ export function reportRemoteScreen(
 /**
  * Each attach is a new connection to the desktop, which forgot the screen the
  * last one said; a replay starts every attach, so the screen goes again there.
+ * That is also where a screen measured while the link was away goes: held in
+ * `s.screen`, said once by the attach that brings the link back.
  */
 function sayScreen(leafId: number, s: Session): void {
   const { pty, screen } = s;
   if (!pty || !screen) return;
   pty.resize(screen.cols, screen.rows).catch((e: unknown) => {
+    // The link dot already says why the link failed; grid text about it would
+    // outlive the link in the scrollback, blamed on this terminal. The screen
+    // stays in `s.screen` for the attach that brings the link back.
+    if (isLinkFailure(e)) return;
     // A screen the desktop refused leaves this phone's take-over at the
     // desktop's size, so it is said in the grid rather than swallowed.
     deliverPtyBytes(
@@ -931,7 +1048,7 @@ export function claimRestoreLaunch(leafId: number, cmd: string): void {
   restoreLaunch.set(leafId, cmd);
 }
 
-function runRestoreLaunch(leafId: number, pty: PtySession): void {
+function runRestoreLaunch(leafId: number, s: Session, pty: PtySession): void {
   const cmd = restoreLaunch.get(leafId);
   if (cmd === undefined) return;
   // Once: a respawn after the shell exits is a plain shell.
@@ -948,7 +1065,7 @@ function runRestoreLaunch(leafId: number, pty: PtySession): void {
   }
   // Typed, not passed to the shell's argv: the tty holds it until the prompt
   // reads it, whatever shell the user runs.
-  void pty.write(`${cmd}\r`);
+  writePty(leafId, s, pty, `${cmd}\r`);
 }
 
 async function openPtyForSession(
@@ -1037,13 +1154,28 @@ async function openPtyForSession(
   ) {
     void pty.resize(s.cols, s.rows);
   }
-  runRestoreLaunch(leafId, pty);
+  runRestoreLaunch(leafId, s, pty);
   return pty;
+}
+
+/** Times a local command for whoever waits on its end. */
+function clockCommand(
+  leafId: number,
+  s: Session,
+  running: boolean,
+  mark: CommandMark,
+): void {
+  clockMark(leafId, running, mark, {
+    skip: s.remote !== null || s.replyMute > 0,
+  });
 }
 
 function applyBlockMode(leafId: number, mode: BlockMode): void {
   const s = sessions.get(leafId);
   if (!s) return;
+  if ((s.blockMode === "prompt") !== (mode === "prompt")) {
+    clockCommand(leafId, s, mode !== "prompt", {});
+  }
   s.blockMode = mode;
   s.commandRunning = mode !== "prompt";
   const slot = getSlotForLeaf(leafId);
@@ -1069,6 +1201,10 @@ function bindLeafToSlot(leafId: number, s: Session): void {
   s.altScreenAtRelease = false;
   const replayInRing = s.replayInRing;
   s.replayInRing = false;
+  // A leaf binds after its fonts load, which can be after its key row mounted,
+  // so the keyboard the reader put away must be kept away here too. Twice: a
+  // retained slot is focused inside the acquire, a fresh one only after it.
+  applySoftKeyboard(getLiveSlotForLeaf(leafId)?.term.textarea);
   const slot = acquireSlot({
     leafId,
     container: s.container,
@@ -1124,8 +1260,13 @@ function bindLeafToSlot(leafId: number, s: Session): void {
       // 7 emitted by untrusted command output (remote SSH, `cat` of an
       // attacker file, etc.).
       const shellState = createShellIntegrationState();
-      const prompt = registerPromptTracker(term, shellState, (running) =>
-        onLeafCommandState(leafId, running),
+      const prompt = registerPromptTracker(
+        term,
+        shellState,
+        (running, mark) => {
+          onLeafCommandState(leafId, running);
+          clockCommand(leafId, s, running, mark);
+        },
       );
       const cwd = registerCwdHandler(
         term,
@@ -1143,6 +1284,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     },
     onSearchReady: (addon) => s.callbacks.onSearchReady?.(addon),
   });
+  applySoftKeyboard(slot.term.textarea);
   if (replayInRing) {
     // The drain above queued the replay; replies stay muted until it parses.
     slot.term.write(QUEUE_MARK, () => {
@@ -1267,7 +1409,7 @@ function attachSession(
         notifyPtyId(leafId);
         followOwner(leafId, s);
         if (s.pendingInput) {
-          void pty.write(s.pendingInput);
+          writePty(leafId, s, pty, s.pendingInput);
           s.pendingInput = "";
         }
         // A remote leaf's own grid is the desktop's size; what it says is its
@@ -1314,6 +1456,7 @@ export async function respawnSession(
   s.spawnFailed = false;
   s.replyMute = 0;
   s.replayInRing = false;
+  s.writeFault = null;
   cancelHiddenRelease(s);
 
   const slot = getSlotForLeaf(leafId);
@@ -1344,7 +1487,7 @@ export async function respawnSession(
   notifyPtyId(leafId);
   followOwner(leafId, s);
   if (s.pendingInput) {
-    void pty.write(s.pendingInput);
+    writePty(leafId, s, pty, s.pendingInput);
     s.pendingInput = "";
   }
   if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
@@ -1384,6 +1527,7 @@ export function disposeSession(leafId: number): void {
   const s = sessions.get(leafId);
   if (!s) return;
   s.disposed = true;
+  commandForgotten(leafId);
   cancelHiddenRelease(s);
   releaseGridLock(s);
   releaseOwnerWatch(s);
@@ -1553,7 +1697,7 @@ export function useTerminalSession({
     (data: string) => {
       const s = sessions.get(leafId);
       if (!s || s.shellExited) return;
-      if (s.pty) void s.pty.write(data);
+      if (s.pty) writePty(leafId, s, s.pty, data);
       else queuePendingInput(s, data);
     },
     [leafId],

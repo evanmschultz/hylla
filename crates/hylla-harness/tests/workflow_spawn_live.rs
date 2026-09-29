@@ -382,6 +382,18 @@ async fn success_promotes_then_returns_parsed_output_and_gcs_rundir() {
     assert_eq!(run.model, "opus");
     // Real transcript hash was recorded (non-empty, not the "0" placeholder).
     assert_ne!(run.transcript_xxh64, "0");
+    // The row names the WORKFLOW run that spawned it, and the size of the
+    // terminal answer the agent returned: what an end-of-run audit reads.
+    assert_eq!(run.workflow_run_id.as_deref(), Some("wf-run-1"));
+    assert_eq!(run.output_bytes, Some(r#"{"summary":"ok"}"#.len() as i64));
+    assert_eq!(
+        audit
+            .runs_by_workflow_run("wf-run-1", None)
+            .await
+            .unwrap()
+            .items,
+        runs.items
+    );
 
     // Tool-call count == the transcript's two tool_use events.
     let calls = audit.tool_calls(&audit_id, None).await.unwrap();
@@ -1156,4 +1168,10 @@ async fn success_missing_terminal_text_promotes_missing_result_not_ok() {
         run.outcome, "missing_result",
         "dishonest ok replaced by missing_result"
     );
+    assert_eq!(
+        run.output_bytes,
+        Some(0),
+        "no answer is zero bytes, recorded"
+    );
+    assert_eq!(run.workflow_run_id.as_deref(), Some("wf-run-1"));
 }

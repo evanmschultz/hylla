@@ -60,8 +60,14 @@ impl QuestionSummary {
 /// The host part of every question link; the phone opens the question named
 /// by the `id` query parameter (`app/src/mobile/questionLink.ts`).
 const QUESTION_LINK_HOST: &str = "question";
-/// The query parameter holding the question's work-graph node id.
-const QUESTION_LINK_ID: &str = "id";
+/// The host part of every terminal link; the phone opens the desktop terminal
+/// session named by the `id` and `pid` query parameters.
+const TERMINAL_LINK_HOST: &str = "terminal";
+/// The query parameter holding what the link opens.
+const LINK_ID: &str = "id";
+/// The query parameter naming the shell process the terminal ran: the shell
+/// outlives a desktop app restart, and an id alone may be handed out again.
+const LINK_PID: &str = "pid";
 
 /// `<scheme>://question?id=<node id>`: the tap target opening `question` in the
 /// phone app `link` names. The id rides percent-encoded in the query because a
@@ -73,10 +79,30 @@ pub fn question_url(
     link: &hylla_settings::QuestionLink,
     question: &str,
 ) -> Result<Url, NotifyError> {
-    let mut url = Url::parse(&format!("{}://{QUESTION_LINK_HOST}", link.scheme()))
-        .map_err(|_| NotifyError::Header { what: "link" })?;
+    tap_url(link, QUESTION_LINK_HOST, question)
+}
+
+/// `<scheme>://terminal?id=<session id>&pid=<shell pid>`: the tap target
+/// opening terminal session `session`, while it still runs shell `shell_pid`,
+/// in the phone app `link` names.
+///
+/// # Errors
+/// [`NotifyError::Header`] naming `link` when the scheme cannot start a URL.
+pub fn terminal_url(
+    link: &hylla_settings::QuestionLink,
+    session: u32,
+    shell_pid: u32,
+) -> Result<Url, NotifyError> {
+    let mut url = tap_url(link, TERMINAL_LINK_HOST, &session.to_string())?;
     url.query_pairs_mut()
-        .append_pair(QUESTION_LINK_ID, question);
+        .append_pair(LINK_PID, &shell_pid.to_string());
+    Ok(url)
+}
+
+fn tap_url(link: &hylla_settings::QuestionLink, host: &str, id: &str) -> Result<Url, NotifyError> {
+    let mut url = Url::parse(&format!("{}://{host}", link.scheme()))
+        .map_err(|_| NotifyError::Header { what: "link" })?;
+    url.query_pairs_mut().append_pair(LINK_ID, id);
     Ok(url)
 }
 
@@ -141,25 +167,63 @@ pub async fn notify_question(
     config: &NotifyConfig,
     question: &QuestionSummary,
 ) -> Result<NotifyReceipt, NotifyError> {
-    let sink = match config {
-        NotifyConfig::Disabled => return Ok(NotifyReceipt::Disabled),
-        NotifyConfig::Enabled(sink) => sink,
-    };
-    let result = match sink.kind.value {
-        NotifyKind::Ntfy => send_ntfy(sink, question).await,
-    };
+    let result = notify_push(config, NotifyHeading::Question, question).await;
     if let Err(err) = &result {
         tracing::warn!(error = %err, "question push failed; the question is still on the board");
     }
     result
 }
 
+/// The fixed line a push shows above its one-line title. A closed set, so no
+/// caller can put free text where a relay reads it as a header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyHeading {
+    /// A board question waits.
+    Question,
+    /// A terminal waits for the person.
+    Attention,
+    /// A long command ended.
+    LongCommand,
+}
+
+impl NotifyHeading {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Question => NTFY_TITLE,
+            Self::Attention => "A terminal needs you",
+            Self::LongCommand => "A command finished",
+        }
+    }
+}
+
+/// Pushes one notice to the declared sink under `heading`.
+///
+/// Disabled sends nothing and says so in the receipt. The caller logs a
+/// failure: only it knows what the person still sees without the push.
+///
+/// # Errors
+/// See [`NotifyError`].
+pub async fn notify_push(
+    config: &NotifyConfig,
+    heading: NotifyHeading,
+    push: &QuestionSummary,
+) -> Result<NotifyReceipt, NotifyError> {
+    let sink = match config {
+        NotifyConfig::Disabled => return Ok(NotifyReceipt::Disabled),
+        NotifyConfig::Enabled(sink) => sink,
+    };
+    match sink.kind.value {
+        NotifyKind::Ntfy => send_ntfy(sink, heading, push).await,
+    }
+}
+
 /// ntfy header publish: POST to the topic URL, message as the plain-text body,
 /// `Title`/`Click` as headers, `Authorization: Bearer` for a token
-/// (<https://docs.ntfy.sh/publish>). The body carries the question title, so
+/// (<https://docs.ntfy.sh/publish>). The body carries the one-line title, so
 /// UTF-8 needs no RFC 2047 header encoding.
 async fn send_ntfy(
     sink: &NotifySink,
+    heading: NotifyHeading,
     question: &QuestionSummary,
 ) -> Result<NotifyReceipt, NotifyError> {
     let mut headers = HeaderMap::new();
@@ -167,7 +231,7 @@ async fn send_ntfy(
         CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    headers.insert("Title", HeaderValue::from_static(NTFY_TITLE));
+    headers.insert("Title", HeaderValue::from_static(heading.text()));
     if let Some(link) = question.link() {
         let value = HeaderValue::from_str(link.as_str())
             .map_err(|_| NotifyError::Header { what: "link" })?;

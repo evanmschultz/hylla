@@ -520,6 +520,8 @@ mod tests {
             transcript_xxh64: "0".to_owned(),
             applied_deny_json: None,
             failure_detail: None,
+            workflow_run_id: Some("wf-run-1".to_owned()),
+            output_bytes: Some(0),
         }
     }
 

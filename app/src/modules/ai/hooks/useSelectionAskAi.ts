@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { AI_CHAT_ON_THIS_BUILD } from "../lib/availability";
 
 type Params = {
   captureActiveSelection: () => string | null;
@@ -18,6 +19,9 @@ export function useSelectionAskAi({
   );
 
   useEffect(() => {
+    // The chat is hidden for MVP, so its popup can never show: listening would
+    // re-render the app root on every selection for nothing.
+    if (!AI_CHAT_ON_THIS_BUILD) return;
     const isInsideAi = (t: EventTarget | null) => {
       const el = t as HTMLElement | null;
       if (!el) return false;

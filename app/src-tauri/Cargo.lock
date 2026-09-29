@@ -3722,6 +3722,7 @@ dependencies = [
  "hylla-cli",
  "hylla-config",
  "hylla-fe-api",
+ "hylla-mcp",
  "hylla-model",
  "hylla-remote-link",
  "hylla-runtime",
@@ -4181,6 +4182,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
+ "hylla-config",
  "libc",
  "serde",
  "serde_json",

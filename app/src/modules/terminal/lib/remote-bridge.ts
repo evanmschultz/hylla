@@ -13,6 +13,11 @@ import type { PtySession } from "./pty-bridge";
 export type RemoteTarget = {
   connection: RemoteConnection;
   sessionId: number;
+  /**
+   * The desktop shell behind `sessionId` when attached. The desktop numbers
+   * sessions afresh each launch, so this tells its shell from a stranger's.
+   */
+  shellPid?: number;
 };
 
 export type RemoteHandlers = {

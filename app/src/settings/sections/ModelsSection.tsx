@@ -37,6 +37,7 @@ import {
   type SttProvider,
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import {
   type CustomEndpointKeys,
   clearCustomEndpointKey,
@@ -151,6 +152,28 @@ const LOCAL_META: Partial<Record<ProviderId, LocalMeta>> = {
 };
 
 export function ModelsSection() {
+  return AI_CHAT_ON_THIS_BUILD ? <ChatModelsSection /> : <HyllaModelsSection />;
+}
+
+/**
+ * Only the models Hylla itself runs. Provider keys, the default chat model,
+ * autocomplete and voice all feed the in-app chat, which is off, so none of
+ * them render and nothing here reads the keychain.
+ */
+function HyllaModelsSection() {
+  return (
+    <div className="flex flex-col gap-7">
+      <SectionHeader
+        title="Models"
+        description="The models Hylla uses for embeddings and its algorithms."
+      />
+      <EmbeddingRoutePanel />
+      <AlgoModelsPanel />
+    </div>
+  );
+}
+
+function ChatModelsSection() {
   const [keys, setKeys] = useState<KeysMap | null>(null);
   const [epKeys, setEpKeys] = useState<CustomEndpointKeys>({});
   const [adding, setAdding] = useState<Set<ProviderId>>(new Set());

@@ -26,3 +26,69 @@ export function onLinkStatus(fn: (status: LinkStatus) => void): () => void {
     listeners.delete(fn);
   };
 }
+
+/**
+ * What the link cost the reader, said where the link is: typing it held past
+ * the declared wait, for one. Terminal text would outlive the link in the
+ * scrollback and read as the shell's own output, so it goes here instead, and
+ * stays until the reader dismisses it or the pairing ends (`endPairing`).
+ *
+ * One line per source, so a drop in one terminal never hides a drop in
+ * another; a source's later line replaces its earlier one, since both say the
+ * same thing about the same place.
+ */
+const notices = new Map<string, string>();
+// One array per change, so a reader subscribed through `useSyncExternalStore`
+// sees a new snapshot exactly when the lines change and the same one otherwise.
+let noticeLines: readonly string[] = [];
+const noticeListeners = new Set<() => void>();
+
+function noticesChanged(): void {
+  noticeLines = [...notices.values()];
+  for (const fn of [...noticeListeners]) fn();
+}
+
+export function linkNotices(): readonly string[] {
+  return noticeLines;
+}
+
+export function sayLinkNotice(source: string, text: string): void {
+  notices.delete(source);
+  notices.set(source, text);
+  noticesChanged();
+}
+
+export function clearLinkNotices(): void {
+  if (notices.size === 0) return;
+  notices.clear();
+  noticesChanged();
+}
+
+export function onLinkNotices(fn: () => void): () => void {
+  noticeListeners.add(fn);
+  return () => {
+    noticeListeners.delete(fn);
+  };
+}
+
+const pairingEndListeners = new Set<() => void>();
+
+/**
+ * The pinned desktop is gone: forgotten, or replaced by a new pairing.
+ * Everything attached under it ends first, so no timer it armed can post a
+ * line after the lines are cleared, and nothing it queued can reach the next
+ * desktop's terminal of the same number. Call it only once the native side
+ * has confirmed the change: a forget that failed leaves the old pairing, and
+ * what it lost, in place.
+ */
+export function endPairing(): void {
+  for (const fn of [...pairingEndListeners]) fn();
+  clearLinkNotices();
+}
+
+export function onPairingEnd(fn: () => void): () => void {
+  pairingEndListeners.add(fn);
+  return () => {
+    pairingEndListeners.delete(fn);
+  };
+}

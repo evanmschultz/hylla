@@ -5,7 +5,12 @@ import {
   type RemoteConnection,
 } from "@/lib/remote/connection";
 import type { CloseInfo, ServerFrame } from "@/lib/remote/frames";
-import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  linkStatus,
+  onLinkStatus,
+  onPairingEnd,
+  sayLinkNotice,
+} from "@/lib/remote/linkStatus";
 import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import { invoke, transformCallback } from "@tauri-apps/api/core";
 
@@ -52,13 +57,11 @@ export function retryAfterMs(refusal: string): number | null {
 }
 
 /**
- * `remote_terminal.typing_wait_limit_ms`, as the attach reply carries it: how
- * long this phone keeps resending before it says so. Declared on the desktop
- * beside the hold it waits out, never compiled in here, and absent it the
- * phone refuses to wait rather than inventing a bound.
+ * The desktop's declared typing wait, as the attach reply carries it: how long
+ * this phone keeps resending before it says so. Declared on the desktop beside
+ * the hold it waits out, never compiled in here, and absent it the phone
+ * refuses to wait rather than inventing a bound.
  */
-export const WAIT_LIMIT_KEY = "remote_terminal.typing_wait_limit_ms";
-
 function declaredWaitLimit(reply: unknown): number | null {
   const ms = (reply as { typingWaitLimitMs?: unknown } | null)
     ?.typingWaitLimitMs;
@@ -105,6 +108,12 @@ const ENDED: CloseInfo = {
   reason: "the desktop session ended",
 };
 
+const UNPAIRED: CloseInfo = {
+  kind: "normal",
+  code: 1000,
+  reason: "this phone is no longer paired with that desktop",
+};
+
 function toFrame(message: unknown): ServerFrame | null {
   // By tag, not `instanceof`: a buffer from another realm is still bytes.
   if (Object.prototype.toString.call(message) === "[object ArrayBuffer]") {
@@ -136,7 +145,8 @@ function clean(text: string): string {
  * whoever types, and keystrokes held off — by the other side's burst or by the
  * link being away — wait here and land in order rather than being refused to
  * the person typing them. Only the declared wait limit ends that hold, and it
- * says so in the grid when it does.
+ * says so when it does: in the grid for a hold the other side made, where the
+ * link is shown for one the link made.
  * The stream arrives on a raw callback rather than a `Channel` because a
  * `Channel` never reports its end, and the end is how the phone learns the
  * desktop session is gone.
@@ -169,12 +179,18 @@ export function desktopSession(device: string): {
   // How long the head of the queue has been held, by every reason together.
   let waitedMs = 0;
   let waitLimitMs: number | null = null;
+  // Whether any attach has answered yet. Until one has, a missing limit means
+  // "not said yet", not "declared none", and nothing is written: a refusal
+  // read against a limit that has not arrived would be judged against a
+  // declaration the desktop may well have made.
+  let limitKnown = false;
   let sending = false;
   // Each attach has its own stream; a reply or a message from a spent one
   // belongs to a link that is already gone.
   let generation = 0;
   let linkLive = true;
   let offLink: (() => void) | null = null;
+  let offPairing: (() => void) | null = null;
 
   const emit = <K extends keyof ConnectionEvents>(
     type: K,
@@ -194,6 +210,8 @@ export function desktopSession(device: string): {
     waiting.length = 0;
     offLink?.();
     offLink = null;
+    offPairing?.();
+    offPairing = null;
     emit("close", info);
   };
 
@@ -226,14 +244,22 @@ export function desktopSession(device: string): {
 
   /**
    * No count in the notice: a queued chunk is one keystroke or a whole paste,
-   * so any number would be wrong for one of them.
+   * so any number would be wrong for one of them. A drop the link caused is
+   * said where the link is, never in the grid, and names the terminal by its
+   * tab's name: the band sits above every terminal the phone mirrors.
    */
-  const dropWaiting = (why: string) => {
+  const dropWaiting = (why: string, place: "grid" | "link" = "grid") => {
     const dropped = waiting.length;
     waiting.length = 0;
     waitedMs = 0;
     forgetWaitForLink();
-    if (dropped > 0) notice(`${why}; your typing was not sent`);
+    if (dropped === 0) return;
+    if (place === "link") {
+      sayLinkNotice(
+        `pty:${ptyId}`,
+        `Typing in desktop ${ptyId} was not sent: ${why}.`,
+      );
+    } else notice(`${why}; your typing was not sent`);
   };
 
   /**
@@ -245,16 +271,25 @@ export function desktopSession(device: string): {
    */
   const waitForLink = () => {
     if (offline !== null) return;
+    if (!limitKnown) {
+      dropWaiting(
+        "the link went away before the desktop said how long to hold typing",
+        "link",
+      );
+      return;
+    }
     if (waitLimitMs === null) {
       dropWaiting(
-        `the desktop declared no \`${WAIT_LIMIT_KEY}\`, so this phone will not guess how long to hold what you type`,
+        "the link went away, and the desktop sets no time to hold typing for",
+        "link",
       );
       return;
     }
     const limit = waitLimitMs;
     const away = () =>
       dropWaiting(
-        `held for the declared ${Math.round(limit / 1000)}s with the link away`,
+        `the link was away longer than the ${Math.round(limit / 1000)}s the desktop holds typing for`,
+        "link",
       );
     if (pastWaitLimit(waitedMs, limit)) {
       away();
@@ -300,6 +335,8 @@ export function desktopSession(device: string): {
       waitForLink();
       return;
     }
+    // The attach reply flushes whatever waited for it.
+    if (!limitKnown) return;
     sending = true;
     invoke("pty_write", next, { headers: { "x-pty-id": String(ptyId) } }).then(
       () => {
@@ -326,7 +363,7 @@ export function desktopSession(device: string): {
           waiting.length = 0;
           waitedMs = 0;
           notice(
-            `the desktop declared no \`${WAIT_LIMIT_KEY}\`, so this phone will not guess how long to keep resending`,
+            "the desktop sets no time to hold typing for, so this phone will not guess how long to keep resending it",
           );
           emit("error", new ConnectionError("rejected", refusal));
           return;
@@ -406,6 +443,7 @@ export function desktopSession(device: string): {
       (reply: unknown) => {
         if (gen !== generation) return;
         waitLimitMs = declaredWaitLimit(reply);
+        limitKnown = true;
         // Without it this phone cannot tell its own hold from the other end's,
         // and would draw itself dimmed over its own typing.
         const connection = (reply as { connection?: unknown } | null)
@@ -463,6 +501,9 @@ export function desktopSession(device: string): {
         stopWaitingForLink();
         startStream();
       });
+      // The pty id is the old desktop's: under a new pairing the same number is
+      // another machine's shell.
+      offPairing = onPairingEnd(() => end(UNPAIRED));
       startStream();
     },
     sendInput(data) {

@@ -10,6 +10,10 @@ overrides:
   # 4.0.30 exactly, so nothing reaches the fix without this. 4.0.52 is the
   # newest 4.0.x past minimumReleaseAge; 4.0.53+ are younger than 72h.
   "@ai-sdk/provider-utils": 4.0.52
+  # WHY: GHSA-3wwx-pv8p-q78v is fixed from 8.10.2; jsdom (a test-only
+  # dependency) resolved 8.10.0. 8.11.2 is the newest 8.x past
+  # minimumReleaseAge and inside jsdom's ^8.9.0.
+  "undici@^8": 8.11.2
   react-grab: 0.1.48
   react-doctor: 0.8.1
   deslop-js: 0.8.1

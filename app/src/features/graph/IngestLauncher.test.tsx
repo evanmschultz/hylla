@@ -552,4 +552,28 @@ describe("refusal headings", () => {
     expect(items).not.toContain("Not read: 1 file.");
     expect(items).toContain("As dependency data: 1 file: Cargo.lock.");
   });
+
+  it("renders a line that heads no items as a plain line", async () => {
+    const message =
+      "Hylla cannot parse 1 file. Nothing was ingested.\n- .jl: 1 file\nOr split them as plain text: declare `plain_text` on this call.\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.";
+    const { client } = clientWith(
+      vi.fn(async () => {
+        throw new HyllaClientError("tauri", message);
+      }) as never,
+    );
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/julia");
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert)
+        .getAllByTestId("ingest-error-heading")
+        .map((h) => h.textContent),
+    ).toEqual(["Not read: 1 file."]);
+    const lines = within(alert).getAllByTestId("ingest-error-line");
+    expect(lines.map((l) => l.textContent)).toEqual([
+      "Or split them as plain text: declare plain_text on this call.",
+    ]);
+    expect(lines[0].className).not.toContain("font-semibold");
+  });
 });
