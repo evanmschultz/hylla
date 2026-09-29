@@ -3079,12 +3079,21 @@ name = "hylla-test-support"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "camino",
  "futures",
+ "hylla-audit",
+ "hylla-llm",
  "hylla-model",
+ "hylla-settings",
  "hylla-storage",
+ "hylla-storage-libsql",
+ "hylla-work",
+ "libsql",
  "serde_json",
+ "sha2 0.11.0",
  "smol_str",
  "tempfile",
+ "thiserror 2.0.20",
  "tokio",
  "toml",
 ]

@@ -2498,7 +2498,11 @@ mod tests {
             .promote(&run("r1", Some("wf1"), "a", 100), &calls, &contribs)
             .await
             .expect_err("strict promote must PK-fail on dup");
-        assert!(matches!(err, AuditError::Backend(_)), "got {err:?}");
+        // SQLITE_CONSTRAINT_PRIMARYKEY: the duplicate id, not some other fault.
+        assert!(
+            matches!(err, AuditError::Backend(ref backend) if backend.code() == Some((19, 1555))),
+            "got {err:?}"
+        );
     }
 
     /// Concurrency contract (W6a MUST-FIX): on the ON-DISK substrate, N tasks
@@ -3468,10 +3472,11 @@ mod tests {
                 .await,
             Err(AuditError::PaddedRunId { .. })
         ));
+        // SQLITE_CONSTRAINT_CHECK: the report column's JSON check refused it.
         assert!(matches!(
             db.record_workflow_audit(&workflow_audit("wf-run", "not json"))
                 .await,
-            Err(AuditError::Backend(_))
+            Err(AuditError::Backend(ref backend)) if backend.code() == Some((19, 275))
         ));
         assert!(matches!(
             db.record_workflow_audit(&WorkflowAudit {

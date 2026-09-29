@@ -139,11 +139,43 @@ impl BackendError {
         Self(source)
     }
 
-    /// The SQLite result code, when the driver reported one — what the
+    /// SQLite's own result code, when the driver reported one — what the
     /// in-crate lock and constraint classifiers branch on.
-    pub(crate) fn sqlite_code(&self) -> Option<i32> {
-        match &self.0 {
-            libsql::Error::SqliteFailure(code, _) => Some(*code),
+    pub(crate) fn code(&self) -> Option<SqliteCode> {
+        SqliteCode::of(&self.0)
+    }
+}
+
+/// SQLite's result code for a failed call: the extended code and the primary
+/// family it belongs to.
+///
+/// Every classifier in this crate branches on this pair, never on the driver's
+/// error type, so [`SqliteCode::of`] is the only line that changes when the
+/// driver does. Both halves are kept because the lock classifier reads the
+/// family (`SQLITE_BUSY_SNAPSHOT` is still busy) while the identity-collision
+/// check needs the exact constraint kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SqliteCode {
+    /// The low byte of the extended code: `SQLITE_BUSY`, `SQLITE_CONSTRAINT`, …
+    pub(crate) primary: i32,
+    /// The full code as SQLite reported it, e.g. `SQLITE_CONSTRAINT_UNIQUE`.
+    pub(crate) extended: i32,
+}
+
+impl SqliteCode {
+    /// Splits an extended code. A negative value is a driver-internal marker,
+    /// not an SQLite result, so it has no code.
+    pub(crate) fn from_extended(extended: i32) -> Option<Self> {
+        (extended >= 0).then_some(Self {
+            primary: extended & 0xff,
+            extended,
+        })
+    }
+
+    /// The code the driver attached to `error`, if any.
+    pub(crate) fn of(error: &libsql::Error) -> Option<Self> {
+        match error {
+            libsql::Error::SqliteFailure(code, _) => Self::from_extended(*code),
             _ => None,
         }
     }

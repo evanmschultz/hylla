@@ -25,7 +25,9 @@ use thiserror::Error;
 use time::OffsetDateTime;
 
 use crate::prompt_profile::{profiles_naming, stored_description};
-use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
+use crate::retry::{
+    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
+};
 use crate::util::{self, Listing, list_drained};
 use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
@@ -199,10 +201,11 @@ impl SettingsDb {
             Value::Text(description.as_str().to_string()),
             Value::Text(now),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "UPDATE prompt_groups SET description = ?2, updated_at = ?3 WHERE name = ?1",
+                self.conn().query(
+                    "UPDATE prompt_groups SET description = ?2, updated_at = ?3 WHERE name = ?1
+                     RETURNING name",
                     params.clone(),
                 )
             },
