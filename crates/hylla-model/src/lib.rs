@@ -27,6 +27,7 @@ pub mod scope;
 pub mod search_types;
 pub mod slug;
 pub mod snapshot;
+pub mod splitter;
 pub mod unit_rules;
 pub mod veracity;
 pub mod weights;
@@ -61,6 +62,7 @@ pub use search_types::{
 };
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
+pub use splitter::{Splitter, TypeSplit, UnknownSplitter};
 pub use unit_rules::{
     ContainerScope, LanguageContainer, ReExportRule, UnitClass, UnitRuleError, UnitRules,
     declared_spelling,

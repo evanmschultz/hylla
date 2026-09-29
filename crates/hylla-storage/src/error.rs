@@ -483,16 +483,19 @@ pub enum StorageError {
         requested_candidate: i64,
     },
 
-    /// Working-band rows appeared after the pipeline's early reconcile and
-    /// before the serialized candidate-application transaction.
+    /// The artifact holds GDD working rows inside the candidate-application
+    /// transaction: an edit session is open. The candidate writes nothing and
+    /// the rows are left exactly as found (SPEC INV-077).
     #[error(
-        "ingest working-state drift for {artifact}: {rows} working rows remain at candidate apply"
+        "ingest working-state drift for {artifact}: {rows} working rows in band {band} at candidate apply"
     )]
     IngestWorkingStateDrift {
         /// Artifact+branch carrying unexpected working rows.
         artifact: ArtifactRef,
         /// Exact working-row count observed inside the transaction.
         rows: u64,
+        /// Committed band the working rows scale within.
+        band: i64,
     },
 
     /// A retained checkpoint row violates the port's hydration invariants.
@@ -810,9 +813,9 @@ pub enum StorageError {
     /// [`crate::CasIntent::VeracityWrite`] (or a plain [`crate::traits::Storage::apply`])
     /// was handed a batch minting a node/edge at a GDD *working-band* snapshot
     /// (`>= SCALE`, off a committed `SCALE` boundary). A veracity write / general
-    /// apply targets COMMITTED content, so a working-band row is exactly the
-    /// residue the next ingest's `reconcile_working_band` would silently DESTROY
-    /// (DL-43 MAJOR-2) — rejected LOUD with zero writes. Distinct from
+    /// apply targets COMMITTED content, so a working-band row would read as an
+    /// open edit session that blocks every later ingest and that an abandon
+    /// deletes (DL-43 MAJOR-2) — rejected LOUD with zero writes. Distinct from
     /// [`StorageError::WorkingAdvance`], the LEGITIMATE GDD edit primitive: this
     /// is the general/veracity path refusing working-band residue it must never
     /// create. Callers branch on the VARIANT, never `Display` text.
@@ -827,8 +830,7 @@ pub enum StorageError {
     /// [`crate::traits::Storage::advance_artifact_latest_version`] was handed a
     /// candidate that lands in a GDD *working band* (`>= SCALE`, off a committed
     /// `SCALE` boundary). A head advance records COMMITTED band identity only, so
-    /// a working-band candidate is a caller bug — the residue the next ingest's
-    /// `reconcile_working_band` would sweep. Rejected LOUD on EVERY adapter (the
+    /// a working-band candidate is a caller bug. Rejected LOUD on EVERY adapter (the
     /// libsql adapter's single-statement upsert AND the in-process port double)
     /// with ZERO writes, so the two backends can never diverge on it (F-D1 M1:
     /// libsql's old raw-`MAX` upsert would have ADVANCED the head to the

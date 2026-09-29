@@ -69,6 +69,8 @@ struct World {
     state: tempfile::TempDir,
     repo: Utf8PathBuf,
     config: Utf8PathBuf,
+    /// The global `ingest.split.max_chars` the config declares.
+    split_chars: usize,
 }
 
 fn world(cap: usize, split_chars: usize) -> World {
@@ -112,11 +114,38 @@ fn world_writing(
         state,
         repo,
         config,
+        split_chars,
     }
 }
 
 async fn ingest(world: &World, artifact: &str) -> anyhow::Result<()> {
     ingest_declaring(world, artifact, IngestMode::Embeddings, None).await
+}
+
+/// Declares the size this ingest splits at on the `code` type, as a user
+/// would, so the type and the ingest name one size (DL-395 item 3).
+async fn declare_code_split(world: &World, chars: usize) {
+    let db = hylla_settings::SettingsDb::open(
+        &Utf8PathBuf::from_path_buf(world.state.path().join("settings.db")).expect("utf8"),
+    )
+    .await
+    .expect("open settings.db");
+    db.seed_default_artifact_types()
+        .await
+        .expect("the shipped types");
+    let code = hylla_settings::ProfileName::parse("code").expect("type");
+    let row = db.artifact_type_get(&code).await.expect("code");
+    db.artifact_type_update(
+        &code,
+        &row.description,
+        &row.covers,
+        hylla_model::TypeSplit {
+            splitter: hylla_model::Splitter::Lines,
+            max_chars: NonZeroUsize::new(chars).expect("positive"),
+        },
+    )
+    .await
+    .expect("declare the split");
 }
 
 async fn ingest_declaring(
@@ -125,6 +154,7 @@ async fn ingest_declaring(
     mode: IngestMode,
     split_max_chars: Option<usize>,
 ) -> anyhow::Result<()> {
+    declare_code_split(world, split_max_chars.unwrap_or(world.split_chars)).await;
     run(
         Some(world.config.as_path()),
         IngestArgs {

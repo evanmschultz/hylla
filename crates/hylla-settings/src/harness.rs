@@ -27,7 +27,7 @@ use serde_json::Value as Json;
 use time::OffsetDateTime;
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
     Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
     record_shipped, shipped_row_id, unreadable,
@@ -310,10 +310,10 @@ impl SettingsDb {
         OnRetry: FnMut(u32) -> RetryFuture,
         RetryFuture: Future<Output = ()>,
     {
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
                 self.conn()
-                    .execute(PROFILE_DELETE_SQL, [Value::Text(name.to_string())])
+                    .query(PROFILE_DELETE_SQL, [Value::Text(name.to_string())])
             },
             on_retry,
         )
@@ -625,12 +625,13 @@ const PROFILE_UPSERT_SQL: &str = "INSERT INTO harness_profiles (
         env_names = excluded.env_names";
 
 /// The `NOT EXISTS` arm makes the reference check and the delete ONE atomic
-/// statement, so no write lands between the two halves. Zero rows affected
+/// statement, so no write lands between the two halves. Zero rows returned
 /// therefore means no such profile, a live
 /// reference, OR a rival that retired the last route just late enough;
 /// [`PROFILE_DELETE_CLASSIFY_SQL`] and [`classify_delete`] separate the three.
 const PROFILE_DELETE_SQL: &str = "DELETE FROM harness_profiles WHERE name = ?1
-     AND NOT EXISTS (SELECT 1 FROM agent_routes WHERE profile_name = ?1)";
+     AND NOT EXISTS (SELECT 1 FROM agent_routes WHERE profile_name = ?1)
+     RETURNING name";
 
 /// Presence and referencing keys from ONE statement, so both halves are decided
 /// against one snapshot, which holds against writers on other connections and

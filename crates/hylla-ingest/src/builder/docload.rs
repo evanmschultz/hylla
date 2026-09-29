@@ -32,7 +32,7 @@ use camino::Utf8Path;
 use hylla_doc::DocLoader;
 use hylla_model::{
     ArtifactRef, BlobRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder,
-    Scope, Snapshot, SnapshotWindow,
+    Scope, Snapshot, SnapshotWindow, Splitter,
 };
 use hylla_storage::BlobStore;
 use thiserror::Error;
@@ -123,6 +123,8 @@ pub struct DocLoadBuilder<'l, L: DocLoader> {
     /// one chunk. Taken from the content-embedding runtime, the one
     /// constructor that checks a size against the model's cap.
     split: Option<SplitSize>,
+    /// The rule pages are cut under: the artifact type's declared splitter.
+    splitter: Splitter,
 }
 
 impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
@@ -131,13 +133,16 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
         Self {
             loader,
             split: None,
+            splitter: Splitter::Lines,
         }
     }
 
-    /// Chunks every page at the declared `size` (DL-319, DL-320).
+    /// Chunks every page at the declared `size` (DL-319, DL-320) under the
+    /// type's declared `splitter` (DL-395 item 3).
     #[must_use]
-    pub fn with_split_size(mut self, size: Option<SplitSize>) -> Self {
+    pub fn with_split(mut self, size: Option<SplitSize>, splitter: Splitter) -> Self {
         self.split = size;
+        self.splitter = splitter;
         self
     }
 
@@ -234,6 +239,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
                 version,
                 &page.text,
                 self.split,
+                self.splitter,
             )
             .map_err(|source| DocLoadBuildError::Chunk {
                 path: file_path.to_owned(),
@@ -448,6 +454,7 @@ mod file_root_kind_lockstep_tests {
                 &crate::source::SourceTree::dir(root),
                 file,
                 Some(size),
+                hylla_model::Splitter::Lines,
             )
             .await
             .expect("every fixture route builds");

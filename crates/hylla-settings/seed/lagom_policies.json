@@ -16,6 +16,22 @@
     }
   },
   {
+    "name": "concept-judge",
+    "note": "One concept judge. Keeps only hylla_submit_concept_verdict; the mint pins its artifact, branch and the one pair it judges.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_submit_concept_verdict": {
+          "presence": "keep",
+          "description": {
+            "override": "Records a judge's verdict on ONE queued analogy pair: analogous yes/no plus a 0-1 confidence. Kept as analogous-to only at or above the declared per-model threshold; anything else is recorded as a rejection. One verdict per pair."
+          }
+        }
+      }
+    }
+  },
+  {
     "name": "enrichment",
     "note": "An agent that drains the enrichment frontier itself: context, ready feed and summary write only. Not the shipped route.",
     "policy": {

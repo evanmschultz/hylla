@@ -23,5 +23,7 @@ describe("standalone board route", () => {
     const status = await screen.findByRole("status", { name: "Loading board" });
     expect(status).toBeTruthy();
     expect(screen.queryByRole("status", { name: /kanban/i })).toBeNull();
-  });
+    // The entry's first import transforms its whole eager graph, stylesheet
+    // included; under a full parallel run that alone outlasts the 5s default.
+  }, 30_000);
 });

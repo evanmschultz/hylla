@@ -23,6 +23,7 @@ use std::{future::Future, num::NonZeroU32, time::Duration};
 use hylla_config::{ConfigError, StorageWriteContention, storage_write::MAX_ATTEMPTS_KEY};
 use libsql::{Connection, Transaction, TransactionBehavior};
 
+use crate::error::SqliteCode;
 use crate::{BackendError, SettingsError};
 
 /// Attempt ceiling for one atomic autocommit statement.
@@ -35,23 +36,25 @@ use crate::{BackendError, SettingsError};
 /// would convert a visible error into a hang.
 pub(crate) const LOCK_RETRY_MAX_ATTEMPTS: u32 = 8;
 
-/// True only for SQLite's busy/locked family.
-///
-/// Primary code masked out of the extended code; a NEGATIVE code is a libsql
-/// internal marker rather than an SQLite result, so it is never retryable.
-/// Everything else — constraint, corruption, misuse — must surface unretried.
+/// True only for SQLite's busy/locked family, read off the PRIMARY code so every
+/// extended form (`SQLITE_BUSY_SNAPSHOT`, `SQLITE_LOCKED_SHAREDCACHE`, …)
+/// classifies with its family. Everything else — constraint, corruption,
+/// misuse, a failure carrying no code — must surface unretried.
+fn is_busy_or_locked(code: Option<SqliteCode>) -> bool {
+    code.is_some_and(|code| matches!(code.primary, 5 | 6))
+}
+
+/// [`is_busy_or_locked`] over a raw driver error, for tests that hold a real
+/// lock through the driver directly.
+#[cfg(test)]
 pub(crate) fn is_retryable_lock(error: &libsql::Error) -> bool {
-    matches!(
-        error,
-        libsql::Error::SqliteFailure(code, _)
-            if *code >= 0 && matches!(*code & 0xff, 5 | 6)
-    )
+    is_busy_or_locked(SqliteCode::of(error))
 }
 
 /// What a failed attempt says about whether a fresh attempt can clear it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
-    /// [`is_retryable_lock`]: a rival holds the lock.
+    /// [`is_busy_or_locked`]: a rival holds the lock.
     Lock,
     /// A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing in
     /// for a failed step's real one.
@@ -66,16 +69,12 @@ enum Failure {
     Other,
 }
 
-fn classify(error: &libsql::Error) -> Failure {
-    if is_retryable_lock(error) {
+fn classify(code: Option<SqliteCode>) -> Failure {
+    if is_busy_or_locked(code) {
         return Failure::Lock;
     }
-    match error {
-        libsql::Error::SqliteFailure(code, _)
-            if *code >= 0 && matches!(*code & 0xff, 0 | 100 | 101) =>
-        {
-            Failure::LostCode
-        }
+    match code.map(|code| code.primary) {
+        Some(0 | 100 | 101) => Failure::LostCode,
         _ => Failure::Other,
     }
 }
@@ -324,7 +323,8 @@ where
             Ok(answer) => return Ok(answer),
             Err(error) => error,
         };
-        match classify(&error) {
+        let code = SqliteCode::of(&error);
+        match classify(code) {
             Failure::Other => return Err(SettingsError::Backend(BackendError::new(error))),
             Failure::Lock | Failure::LostCode if attempt < LOCK_RETRY_MAX_ATTEMPTS => {
                 on_retry(attempt).await;
@@ -333,12 +333,12 @@ where
             // Unknown failure at exhaustion: never reported as contention.
             Failure::LostCode => return Err(SettingsError::Backend(BackendError::new(error))),
             Failure::Lock => {
-                let libsql::Error::SqliteFailure(code, _) = error else {
-                    unreachable!("is_retryable_lock admits only SqliteFailure")
+                let Some(code) = code else {
+                    unreachable!("is_busy_or_locked admits only a failure carrying a code")
                 };
                 return Err(SettingsError::LockRetryExhausted {
                     attempts: attempt,
-                    primary_code: code & 0xff,
+                    primary_code: code.primary,
                 });
             }
         }
@@ -439,12 +439,10 @@ impl OpenLockBudget {
 /// the per-statement cap itself exhausted inside a migration step.
 fn open_lock_code(error: &SettingsError) -> Option<i32> {
     match error {
-        SettingsError::Backend(backend) => match backend.driver() {
-            driver @ libsql::Error::SqliteFailure(code, _) if is_retryable_lock(driver) => {
-                Some(code & 0xff)
-            }
-            _ => None,
-        },
+        SettingsError::Backend(backend) => backend
+            .code()
+            .filter(|code| is_busy_or_locked(Some(*code)))
+            .map(|code| code.primary),
         SettingsError::LockRetryExhausted { primary_code, .. } => Some(*primary_code),
         _ => None,
     }
@@ -1157,7 +1155,7 @@ mod tests {
             matches!(
                 outcome,
                 Err(SettingsError::Backend(ref backend))
-                    if matches!(backend.driver(), libsql::Error::SqliteFailure(19, _))
+                    if backend.code().map(|code| code.primary) == Some(19)
             ),
             "a constraint failure must surface as Backend"
         );
@@ -1210,7 +1208,7 @@ mod tests {
             matches!(
                 outcome,
                 Err(SettingsError::Backend(ref backend))
-                    if matches!(backend.driver(), libsql::Error::SqliteFailure(101, _))
+                    if backend.code().map(|code| code.primary) == Some(101)
             ),
             "got {outcome:?}"
         );
@@ -1242,36 +1240,520 @@ mod tests {
             matches!(
                 outcome,
                 Err(SettingsError::Backend(ref backend))
-                    if matches!(backend.driver(), libsql::Error::SqliteFailure(19, _))
+                    if backend.code().map(|code| code.primary) == Some(19)
             ),
             "got {outcome:?}"
         );
         assert_eq!(calls.get(), 2);
     }
 
+    fn classify_driver(error: &libsql::Error) -> super::Failure {
+        super::classify(super::SqliteCode::of(error))
+    }
+
     #[test]
     fn lock_families_lost_codes_and_deterministic_failures_classify_apart() {
         for code in [5, 6, 261, 262, 517] {
-            assert_eq!(super::classify(&lost(code)), super::Failure::Lock, "{code}");
+            assert_eq!(classify_driver(&lost(code)), super::Failure::Lock, "{code}");
         }
         for code in [0, 100, 101] {
             assert_eq!(
-                super::classify(&lost(code)),
+                classify_driver(&lost(code)),
                 super::Failure::LostCode,
                 "{code}"
             );
         }
-        for code in [1, 11, 19, 787, -1, -256] {
+        // -256 masks to primary 0: only the sign keeps it from reading as a
+        // lost code, so it pins that a negative marker carries no code at all.
+        for code in [1, 11, 19, 787, -1, -256, -251] {
             assert_eq!(
-                super::classify(&lost(code)),
+                classify_driver(&lost(code)),
                 super::Failure::Other,
                 "{code}"
             );
         }
         assert_eq!(
-            super::classify(&libsql::Error::Misuse("x".into())),
+            classify_driver(&libsql::Error::Misuse("x".into())),
             super::Failure::Other
         );
+    }
+
+    /// The classifiers read the pair, so the split itself is the contract the
+    /// driver seam must honour: the family is the low byte, the extended code
+    /// is kept whole, and a driver-internal negative marker is no code.
+    #[test]
+    fn a_driver_code_splits_into_its_primary_family_and_extended_kind() {
+        for (extended, primary) in [(5, 5), (261, 5), (517, 5), (262, 6), (1555, 19), (2067, 19)] {
+            assert_eq!(
+                super::SqliteCode::of(&lost(extended)),
+                Some(super::SqliteCode { primary, extended }),
+                "{extended}"
+            );
+        }
+        for marker in [-1, -250, -256] {
+            assert_eq!(super::SqliteCode::of(&lost(marker)), None, "{marker}");
+        }
+        assert_eq!(
+            super::SqliteCode::of(&libsql::Error::Misuse("x".into())),
+            None
+        );
+    }
+
+    /// One write whose answer is how many rows it changed: sets up a row keyed
+    /// on the tag, then answers `(changed the row that exists, changed a row
+    /// that does not)`.
+    type CountedWrite =
+        fn(
+            SettingsDb,
+            String,
+        ) -> Pin<Box<dyn Future<Output = Result<(bool, bool), SettingsError>> + Send>>;
+
+    /// The writes that decide by their own row count and whose setup is one
+    /// plain statement, so it can run inside the race beside them.
+    fn counted_writes() -> Vec<(&'static str, CountedWrite)> {
+        vec![
+            ("setting_create", |db, tag| {
+                Box::pin(async move {
+                    let hit = db.setting_create(&tag, &json!(1)).await?;
+                    let miss = db.setting_create(&tag, &json!(2)).await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("setting_delete", |db, tag| {
+                Box::pin(async move {
+                    db.setting_set(&tag, &json!(1)).await?;
+                    let hit = db.setting_delete(&tag).await?;
+                    let miss = db.setting_delete(&tag).await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("workflow_insert_if_absent", |db, tag| {
+                Box::pin(async move {
+                    let hit = db
+                        .workflow_insert_if_absent(&tag, "W", 1, &json!({}))
+                        .await?;
+                    let miss = db
+                        .workflow_insert_if_absent(&tag, "W", 1, &json!({}))
+                        .await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("workflow_delete", |db, tag| {
+                Box::pin(async move {
+                    db.workflow_upsert(&tag, "W", 1, &json!({})).await?;
+                    let hit = db.workflow_delete(&tag).await?;
+                    let miss = db.workflow_delete(&tag).await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("composite_delete", |db, tag| {
+                Box::pin(async move {
+                    db.composite_upsert(&tag, &json!({})).await?;
+                    let hit = db.composite_delete(&tag).await?;
+                    let miss = db.composite_delete(&tag).await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("vocab_column_set_needs_human", |db, tag| {
+                Box::pin(async move {
+                    db.vocab_column_declare(&tag, 1).await?;
+                    let hit = db.vocab_column_set_needs_human(&tag, true).await?;
+                    let miss = db
+                        .vocab_column_set_needs_human(&format!("{tag}-absent"), true)
+                        .await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("vocab_event_retire", |db, tag| {
+                Box::pin(async move {
+                    db.vocab_event_declare(&tag, "run", None).await?;
+                    let hit = db.vocab_event_retire(&tag).await?;
+                    let miss = db.vocab_event_retire(&tag).await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("lsp_remove", |db, tag| {
+                Box::pin(async move {
+                    db.lsp_set(&crate::LspServer {
+                        language: tag.clone(),
+                        command: "server".into(),
+                        args: vec![],
+                        root_markers: None,
+                        install_hint: None,
+                    })
+                    .await?;
+                    let hit = db.lsp_remove(&tag).await?;
+                    let miss = db.lsp_remove(&tag).await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("unit_rule_remove", |db, tag| {
+                Box::pin(async move {
+                    db.unit_rule_set("rust", &tag, hylla_model::UnitClass::Unit)
+                        .await?;
+                    let hit = db.unit_rule_remove("rust", &tag).await?;
+                    let miss = db.unit_rule_remove("rust", &tag).await?;
+                    Ok((hit, miss))
+                })
+            }),
+            ("trust_request_clear", |db, tag| {
+                Box::pin(async move {
+                    let path = format!("/tmp/counted/{tag}");
+                    db.trust_request_record(path.as_str(), crate::TrustKind::Dir)
+                        .await?;
+                    let hit = db.trust_request_clear(path.as_str()).await?;
+                    let miss = db.trust_request_clear(path.as_str()).await?;
+                    Ok((hit, miss))
+                })
+            }),
+        ]
+    }
+
+    type BoxError = Box<dyn std::error::Error + Send + Sync>;
+    type Answer<T> = Pin<Box<dyn Future<Output = Result<T, BoxError>> + Send>>;
+
+    /// A counted write whose row is put in place by `prepare`, and `run`
+    /// answers `(changed the prepared row, changed a row that does not exist)`.
+    ///
+    /// Prepared outside the race because these setups open transactions, and
+    /// two transactions begun on one shared connection collide ("cannot start
+    /// a transaction within a transaction") — a separate defect, not the one
+    /// this list guards.
+    struct PreparedWrite {
+        name: &'static str,
+        prepare: fn(SettingsDb, String) -> Answer<()>,
+        run: fn(SettingsDb, String) -> Answer<(bool, bool)>,
+    }
+
+    fn profile_name(raw: &str) -> Result<crate::ProfileName, BoxError> {
+        Ok(crate::ProfileName::parse(raw)?)
+    }
+
+    fn description(raw: &str) -> Result<crate::Description, BoxError> {
+        Ok(crate::Description::parse(raw)?)
+    }
+
+    /// The counted writes whose setup cannot share the race; every one reads
+    /// its own RETURNING rows, like those in [`counted_writes`].
+    fn prepared_writes() -> Vec<PreparedWrite> {
+        vec![
+            PreparedWrite {
+                name: "artifact_type_default_prompt_clear",
+                prepare: |db, tag| {
+                    Box::pin(async move {
+                        let name = profile_name(&tag)?;
+                        let split = hylla_model::TypeSplit {
+                            splitter: hylla_model::Splitter::Lines,
+                            max_chars: std::num::NonZeroUsize::MIN,
+                        };
+                        db.artifact_type_create(&name, &description("t")?, &["x".into()], split)
+                            .await?;
+                        db.group_create(&name).await?;
+                        db.prompt_group_types_set(&name, std::slice::from_ref(&name))
+                            .await?;
+                        db.artifact_type_default_prompt_set(&name, &name).await?;
+                        Ok::<(), BoxError>(())
+                    })
+                },
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let name = profile_name(&tag)?;
+                        let hit = db.artifact_type_default_prompt_clear(&name).await?;
+                        let miss = db.artifact_type_default_prompt_clear(&name).await?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+            PreparedWrite {
+                name: "gate_settle",
+                prepare: |db, tag| {
+                    Box::pin(async move {
+                        for event in ["waiting", "settled"] {
+                            db.event_append(&crate::EventRow {
+                                id: format!("{tag}-{event}"),
+                                ts_ms: 1,
+                                scope: "gate".into(),
+                                run_id: Some(tag.clone()),
+                                workflow: None,
+                                step_key: Some("ask".into()),
+                                name: "human_gate_waiting".into(),
+                                payload: json!({}),
+                                caused_by: None,
+                            })
+                            .await?;
+                        }
+                        db.gate_open(&crate::GateOpen {
+                            run_id: tag.clone(),
+                            step_key: "ask".into(),
+                            workflow_id: "wf".into(),
+                            recipient: "dev".into(),
+                            timeout_ms: 1000,
+                            deadline_ms: 5000,
+                            on_expiry: json!("fail"),
+                            waiting_event: format!("{tag}-waiting"),
+                        })
+                        .await?;
+                        Ok::<(), BoxError>(())
+                    })
+                },
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let settled = format!("{tag}-settled");
+                        let status = crate::GateStatus::Answered;
+                        let hit = db
+                            .gate_settle(&tag, "ask", status, Some(&json!("y")), &settled)
+                            .await?;
+                        let status = crate::GateStatus::Expired;
+                        let miss = db.gate_settle(&tag, "ask", status, None, &settled).await?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+            PreparedWrite {
+                name: "harness_delete",
+                prepare: |db, tag| {
+                    Box::pin(async move {
+                        db.harness_upsert(&crate::HarnessProfile {
+                            name: tag,
+                            argv: vec!["x".into()],
+                            env: std::collections::BTreeMap::new(),
+                            env_names: vec![],
+                            cwd: None,
+                            config_dir: Utf8PathBuf::from("cfg"),
+                            mcp_seed: None,
+                            output_mode: crate::OutputMode::Jsonl,
+                            timeout_ms: 1000,
+                            api_auth_mode: crate::ApiAuthMode::ApiKey,
+                            api_key_env_var: None,
+                            api_base_url: None,
+                            updated_at: time::OffsetDateTime::UNIX_EPOCH,
+                        })
+                        .await?;
+                        Ok::<(), BoxError>(())
+                    })
+                },
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let hit = db.harness_delete(&tag).await?;
+                        let miss = db.harness_delete(&tag).await?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+            PreparedWrite {
+                name: "prompt_delete",
+                prepare: |db, tag| {
+                    Box::pin(async move {
+                        db.prompt_upsert(&profile_name(&tag)?, "code.fn", "summarize", "b")
+                            .await?;
+                        Ok::<(), BoxError>(())
+                    })
+                },
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let group = profile_name(&tag)?;
+                        let hit = db.prompt_delete(&group, "code.fn", "summarize").await?;
+                        let miss = db.prompt_delete(&group, "code.fn", "summarize").await?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+            PreparedWrite {
+                name: "group_set_description",
+                prepare: |db, tag| {
+                    Box::pin(async move {
+                        db.group_create_described(&profile_name(&tag)?, &description("before")?)
+                            .await?;
+                        Ok::<(), BoxError>(())
+                    })
+                },
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let after = description("after")?;
+                        let answered = |outcome| match outcome {
+                            Ok(()) => Ok(true),
+                            Err(crate::PromptGroupError::NotFound { .. }) => Ok(false),
+                            Err(other) => Err(BoxError::from(other)),
+                        };
+                        let hit =
+                            answered(db.group_set_description(&profile_name(&tag)?, &after).await)?;
+                        let absent = profile_name(&format!("{tag}-absent"))?;
+                        let miss = answered(db.group_set_description(&absent, &after).await)?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+            PreparedWrite {
+                name: "profile_delete",
+                prepare: |db, tag| {
+                    Box::pin(async move {
+                        let part = profile_name(&format!("{tag}-part"))?;
+                        db.group_create_described(&part, &description("part")?)
+                            .await?;
+                        db.profile_create(&profile_name(&tag)?, &description("p")?, &[part])
+                            .await?;
+                        Ok::<(), BoxError>(())
+                    })
+                },
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let name = profile_name(&tag)?;
+                        let hit = db.profile_delete(&name).await?;
+                        let miss = db.profile_delete(&name).await?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+            PreparedWrite {
+                name: "routes_delete",
+                prepare: |db, tag| {
+                    Box::pin(async move {
+                        let shipped = match db.routes_get("enrichment").await? {
+                            Some(route) => route,
+                            None => {
+                                db.seed_default_agent_routes().await?;
+                                db.routes_get("enrichment")
+                                    .await?
+                                    .ok_or("the shipped enrichment route was not seeded")?
+                            }
+                        };
+                        db.routes_set(&crate::AgentRouteRow {
+                            agent_type: tag,
+                            ..shipped
+                        })
+                        .await?;
+                        Ok::<(), BoxError>(())
+                    })
+                },
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let hit = db.routes_delete(&tag).await?;
+                        let miss = db.routes_delete(&tag).await?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+            PreparedWrite {
+                name: "unit_language_set_container",
+                prepare: |db, tag| {
+                    Box::pin(async move {
+                        db.unit_language_set_requires_server(&tag, false).await?;
+                        Ok::<(), BoxError>(())
+                    })
+                },
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let container = hylla_model::LanguageContainer::new(
+                            "crate",
+                            hylla_model::ContainerScope::Directory,
+                        )?;
+                        let hit = db
+                            .unit_language_set_container(&tag, Some(&container))
+                            .await?;
+                        let miss = db
+                            .unit_language_set_container(&format!("{tag}-absent"), Some(&container))
+                            .await?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+        ]
+    }
+
+    /// Every counted write, one at a time on a fresh store, answers `true` on
+    /// the row it prepared and `false` on a row that does not exist. The
+    /// deterministic half of the race below: a write that reads the wrong
+    /// count, or none, fails here on every run.
+    #[tokio::test]
+    async fn every_counted_write_answers_its_own_hit_and_miss() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        type HitMiss = Result<(bool, bool), String>;
+        let mut answers: Vec<(&str, HitMiss)> = Vec::new();
+        for (name, write) in counted_writes() {
+            let answer = write(db.clone(), format!("solo-{name}")).await;
+            answers.push((name, answer.map_err(|e| e.to_string())));
+        }
+        for write in prepared_writes() {
+            let tag = format!("solo-{}", write.name);
+            (write.prepare)(db.clone(), tag.clone())
+                .await
+                .unwrap_or_else(|e| panic!("{}: prepare: {e}", write.name));
+            let answer = (write.run)(db.clone(), tag).await;
+            answers.push((write.name, answer.map_err(|e| e.to_string())));
+        }
+        assert_eq!(answers.len(), 18, "every converted site is driven");
+        let wrong: Vec<_> = answers
+            .iter()
+            .filter(|(_, answer)| *answer != Ok((true, false)))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "(hit, miss) must be (true, false): {wrong:#?}"
+        );
+    }
+
+    /// One handle serving many callers at once, as an MCP server does: a write
+    /// that changed its row reads as done and one that changed nothing reads as
+    /// nothing, whatever the other callers' statements changed meanwhile. The
+    /// connection's own count is replaced by any statement another task
+    /// finishes in between, so a write deciding by it misreports under exactly
+    /// this load.
+    ///
+    /// A race, so a net rather than a proof: a write reverted to the
+    /// connection's count fails only on the runs where another task's
+    /// statement lands between its step and the count.
+    /// [`every_counted_write_answers_its_own_hit_and_miss`] is the proof.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_handle_shared_by_concurrent_callers_counts_each_write_as_its_own() {
+        const TASKS: usize = 4;
+        const ROUNDS: usize = 400;
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let tag = |task: usize, round: usize, name: &str| format!("t{task}-r{round}-{name}");
+        for task in 0..TASKS {
+            for round in 0..ROUNDS {
+                for write in prepared_writes() {
+                    let tag = tag(task, round, write.name);
+                    (write.prepare)(db.clone(), tag.clone())
+                        .await
+                        .unwrap_or_else(|e| panic!("{tag}: prepare: {e}"));
+                }
+            }
+        }
+        let mut tasks = Vec::new();
+        for task in 0..TASKS {
+            let db = db.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut wrong = Vec::new();
+                for round in 0..ROUNDS {
+                    let mut answers = Vec::new();
+                    for (name, write) in counted_writes() {
+                        let tag = tag(task, round, name);
+                        let answer = write(db.clone(), tag.clone())
+                            .await
+                            .unwrap_or_else(|e| panic!("{tag}: {e}"));
+                        answers.push((tag, answer));
+                    }
+                    for write in prepared_writes() {
+                        let tag = tag(task, round, write.name);
+                        let answer = (write.run)(db.clone(), tag.clone())
+                            .await
+                            .unwrap_or_else(|e| panic!("{tag}: {e}"));
+                        answers.push((tag, answer));
+                    }
+                    for (tag, (hit, miss)) in answers {
+                        if !hit || miss {
+                            wrong.push(format!("{tag}: hit={hit} miss={miss}"));
+                        }
+                    }
+                }
+                wrong
+            }));
+        }
+        let mut wrong = Vec::new();
+        for task in tasks {
+            wrong.extend(task.await.expect("join"));
+        }
+        assert!(wrong.is_empty(), "misreported writes: {wrong:#?}");
     }
 
     /// Puts the row the claim UPDATE re-stamps in place BEFORE the lock is taken,

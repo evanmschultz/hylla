@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
     Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
     record_shipped, shipped_row_id, unreadable,
@@ -681,10 +681,10 @@ impl SettingsDb {
     pub async fn lsp_remove(&self, language: &str) -> Result<bool, SettingsError> {
         // Canonical lowercase lookup — mirrors `lsp_set`'s PK canonicalization.
         let params = vec![Value::Text(language.to_ascii_lowercase())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM lsp_servers WHERE language = ?1",
+                self.conn().query(
+                    "DELETE FROM lsp_servers WHERE language = ?1 RETURNING language",
                     params.clone(),
                 )
             },

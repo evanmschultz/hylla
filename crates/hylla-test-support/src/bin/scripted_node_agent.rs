@@ -157,9 +157,7 @@ fn run() -> Result<(), String> {
     if node_id.is_none() {
         return Ok(());
     }
-    let accepted = exercised["own_write"]["result"]["structuredContent"]["outcomes"][0]["accepted"]
-        == json!(true);
-    if accepted {
+    if own_write_accepted(&role, &exercised["own_write"]) {
         Ok(())
     } else {
         Err(format!(
@@ -236,30 +234,26 @@ fn exercise(
     session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
 
     let tools = session.request("tools/list", json!({}))?["result"]["tools"].clone();
-    let ready = session.call("hylla_enrichment_ready", json!({}))?;
-    let context = session.call("hylla_enrichment_context", json!({"node_id": writer}))?;
-
-    // The writer rides the text, so a corpus read tells whose agent wrote a node.
-    let item = |id: &str| {
-        json!({
-            "node_id": id,
-            "summary": format!("one-node summary of {id} by the agent for {writer}"),
-            "algo_provenance": "scripted-node-agent@0.1.0",
-            "algo_version": "1",
-        })
+    // The feed and the context read of the agent's own role: a one-node agent is handed its
+    // item and its grounding, and may reach neither.
+    let (feed_tool, context_tool) = match role {
+        "concept-extract" => (
+            "hylla_concept_extract_feed",
+            "hylla_concept_extract_context",
+        ),
+        "concept-judge" => (
+            "hylla_concept_verdict_ready",
+            "hylla_concept_verdict_context",
+        ),
+        _ => ("hylla_enrichment_ready", "hylla_enrichment_context"),
     };
-    let mut other_writes = Vec::new();
-    for other in others {
-        // Names the other node at the top level too, and a foreign claim holder: the mint must
-        // overwrite both, and the server must still refuse the item.
-        other_writes.push(session.call(
-            "hylla_submit_summary",
-            json!({"node_id": other, "caller_id": "not-the-driver", "items": [item(other)]}),
-        )?);
-    }
-    let own_write = match node_id {
-        Some(node_id) => session.call("hylla_submit_summary", json!({"items": [item(node_id)]}))?,
-        None => Value::Null,
+    let ready = session.call(feed_tool, json!({}))?;
+    let context = session.call(context_tool, json!({"node_id": writer}))?;
+
+    let (other_writes, own_write) = match role {
+        "concept-extract" => concept_extract_writes(&mut session, node_id, others)?,
+        "concept-judge" => concept_judge_writes(&mut session, node_id)?,
+        _ => summary_writes(&mut session, node_id, others)?,
     };
     // A concept agent names a band far past any it is bound to, then a snapshot: the first must
     // reach the server at the spawn's own band, the second must never reach it.
@@ -287,6 +281,110 @@ fn exercise(
         "concept_band": concept_band,
         "concept_snapshot": concept_snapshot,
     }))
+}
+
+type Writes = (Vec<Value>, Value);
+
+/// A summary agent: every other node, then its own.
+fn summary_writes(
+    session: &mut Session,
+    node_id: Option<&str>,
+    others: &[String],
+) -> Result<Writes, String> {
+    let writer = node_id.unwrap_or("no node");
+    // The writer rides the text, so a corpus read tells whose agent wrote a node.
+    let item = |id: &str| {
+        json!({
+            "node_id": id,
+            "summary": format!("one-node summary of {id} by the agent for {writer}"),
+            "algo_provenance": "scripted-node-agent@0.1.0",
+            "algo_version": "1",
+        })
+    };
+    let mut other_writes = Vec::new();
+    for other in others {
+        // Names the other node at the top level too, and a foreign claim holder: the mint must
+        // overwrite both, and the server must still refuse the item.
+        other_writes.push(session.call(
+            "hylla_submit_summary",
+            json!({"node_id": other, "caller_id": "not-the-driver", "items": [item(other)]}),
+        )?);
+    }
+    let own_write = match node_id {
+        Some(node_id) => session.call("hylla_submit_summary", json!({"items": [item(node_id)]}))?,
+        None => Value::Null,
+    };
+    Ok((other_writes, own_write))
+}
+
+/// One concept named after the container its agent was handed, so a corpus read tells which
+/// agent minted which sense.
+fn extract_concept(writer: &str, node_ids: &[&str]) -> Value {
+    json!({
+        "name": format!("concept of {writer}"),
+        "summary": format!("A grounded concept the container {writer} expresses."),
+        "domain": "fixture",
+        "node_ids": node_ids,
+        "selection": {"mode": "auto"},
+    })
+}
+
+/// An extract agent: a concept on every other node its grounding names, each naming a foreign
+/// container at the top level too, then its own concept with no node named.
+fn concept_extract_writes(
+    session: &mut Session,
+    node_id: Option<&str>,
+    others: &[String],
+) -> Result<Writes, String> {
+    let writer = node_id.unwrap_or("no node");
+    let mut other_writes = Vec::new();
+    for other in others {
+        other_writes.push(session.call(
+            "hylla_submit_concepts",
+            json!({"node_id": other, "concepts": [extract_concept(writer, &[other])]}),
+        )?);
+    }
+    let own_write = match node_id {
+        Some(_) => session.call(
+            "hylla_submit_concepts",
+            json!({"concepts": [extract_concept(writer, &[])]}),
+        )?,
+        None => Value::Null,
+    };
+    Ok((other_writes, own_write))
+}
+
+/// A judge: names a route and model of its own choosing, which the mint must overwrite with the
+/// ones it really runs under.
+fn concept_judge_writes(session: &mut Session, node_id: Option<&str>) -> Result<Writes, String> {
+    let own_write = match node_id {
+        Some(pair) => session.call(
+            "hylla_submit_concept_verdict",
+            json!({
+                "node_id": "not-the-pair",
+                "spawn_agent_type": "agent-picked-route",
+                "spawn_model": "agent-picked-model",
+                "analogous": true,
+                "confidence": 0.9,
+                "rationale": format!("judged by the agent for {pair}"),
+            }),
+        )?,
+        None => Value::Null,
+    };
+    Ok((Vec::new(), own_write))
+}
+
+/// Whether the agent's own write landed, judged by what its role's write returns.
+fn own_write_accepted(role: &str, own_write: &Value) -> bool {
+    let content = &own_write["result"]["structuredContent"];
+    if own_write.get("error").is_some() || own_write["result"]["isError"] == json!(true) {
+        return false;
+    }
+    match role {
+        "concept-extract" => content["container_marked"] == json!(true),
+        "concept-judge" => content["decision"].is_string(),
+        _ => content["outcomes"][0]["accepted"] == json!(true),
+    }
 }
 
 struct Session {

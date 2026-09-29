@@ -411,7 +411,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_artifact_type_create",
-        summary: "Orch-only: declares a new artifact type with a description and the languages and formats it covers.",
+        summary: "Orch-only: declares a new artifact type with a description, the languages and formats it covers, and its splitter and split size.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -419,7 +419,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_artifact_type_update",
-        summary: "Orch-only: replaces one artifact type's description and what it covers.",
+        summary: "Orch-only: replaces one artifact type's description, what it covers, and its splitter and split size.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -731,6 +731,60 @@ pub const REGISTRY: &[ToolSpec] = &[
         category: ToolCategory::Concept,
         mutating: true,
         authority: AuthorityClass::Wm,
+        planned: false,
+    },
+    // The concept workflow: per-container extract and per-pair verdict feeds
+    // in the ready-feed shape a declared `for_each` step drives. The feeds and
+    // contexts are bounded READS; the
+    // verdict is a corpus metadata write funnelled through the same authority
+    // gate as `hylla_submit_concepts`. The refine crosses artifacts, so it is
+    // corpus-admin.
+    ToolSpec {
+        wire_name: "hylla_concept_extract_feed",
+        summary: "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary is in, and a container once only. claim bounds the count; items are not leased.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_extract_context",
+        summary: "Renders the concept-extract prompt for one container: the declared extract body, then the container's summary and its children's summaries fenced as untrusted data.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_verdict_ready",
+        summary: "Lists the analogy pairs the embeddings prefilter queued that still await a verdict, where the artifact expresses either concept, highest score first. claim bounds the count; items are not leased.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_verdict_context",
+        summary: "Renders the pairwise judge prompt for one queued analogy pair: the declared judge body with both concepts' grounded summaries fenced as untrusted data.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_submit_concept_verdict",
+        summary: "Records a judge's verdict on ONE queued analogy pair: analogous yes/no plus a 0-1 confidence. Kept as analogous-to only at or above the declared per-model threshold; anything else is recorded as a rejection. One verdict per pair.",
+        category: ToolCategory::Concept,
+        mutating: true,
+        authority: AuthorityClass::Wm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_refine",
+        summary: "Orch-only: merges, splits, repoints or prunes exact concept senses against the live registry, committing the corpus and every artifact scope it touches as ONE transaction or nothing.",
+        category: ToolCategory::Concept,
+        mutating: true,
+        authority: AuthorityClass::C,
         planned: false,
     },
     ToolSpec {
@@ -1170,6 +1224,7 @@ mod tests {
             "hylla_submit_summary",
             "hylla_submit_concepts",
             "hylla_concept_extract_mark_done",
+            "hylla_submit_concept_verdict",
         ]
         .into_iter()
         .collect();
@@ -1296,6 +1351,12 @@ mod tests {
             ("hylla_link_corpus", C),
             ("hylla_concept_extract_ready", R),
             ("hylla_concept_extract_mark_done", Wm),
+            ("hylla_concept_extract_feed", R),
+            ("hylla_concept_extract_context", R),
+            ("hylla_concept_verdict_ready", R),
+            ("hylla_concept_verdict_context", R),
+            ("hylla_submit_concept_verdict", Wm),
+            ("hylla_concept_refine", C),
             ("hylla_skill_run", R),
             ("hylla_skill_list", O),
             ("hylla_graph_edit", WgS),

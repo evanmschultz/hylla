@@ -177,6 +177,10 @@ where
     /// before the first write.
     #[error(transparent)]
     TypeDoesNotCover(#[from] crate::unparseable::TypeDoesNotCover),
+    /// The ingest would split at a size its declared artifact type does not
+    /// declare (DL-395 item 3). Raised before the walk and every write.
+    #[error(transparent)]
+    TypeSplitMismatch(#[from] crate::unparseable::TypeSplitMismatch),
     /// Files a text route reached cannot be built as that route: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Raised before the first write.
@@ -214,7 +218,7 @@ where
     /// as [`hylla_model::ModelError::SnapshotBandNegative`]). Structural ingest
     /// records COMMITTED identity only (ingest-count semantics, committed =
     /// integer×SCALE; the Unix-timestamp default was KILLED). Validated UP
-    /// FRONT — before the forward guard / reconcile / walk / apply — so a
+    /// FRONT — before the forward guard / walk / apply — so a
     /// rejected ingest is a pure no-op (zero mutation). This is what makes the
     /// pre-apply raw-value forward guard coherent with the atomic band-compare
     /// head advance: on a committed value raw-compare ≡ band-compare, so a
@@ -319,11 +323,11 @@ where
     #[error("test stop after ingest candidate apply and before finalize")]
     TestStopAfterCandidateApply,
     /// A content-embedding runtime was supplied but this storage adapter exposes
-    /// no vector capability. Rejected before reconciliation or candidate work.
+    /// no vector capability. Rejected before any candidate work.
     #[error("content embedding configured but storage has no vector capability")]
     EmbeddingCapabilityUnavailable,
     /// Runtime and storage selected different fixed vector widths. Rejected
-    /// before reconciliation, filesystem reads, provider calls, or writes.
+    /// before filesystem reads, provider calls, or writes.
     #[error(
         "content embedding dimension {runtime} does not match storage vector dimension {storage}"
     )]
@@ -340,10 +344,8 @@ where
     /// caller supplies provider, model and dimension; Hylla chooses none of them.
     ///
     /// Raised after the ChangeSet is built, because eligibility is a property of
-    /// the built nodes, and before any node reaches storage. The guarantee is
-    /// ZERO NODES WRITTEN, never zero mutation: the working-band reconcile sweep
-    /// runs earlier and its idempotent cleanup of a PRIOR session's residue has
-    /// already committed.
+    /// the built nodes, and before any node reaches storage, so nothing is
+    /// written.
     #[error(
         "ingest rejected: {eligible_nodes} node(s) carry embeddable content but no content-embedding declaration is present; declare an embedding provider, model and dimension"
     )]
@@ -372,16 +374,14 @@ where
         /// Current nodes that carry, or owe, a content or summary vector.
         nodes: usize,
     },
-    /// An embedding-stage failure after the mutating working-band reconciliation
-    /// sweep. The exact sweep report travels with the error so cleanup cannot
-    /// disappear merely because no successful [`IngestReport`] was returned.
-    #[error("content embedding failed after reconciliation {reconcile:?}: {source}")]
+    /// An embedding-stage failure before the candidate applied. Nothing was
+    /// written.
+    #[error("content embedding failed; nothing was written: {source}")]
     EmbeddingAfterReconcile {
-        /// Exact pre-ingest cleanup already committed before the failure.
+        /// Always empty: ingest never sweeps working rows (SPEC INV-077).
         /// BOXED: inline this variant is the enum's size floor (160 B), which
         /// every `Result<_, IngestError>` in the crate would pay on its Ok path
-        /// (`clippy::result_large_err`). The sweep report is cold — read only on
-        /// this one failure — so the indirection costs nothing that matters.
+        /// (`clippy::result_large_err`).
         reconcile: Box<hylla_storage::ReconcileReport>,
         /// Typed embedding stage which failed.
         #[source]
@@ -399,17 +399,15 @@ where
         #[source]
         source: crate::git::GitError,
     },
-    /// The passed [`CancelToken`] was already cancelled before reconciliation.
-    /// This early shape is a storage no-op. Later cancellation uses
-    /// [`Self::CancelledAfterReconcile`] so any cleanup side effect is explicit.
+    /// The passed [`CancelToken`] was already cancelled when the ingest
+    /// started. A storage no-op.
     #[error("ingest cancelled before the batch was applied")]
     Cancelled,
-    /// Cancellation observed after working-band reconciliation. No candidate
-    /// structural/vector/head state landed, but the exact already-committed
-    /// cleanup is returned rather than silently lost.
-    #[error("ingest cancelled after reconciliation {reconcile:?}")]
+    /// Cancellation observed during the walk, build or embedding stage. No
+    /// candidate structural/vector/head state landed.
+    #[error("ingest cancelled before the batch was applied; nothing was written")]
     CancelledAfterReconcile {
-        /// Exact cleanup which completed before cancellation was observed.
+        /// Always empty: ingest never sweeps working rows (SPEC INV-077).
         reconcile: hylla_storage::ReconcileReport,
     },
     /// The repo's git work tree is DIRTY (uncommitted/untracked changes) and
@@ -498,18 +496,12 @@ where
     /// the refusal degrades into the sweep it replaces.
     #[error("read working-band state: {0}")]
     ReadWorkingBand(#[source] StorageError),
-    /// The V7 pre-ingest working-band reconcile sweep itself failed
-    /// ([`Storage::reconcile_working_band`]). Surfaced as a typed cause so a
-    /// failure to CLEAN stranded GDD residue aborts the ingest LOUDLY rather
-    /// than proceeding to apply on top of a partial working state.
-    #[error("reconcile stranded working-band rows: {0}")]
-    Reconcile(#[source] StorageError),
     /// A walked code language declares a server and none of its candidates
-    /// can run. Raised before reconciliation, so a refusal writes nothing.
+    /// can run. Raised before any write, so a refusal writes nothing.
     #[error(transparent)]
     LanguageServerMissing(#[from] LanguageServerMissing),
     /// A walked code language's server session could not be opened ready
-    /// within its declared bounds. Raised before reconciliation, so a refusal
+    /// within its declared bounds. Raised before any write, so a refusal
     /// writes nothing; every session started is closed.
     #[error(transparent)]
     LanguageServerSession(#[from] LanguageServerSessionError),
@@ -575,10 +567,10 @@ where
     },
 }
 
-/// Content-embedding failures which occur after working-band reconciliation.
+/// Content-embedding failures, which occur before the candidate applies.
 ///
 /// Kept nested under [`IngestError::EmbeddingAfterReconcile`] so every caller
-/// receives both the typed cause and exact already-committed cleanup evidence.
+/// receives the typed cause.
 #[derive(Debug, Error)]
 pub enum EmbeddingExecutionError {
     /// Deterministic planning rejected the assembled nodes.
@@ -610,7 +602,7 @@ pub enum EmbeddingExecutionError {
 /// signature; every field is explicit at each call site (no `Default`) so a new
 /// axis fails to compile rather than silently taking a default nobody chose.
 struct IngestRunOptions<'a> {
-    /// Cooperative abort; checked before reconcile and again before apply.
+    /// Cooperative abort; checked at the start and again before apply.
     cancel: &'a CancelToken,
     /// bage-file build fan-out bound; clamped to at least 1. `1` = the forced
     /// serial baseline the parallel-vs-serial equivalence test drives.
@@ -697,6 +689,28 @@ where
     structural_only: bool,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
+    #[cfg(test)]
+    test_injection: std::sync::Mutex<TestInjectionSlot>,
+}
+
+/// Where an armed test injection runs inside one ingest.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TestInjectAt {
+    /// Right after the up-front working-band check passes.
+    AfterWorkingBandCheck,
+    /// After every read the candidate is built from, just before it applies.
+    BeforeCandidateApply,
+}
+
+#[cfg(test)]
+type TestInjection = Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()> + Send>;
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestInjectionSlot {
+    armed: Option<(TestInjectAt, TestInjection)>,
+    fired: bool,
 }
 
 impl<S, L, B> IngestPipeline<S, L, B>
@@ -740,6 +754,8 @@ where
             structural_only: false,
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
+            #[cfg(test)]
+            test_injection: std::sync::Mutex::default(),
         }
     }
 
@@ -848,6 +864,25 @@ where
     pub fn with_content_embedding(mut self, runtime: ContentEmbeddingRuntime) -> Self {
         self.content_embedding = Some(runtime);
         self
+    }
+
+    /// The size this ingest cuts content at: the content-embedding runtime's,
+    /// the one constructor that checks a size against the model's cap. `None`
+    /// for an ingest that cuts nothing.
+    fn split_size(&self) -> Option<crate::split::SplitSize> {
+        self.content_embedding
+            .as_ref()
+            .and_then(ContentEmbeddingRuntime::split_size)
+    }
+
+    /// The rule this ingest cuts under: the declared type's splitter. A
+    /// pipeline with no declared type — no host builds one — cuts under the
+    /// line rule, so the `_N` pieces and page chunks an existing corpus holds
+    /// keep their ids.
+    fn splitter(&self) -> hylla_model::Splitter {
+        self.artifact_type
+            .as_ref()
+            .map_or(hylla_model::Splitter::Lines, |cover| cover.split.splitter)
     }
 
     /// The three build-surface walks, under the call's ignore list, and the
@@ -964,6 +999,39 @@ where
             .store(true, Ordering::Release);
     }
 
+    /// Runs `injection` once, at `at`, inside the next ingest.
+    #[cfg(test)]
+    fn arm_test_injection(&self, at: TestInjectAt, injection: TestInjection) {
+        let mut slot = self.test_injection.lock().expect("injection slot");
+        slot.armed = Some((at, injection));
+        slot.fired = false;
+    }
+
+    #[cfg(test)]
+    fn test_injection_fired(&self) -> bool {
+        self.test_injection.lock().expect("injection slot").fired
+    }
+
+    #[cfg(test)]
+    async fn run_test_injection(&self, at: TestInjectAt) {
+        let injection = {
+            let mut slot = self.test_injection.lock().expect("injection slot");
+            match slot.armed.take() {
+                Some((armed_at, injection)) if armed_at == at => {
+                    slot.fired = true;
+                    Some(injection)
+                }
+                other => {
+                    slot.armed = other;
+                    None
+                }
+            }
+        };
+        if let Some(injection) = injection {
+            injection().await;
+        }
+    }
+
     /// Ingests `repo` at `artifact`/`version` with [`default_concurrency`]
     /// and no cancellation — the common entry point.
     ///
@@ -1027,12 +1095,11 @@ where
 
     /// Ingests `repo` at `artifact`/`version`, aborting cooperatively if
     /// `cancel` is (or becomes) cancelled. A cancelled run never reaches the
-    /// candidate structural apply. Cancellation observed after reconciliation
-    /// returns [`IngestError::CancelledAfterReconcile`] with the exact cleanup.
+    /// candidate structural apply.
     ///
     /// # Errors
-    /// See [`IngestError`] — adds the early [`IngestError::Cancelled`] and
-    /// post-reconcile [`IngestError::CancelledAfterReconcile`] shapes.
+    /// See [`IngestError`] — adds the early [`IngestError::Cancelled`] and the
+    /// later [`IngestError::CancelledAfterReconcile`] shapes.
     pub async fn ingest_with_cancel(
         &self,
         repo: &Utf8Path,
@@ -1185,6 +1252,11 @@ where
         if self.structural_only && self.content_embedding.is_some() {
             return Err(IngestError::StructuralOnlyWithEmbedding);
         }
+        // A pure declaration check, so it costs no walk and precedes every
+        // write: the type and this ingest's split must name one size.
+        if let Some(cover) = &self.artifact_type {
+            cover.check_split(self.split_size())?;
+        }
         if let Some(mapping) = publication_mapping.as_ref()
             && mapping.snapshot != version
         {
@@ -1206,11 +1278,7 @@ where
         //   (a) a TYPED `IngestError::NonCommittedSnapshot` AT the ingest
         //       boundary, not a generic `StorageError` surfacing later out of
         //       apply's reject.
-        //   (b) PRE-RECONCILE zero-mutation ordering: `reconcile_working_band`
-        //       below is itself a WRITE (it DELETES stranded GDD residue), so
-        //       rejecting HERE (above it) makes a rejected ingest a pure no-op;
-        //       admitting a non-committed `version` would let reconcile mutate
-        //       before any apply-leg reject fires.
+        //   (b) a rejected ingest spends no walk, parse or server spawn.
         //   (c) closes the raw sub-SCALE / negative silent-no-advance shape.
         //       For a NEGATIVE multiple of SCALE `apply` gives NO protection at
         //       all (`reject_working_band` only tests `is_working`, which is
@@ -1259,7 +1327,7 @@ where
 
         // Dirty-tree default-reject (ratified): a dirty git work tree matches no
         // commit, so ingesting it without `allow_dirty` would later record a
-        // provenance-lying mapping. Checked BEFORE the forward-guard/reconcile/
+        // provenance-lying mapping. Checked BEFORE the forward guard and the
         // walk so a rejected ingest is a pure no-op. A non-git root has no
         // dirtiness notion (`NotAGitRepo`) and is admitted; any OTHER git error
         // is fail-loud (never silently treated as clean).
@@ -1397,10 +1465,13 @@ where
                 row_count: state.row_count,
             });
         }
+        #[cfg(test)]
+        self.run_test_injection(TestInjectAt::AfterWorkingBandCheck)
+            .await;
 
         // A configured runtime is meaningful only against an actual vector
         // capability at the same fixed width. Reject this pure configuration
-        // mismatch before reconcile mutates stranded working state.
+        // mismatch before any walk or build work.
         if let Some(runtime) = self.content_embedding.as_ref() {
             let vector = self
                 .storage
@@ -1414,8 +1485,7 @@ where
             }
         }
 
-        // Walked ahead of reconcile, which writes: every refusal about what the
-        // walk found must leave the store untouched.
+        // Every refusal about what the walk found leaves the store untouched.
         let phase = PhaseClock::start(&artifact, "walk");
         let walk = walker::walk_source_routed(
             &source,
@@ -1452,10 +1522,7 @@ where
         // The text routes are chosen by declaration, not by reading, so their
         // bytes are read and checked here: a file that is not what its route
         // says refuses the ingest before anything is written.
-        let split_size = self
-            .content_embedding
-            .as_ref()
-            .and_then(ContentEmbeddingRuntime::split_size);
+        let split_size = self.split_size();
         let plain_text_files: Vec<Utf8PathBuf> = walked
             .iter()
             .filter(|file| file.route == Route::PlainText)
@@ -1569,39 +1636,19 @@ where
             phase.finish(detected.len());
         }
 
-        // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
-        // abandoned session, F2 divergence, band-ahead crash residual) BEFORE
-        // this ingest applies — a partial working state can never survive an
-        // ingest. The result is threaded into the report (never silent).
-        let reconcile = if same_candidate_checkpoint.is_some() {
-            Default::default()
-        } else {
-            self.storage
-                .reconcile_working_band(&artifact, head.map_or(0, Snapshot::band))
-                .await
-                .map_err(IngestError::Reconcile)?
-        };
-        if !reconcile.is_clean() {
-            // Failure-independent runtime signal: later build/read/provider/
-            // storage failures cannot make this cleanup completely quiet.
-            // Embedding/cancellation errors additionally carry the exact report;
-            // general post-reconcile error context remains a broader API task.
-            tracing::warn!(
-                artifact = %artifact,
-                working_rows_removed = reconcile.working_rows_removed,
-                committed_rows_reopened = reconcile.committed_rows_reopened,
-                bands_ahead = ?reconcile.bands_ahead,
-                reopen_anomalies = ?reconcile.reopen_anomalies,
-                "pre-ingest working-band reconciliation changed storage"
-            );
-        }
+        // Ingest never sweeps working rows (SPEC INV-077): the check above has no
+        // lock, so an edit can still land before the candidate applies, and a
+        // sweep here would destroy it. The candidate-apply transaction re-checks
+        // under its write lock and refuses instead. Nothing is reconciled, so the
+        // report's reconcile section is always empty.
+        let reconcile = hylla_storage::ReconcileReport::empty();
 
-        // Pin the complete artifact-scoped mutation domain AFTER reconcile (which
-        // is itself a mutation) and BEFORE graph planning or provider work. The candidate transaction compares this exact epoch under
-        // its write lock, closing same-snapshot/in-place races that head or
-        // high-water checks cannot observe. Matching checkpoint replay still reads
-        // the current value here, but storage deliberately ignores the retry-local
-        // epoch in favor of the first retained winner.
+        // Pinned BEFORE graph planning or provider work. The candidate
+        // transaction compares this exact epoch under its write lock, closing
+        // same-snapshot/in-place races that head or high-water checks cannot
+        // observe. Matching checkpoint replay still reads the current value here,
+        // but storage deliberately ignores the retry-local epoch in favor of the
+        // first retained winner.
         let expected_mutation_epoch = self
             .storage
             .artifact_mutation_epoch(&artifact)
@@ -1645,11 +1692,10 @@ where
 
         let phase = PhaseClock::start(&artifact, "parse");
         // Pages and plain text chunk at the same declared size, from the same
-        // cap-checked source, as the content split below.
-        let page_split = self
-            .content_embedding
-            .as_ref()
-            .and_then(ContentEmbeddingRuntime::split_size);
+        // cap-checked source, as the content split below; pages under the
+        // type's splitter, plain text under its own route's rule.
+        let page_split = self.split_size();
+        let splitter = self.splitter();
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
         // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway. The
@@ -1672,6 +1718,7 @@ where
                 &source,
                 file,
                 page_split,
+                splitter,
             )
             .await?;
             per_file[idx] = Some(FileWork::from_outcome(&file.path, outcome));
@@ -1867,10 +1914,7 @@ where
         // constructor that checks a size against the model's cap. A second
         // builder-level entry point would be a route on which a size no piece
         // could ever be embedded at reaches the walk unchecked.
-        let split_size = self
-            .content_embedding
-            .as_ref()
-            .and_then(ContentEmbeddingRuntime::split_size);
+        let split_size = self.split_size();
         let mut content_splits = ContentSplitReport::default();
         if let Some(size) = split_size {
             // What splits is what the embedding plan below would embed. A kind
@@ -1898,6 +1942,7 @@ where
                 &mut nodes,
                 &mut edges,
                 size,
+                splitter,
                 &is_content_unit,
                 &region_text,
             )?;
@@ -2430,6 +2475,9 @@ where
             detail: source.to_string(),
         })?;
         let applying = cs.nodes.len();
+        #[cfg(test)]
+        self.run_test_injection(TestInjectAt::BeforeCandidateApply)
+            .await;
         let phase = PhaseClock::start(&artifact, "apply");
         let outcome = self
             .storage
@@ -2447,7 +2495,20 @@ where
                 receipt_seed,
             })
             .await
-            .map_err(IngestError::CheckpointApply)?;
+            .map_err(|error| match error {
+                // An edit that landed after the up-front check: the same
+                // refusal, found under the write lock instead.
+                StorageError::IngestWorkingStateDrift {
+                    artifact,
+                    rows,
+                    band,
+                } => IngestError::EditSessionOpen {
+                    artifact,
+                    band,
+                    row_count: rows,
+                },
+                other => IngestError::CheckpointApply(other),
+            })?;
         phase.finish(applying);
 
         Self::validate_checkpoint_payload(&outcome.checkpoint)?;
@@ -3687,6 +3748,117 @@ mod tests {
             Snapshot::committed(1).unwrap(),
             "a refused ingest advances nothing"
         );
+    }
+
+    /// An edit that lands AFTER the up-front working-band check must still
+    /// refuse the ingest, and its rows must survive: the check before the walk
+    /// holds no lock, so only the candidate-apply transaction can see a
+    /// session that opened while the ingest was walking and building.
+    async fn edit_landing_mid_ingest_refuses_and_survives(at: TestInjectAt) {
+        use futures::StreamExt;
+
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::write(
+            root.join("lib.rs").as_std_path(),
+            "fn f() -> i32 {\n    1\n}\n",
+        )
+        .expect("write file");
+
+        let artifact = ArtifactRef::new("github.com/me/mid-ingest-edit", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        let one = Snapshot::committed(1).unwrap();
+        p.ingest(&root, artifact.clone(), one)
+            .await
+            .expect("first ingest");
+
+        let target = LibsqlStorage::nodes(
+            &storage,
+            hylla_model::NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+        )
+        .map(|r| r.expect("stream node"))
+        .collect::<Vec<Node>>()
+        .await
+        .into_iter()
+        .find(|n| n.core.locator.is_some())
+        .expect("a located node to edit");
+        let region = target.core.locator.as_ref().unwrap().region_hash.clone();
+
+        // The agent's edit, landing while the second ingest is in flight.
+        let editor = storage.clone();
+        p.arm_test_injection(
+            at,
+            Box::new(move || {
+                Box::pin(async move {
+                    editor
+                        .advance_working(hylla_storage::WorkingAdvance {
+                            node: target,
+                            expected_snapshot: one,
+                            expected_region_hash: region,
+                        })
+                        .await
+                        .expect("the mid-ingest edit lands");
+                })
+            }),
+        );
+
+        let err = p
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect_err("an edit landing mid-ingest must refuse the ingest");
+        assert!(p.test_injection_fired(), "the edit was injected");
+        match &err {
+            IngestError::EditSessionOpen {
+                artifact: refused,
+                band,
+                row_count,
+            } => {
+                assert_eq!(refused, &artifact);
+                assert_eq!(*band, 1);
+                assert_eq!(*row_count, 2, "the open edit plus its closed original");
+            }
+            other => panic!("expected EditSessionOpen, got {other:?}"),
+        }
+
+        // Read rows, not the error: the edit survives and nothing published.
+        let working = Snapshot::working(1, 1).expect("working snapshot");
+        assert_eq!(
+            stranded_working_rows(&storage, &scope, working).await,
+            1,
+            "the mid-ingest edit must survive the refused ingest"
+        );
+        assert_eq!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("meta present")
+                .latest_version,
+            one,
+            "a refused ingest publishes nothing"
+        );
+        let checkpoint = Storage::ingest_checkpoint(&storage, &artifact)
+            .await
+            .expect("checkpoint read")
+            .expect("the first ingest's checkpoint");
+        assert_eq!(
+            checkpoint.candidate_snapshot, one,
+            "no second candidate was applied"
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_landing_after_the_working_band_check_refuses_and_survives() {
+        edit_landing_mid_ingest_refuses_and_survives(TestInjectAt::AfterWorkingBandCheck).await;
+    }
+
+    #[tokio::test]
+    async fn edit_landing_just_before_candidate_apply_refuses_and_survives() {
+        edit_landing_mid_ingest_refuses_and_survives(TestInjectAt::BeforeCandidateApply).await;
     }
 
     /// S4 re-ingest idempotency: a repo carrying a `Cargo.lock` + a CI workflow
@@ -6038,6 +6210,7 @@ mod tests {
             .with_artifact_type(ArtifactTypeCover {
                 name: "paper".into(),
                 covers: BTreeSet::from(["pdf".to_owned()]),
+                split: type_split(hylla_model::Splitter::Lines, 4000),
             })
             .ingest(
                 &utf8_root(&repo),
@@ -6063,6 +6236,7 @@ mod tests {
         let paper = || ArtifactTypeCover {
             name: "paper".into(),
             covers: BTreeSet::from(["pdf".to_owned()]),
+            split: type_split(hylla_model::Splitter::Lines, 40),
         };
         let run = |files: &'static [(&'static str, &'static str)], id: &'static str| async move {
             let repo = repo_with(files);
@@ -6228,6 +6402,128 @@ mod tests {
             first_page_chunks > 3,
             "the first page must split at the declared size, got {first_page_chunks}"
         );
+    }
+
+    fn type_split(splitter: hylla_model::Splitter, chars: usize) -> hylla_model::TypeSplit {
+        hylla_model::TypeSplit {
+            splitter,
+            max_chars: std::num::NonZeroUsize::new(chars).expect("positive"),
+        }
+    }
+
+    fn paper_type(split: hylla_model::TypeSplit) -> ArtifactTypeCover {
+        ArtifactTypeCover {
+            name: "paper".into(),
+            covers: BTreeSet::from(["pdf".to_owned()]),
+            split,
+        }
+    }
+
+    /// The chunk texts of page 0 of `paper.pdf`, in chunk order.
+    fn first_page_chunks(nodes: &[Node]) -> Vec<String> {
+        let mut chunks: Vec<(usize, String)> = nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() == "doc.Chunk")
+            .filter_map(|n| {
+                let (page, ordinal) = n.core.id.as_str().rsplit_once("/chunk-")?;
+                page.ends_with("paper.pdf/0").then(|| {
+                    (
+                        ordinal.parse().expect("ordinal"),
+                        n.core.content.clone().expect("chunk text"),
+                    )
+                })
+            })
+            .collect();
+        chunks.sort_by_key(|(ordinal, _)| *ordinal);
+        chunks.into_iter().map(|(_, text)| text).collect()
+    }
+
+    /// A paper ingest under a declared type cuts its pages under the type's
+    /// splitter: the same page and size give different chunks under `lines`
+    /// and `paragraphs`, and each set still reads back as the page.
+    #[tokio::test]
+    async fn a_page_is_cut_under_the_declared_types_splitter() {
+        const SIZE: usize = 40;
+        let page = "First line of the page.\n\nSecond line.\nThird line runs on and on.\n";
+        let run = |splitter: hylla_model::Splitter, id: &'static str| async move {
+            let repo = TempDir::new().expect("tempdir");
+            std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+            let artifact = ArtifactRef::new(id, "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            IngestPipeline::<_, TextPagesLoader, _>::new(
+                storage.clone(),
+                Some(TextPagesLoader(vec![page.to_owned()])),
+                blobs,
+            )
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_artifact_type(paper_type(type_split(splitter, SIZE)))
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("ingest the paper");
+            first_page_chunks(&artifact_nodes(&storage, &artifact).await)
+        };
+        let lines = run(hylla_model::Splitter::Lines, "github.com/me/paper-lines").await;
+        let paragraphs = run(
+            hylla_model::Splitter::Paragraphs,
+            "github.com/me/paper-paragraphs",
+        )
+        .await;
+        assert_eq!(lines.concat(), page);
+        assert_eq!(paragraphs.concat(), page);
+        assert_eq!(lines[0], "First line of the page.\n\nSecond line.\n");
+        assert_eq!(paragraphs[0], "First line of the page.\n\n");
+    }
+
+    /// A type and an ingest that name two sizes refuse before the walk, and
+    /// nothing is written; the same ingest at the type's size publishes.
+    #[tokio::test]
+    async fn a_split_size_the_type_does_not_declare_refuses_before_any_write() {
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        let artifact = ArtifactRef::new("github.com/me/split-mismatch", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let ingest = |chars: usize| {
+            IngestPipeline::<_, TextPagesLoader, _>::new(
+                storage.clone(),
+                Some(TextPagesLoader(vec!["One page.\n".to_owned()])),
+                blobs.clone(),
+            )
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(chars))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_artifact_type(paper_type(type_split(
+                hylla_model::Splitter::Paragraphs,
+                2000,
+            )))
+        };
+        let err = ingest(120)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("120 is not the type's size");
+        let IngestError::TypeSplitMismatch(refusal) = &err else {
+            panic!("expected TypeSplitMismatch, got {err:?}");
+        };
+        assert_eq!((refusal.type_chars, refusal.ingest_chars), (2000, 120));
+        assert_untouched(&storage, &artifact).await;
+
+        ingest(2000)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("the type's own size publishes");
     }
 
     /// Every row the artifact holds after an ingest.

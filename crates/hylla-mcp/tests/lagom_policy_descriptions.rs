@@ -21,6 +21,11 @@ fn concept_policy_descriptions_equal_their_registry_summaries() {
     assert_descriptions_mirror_the_registry("concept");
 }
 
+#[test]
+fn concept_judge_policy_descriptions_equal_their_registry_summaries() {
+    assert_descriptions_mirror_the_registry("concept-judge");
+}
+
 /// No shipped ceiling keeps an orchestrator-only settings tool: every ceiling
 /// drops what it does not name, so a spawned agent can reach none of them.
 #[test]

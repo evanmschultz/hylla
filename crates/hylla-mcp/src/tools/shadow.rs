@@ -427,8 +427,8 @@ impl HyllaServer {
 
         // BC1: copies land at committed band 1 (`SCALE`), NOT a raw band-0
         // `Snapshot::new(1)`. A raw sub-`SCALE` value on a committed graph is
-        // what `reconcile_working_band` DESTROYS as working residue on the
-        // next ingest (DL-18/DL-25). Band is a FIXED compile-time const `1`, so
+        // legacy-shaped, and every new write refuses it (DL-18/DL-25). Band is
+        // a FIXED compile-time const `1`, so
         // the const-literal `Snapshot(Snapshot::SCALE)` (== `committed(1)`) is
         // used rather than the fallible `committed(1)?` — a literal `1` can
         // never overflow, so the fallible form only adds a structurally-dead
@@ -633,10 +633,10 @@ impl HyllaServer {
         // The merge lands as ONE new COMMITTED version on the live branch, at
         // the snapshot `land_forward` places it: each merged node closes its
         // prior row (real time-travel) there. A working-band snapshot
-        // (`N*SCALE + k`) here would be DESTROYED by the next ingest's
-        // `reconcile_working_band`: a shadow merge is a graph mutation, NEVER a
-        // GDD edit session, so it commits. The rows below keep their shadow
-        // windows until the landing replaces them.
+        // (`N*SCALE + k`) here would read as an open edit session that blocks
+        // every ingest and that an abandon deletes: a shadow merge is a graph
+        // mutation, NEVER a GDD edit session, so it commits. The rows below keep
+        // their shadow windows until the landing replaces them.
         let mut id_map: HashMap<NodeId, NodeId> = HashMap::new();
         let mut merged_nodes = Vec::new();
         let mut skipped = 0u64;

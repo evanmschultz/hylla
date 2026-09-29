@@ -56,8 +56,8 @@ pub enum FeError {
     /// The ingest SNAPSHOT is not COMMITTED — not a NON-NEGATIVE integer
     /// multiple of [`hylla_model::Snapshot::SCALE`]. Covers BOTH non-committed
     /// shapes, parity with `hylla_ingest::pipeline`'s gate (DL-66 / M-D1b):
-    /// a WORKING sub-sequence (`value % SCALE != 0` — the residue
-    /// `reconcile_working_band` sweeps) AND a NEGATIVE multiple of SCALE
+    /// a WORKING sub-sequence (`value % SCALE != 0` — a GDD edit session's
+    /// shape) AND a NEGATIVE multiple of SCALE
     /// (e.g. `Snapshot::new(-SCALE)` — `is_working()` is FALSE for it, yet it is
     /// not a committed band; `apply`'s working-band reject gives it NO
     /// protection, so it would land rows then silently fail to advance the
@@ -154,6 +154,10 @@ pub enum FeError {
     /// zero nodes published.
     #[error(transparent)]
     TypeDoesNotCover(hylla_ingest::TypeDoesNotCover),
+    /// The ingest would split at a size the declared type does not declare.
+    /// Caller's to fix, the type or the size; zero nodes published.
+    #[error(transparent)]
+    TypeSplitMismatch(hylla_ingest::TypeSplitMismatch),
     /// Files a text route reached are not what the route says: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Caller's to fix, the file or the ignore list; zero

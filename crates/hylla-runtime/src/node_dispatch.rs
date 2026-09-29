@@ -94,6 +94,7 @@ async fn drive_to_end(
             agent_id: drive.caller_id.clone(),
         }),
         node: None,
+        route: None,
     };
     let ForEach {
         feed_tool,
