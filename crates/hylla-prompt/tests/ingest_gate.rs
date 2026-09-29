@@ -67,6 +67,13 @@ impl DocLoader for OnePageLoader {
 /// The artifact type every ingest here declares.
 const FIXTURE_TYPE: &str = "notes-papers";
 
+/// The break points [`FIXTURE_TYPE`] declares. The ingests here cut nothing,
+/// so no size of theirs can disagree with it.
+const FIXTURE_SPLIT: hylla_model::TypeSplit = hylla_model::TypeSplit {
+    splitter: hylla_model::Splitter::Lines,
+    max_chars: std::num::NonZeroUsize::new(4000).expect("positive"),
+};
+
 const DOCS_KEYS: [&str; 6] = [
     "code.project",
     "markdown.document",
@@ -167,6 +174,7 @@ impl Fixture {
                     &hylla_settings::Description::parse("Notes, papers and a little Rust.")
                         .expect("description"),
                     &["markdown".into(), "pdf".into(), "rust".into()],
+                    FIXTURE_SPLIT,
                 )
                 .await
                 .expect("declare the type");

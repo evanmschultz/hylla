@@ -26,7 +26,7 @@ use thiserror::Error;
 use crate::builder::code::BuildOutput;
 use crate::builder::ids;
 use crate::plan::MintedKinds;
-use crate::split::{ClusterOverSize, Cuts, SPLITTER_VERSION, SplitSize, split_text};
+use crate::split::{ClusterOverSize, SPLITTER_VERSION, SplitSize, split_text};
 
 /// The label every plain-text node carries (DL-386 item 2).
 pub const PLAIN_TEXT_LABEL: &str = hylla_model::PLAIN_TEXT_LABEL;
@@ -127,7 +127,9 @@ pub fn plain_text_pieces(
     if text.is_empty() {
         return Ok(Vec::new());
     }
-    split_text(text, size.chars(), Cuts::Paragraphs).map_err(|source| {
+    // The plain-text route's own rule (DL-386 item 1), under any type: the
+    // opt-in is this call's declaration for these files.
+    split_text(text, size.chars(), hylla_model::Splitter::Paragraphs).map_err(|source| {
         TextRouteError::ClusterOverSize {
             path: path.to_owned(),
             source,
