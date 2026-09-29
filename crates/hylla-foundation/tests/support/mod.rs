@@ -44,6 +44,10 @@ pub const FIXTURE_IGNORE: &[&str] = &["go.mod"];
 /// Checked-in fixture root; copied into a fresh git repo per test.
 pub const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/foundation");
 
+/// One tree per language, each ingested as its own artifact, so a language's
+/// server is required only by the tests that name it.
+pub const LSP_EDGES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/lsp-edges");
+
 /// The languages the fixture needs a server for. Real servers from PATH: a
 /// language with no runnable candidate is a named precondition failure.
 pub const LANGUAGES: &[&str] = &["rust", "python", "typescript", "javascript", "go"];
@@ -339,6 +343,8 @@ pub struct Foundation {
     pub git: GitRepo,
     pub config: Utf8PathBuf,
     pub corpus: Utf8PathBuf,
+    /// Paths every ingest of this world declares left out.
+    ignore: &'static [&'static str],
 }
 
 impl Foundation {
@@ -347,6 +353,17 @@ impl Foundation {
     }
 
     pub fn with_files(files: Files) -> Self {
+        Self::with_files_ignoring(files, FIXTURE_IGNORE)
+    }
+
+    /// `language`'s tree under [`LSP_EDGES_DIR`] as the whole artifact, with
+    /// `ignore` left out of the ingest: a project file with no parse route
+    /// still reaches the server through the materialized workspace.
+    pub fn lsp_edges(language: &str, ignore: &'static [&'static str]) -> Self {
+        Self::with_files_ignoring(files_under(&format!("{LSP_EDGES_DIR}/{language}")), ignore)
+    }
+
+    fn with_files_ignoring(files: Files, ignore: &'static [&'static str]) -> Self {
         let work = TempDir::new().expect("setup: tempdir");
         let base = Utf8PathBuf::from_path_buf(work.path().to_path_buf()).expect("setup: utf8 tmp");
         let git = GitRepo::init(base.join("checkout"), files);
@@ -371,6 +388,7 @@ impl Foundation {
             git,
             config,
             corpus,
+            ignore,
         }
     }
 
@@ -403,7 +421,7 @@ impl Foundation {
                 split_max_chars: None,
                 artifact_type: ARTIFACT_TYPE.to_owned(),
                 prompt_profile: PROMPT_SET.to_owned(),
-                ignore: FIXTURE_IGNORE.iter().map(|p| (*p).to_owned()).collect(),
+                ignore: self.ignore.iter().map(|p| (*p).to_owned()).collect(),
             },
         )
         .await
@@ -851,6 +869,30 @@ pub fn unit<'a>(nodes: &'a [Node], file: &str, name: &str) -> &'a Node {
         "precondition: expected exactly one node `{name}` in `{file}`, found {}: {:?}",
         hits.len(),
         hits.iter()
+            .map(|n| (&n.core.id, &n.core.kind))
+            .collect::<Vec<_>>()
+    );
+    hits[0]
+}
+
+/// [`unit`] narrowed to one node kind, for a language whose grammar gives a
+/// declarator node the same name as the definition holding it.
+pub fn unit_of_kind<'a>(nodes: &'a [Node], file: &str, name: &str, kind: &str) -> &'a Node {
+    let hits: Vec<&Node> = nodes
+        .iter()
+        .filter(|n| {
+            n.core.name.as_str() == name
+                && n.core.kind.as_str() == kind
+                && file_of(n).is_some_and(|f| f.ends_with(file))
+        })
+        .collect();
+    assert!(
+        hits.len() == 1,
+        "precondition: expected exactly one `{kind}` node `{name}` in `{file}`, found {}: {:?}",
+        hits.len(),
+        nodes
+            .iter()
+            .filter(|n| file_of(n).is_some_and(|f| f.ends_with(file)))
             .map(|n| (&n.core.id, &n.core.kind))
             .collect::<Vec<_>>()
     );

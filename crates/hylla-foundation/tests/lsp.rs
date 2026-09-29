@@ -91,6 +91,69 @@ async fn calls_edge_cross_file_go() {
     .await;
 }
 
+/// Ingests `language`'s own edge fixture alone and asserts a `calls` edge from
+/// the `kind` unit `caller` (in `caller_file`) to the `kind` unit `callee` (in
+/// `callee_file`), with the provenance the call-hierarchy pass owes.
+async fn assert_cross_file_call_alone(
+    language: &str,
+    ignore: &'static [&'static str],
+    kind: &str,
+    (caller_file, caller): (&str, &str),
+    (callee_file, callee): (&str, &str),
+) {
+    require_server(language);
+    let world = Foundation::lsp_edges(language, ignore);
+    world.ingest_ok().await;
+    let nodes = world.nodes().await;
+    let edges = world.edges().await;
+    let from = &unit_of_kind(&nodes, caller_file, caller, kind).core.id;
+    let to = &unit_of_kind(&nodes, callee_file, callee, kind).core.id;
+    // The provenance is the literal the pass owes, never its constant: a
+    // statically resolved edge would satisfy an identity-only check as well.
+    let calls: BTreeSet<(String, String)> = edges
+        .iter()
+        .filter(|e| {
+            e.edge_family == EdgeFamily::DependsOn
+                && e.relation_kind.as_deref() == Some("calls")
+                && &e.from == from
+        })
+        .map(|e| (e.to.to_string(), e.algo_provenance.to_string()))
+        .collect();
+    assert!(
+        calls.contains(&(to.to_string(), "lsp.call_hierarchy@0.1.0".to_owned())),
+        "no server-built `calls` edge {caller} ({caller_file}) -> {callee} ({callee_file}) from \
+         the {language} server. `calls` out of {caller}: {calls:?}. Edges present: {:?}",
+        relations_summary(&edges)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_edge_cross_file_c() {
+    assert_cross_file_call_alone(
+        "c",
+        &["compile_flags.txt"],
+        "code.function_definition",
+        ("report.c", "report"),
+        ("geometry.c", "square_area"),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_edge_cross_file_cpp() {
+    assert_cross_file_call_alone(
+        "cpp",
+        &["compile_flags.txt"],
+        "code.function_definition",
+        ("report.cpp", "report"),
+        ("geometry.cpp", "square_area"),
+    )
+    .await;
+}
+
+// C#, Java and Ruby: `crates/hylla-foundation/pending/lsp_calls_csharp_java_ruby.rs`,
+// uncompiled until their servers are installed here and in CI.
+
 /// Static resolution is never a source of cross-file edges: every one comes
 /// from a language server.
 #[tokio::test(flavor = "multi_thread")]
