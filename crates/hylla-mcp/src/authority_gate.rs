@@ -10,7 +10,8 @@
 //! 1. loose parts → [`AuthorityBinding::from_optional_parts`] (AC1: partial or
 //!    absent call authority fails LOUD as [`McpError::AuthorityMissing`] BEFORE
 //!    any storage touch);
-//! 2. an explicit `snapshot:` pin landing in the GDD WORKING band is REFUSED
+//! 2. an explicit `snapshot:` pin or range bound landing in the GDD WORKING
+//!    band is REFUSED
 //!    ([`reject_working_band_pin`]): a working overlay belongs to the edit
 //!    session that opened it, and this funnel carries NO session identity, so
 //!    answering such a pin would hand a session-less reader another session's
@@ -132,8 +133,18 @@ pub async fn resolve_bounded_read(
     // and an edit session's private overlay, so refuse a working-band pin HERE,
     // before any storage touch — never by filtering rows after the read (the
     // rows are already in hand by then) and never by coercing the pin down to a
-    // committed band (that answers a question the caller did not ask).
-    reject_working_band_pin(&call.version_pin)?;
+    // committed band (that answers a question the caller did not ask). A range
+    // bound is held to the same rule: it is the same caller-spelled value, and a
+    // tool that reads its window must not be the one place the gate is absent.
+    reject_working_band_pin("version_pin", &call.version_pin)?;
+    if let Some(range) = &call.version_range {
+        for bound in [range.lower.as_ref(), range.upper.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            reject_working_band_pin("version_range", bound)?;
+        }
+    }
 
     // AC2: the pin → the concrete read point (and the range's own ceiling).
     let at_snap = resolve_pin(&call.version_pin, &call.artifact, storage).await?;
@@ -182,11 +193,14 @@ pub async fn resolve_bounded_read(
 /// cannot drift between the gate and a caller that reproduces it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "version_pin `snapshot:{pin}` names working sub-sequence {seq} inside committed band {band}: \
+    "{arg} `snapshot:{pin}` names working sub-sequence {seq} inside committed band {band}: \
      working overlays are session-scoped and a session-less read cannot address one — pin the \
      committed band instead"
 )]
 pub(crate) struct WorkingBandPinRefused {
+    /// The call argument that carried the value: `version_pin` or a
+    /// `version_range` bound.
+    pub(crate) arg: &'static str,
     /// The refused packed snapshot value, exactly as the caller spelled it.
     pub(crate) pin: i64,
     /// The committed band the value sits inside.
@@ -206,7 +220,7 @@ pub(crate) struct WorkingBandPinRefused {
 /// pure pre-storage predicate: `Release`/`GitHash` resolve through
 /// `snapshot_versions`, whose rows are committed stamps, and `Latest` already
 /// collapses a working head to its committed base ([`head_committed`]).
-fn reject_working_band_pin(pin: &VersionPin) -> Result<(), McpError> {
+fn reject_working_band_pin(arg: &'static str, pin: &VersionPin) -> Result<(), McpError> {
     let VersionPin::Snapshot(s) = pin else {
         return Ok(());
     };
@@ -215,6 +229,7 @@ fn reject_working_band_pin(pin: &VersionPin) -> Result<(), McpError> {
     }
     Err(McpError::AuthorityMissing {
         detail: WorkingBandPinRefused {
+            arg,
             pin: s.value(),
             band: s.band(),
             seq: s.seq(),
@@ -1394,6 +1409,7 @@ mod working_band_isolation {
         assert!(
             rendered.contains(
                 &WorkingBandPinRefused {
+                    arg: "version_pin",
                     pin: working.value(),
                     band: 1,
                     seq: 1,
@@ -1442,9 +1458,15 @@ mod working_band_isolation {
         let above = format!("snapshot:{}", Snapshot::committed(2).unwrap().value());
 
         let reached = server.run_node_full(params(&overlay, &above)).await;
+        let rendered = format!("{reached:?}");
         assert!(
-            reached.is_err(),
-            "a committed pin reached another session's overlay: {reached:?}"
+            matches!(
+                reached,
+                Err(crate::tools::search::ToolError::Storage(
+                    hylla_storage::StorageError::NodeNotFound { .. }
+                ))
+            ),
+            "a committed pin must find no overlay row: {rendered}"
         );
 
         let out = server
@@ -1477,6 +1499,58 @@ mod working_band_isolation {
             format!("{err}").contains("session-scoped"),
             "the link tools' funnel raises the working-band refusal: {err}"
         );
+    }
+
+    /// A `version_range` bound is a caller-spelled snapshot too, so a working
+    /// value there is refused the same way, naming the range. Control: the
+    /// same range with a committed lower bound resolves.
+    #[tokio::test]
+    async fn working_band_range_bound_is_refused() {
+        let (storage, _committed, _overlay) = overlay_corpus().await;
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let working = Snapshot::working(1, 1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+        let pin = format!("snapshot:{}", two.value());
+
+        let err = server
+            .resolve_authority(
+                art().artifact_id.to_string(),
+                art().branch.to_string(),
+                Some(&pin),
+                Some(&format!(
+                    "snapshot:{}..snapshot:{}",
+                    working.value(),
+                    two.value()
+                )),
+            )
+            .await
+            .expect_err("a working-band range bound must be refused");
+        let expected = WorkingBandPinRefused {
+            arg: "version_range",
+            pin: working.value(),
+            band: 1,
+            seq: 1,
+        }
+        .to_string();
+        assert!(
+            format!("{err}").contains(&expected),
+            "the refusal names the range bound: {err}"
+        );
+
+        let one = Snapshot::committed(1).unwrap();
+        server
+            .resolve_authority(
+                art().artifact_id.to_string(),
+                art().branch.to_string(),
+                Some(&pin),
+                Some(&format!(
+                    "snapshot:{}..snapshot:{}",
+                    one.value(),
+                    two.value()
+                )),
+            )
+            .await
+            .expect("a committed range resolves");
     }
 
     /// GUARD: a LEGACY raw band-0 row reports `is_working()` by the same modulo

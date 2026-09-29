@@ -172,11 +172,11 @@ impl LibsqlStorage {
         // Ahead of the epoch check: an edit that landed after the caller read
         // the epoch also moved it, and the caller must hear about the open edit
         // session, which it can act on, not an epoch number.
-        if let Some((rows, band)) = working_rows(&tx, &request.artifact).await? {
+        if let Some(state) = Self::working_band_state_on(&tx, &request.artifact).await? {
             return Err(LibsqlError::IngestWorkingStateDrift {
                 artifact: request.artifact,
-                rows,
-                band,
+                rows: state.row_count,
+                band: state.band,
             });
         }
         require_mutation_epoch(&tx, &request.artifact, request.expected_mutation_epoch).await?;
@@ -799,89 +799,6 @@ async fn head_in_transaction(
         return Err(corrupt(artifact, "multiple artifact head rows"));
     }
     Ok(head)
-}
-
-/// The GDD working rows `artifact` holds, and the committed band they sit in,
-/// or `None` when it holds none. A row counts when EITHER end carries a
-/// working stamp: a delete-only session leaves only closes behind.
-async fn working_rows(
-    tx: &Transaction,
-    artifact: &ArtifactRef,
-) -> Result<Option<(u64, i64)>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT
-                (
-                    SELECT COUNT(*) FROM nodes
-                    WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                      AND (
-                          (version_start >= ?3 AND version_start % ?3 != 0)
-                          OR
-                          (version_end IS NOT NULL
-                           AND version_end >= ?3 AND version_end % ?3 != 0)
-                      )
-                )
-                +
-                (
-                    SELECT COUNT(*) FROM edges
-                    WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                      AND (
-                          (version_start >= ?3 AND version_start % ?3 != 0)
-                          OR
-                          (version_end IS NOT NULL
-                           AND version_end >= ?3 AND version_end % ?3 != 0)
-                      )
-                ),
-                (
-                    SELECT MAX(v) FROM (
-                        SELECT version_start AS v FROM nodes
-                         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                           AND version_start >= ?3 AND version_start % ?3 != 0
-                        UNION ALL
-                        SELECT version_end FROM nodes
-                         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                           AND version_end IS NOT NULL
-                           AND version_end >= ?3 AND version_end % ?3 != 0
-                        UNION ALL
-                        SELECT version_start FROM edges
-                         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                           AND version_start >= ?3 AND version_start % ?3 != 0
-                        UNION ALL
-                        SELECT version_end FROM edges
-                         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                           AND version_end IS NOT NULL
-                           AND version_end >= ?3 AND version_end % ?3 != 0
-                    )
-                )",
-            (
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                Snapshot::SCALE,
-            ),
-        )
-        .await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| corrupt(artifact, "working-row aggregate yielded no row"))?;
-    let raw: i64 = row.get(0)?;
-    let max_working: Option<i64> = row.get(1)?;
-    if rows.next().await?.is_some() {
-        return Err(corrupt(
-            artifact,
-            "working-row aggregate yielded multiple rows",
-        ));
-    }
-    let count = u64::try_from(raw)
-        .map_err(|_| corrupt(artifact, format!("working-row count is negative: {raw}")))?;
-    match (count, max_working) {
-        (0, _) => Ok(None),
-        (count, Some(max)) => Ok(Some((count, Snapshot::new(max).band()))),
-        (_, None) => Err(corrupt(
-            artifact,
-            "working rows counted but no working stamp found",
-        )),
-    }
 }
 
 async fn store_applied_checkpoint(
