@@ -78,8 +78,8 @@ pub use def::{
 pub use defaults::{
     ResetError, SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt,
     reset_to_shipped, seed_shipped_defaults, shipped_default_definitions,
-    shipped_delivered_prompts, shipped_differences, shipped_prompt_seeds, shipped_prompts,
-    shipped_rendered_prompts,
+    shipped_delivered_prompts, shipped_differences, shipped_prompt_components,
+    shipped_prompt_seeds, shipped_prompts, shipped_rendered_prompts,
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,

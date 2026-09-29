@@ -177,6 +177,18 @@ pub enum SettingsError {
         source: Box<hylla_llm::prompts::PromptError>,
     },
 
+    /// A body written into a component that does not exist: no stored row and
+    /// no shipped component under that name. Refused so a body never lands in
+    /// a component nobody created, which no listing of components shows.
+    #[error(
+        "no prompt component named {:?}; create it, with a description, before writing a body into it",
+        prompt_group.as_str()
+    )]
+    UnknownPromptGroup {
+        /// The component the write targeted.
+        prompt_group: crate::ProfileName,
+    },
+
     /// A body that would give a stored profile two bodies for one kind and
     /// action (DL-383 item 2): another component that profile names already
     /// holds one. Refused before the write, naming each profile and the
@@ -607,6 +619,7 @@ impl SettingsError {
             | Self::BlankNodeTypeDeclaration { .. }
             | Self::BlankPromptTemplate { .. }
             | Self::UnservablePromptTemplate { .. }
+            | Self::UnknownPromptGroup { .. }
             | Self::PromptBodyOverlap { .. }
             | Self::RelativeTrustPath { .. }
             | Self::RelativeArtifactRoot { .. }

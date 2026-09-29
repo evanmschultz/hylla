@@ -372,7 +372,7 @@ mod tests {
         let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
         settings.group_create(&group).await.expect("create group");
         settings
-            .prompt_upsert(&group, "enrichment", "summarize", "Summarize.\n")
+            .prompt_upsert(&[], &group, "enrichment", "summarize", "Summarize.\n")
             .await
             .expect("persist body");
     }

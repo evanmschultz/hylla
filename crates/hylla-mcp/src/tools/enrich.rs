@@ -1613,6 +1613,7 @@ mod tests {
             .await
             .expect("the shipped defaults seed");
         db.prompt_upsert(
+            &[],
             &hylla_settings::DEFAULT_PROFILE,
             "code.function",
             SUMMARIZE_ACTION,
@@ -1789,9 +1790,15 @@ mod tests {
     ) {
         db.group_create(group).await.expect("create profile");
         for (node_type, action) in shipped_taxonomy().required_coordinates() {
-            db.prompt_upsert(group, &node_type, &action, &format!("{mark} {node_type}"))
-                .await
-                .expect("seed body");
+            db.prompt_upsert(
+                &[],
+                group,
+                &node_type,
+                &action,
+                &format!("{mark} {node_type}"),
+            )
+            .await
+            .expect("seed body");
         }
         // A seeded install holds the types; a bare one does not, and serving is
         // then not asked of it.
@@ -2221,6 +2228,7 @@ mod tests {
 
         let err = settings
             .prompt_upsert(
+                &[],
                 &profile("math-books"),
                 "code.function",
                 SUMMARIZE_ACTION,
@@ -2238,6 +2246,7 @@ mod tests {
 
         settings
             .prompt_upsert(
+                &[],
                 &profile("math-books"),
                 "code.function",
                 SUMMARIZE_ACTION,
@@ -2297,6 +2306,7 @@ mod tests {
         seed_marked_profile(&settings, &profile("math-books"), "MATH").await;
         settings
             .prompt_upsert(
+                &[],
                 &profile("math-books"),
                 "code.function",
                 SUMMARIZE_ACTION,

@@ -2720,9 +2720,15 @@ mod tests {
             .await
             .expect("the taxonomy this ingest will read");
         for (node_type, action) in taxonomy.required_coordinates() {
-            db.prompt_upsert(&name, &node_type, &action, &format!("{group} {node_type}"))
-                .await
-                .expect("seed body");
+            db.prompt_upsert(
+                &[],
+                &name,
+                &node_type,
+                &action,
+                &format!("{group} {node_type}"),
+            )
+            .await
+            .expect("seed body");
         }
         db.prompt_group_types_set(
             &name,
@@ -2821,7 +2827,7 @@ mod tests {
                 node_type, DECLARED_KEY,
                 "the shipped taxonomy already names it"
             );
-            db.prompt_upsert(&name, &node_type, &action, "shipped body")
+            db.prompt_upsert(&[], &name, &node_type, &action, "shipped body")
                 .await
                 .expect("seed body");
         }

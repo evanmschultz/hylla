@@ -108,7 +108,7 @@ async fn declared_settings(base: &str) -> SettingsDb {
     let group = ProfileName::parse(PROMPT_GROUP).expect("group");
     settings.group_create(&group).await.expect("prompt group");
     settings
-        .prompt_upsert(&group, AGENT_TYPE, "summarize", "work projection")
+        .prompt_upsert(&[], &group, AGENT_TYPE, "summarize", "work projection")
         .await
         .expect("prompt body");
     settings

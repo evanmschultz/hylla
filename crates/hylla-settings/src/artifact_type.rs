@@ -1082,7 +1082,9 @@ mod tests {
                 .unwrap(),
             None
         );
-        db.group_create(&name("books")).await.expect("again");
+        db.group_create(&name("books"))
+            .await
+            .expect("a deleted name is free again");
         assert!(
             db.prompt_group_types(&name("books"))
                 .await

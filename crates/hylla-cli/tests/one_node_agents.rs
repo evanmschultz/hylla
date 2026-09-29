@@ -820,6 +820,7 @@ async fn declare_shipped_enrich(s: &Sandbox, others: &str) {
         .expect("the shipped step prompt")
         .template;
     db.prompt_upsert(
+        &[],
         &group,
         "enrich",
         "summarize",
@@ -848,9 +849,15 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
         ("concept", "concept", "claude-concept"),
         ("gdd", "gdd-editor", "claude-gdd"),
     ] {
-        db.prompt_upsert(&group, role, "probe", &header(role, &s.records, NOT_A_NODE))
-            .await
-            .expect("declare the probe prompt");
+        db.prompt_upsert(
+            &[],
+            &group,
+            role,
+            "probe",
+            &header(role, &s.records, NOT_A_NODE),
+        )
+        .await
+        .expect("declare the probe prompt");
         declare_route(
             &s,
             &db,

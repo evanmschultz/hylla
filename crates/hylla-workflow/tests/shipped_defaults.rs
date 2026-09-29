@@ -162,6 +162,7 @@ async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
     // can show that — a compiled string would be unmoved here.
     let group = ProfileName::parse(&audit_key.group).expect("the shipped group is a valid name");
     db.prompt_upsert(
+        &[],
         &group,
         &audit_key.node_type,
         &audit_key.action,
@@ -198,7 +199,7 @@ async fn reseeding_keeps_a_users_edits() {
     def.name = "my own process".into();
     def.persist(&db).await.expect("edit definition");
     let group = ProfileName::parse("workflow").expect("group");
-    db.prompt_upsert(&group, "plan", "draft", "my own plan prompt")
+    db.prompt_upsert(&[], &group, "plan", "draft", "my own plan prompt")
         .await
         .expect("edit prompt");
 

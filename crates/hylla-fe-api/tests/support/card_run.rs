@@ -185,7 +185,7 @@ impl Fixture {
         let group = ProfileName::parse(PROMPT_GROUP).expect("group name");
         settings.group_create(&group).await.expect("prompt group");
         settings
-            .prompt_upsert(&group, NODE_TYPE, ACTION, "Do the step.\n")
+            .prompt_upsert(&[], &group, NODE_TYPE, ACTION, "Do the step.\n")
             .await
             .expect("prompt body");
 

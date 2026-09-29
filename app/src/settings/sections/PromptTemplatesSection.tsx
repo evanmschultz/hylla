@@ -12,9 +12,9 @@
  * validation rejects an empty key BEFORE any write fires.
  *
  * THE PROFILE AXIS IS CARRIED BY EVERY MUTATION, not just displayed: the list
- * spans every group, so a key identified by only two of its three axes lands a
- * save on whichever row the backend defaults to — silently overwriting a row the
- * user was not looking at. Profile names are USER-NAMED with no fixed vocabulary
+ * spans every group, so a key identified by only two of its three axes could
+ * address a row in another profile — silently overwriting a row the user was
+ * not looking at. The backend refuses a write naming no profile. Profile names are USER-NAMED with no fixed vocabulary
  * (HYLLA.md §1), so the field is free text and this UI offers no vocabulary of
  * its own: a profile is found again by typing its name, exactly as it was
  * declared.
@@ -39,19 +39,19 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 
 /**
- * The reserved group a template lands in when no profile is named.
+ * The shipped component the Profile field is prefilled with.
  *
- * WHY IT IS RESTATED HERE. `hylla-settings` keeps the literal private on
- * purpose (`DEFAULT_PROFILE_LITERAL`), and no wire surface returns it, so a
- * webview cannot ask for it. Prefilling the Profile field is what makes the
- * axis VISIBLE — a blank field would land the save on this group anyway, which
- * is the invisible third axis this section exists to remove — so the UI needs
- * the spelling before it has any row to read one from.
+ * WHY IT IS RESTATED HERE. The profile is a required, visible field the user
+ * can see and change (DL-383 item 3), so the form needs a value before it has
+ * any row to read one from, and no wire surface names one. It is only a
+ * starting value: the backend refuses a write naming no profile, and a blank
+ * field is refused here before any write.
  *
- * The duplication is locked rather than trusted: `settings-prompts.spec.ts`
- * posts a template with NO profile and asserts the group the live backend hands
- * back equals what this field is prefilled with, so a change to the reserved
- * spelling turns this into a red test instead of a wrong prefill.
+ * A literal, so it can drift from what ships. `settings-prompts.spec.ts` (`the
+ * prefilled profile is a component the backend holds`) asserts the live
+ * backend holds prompts under this name, so a rename of the shipped component
+ * turns red there. A drifted name reaching a user fails loud, not silently: a
+ * save into a component that does not exist is refused naming it.
  */
 const DEFAULT_GROUP = "default";
 

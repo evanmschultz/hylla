@@ -5420,7 +5420,7 @@ mod tests {
 
         let rust = crate::ProfileName::parse("rust").expect("name");
         let described = crate::Description::parse("Rust code.").expect("description");
-        db.profile_create(&rust, &described, std::slice::from_ref(&rust))
+        db.profile_create(&[], &rust, &described, std::slice::from_ref(&rust))
             .await
             .expect("the new table works on a migrated file");
         assert!(

@@ -679,7 +679,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_upsert(
                 st(),
-                Some("math-books".into()),
+                "math-books".into(),
                 "code.function".into(),
                 "summarize".into(),
                 "desk ⟪HYLLA_DATA⟫".into(),
@@ -696,7 +696,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_get(
                 st(),
-                Some("rust-project".into()),
+                "rust-project".into(),
                 "code.function".into(),
                 "summarize".into(),
             )
@@ -710,12 +710,17 @@ mod tests {
         let r = p
             .call(
                 "hylla_prompt_get",
-                json!({"nodeType": "code.nothing", "action": "summarize"}),
+                json!({"promptGroup": "rust-project", "nodeType": "code.nothing", "action": "summarize"}),
             )
             .await;
         let d = seen(
-            settings_cmds::hylla_prompt_get(st(), None, "code.nothing".into(), "summarize".into())
-                .await,
+            settings_cmds::hylla_prompt_get(
+                st(),
+                "rust-project".into(),
+                "code.nothing".into(),
+                "summarize".into(),
+            )
+            .await,
         );
         pairs.push(("hylla_prompt_get(missing)", r, d));
         let r = p.call("hylla_prompt_list", json!({})).await;
@@ -730,7 +735,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_delete(
                 st(),
-                Some("rust-project".into()),
+                "rust-project".into(),
                 "code.function".into(),
                 "summarize".into(),
             )
@@ -867,13 +872,25 @@ mod tests {
         let r = p
             .call(
                 "hylla_prompt_get",
-                json!({"node_type": "code.function", "action": "summarize"}),
+                json!({"promptGroup": "rust-project", "node_type": "code.function", "action": "summarize"}),
             )
             .await;
         pairs.push((
             "hylla_prompt_get(snake_case key)",
             r,
             Err("invalid args `nodeType` for command `hylla_prompt_get`: command hylla_prompt_get missing required key nodeType".to_owned()),
+        ));
+        // No prompt command picks a component for the caller.
+        let r = p
+            .call(
+                "hylla_prompt_upsert",
+                json!({"nodeType": "code.function", "action": "summarize", "template": "x"}),
+            )
+            .await;
+        pairs.push((
+            "hylla_prompt_upsert(no group)",
+            r,
+            Err("invalid args `promptGroup` for command `hylla_prompt_upsert`: command hylla_prompt_upsert missing required key promptGroup".to_owned()),
         ));
         let r = p.raw("hylla_trust_check").await;
         pairs.push((

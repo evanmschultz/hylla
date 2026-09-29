@@ -110,7 +110,7 @@ fn serve_admin_prompt_upsert_get_delete_round_trip() {
     .expect("write initialized");
     stdin.flush().expect("flush initialized");
 
-    let key = json!({"node_type": "code.fn", "action": "summarize"});
+    let key = json!({"prompt_group": "default", "node_type": "code.fn", "action": "summarize"});
     let mut upsert_args = key.clone();
     upsert_args["template"] = json!(BODY);
 

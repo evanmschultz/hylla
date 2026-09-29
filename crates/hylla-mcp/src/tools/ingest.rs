@@ -4399,7 +4399,7 @@ mod tests {
             .required_coordinates()
         {
             settings
-                .prompt_upsert(group, &node_type, &action, "declared body")
+                .prompt_upsert(&[], group, &node_type, &action, "declared body")
                 .await
                 .expect("seed body");
         }

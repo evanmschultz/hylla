@@ -1724,8 +1724,16 @@ mod tests {
             .required_coordinate_for_kind("code.function_item", "summarize")
             .expect("declared")
             .expect("a function is summarized");
+        // A write lands only in a component that exists, so the body is written
+        // over a shipped layer that holds `math-books` with no row: the group
+        // exists for the write and stays UNLISTED in `prompt_groups`.
+        let beneath = [hylla_settings::ComponentSeed {
+            name: group.clone(),
+            description: hylla_settings::Description::parse("math").expect("description"),
+            bodies: Vec::new(),
+        }];
         settings
-            .prompt_upsert(&group, &key.0, &key.1, "summarize it.")
+            .prompt_upsert(&beneath, &group, &key.0, &key.1, "summarize it.")
             .await
             .expect("write the body");
 

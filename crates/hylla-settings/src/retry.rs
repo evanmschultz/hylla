@@ -646,7 +646,7 @@ mod tests {
             }),
             ("prompt_upsert", |db| {
                 Box::pin(async move {
-                    db.prompt_upsert(&crate::DEFAULT_PROFILE, "fn", "summarize", "body")
+                    db.prompt_upsert(&[], &crate::DEFAULT_PROFILE, "fn", "summarize", "body")
                         .await
                 })
             }),
