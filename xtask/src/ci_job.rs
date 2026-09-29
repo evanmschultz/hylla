@@ -310,6 +310,30 @@ pub const JOBS: &[Job] = &[
                 probe: Probe::OnPath(&["basedpyright-langserver", "pyright-langserver"]),
                 hint: "uv tool install basedpyright (or: npm install -g pyright)",
             },
+            // Presence only: vendors print different version banners, so no prefix can say "20
+            // or later", and an older clangd answers outgoing calls with method-not-found.
+            Tool {
+                what: "clangd",
+                probe: Probe::OnPath(&["clangd"]),
+                hint: "clangd 20 or later: brew install llvm and put $(brew --prefix llvm)/bin \
+                       on PATH, or Xcode's command-line tools (.github/actions/language-servers \
+                       installs 20.1.2)",
+            },
+            Tool {
+                what: "csharp-ls",
+                probe: Probe::OnPath(&["csharp-ls"]),
+                hint: "dotnet tool install --global csharp-ls --version 0.28.0 (the version \
+                       .github/actions/language-servers installs; it needs the .NET 10 SDK)",
+            },
+            // csharp-ls loads projects by starting `dotnet` from PATH; without it every C# ingest
+            // waits out its readiness deadline on an unloaded project.
+            Tool {
+                what: "dotnet (the .NET 10 SDK csharp-ls loads projects through)",
+                probe: Probe::Reports("dotnet", &["--version"], "10."),
+                hint: "install the .NET 10 SDK (10.0.401, the version \
+                       .github/actions/language-servers installs) and put it on PATH with \
+                       DOTNET_ROOT naming it",
+            },
         ],
     },
     Job {

@@ -96,7 +96,7 @@
     "why": {
       "unit": "methods, constructors, properties, delegates, enums, records and structs are the function-level units a summary describes",
       "container": "namespaces, classes, interfaces and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
-      "graph_only": "accessors, constructor initializers, enum members, events, fields, local declarations and the interstitial runs between units are statement-level structure, never summarized"
+      "graph_only": "accessors, constructor initializers, enum members, events, fields, local declarations, a file-scoped `namespace X;` statement (its declarations are its siblings, so it holds nothing) and the interstitial runs between units are statement-level structure, never summarized"
     },
     "unit": [
       "constructor_declaration",
@@ -120,6 +120,7 @@
       "enum_member_declaration",
       "event_field_declaration",
       "field_declaration",
+      "file_scoped_namespace_declaration",
       "local_declaration_statement",
       "variable_declaration"
     ]

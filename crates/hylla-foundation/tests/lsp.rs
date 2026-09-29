@@ -151,8 +151,22 @@ async fn calls_edge_cross_file_cpp() {
     .await;
 }
 
-// C#, Java and Ruby: `crates/hylla-foundation/pending/lsp_calls_csharp_java_ruby.rs`,
-// uncompiled until their servers are installed here and in CI.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_edge_cross_file_csharp() {
+    assert_cross_file_call_alone(
+        "csharp",
+        &["*.csproj"],
+        "code.method_declaration",
+        ("Report.cs", "Describe"),
+        ("Geometry.cs", "SquareArea"),
+    )
+    .await;
+}
+
+// Java: `crates/hylla-foundation/pending/lsp_calls_csharp_java_ruby.rs`, blocked
+// on bage naming a method after its return type. Ruby ships no server: none
+// answers call hierarchy, so `crates/hylla-cli/tests/ingest_requires_server.rs`
+// holds its refusal instead.
 
 /// Static resolution is never a source of cross-file edges: every one comes
 /// from a language server.

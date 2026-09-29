@@ -118,6 +118,22 @@ pub(crate) async fn update_record(
     Ok(())
 }
 
+/// Forgets that `key` of `set` was ever seeded. For a key this release withdrew: kept, the record
+/// would read a later release shipping the key again as "the user deleted it" and never insert it.
+pub(crate) async fn delete_record(
+    tx: &Transaction,
+    set: &str,
+    key: &str,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "DELETE FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
+        [Value::Text(set.to_string()), Value::Text(key.to_string())],
+    )
+    .await
+    .seal()?;
+    Ok(())
+}
+
 /// Records `key` of `set` as holding the shipped body `hash`, whether or not it was seeded
 /// before, so every later seed reads the row as unedited and moves it with the next release.
 pub(crate) async fn record_shipped(
@@ -257,12 +273,14 @@ pub struct ShippedSeedReport {
     pub updated: Vec<String>,
     /// Rows the user edited, kept although the shipped body differs.
     pub edited_kept: Vec<String>,
+    /// Unedited rows removed because this release withdrew their key.
+    pub withdrawn: Vec<String>,
 }
 
 impl ShippedSeedReport {
-    /// Rows written: inserted plus moved to a newer shipped body.
+    /// Rows written: inserted, moved to a newer shipped body, or withdrawn.
     pub fn written(&self) -> usize {
-        self.inserted.len() + self.updated.len()
+        self.inserted.len() + self.updated.len() + self.withdrawn.len()
     }
 
     /// Files `key` under `verdict`.
@@ -281,6 +299,7 @@ impl ShippedSeedReport {
         self.inserted.extend(tag(other.inserted));
         self.updated.extend(tag(other.updated));
         self.edited_kept.extend(tag(other.edited_kept));
+        self.withdrawn.extend(tag(other.withdrawn));
     }
 }
 

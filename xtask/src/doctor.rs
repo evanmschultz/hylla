@@ -267,6 +267,31 @@ pub fn checks(root: &Path) -> Vec<Check> {
                 "uv tool install basedpyright (or: npm install -g pyright)",
             ),
         ),
+        req(
+            "clangd 20 or later (C and C++)",
+            version_of(root, "clangd", &["--version"]).ok_or_else(|| {
+                "brew install llvm and put $(brew --prefix llvm)/bin on PATH, or Xcode's \
+                 command-line tools"
+                    .to_owned()
+            }),
+        ),
+        req(
+            "csharp-ls (C#)",
+            on_path(
+                &["csharp-ls"],
+                "dotnet tool install --global csharp-ls --version 0.28.0",
+            ),
+        ),
+        req(
+            "dotnet, the .NET 10 SDK csharp-ls loads projects through",
+            version_of(root, "dotnet", &["--version"])
+                .filter(|v| v.starts_with("10."))
+                .ok_or_else(|| {
+                    "install the .NET 10 SDK (10.0.401), put it on PATH and name it in \
+                     DOTNET_ROOT"
+                        .to_owned()
+                }),
+        ),
         opt(
             "Docker daemon (act runs, Linux-only changes)",
             if answers("docker", &["info"]) {

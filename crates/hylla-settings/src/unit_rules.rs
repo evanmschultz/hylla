@@ -957,16 +957,44 @@ mod tests {
         assert_eq!(requiring, SERVER_LANGUAGES);
     }
 
+    /// Required languages for which no server can serve Hylla, so none ships
+    /// and every ingest of them refuses. Ruby: ruby-lsp, its only maintained
+    /// server, advertises no call hierarchy and answers `prepareCallHierarchy`
+    /// with method-not-found, so naming it would send the user to install a
+    /// server that cannot build a single `calls` edge.
+    const REQUIRED_WITH_NO_SERVER: [&str; 1] = ["ruby"];
+
     /// Every language that refuses without a server ships one to name: the
     /// ruling owes the user the server AND how to install it, and a required
-    /// language with no declaration can only say "declare one".
+    /// language with no declaration can only say "declare one". The only
+    /// exceptions are [`REQUIRED_WITH_NO_SERVER`], which ship NO declaration at
+    /// all, so their ingest is always the typed refusal and never a server
+    /// that fails partway through.
     #[tokio::test]
     async fn every_required_language_ships_a_server_to_name() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_unit_rules().await.expect("seed");
         db.seed_default_lsp_servers().await.expect("seed servers");
-        for (language, requires) in db.unit_language_requirements().await.expect("load") {
+        let requirements = db.unit_language_requirements().await.expect("load");
+        for language in REQUIRED_WITH_NO_SERVER {
+            assert_eq!(
+                requirements.get(language),
+                Some(&true),
+                "{language} is excused from shipping a server but is not a required language"
+            );
+        }
+        for (language, requires) in requirements {
             if !requires {
+                continue;
+            }
+            if REQUIRED_WITH_NO_SERVER.contains(&language.as_str()) {
+                assert!(
+                    matches!(
+                        db.lsp_declaration(&language).await,
+                        Err(SettingsError::LspNotRegistered { .. })
+                    ),
+                    "{language} ships a server although none can serve it"
+                );
                 continue;
             }
             let declared = db.lsp_declaration(&language).await.expect(&language);

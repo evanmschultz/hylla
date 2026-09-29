@@ -24,31 +24,33 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_ingest::parser::FileParser;
 use hylla_model::{UnitClass, declared_spelling, node::SOURCE_FILE_KIND};
 
-/// The sample file each language's kinds are read off, relative to the
-/// fixture root. One per `Lang::ALL`; a missing entry fails the test.
-fn sample_for(lang: Lang) -> &'static str {
+/// The sample files each language's kinds are read off, relative to the
+/// fixture root. At least one per `Lang::ALL`; a missing file fails the test.
+/// A language gets a second sample where two of its forms cannot share one
+/// file.
+fn samples_for(lang: Lang) -> &'static [&'static str] {
     match lang {
-        Lang::Go => "sample.go",
-        Lang::TypeScript => "sample.ts",
-        Lang::Tsx => "sample.tsx",
-        Lang::JavaScript => "sample.js",
-        Lang::Python => "sample.py",
-        Lang::Rust => "sample_rust.rs",
-        Lang::Java => "sample.java",
-        Lang::C => "sample.c",
-        Lang::Cpp => "sample.cpp",
-        Lang::CSharp => "sample.cs",
-        Lang::Ruby => "sample.rb",
-        Lang::Json => "sample.json",
-        Lang::Html => "sample.html",
-        Lang::Css => "sample.css",
-        Lang::Yaml => "sample.yaml",
-        Lang::Toml => "sample.toml",
-        Lang::Xml => "sample.xml",
-        Lang::Makefile => "Makefile",
-        Lang::Bash => "sample.bash",
-        Lang::Markdown => "sample.md",
-        Lang::Text => "sample.txt",
+        Lang::Go => &["sample.go"],
+        Lang::TypeScript => &["sample.ts"],
+        Lang::Tsx => &["sample.tsx"],
+        Lang::JavaScript => &["sample.js"],
+        Lang::Python => &["sample.py"],
+        Lang::Rust => &["sample_rust.rs"],
+        Lang::Java => &["sample.java"],
+        Lang::C => &["sample.c"],
+        Lang::Cpp => &["sample.cpp"],
+        Lang::CSharp => &["sample.cs", "sample_file_scoped.cs"],
+        Lang::Ruby => &["sample.rb"],
+        Lang::Json => &["sample.json"],
+        Lang::Html => &["sample.html"],
+        Lang::Css => &["sample.css"],
+        Lang::Yaml => &["sample.yaml"],
+        Lang::Toml => &["sample.toml"],
+        Lang::Xml => &["sample.xml"],
+        Lang::Makefile => &["Makefile"],
+        Lang::Bash => &["sample.bash"],
+        Lang::Markdown => &["sample.md"],
+        Lang::Text => &["sample.txt"],
     }
 }
 
@@ -92,7 +94,12 @@ fn every_language_bage_parses_has_a_sample() {
     let root = fixture_root();
     let missing: Vec<&str> = Lang::ALL
         .into_iter()
-        .filter(|lang| !root.join(sample_for(*lang)).exists())
+        .filter(|lang| {
+            samples_for(*lang).is_empty()
+                || samples_for(*lang)
+                    .iter()
+                    .any(|sample| !root.join(sample).exists())
+        })
         .map(Lang::name)
         .collect();
     assert!(
@@ -114,9 +121,11 @@ fn shipped_seed_declares_every_kind_the_parser_emits() {
             undeclared.push(format!("{language}: no declaration at all"));
             continue;
         };
-        for spelling in emitted_spellings(&root, sample_for(lang)) {
-            if rules.classify(&spelling).is_err() {
-                undeclared.push(format!("{language}/{spelling}"));
+        for sample in samples_for(lang) {
+            for spelling in emitted_spellings(&root, sample) {
+                if rules.classify(&spelling).is_err() {
+                    undeclared.push(format!("{language}/{spelling} ({sample})"));
+                }
             }
         }
     }
@@ -136,20 +145,22 @@ fn every_sample_emits_kinds_the_lookup_actually_classifies() {
     let shipped = shipped_by_language();
     for lang in Lang::ALL {
         let rules = shipped.get(lang.name()).expect("declared");
-        let spellings = emitted_spellings(&root, sample_for(lang));
-        assert!(
-            spellings.len() > 1,
-            "{}'s sample emits only the file holder — it checks nothing",
-            lang.name()
-        );
-        let classes: BTreeSet<UnitClass> = spellings
-            .iter()
-            .filter_map(|s| rules.classify(s).ok())
-            .collect();
-        assert!(
-            !classes.is_empty(),
-            "{}'s sample classifies nothing",
-            lang.name()
-        );
+        for sample in samples_for(lang) {
+            let spellings = emitted_spellings(&root, sample);
+            assert!(
+                spellings.len() > 1,
+                "{}'s sample {sample} emits only the file holder — it checks nothing",
+                lang.name()
+            );
+            let classes: BTreeSet<UnitClass> = spellings
+                .iter()
+                .filter_map(|s| rules.classify(s).ok())
+                .collect();
+            assert!(
+                !classes.is_empty(),
+                "{}'s sample {sample} classifies nothing",
+                lang.name()
+            );
+        }
     }
 }

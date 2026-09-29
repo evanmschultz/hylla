@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 const ARTIFACT_ID: &str = "github.com/hylla-io/requires-server-fixture";
 
 /// Every code language the shipped declarations give a server.
-const SEEDED_SERVER_LANGUAGES: [&str; 11] = [
+const SEEDED_SERVER_LANGUAGES: [&str; 10] = [
     "c",
     "cpp",
     "csharp",
@@ -16,7 +16,6 @@ const SEEDED_SERVER_LANGUAGES: [&str; 11] = [
     "java",
     "javascript",
     "python",
-    "ruby",
     "rust",
     "tsx",
     "typescript",
@@ -111,23 +110,18 @@ fn ingest(data_dir: &Path, repo: &Path, json: bool) -> Output {
         .expect("spawn hylla")
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn removed_rust_server_row_refuses_rust_ingest_naming_rust_and_lsp_add() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let (data_dir, repo) = world(
-        root.path(),
-        &[("lib.rs", "pub fn f() -> u32 {\n    1\n}\n")],
-        &["rust"],
-    );
-    let out = ingest(&data_dir, &repo, true);
+/// Asserts the ingest refused `language` with the typed missing-server error,
+/// naming the language and how to declare its server, having tried none.
+fn assert_refused_with_no_server_declared(out: &Output, language: &str) {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
-        "rust ingested with no rust server declared: stderr={stderr}"
+        "{language} ingested with no {language} server declared: stderr={stderr}"
     );
     assert!(
-        stderr.contains("`rust`") && stderr.contains("hylla lsp add rust"),
-        "refusal must name rust and how to declare its server: {stderr}"
+        stderr.contains(&format!("`{language}`"))
+            && stderr.contains(&format!("hylla lsp add {language}")),
+        "refusal must name {language} and how to declare its server: {stderr}"
     );
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
@@ -137,12 +131,39 @@ async fn removed_rust_server_row_refuses_rust_ingest_naming_rust_and_lsp_add() {
     });
     let error = &report["error"];
     assert_eq!(error["type"], "language_server_missing", "{report}");
-    assert_eq!(error["language"], "rust", "{report}");
+    assert_eq!(error["language"], language, "{report}");
     assert_eq!(
         error["expected"].as_array().map(Vec::len),
         Some(0),
         "no server is declared, so none was tried: {report}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_rust_server_row_refuses_rust_ingest_naming_rust_and_lsp_add() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (data_dir, repo) = world(
+        root.path(),
+        &[("lib.rs", "pub fn f() -> u32 {\n    1\n}\n")],
+        &["rust"],
+    );
+    assert_refused_with_no_server_declared(&ingest(&data_dir, &repo, true), "rust");
+}
+
+/// No Ruby server answers call hierarchy (ruby-lsp advertises no
+/// `callHierarchyProvider` and answers `prepareCallHierarchy` with
+/// method-not-found), so none ships: a Ruby file refuses with the typed
+/// missing-server error before any server starts, rather than ingesting with
+/// no `calls` edges or sending the user to install a server that cannot serve.
+#[tokio::test(flavor = "multi_thread")]
+async fn ruby_ships_no_server_so_its_ingest_refuses_naming_lsp_add() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (data_dir, repo) = world(
+        root.path(),
+        &[("lib.rb", "def area(side)\n  side * side\nend\n")],
+        &[],
+    );
+    assert_refused_with_no_server_declared(&ingest(&data_dir, &repo, true), "ruby");
 }
 
 #[tokio::test(flavor = "multi_thread")]

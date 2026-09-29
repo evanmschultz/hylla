@@ -87,11 +87,16 @@
   },
   {
     "language": "ruby",
-    "candidates": [
+    "withdrawn": "ruby-lsp, the one maintained Ruby server, advertises no call hierarchy and answers prepareCallHierarchy with method-not-found, so no shipped server can build a Ruby `calls` edge; Ruby ingest refuses until one is declared",
+    "previously_shipped": [
       {
-        "command": "ruby-lsp",
-        "args": [],
-        "install_hint": "gem install ruby-lsp"
+        "candidates": [
+          {
+            "command": "ruby-lsp",
+            "args": [],
+            "install_hint": "gem install ruby-lsp"
+          }
+        ]
       }
     ]
   },

@@ -133,19 +133,24 @@ pub fn files_under(dir: &str) -> Files {
 }
 
 /// Fails the test, naming the language and every candidate, when none of its
-/// seeded servers is runnable. Probed by spawning each: no environment read, no
-/// PATH parsing.
+/// seeded servers is runnable. Probed by spawning each and killing it at once,
+/// as ingest's own detection does: no environment read, no PATH parsing. Never
+/// waited on, because a server may ignore `--version` and serve stdio until
+/// killed — jdtls does, and a precondition that waits on it never returns.
 pub fn require_server(language: &str) {
     let mut tried = Vec::new();
     for command in seeded_candidates(language) {
         let spawned = std::process::Command::new(&command)
-            .arg("--version")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status();
+            .spawn();
         match spawned {
-            Ok(_) => return,
+            Ok(mut child) => {
+                child.kill().expect("setup: stop the probed server");
+                child.wait().expect("setup: reap the probed server");
+                return;
+            }
             Err(e) => tried.push(format!("`{command}`: {e}")),
         }
     }

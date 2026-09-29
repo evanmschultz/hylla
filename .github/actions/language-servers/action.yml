@@ -2,10 +2,11 @@
 # job running the workspace suite uses this ONE action, so a test that needs a
 # server runs where the server is installed, and the pins cannot drift between
 # jobs. Use it BEFORE any test step and AFTER the Rust toolchain step (rustup
-# supplies rust-analyzer). Installed with the commands the seeded declarations
-# advertise (crates/hylla-settings/seed/lsp_servers.json), version-pinned.
-# Pins follow the 72h rule: newest stable release older than 72h, release date
-# recorded beside each.
+# supplies rust-analyzer). The servers are the ones the seeded declarations
+# name (crates/hylla-settings/seed/lsp_servers.json), version-pinned; where a
+# step cannot use the declaration's install hint, it says why. Pins follow the
+# 72h rule: newest stable release older than 72h, release date recorded beside
+# each, and a deviation carries its reason.
 
 name: language servers
 description: Install the pinned language servers and assert each is on PATH.
@@ -67,6 +68,67 @@ runs:
           shell: bash
           run: uv tool install basedpyright==1.40.1
 
+        # WHY clangd-20 1:20.1.2-0ubuntu1~24.04.3 (noble-updates, both arches)
+        # and not upstream 23.1.0: clangd/clangd publishes Linux binaries for
+        # x86-64 only, and the pre-push hook runs this action under act on
+        # arm64, so Ubuntu's package is the one route giving hosted CI and the
+        # local act run the SAME clangd. 20 is the floor, not a preference:
+        # noble's clangd-18 answers `callHierarchy/outgoingCalls` with
+        # method-not-found, which the `calls` pass needs.
+        # Linked alone into its own dir: /usr/lib/llvm-20/bin on PATH would put
+        # every LLVM tool the package ships ahead of /usr/bin.
+        - name: Install clangd
+          shell: bash
+          run: |
+              sudo apt-get update -q
+              sudo apt-get install -y -q --no-install-recommends clangd-20=1:20.1.2-0ubuntu1~24.04.3
+              mkdir -p "$HOME/lsp-servers/bin"
+              ln -sf /usr/lib/llvm-20/bin/clangd "$HOME/lsp-servers/bin/clangd"
+              echo "$HOME/lsp-servers/bin" >> "$GITHUB_PATH"
+
+        # WHY .NET SDK 10.0.401: newest .NET 10 SDK (2026-09-08); csharp-ls
+        # 0.28.0 targets net10.0 and loads projects through the SDK's MSBuild,
+        # which it starts as `dotnet` from PATH. The tarball, not setup-dotnet:
+        # the hash below is Microsoft's published SHA-512 for exactly this file.
+        # WHY csharp-ls 0.28.0: newest release (NuGet, 2026-09-13), MIT.
+        - name: Install csharp-ls
+          shell: bash
+          env:
+              DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+              DOTNET_NOLOGO: "1"
+          run: |
+              case "$(uname -m)" in
+                  x86_64)
+                      rid=linux-x64
+                      sha512=51c8b999af9e8dd9998c9edc5944e19a90788862068acd38694e098889054ce8c23d4f0c5cccfa16bf187d044562359e5ee69a9f8ad0bbe913ba90311fbce25b
+                      ;;
+                  aarch64)
+                      rid=linux-arm64
+                      sha512=58ace73ced6b4360754689a686bdfb8a317f4da6cb8bb416dbc7d0ba9f47e43e3c09f5eb1f1a1cfaacbd10df9558da4882bf2a5e195d6ab56a02c1f9f76102ed
+                      ;;
+                  *)
+                      echo "no pinned .NET SDK for $(uname -m)" >&2
+                      exit 1
+                      ;;
+              esac
+              sdk="$RUNNER_TEMP/dotnet-sdk-10.0.401.tar.gz"
+              curl -fsSL --connect-timeout 30 --max-time 900 -o "$sdk" \
+                  "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.401/dotnet-sdk-10.0.401-$rid.tar.gz"
+              echo "$sha512  $sdk" | sha512sum -c -
+              dotnet_root="$HOME/lsp-servers/dotnet-10.0.401"
+              mkdir -p "$dotnet_root"
+              tar -xzf "$sdk" -C "$dotnet_root"
+              rm "$sdk"
+              "$dotnet_root/dotnet" tool install csharp-ls --version 0.28.0 \
+                  --tool-path "$HOME/lsp-servers/csharp-ls-0.28.0"
+              {
+                  echo "DOTNET_ROOT=$dotnet_root"
+                  echo "DOTNET_CLI_TELEMETRY_OPTOUT=1"
+                  echo "DOTNET_NOLOGO=1"
+              } >> "$GITHUB_ENV"
+              echo "$dotnet_root" >> "$GITHUB_PATH"
+              echo "$HOME/lsp-servers/csharp-ls-0.28.0" >> "$GITHUB_PATH"
+
         - name: Language servers on PATH
           shell: bash
           run: |
@@ -75,3 +137,6 @@ runs:
               command -v tsc
               test "$(tsc --version)" = "Version 7.0.2"
               command -v basedpyright-langserver
+              clangd --version | grep -F "clangd version 20.1.2"
+              test "$(dotnet --version)" = "10.0.401"
+              command -v csharp-ls

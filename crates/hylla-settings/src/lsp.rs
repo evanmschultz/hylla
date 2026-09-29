@@ -29,7 +29,7 @@ use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
     Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
-    record_shipped, shipped_row_id, unreadable,
+    delete_record, record_shipped, seed_record, shipped_row_id, unreadable,
 };
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -291,6 +291,7 @@ pub(crate) const LSP_SEED_SET: &str = "lsp_servers";
 #[serde(deny_unknown_fields)]
 struct SeedLsp {
     language: String,
+    #[serde(default)]
     candidates: Vec<LspCandidate>,
     #[serde(default)]
     root_markers: Option<Vec<String>>,
@@ -298,6 +299,19 @@ struct SeedLsp {
     /// one is known unedited although no hash was recorded when it was written.
     #[serde(default)]
     previously_shipped: Vec<SeedBody>,
+    /// Why this release ships NO server for the language any more. An entry
+    /// carrying it declares nothing: it names the bodies earlier releases
+    /// wrote, so an install still holding one unedited loses it and the
+    /// language's ingest refuses as undeclared.
+    #[serde(default)]
+    withdrawn: Option<String>,
+}
+
+/// A language an earlier release shipped a server for and this one withdrew.
+struct WithdrawnLsp {
+    language: String,
+    /// Conffile hashes of every body an earlier release wrote for it.
+    previously_shipped: Vec<String>,
 }
 
 /// One earlier shipped body of a language's declaration.
@@ -318,31 +332,72 @@ struct ShippedLsp {
 /// Parses and validates the shipped seed; a malformed seed is a build defect
 /// surfaced as a typed error, never a partially applied seed.
 fn seed_declarations() -> Result<Vec<ShippedLsp>, SettingsError> {
-    let seeds: Vec<SeedLsp> = serde_json::from_str(SEED_LSP_SERVERS)?;
+    parse_seed(SEED_LSP_SERVERS).map(|(shipped, _)| shipped)
+}
+
+/// The languages the shipped seed withdraws; validated as [`seed_declarations`] is.
+fn seed_withdrawals() -> Result<Vec<WithdrawnLsp>, SettingsError> {
+    parse_seed(SEED_LSP_SERVERS).map(|(_, withdrawn)| withdrawn)
+}
+
+fn parse_seed(text: &str) -> Result<(Vec<ShippedLsp>, Vec<WithdrawnLsp>), SettingsError> {
+    let seeds: Vec<SeedLsp> = serde_json::from_str(text)?;
+    let corrupt = |why: String| SettingsError::CorruptRow(format!("shipped lsp seed: {why}"));
     let valid = |language: &str, candidates, root_markers| {
-        LspDeclaration::new(language, candidates, root_markers)
-            .map_err(|e| SettingsError::CorruptRow(format!("shipped lsp seed: {e}")))
+        LspDeclaration::new(language, candidates, root_markers).map_err(|e| corrupt(e.to_string()))
     };
-    seeds
-        .into_iter()
-        .map(|s| {
-            let previously_shipped = s
-                .previously_shipped
-                .into_iter()
-                .map(|b| {
-                    canonical_hash(&declared_json(&valid(
-                        &s.language,
-                        b.candidates,
-                        b.root_markers,
-                    )?))
-                })
-                .collect::<Result<Vec<_>, SettingsError>>()?;
-            Ok(ShippedLsp {
+    let mut shipped = Vec::new();
+    let mut withdrawn = Vec::new();
+    for s in seeds {
+        let previously_shipped = s
+            .previously_shipped
+            .into_iter()
+            .map(|b| {
+                canonical_hash(&declared_json(&valid(
+                    &s.language,
+                    b.candidates,
+                    b.root_markers,
+                )?))
+            })
+            .collect::<Result<Vec<_>, SettingsError>>()?;
+        match s.withdrawn {
+            None => shipped.push(ShippedLsp {
                 decl: valid(&s.language, s.candidates, s.root_markers)?,
                 previously_shipped,
-            })
-        })
-        .collect()
+            }),
+            Some(why) => {
+                let language = &s.language;
+                if why.trim().is_empty() {
+                    return Err(corrupt(format!("`{language}` is withdrawn with no reason")));
+                }
+                if !s.candidates.is_empty() || s.root_markers.is_some() {
+                    return Err(corrupt(format!(
+                        "`{language}` is withdrawn yet declares a server"
+                    )));
+                }
+                if previously_shipped.is_empty() {
+                    return Err(corrupt(format!(
+                        "`{language}` is withdrawn but names no body an earlier release shipped, \
+                         so no install could ever lose it"
+                    )));
+                }
+                withdrawn.push(WithdrawnLsp {
+                    language: language.to_ascii_lowercase(),
+                    previously_shipped,
+                });
+            }
+        }
+    }
+    if let Some(both) = withdrawn
+        .iter()
+        .find(|w| shipped.iter().any(|s| s.decl.language() == w.language))
+    {
+        return Err(corrupt(format!(
+            "`{}` is both shipped and withdrawn",
+            both.language
+        )));
+    }
+    Ok((shipped, withdrawn))
 }
 
 /// The declared body the conffile hash covers: every candidate with every
@@ -469,18 +524,23 @@ impl SettingsDb {
     /// declaration replaces it; without that, an install that predates a
     /// shipped fix keeps the broken default forever. A row the user edited is
     /// KEPT and named in [`ShippedSeedReport::edited_kept`]. A seeded language
-    /// the user removed stays removed.
+    /// the user removed stays removed. A language this release WITHDREW loses
+    /// its row only while that row is unedited, named in
+    /// [`ShippedSeedReport::withdrawn`]; a server the user declared for it is
+    /// theirs and stays.
     ///
     /// # Errors
     /// A malformed shipped seed ([`SettingsError::CorruptRow`] /
     /// [`SettingsError::Json`]), timestamp, or driver failures.
     pub async fn seed_default_lsp_servers(&self) -> Result<ShippedSeedReport, SettingsError> {
-        self.seed_lsp_servers_from(seed_declarations()?).await
+        self.seed_lsp_servers_from(seed_declarations()?, seed_withdrawals()?)
+            .await
     }
 
     async fn seed_lsp_servers_from(
         &self,
         seed: Vec<ShippedLsp>,
+        withdrawals: Vec<WithdrawnLsp>,
     ) -> Result<ShippedSeedReport, SettingsError> {
         let now = util::now_rfc3339()?;
         let tx = begin_migration_tx(self.conn()).await?;
@@ -508,6 +568,29 @@ impl SettingsDb {
                     .seal()?;
             }
             report.note(decl.language, verdict);
+        }
+        for WithdrawnLsp {
+            language,
+            previously_shipped,
+        } in withdrawals
+        {
+            let Some(current) = current_declaration_hash(&tx, &language).await? else {
+                continue;
+            };
+            let recorded = seed_record(&tx, LSP_SEED_SET, &language).await?.flatten();
+            let unedited = recorded.as_deref() == Some(current.as_str())
+                || previously_shipped.contains(&current);
+            if !unedited {
+                continue;
+            }
+            tx.execute(
+                "DELETE FROM lsp_servers WHERE language = ?1",
+                [Value::Text(language.clone())],
+            )
+            .await
+            .seal()?;
+            delete_record(&tx, LSP_SEED_SET, &language).await?;
+            report.withdrawn.push(language);
         }
         commit_migration_tx(tx).await?;
         Ok(report)
@@ -797,7 +880,7 @@ mod tests {
     use super::*;
     use crate::util::PREALLOC_CAP;
 
-    const CODE_LANGUAGES: [&str; 11] = [
+    const CODE_LANGUAGES: [&str; 10] = [
         "c",
         "cpp",
         "csharp",
@@ -805,7 +888,6 @@ mod tests {
         "java",
         "javascript",
         "python",
-        "ruby",
         "rust",
         "tsx",
         "typescript",
@@ -1098,7 +1180,10 @@ mod tests {
                 s
             })
             .collect();
-        let report = db.seed_lsp_servers_from(next).await.expect("next release");
+        let report = db
+            .seed_lsp_servers_from(next, Vec::new())
+            .await
+            .expect("next release");
         assert_eq!(report.updated, ["rust"], "{report:?}");
         assert!(report.edited_kept.is_empty(), "{report:?}");
     }
@@ -1113,7 +1198,9 @@ mod tests {
             .into_iter()
             .filter(|s| s.decl.language() != "go")
             .collect();
-        db.seed_lsp_servers_from(older).await.expect("older seed");
+        db.seed_lsp_servers_from(older, Vec::new())
+            .await
+            .expect("older seed");
         assert!(db.lsp_remove("rust").await.expect("rm"));
         let report = db.seed_default_lsp_servers().await.expect("upgrade");
         assert_eq!(report.inserted, ["go"]);
@@ -1123,6 +1210,149 @@ mod tests {
             db.lsp_get("rust").await,
             Err(SettingsError::LspNotRegistered { .. })
         ));
+    }
+
+    /// The Ruby declaration an earlier release shipped.
+    const EARLIER_RUBY: &str = r#"[{"language": "ruby", "candidates": [
+        {"command": "ruby-lsp", "args": [], "install_hint": "gem install ruby-lsp"}]}]"#;
+
+    /// This release's shipped servers plus the Ruby one an earlier release wrote.
+    fn release_that_shipped_ruby() -> Vec<ShippedLsp> {
+        let mut seed = seed_declarations().expect("seed");
+        seed.extend(parse_seed(EARLIER_RUBY).expect("earlier ruby").0);
+        seed
+    }
+
+    fn not_registered(result: Result<LspDeclaration, SettingsError>) -> bool {
+        matches!(result, Err(SettingsError::LspNotRegistered { .. }))
+    }
+
+    /// An install still holding the withdrawn Ruby row as it was seeded loses
+    /// it, so its Ruby ingest refuses as undeclared instead of starting a
+    /// server that cannot serve; the next seed then has nothing left to do.
+    #[tokio::test]
+    async fn an_unedited_withdrawn_server_is_removed_on_upgrade() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_lsp_servers_from(release_that_shipped_ruby(), Vec::new())
+            .await
+            .expect("earlier release");
+        assert_eq!(
+            db.lsp_get("ruby").await.expect("precondition").command,
+            "ruby-lsp"
+        );
+
+        let report = db.seed_default_lsp_servers().await.expect("upgrade");
+        assert_eq!(report.withdrawn, ["ruby"], "{report:?}");
+        assert_eq!(report.written(), 1, "{report:?}");
+        assert!(not_registered(db.lsp_declaration("ruby").await));
+
+        let again = db.seed_default_lsp_servers().await.expect("re-seed");
+        assert_eq!(again, ShippedSeedReport::default());
+    }
+
+    /// A row written before any seed record existed is still known unedited by
+    /// the earlier release's body, and is removed the same way.
+    #[tokio::test]
+    async fn a_withdrawn_row_older_than_the_seed_record_is_removed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_set(&LspServer {
+            language: "ruby".into(),
+            command: "ruby-lsp".into(),
+            args: vec![],
+            root_markers: None,
+            install_hint: Some("gem install ruby-lsp".into()),
+        })
+        .await
+        .expect("a row from before any seed");
+        let report = db.seed_default_lsp_servers().await.expect("seed");
+        assert_eq!(report.withdrawn, ["ruby"], "{report:?}");
+        assert!(not_registered(db.lsp_declaration("ruby").await));
+    }
+
+    /// A server the user declared for a withdrawn language is their
+    /// declaration: the seed neither removes it nor reports it.
+    #[tokio::test]
+    async fn a_server_the_user_declared_for_a_withdrawn_language_stays() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_lsp_servers_from(release_that_shipped_ruby(), Vec::new())
+            .await
+            .expect("earlier release");
+        db.lsp_set(&LspServer {
+            language: "ruby".into(),
+            command: "their-ruby-server".into(),
+            args: vec!["--stdio".into()],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("the user's own server");
+
+        let report = db.seed_default_lsp_servers().await.expect("upgrade");
+        assert!(report.withdrawn.is_empty(), "{report:?}");
+        assert!(report.edited_kept.is_empty(), "{report:?}");
+        assert_eq!(
+            db.lsp_get("ruby").await.expect("kept").command,
+            "their-ruby-server"
+        );
+    }
+
+    /// Withdrawing forgets the key was seeded, so a later release that ships
+    /// the language again inserts it rather than reading it as the user's
+    /// removal.
+    #[tokio::test]
+    async fn a_withdrawn_language_shipped_again_is_inserted() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_lsp_servers_from(release_that_shipped_ruby(), Vec::new())
+            .await
+            .expect("earlier release");
+        db.seed_default_lsp_servers().await.expect("withdraw");
+
+        let report = db
+            .seed_lsp_servers_from(release_that_shipped_ruby(), Vec::new())
+            .await
+            .expect("a release shipping ruby again");
+        assert_eq!(report.inserted, ["ruby"], "{report:?}");
+    }
+
+    /// A withdrawal that declares a server, gives no reason, names no earlier
+    /// body, or collides with a shipped entry is a malformed seed.
+    #[test]
+    fn a_malformed_withdrawal_is_refused() {
+        let earlier = r#"[{"candidates": [{"command": "old-ls", "args": []}]}]"#;
+        for (seed, says) in [
+            (
+                format!(
+                    r#"[{{"language": "zig", "withdrawn": "why",
+                        "candidates": [{{"command": "zls", "args": []}}],
+                        "previously_shipped": {earlier}}}]"#
+                ),
+                "declares a server",
+            ),
+            (
+                format!(
+                    r#"[{{"language": "zig", "withdrawn": " ",
+                        "previously_shipped": {earlier}}}]"#
+                ),
+                "no reason",
+            ),
+            (
+                r#"[{"language": "zig", "withdrawn": "why"}]"#.to_owned(),
+                "names no body",
+            ),
+            (
+                format!(
+                    r#"[{{"language": "zig", "candidates": [{{"command": "zls", "args": []}}]}},
+                        {{"language": "zig", "withdrawn": "why",
+                          "previously_shipped": {earlier}}}]"#
+                ),
+                "both shipped and withdrawn",
+            ),
+        ] {
+            let Err(SettingsError::CorruptRow(message)) = parse_seed(&seed) else {
+                panic!("accepted a malformed withdrawal: {seed}");
+            };
+            assert!(message.contains(says), "{message}");
+        }
     }
 
     /// The listed record carries the seeded install hint.
