@@ -6,7 +6,7 @@
 //! why the command failed. Stdout carries the JSON because that is the stream
 //! a `--json` caller already parses on success.
 
-use hylla_ingest::{LanguageServerMissing, TypeDoesNotCover, Unparseable};
+use hylla_ingest::{LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable};
 use serde::Serialize;
 
 /// A failed run, tagged `kind: "Error"` so it shares the `--json` envelope
@@ -32,6 +32,8 @@ pub enum FailureKind {
     Unparseable(Unparseable),
     /// The walk found kinds the declared type does not cover.
     TypeDoesNotCover(TypeDoesNotCover),
+    /// The ingest would split at a size the declared type does not declare.
+    TypeSplitMismatch(TypeSplitMismatch),
     /// No typed refusal in the chain.
     Other,
 }
@@ -46,6 +48,8 @@ impl Failure {
                     Some(FailureKind::LanguageServerMissing(missing.clone()))
                 } else if let Some(refusal) = cause.downcast_ref::<Unparseable>() {
                     Some(FailureKind::Unparseable(refusal.clone()))
+                } else if let Some(refusal) = cause.downcast_ref::<TypeSplitMismatch>() {
+                    Some(FailureKind::TypeSplitMismatch(refusal.clone()))
                 } else {
                     cause
                         .downcast_ref::<TypeDoesNotCover>()

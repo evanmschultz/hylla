@@ -24,7 +24,7 @@ use std::num::NonZeroUsize;
 use bage::region::hash_region;
 use camino::Utf8PathBuf;
 use hylla_model::edge::ANNOTATES_VERB;
-use hylla_model::{ContainsSpan, Edge, EdgeFamily, HashHex, Node, NodeId};
+use hylla_model::{ContainsSpan, Edge, EdgeFamily, HashHex, Node, NodeId, Splitter};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use unicode_segmentation::UnicodeSegmentation;
@@ -191,6 +191,9 @@ impl SplitReport {
 /// and an ordinal, so re-ingesting unchanged bytes at an unchanged size
 /// re-derives the identical graph.
 ///
+/// Cuts under [`Splitter::Lines`]; a caller holding a type's declared
+/// splitter uses [`split_oversized_units`].
+///
 /// # Errors
 /// [`SplitError::IdCollision`] when a minted piece id is one another node
 /// already carries; [`SplitError::ClusterOverSize`] when a unit holds one
@@ -201,7 +204,7 @@ pub fn split_oversized_content(
     size: SplitSize,
     content_unit: &dyn Fn(&Node) -> bool,
 ) -> Result<SplitReport, SplitError> {
-    split_oversized_units(nodes, edges, size, content_unit, &|_| None)
+    split_oversized_units(nodes, edges, size, Splitter::Lines, content_unit, &|_| None)
 }
 
 /// [`split_oversized_content`] for a graph that also holds LOCATOR-ONLY units —
@@ -213,6 +216,8 @@ pub fn split_oversized_content(
 /// judges it. Its pieces stay locator-only, each naming and hashing its own
 /// sub-range, so content is still stored once.
 ///
+/// `splitter` is the rule every cut is made under: the declared type's.
+///
 /// # Errors
 /// As [`split_oversized_content`]. Raised before `nodes` is rewritten, so a
 /// refused split leaves the graph as it was.
@@ -220,6 +225,7 @@ pub fn split_oversized_units(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
     size: SplitSize,
+    splitter: Splitter,
     content_unit: &dyn Fn(&Node) -> bool,
     region_text: &dyn Fn(&Node) -> Option<String>,
 ) -> Result<SplitReport, SplitError> {
@@ -235,12 +241,12 @@ pub fn split_oversized_units(
     let taken: HashSet<&NodeId> = nodes.iter().map(|n| &n.core.id).collect();
     for (index, node) in nodes.iter().enumerate() {
         let Some((fragments, chars, locator_only)) =
-            oversize_fragments(node, size, content_unit, region_text).map_err(|source| {
-                SplitError::ClusterOverSize {
+            oversize_fragments(node, size, splitter, content_unit, region_text).map_err(
+                |source| SplitError::ClusterOverSize {
                     unit: node.core.id.clone(),
                     source,
-                }
-            })?
+                },
+            )?
         else {
             continue;
         };
@@ -347,6 +353,7 @@ pub fn split_oversized_units(
 fn oversize_fragments(
     node: &Node,
     size: SplitSize,
+    splitter: Splitter,
     content_unit: &dyn Fn(&Node) -> bool,
     region_text: &dyn Fn(&Node) -> Option<String>,
 ) -> Result<Option<(Vec<String>, usize, bool)>, ClusterOverSize> {
@@ -366,7 +373,7 @@ fn oversize_fragments(
         return Ok(None);
     }
     Ok(Some((
-        split_text(&text, size.chars(), Cuts::Lines)?,
+        split_text(&text, size.chars(), splitter)?,
         chars,
         locator_only,
     )))
@@ -404,23 +411,10 @@ fn locator_spans_the_content(node: &Node) -> bool {
         == u64::try_from(content.len()).unwrap_or(u64::MAX)
 }
 
-/// Version of the plain-text splitting rule ([`Cuts::Paragraphs`]). A change
-/// to where it cuts changes this, so a node labelled with it names the rule
-/// that made it.
+/// Version of the plain-text splitting rule ([`Splitter::Paragraphs`]). A
+/// change to where it cuts changes this, so a node labelled with it names the
+/// rule that made it.
 pub const SPLITTER_VERSION: u32 = 1;
-
-/// Which boundaries a split prefers inside its window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cuts {
-    /// The last line feed, then the last whitespace: the rule an over-size
-    /// code unit, `.jsonl` record and PDF page split under. Kept apart from
-    /// [`Self::Paragraphs`] so the plain-text route's preference never moves
-    /// the `_N` pieces an existing corpus already holds.
-    Lines,
-    /// The last blank line, then line break, then whitespace (DL-386 item 1):
-    /// the plain-text route only.
-    Paragraphs,
-}
 
 /// Splits `text` into fragments of at most `limit` characters under `cuts`.
 ///
@@ -437,7 +431,7 @@ pub(crate) enum Cuts {
 pub(crate) fn split_text(
     text: &str,
     limit: usize,
-    cuts: Cuts,
+    cuts: Splitter,
 ) -> Result<Vec<String>, ClusterOverSize> {
     let mut out = Vec::new();
     let mut offset = 0;
@@ -468,7 +462,7 @@ pub(crate) fn split_text(
 ///
 /// `at_line_start` says whether `rest` opens a line, so a line the previous
 /// piece began is never mistaken for a blank one.
-fn cut_point(rest: &str, limit: usize, at_line_start: bool, cuts: Cuts) -> Option<usize> {
+fn cut_point(rest: &str, limit: usize, at_line_start: bool, cuts: Splitter) -> Option<usize> {
     let mut chars = 0;
     let (mut blank, mut line, mut space, mut any) = (None, None, None, None);
     let mut line_is_blank = at_line_start;
@@ -480,8 +474,8 @@ fn cut_point(rest: &str, limit: usize, at_line_start: bool, cuts: Cuts) -> Optio
         let end = at + cluster.len();
         any = Some(end);
         let breaks_line = match cuts {
-            Cuts::Lines => cluster.ends_with('\n'),
-            Cuts::Paragraphs => cluster.ends_with(['\n', '\r']),
+            Splitter::Lines => cluster.ends_with('\n'),
+            Splitter::Paragraphs => cluster.ends_with(['\n', '\r']),
         };
         if breaks_line {
             if line_is_blank {
@@ -496,8 +490,8 @@ fn cut_point(rest: &str, limit: usize, at_line_start: bool, cuts: Cuts) -> Optio
         }
     }
     match cuts {
-        Cuts::Lines => line.or(space).or(any),
-        Cuts::Paragraphs => blank.or(line).or(space).or(any),
+        Splitter::Lines => line.or(space).or(any),
+        Splitter::Paragraphs => blank.or(line).or(space).or(any),
     }
 }
 
@@ -812,6 +806,36 @@ mod tests {
         );
     }
 
+    /// An over-size unit is cut under the splitter the caller names — the
+    /// declared type's — so one unit at one size gives different pieces under
+    /// `lines` and `paragraphs`, each partitioning the content.
+    #[test]
+    fn an_oversized_unit_is_cut_under_the_named_splitter() {
+        let body = "fn a() {}\n\nfn b() {}\nfn c_is_long() {}\n";
+        let pieces = |splitter: Splitter| {
+            let mut nodes = vec![node(id(&["lib.rs", "big"]), Some(body), 0)];
+            split_oversized_units(
+                &mut nodes,
+                &mut Vec::new(),
+                size(24),
+                splitter,
+                &unit_rule(),
+                &|_| None,
+            )
+            .expect("no collision");
+            nodes
+                .into_iter()
+                .map(|n| n.core.content.expect("piece content"))
+                .collect::<Vec<_>>()
+        };
+        let lines = pieces(Splitter::Lines);
+        let paragraphs = pieces(Splitter::Paragraphs);
+        assert_eq!(lines.concat(), body);
+        assert_eq!(paragraphs.concat(), body);
+        assert_eq!(lines[0], "fn a() {}\n\nfn b() {}\n");
+        assert_eq!(paragraphs[0], "fn a() {}\n\n");
+    }
+
     /// Property 2: piece ids are the original enumerated `_N`, deterministically.
     #[test]
     fn piece_ids_enumerate_the_original_and_re_split_identically() {
@@ -997,7 +1021,7 @@ mod tests {
             ("\u{1F44B}\u{1F3FD}", 3),
         ] {
             let text = cluster.repeat(6);
-            for cuts in [Cuts::Lines, Cuts::Paragraphs] {
+            for cuts in [Splitter::Lines, Splitter::Paragraphs] {
                 let fragments =
                     split_text(&text, limit, cuts).expect("every cluster fits the limit");
                 assert_eq!(fragments.concat(), text, "{cluster:?}: bytes lost");
@@ -1076,7 +1100,7 @@ mod tests {
             // refuses it rather than tear it.
             for limit in 2..=text.chars().count() {
                 let expected = cut_by_the_previous_rule(text, limit);
-                let lines = split_text(text, limit, Cuts::Lines).expect("no cluster over 2");
+                let lines = split_text(text, limit, Splitter::Lines).expect("no cluster over 2");
                 let mut offset = 0;
                 let tore = expected.iter().any(|piece| {
                     offset += piece.len();
@@ -1092,7 +1116,7 @@ mod tests {
                     lines, expected,
                     "limit {limit} moved a boundary in {text:?}"
                 );
-                if split_text(text, limit, Cuts::Paragraphs).expect("fits") != expected {
+                if split_text(text, limit, Splitter::Paragraphs).expect("fits") != expected {
                     moved_by_paragraphs += 1;
                 }
             }
@@ -1136,7 +1160,7 @@ mod tests {
         let crlf_at: Vec<usize> = text.match_indices("\r\n").map(|(at, _)| at + 1).collect();
         assert_eq!(crlf_at.len(), 4, "precondition: four CRLF pairs");
 
-        for cuts in [Cuts::Lines, Cuts::Paragraphs] {
+        for cuts in [Splitter::Lines, Splitter::Paragraphs] {
             for limit in longest..=text.chars().count() {
                 let fragments = split_text(text, limit, cuts).expect("every cluster fits");
                 assert_eq!(fragments.concat(), text, "limit {limit}: bytes lost");
@@ -1167,19 +1191,20 @@ mod tests {
     #[test]
     fn a_split_prefers_a_blank_line_then_a_line_then_a_space() {
         let text = "one two\r\n\r\nthree four\nfive six seven eight nine";
-        let fragments = split_text(text, 24, Cuts::Paragraphs).expect("no cluster is over size");
+        let fragments =
+            split_text(text, 24, Splitter::Paragraphs).expect("no cluster is over size");
         assert_eq!(fragments[0], "one two\r\n\r\n", "{fragments:?}");
         assert_eq!(fragments[1], "three four\n", "{fragments:?}");
         assert_eq!(fragments.concat(), text);
         assert_eq!(
-            split_text(text, 24, Cuts::Lines).expect("fits")[0],
+            split_text(text, 24, Splitter::Lines).expect("fits")[0],
             "one two\r\n\r\nthree four\n",
             "the line rule ignores the blank line"
         );
 
         let no_blank = "alpha beta\ngamma delta epsilon";
         assert_eq!(
-            split_text(no_blank, 15, Cuts::Paragraphs).expect("fits")[0],
+            split_text(no_blank, 15, Splitter::Paragraphs).expect("fits")[0],
             "alpha beta\n",
             "a line break outranks the later space"
         );
@@ -1206,7 +1231,7 @@ mod tests {
     #[test]
     fn a_line_the_previous_piece_began_is_not_a_blank_line() {
         let text = "abcdefgh   \nij\nklmnopqrst";
-        let fragments = split_text(text, 9, Cuts::Paragraphs).expect("fits");
+        let fragments = split_text(text, 9, Splitter::Paragraphs).expect("fits");
         assert_eq!(fragments.concat(), text);
         assert_eq!(fragments[0], "abcdefgh ", "{fragments:?}");
         assert_eq!(
@@ -1222,7 +1247,7 @@ mod tests {
     fn a_cluster_longer_than_the_size_is_refused_not_torn() {
         let zalgo = format!("ok {}", "e\u{301}\u{302}\u{303}\u{304}");
         let error =
-            split_text(&zalgo, 4, Cuts::Lines).expect_err("a 5-code-point cluster at size 4");
+            split_text(&zalgo, 4, Splitter::Lines).expect_err("a 5-code-point cluster at size 4");
         assert_eq!(
             error,
             ClusterOverSize {
@@ -1236,7 +1261,7 @@ mod tests {
             assert!(message.contains(needle), "{needle}: {message}");
         }
         assert!(
-            split_text(&zalgo, 5, Cuts::Lines).is_ok(),
+            split_text(&zalgo, 5, Splitter::Lines).is_ok(),
             "the size that fits is accepted"
         );
 
@@ -1526,10 +1551,17 @@ mod tests {
             }),
         )];
 
-        let report = split_oversized_units(&mut nodes, &mut edges, size(18), &unit_rule(), &|n| {
-            let l = n.core.locator.as_ref()?;
-            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
-        })
+        let report = split_oversized_units(
+            &mut nodes,
+            &mut edges,
+            size(18),
+            Splitter::Lines,
+            &unit_rule(),
+            &|n| {
+                let l = n.core.locator.as_ref()?;
+                Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+            },
+        )
         .expect("no piece id collision");
 
         let minted = &report
@@ -1596,10 +1628,17 @@ mod tests {
         let mut nodes = vec![container, node(child.clone(), Some(&file[20..]), 20)];
         let mut edges = vec![depends(unit.clone(), child.clone())];
 
-        let report = split_oversized_units(&mut nodes, &mut edges, size(18), &unit_rule(), &|n| {
-            let l = n.core.locator.as_ref()?;
-            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
-        })
+        let report = split_oversized_units(
+            &mut nodes,
+            &mut edges,
+            size(18),
+            Splitter::Lines,
+            &unit_rule(),
+            &|n| {
+                let l = n.core.locator.as_ref()?;
+                Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+            },
+        )
         .expect("no piece id collision");
 
         assert!(
@@ -1810,10 +1849,17 @@ mod tests {
         let mut nodes = vec![unit];
         let mut edges = vec![contains(id(&["notes.md"]), section.clone(), None)];
 
-        let report = split_oversized_units(&mut nodes, &mut edges, size(20), &unit_rule(), &|n| {
-            let l = n.core.locator.as_ref()?;
-            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
-        })
+        let report = split_oversized_units(
+            &mut nodes,
+            &mut edges,
+            size(20),
+            Splitter::Lines,
+            &unit_rule(),
+            &|n| {
+                let l = n.core.locator.as_ref()?;
+                Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+            },
+        )
         .expect("no piece id collision");
 
         assert_eq!(report.units.len(), 1, "the region is over size");
@@ -1855,11 +1901,15 @@ mod tests {
         let mut unit = node(id(&["notes.md", "notes"]), None, 0);
         unit.core.locator = Some(locator(0, 500));
         let mut nodes = vec![unit.clone()];
-        let report =
-            split_oversized_units(&mut nodes, &mut Vec::new(), size(20), &unit_rule(), &|_| {
-                None
-            })
-            .expect("no piece id collision");
+        let report = split_oversized_units(
+            &mut nodes,
+            &mut Vec::new(),
+            size(20),
+            Splitter::Lines,
+            &unit_rule(),
+            &|_| None,
+        )
+        .expect("no piece id collision");
         assert!(report.is_empty());
         assert_eq!(nodes, vec![unit]);
     }
@@ -1885,10 +1935,17 @@ mod tests {
             }),
         )];
 
-        split_oversized_units(&mut nodes, &mut edges, size(18), &unit_rule(), &|n| {
-            let l = n.core.locator.as_ref()?;
-            Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
-        })
+        split_oversized_units(
+            &mut nodes,
+            &mut edges,
+            size(18),
+            Splitter::Lines,
+            &unit_rule(),
+            &|n| {
+                let l = n.core.locator.as_ref()?;
+                Some(file[l.start_byte as usize..l.end_byte as usize].to_owned())
+            },
+        )
         .expect("no piece id collision");
 
         let extent = |id: &NodeId| -> (u64, u64) {
