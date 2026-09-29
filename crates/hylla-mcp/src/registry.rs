@@ -411,7 +411,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_artifact_type_create",
-        summary: "Orch-only: declares a new artifact type with a description and the languages and formats it covers.",
+        summary: "Orch-only: declares a new artifact type with a description, the languages and formats it covers, and its splitter and split size.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -419,7 +419,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_artifact_type_update",
-        summary: "Orch-only: replaces one artifact type's description and what it covers.",
+        summary: "Orch-only: replaces one artifact type's description, what it covers, and its splitter and split size.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,

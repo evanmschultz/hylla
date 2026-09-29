@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use camino::Utf8PathBuf;
+use hylla_model::{Splitter, TypeSplit};
+
+use crate::split::SplitSize;
 
 /// Why a format cannot be parsed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -218,13 +221,56 @@ impl fmt::Display for Unparseable {
     }
 }
 
-/// The artifact type an ingest declared, and the kinds it covers.
+/// The artifact type an ingest declared: the kinds it covers and the break
+/// points it declares (DL-395 item 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactTypeCover {
     /// The type's name.
     pub name: String,
     /// Language and format names this type covers.
     pub covers: BTreeSet<String>,
+    /// The splitter and size the type's content is cut under.
+    pub split: TypeSplit,
+}
+
+/// The ingest would cut content at a size its declared type does not declare.
+/// Raised before any write: the type and this ingest's split are checked
+/// together, and neither silently wins.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+#[error(
+    "Type \"{artifact_type}\" declares {splitter} at {type_chars} chars, and this ingest would split at {ingest_chars} chars. Nothing was ingested.\nDeclare {ingest_chars} on the type, or split this ingest at {type_chars}: `split_max_chars` for this ingest, or `ingest.split.max_chars` globally."
+)]
+pub struct TypeSplitMismatch {
+    /// The declared type.
+    pub artifact_type: String,
+    /// The splitter the type declares.
+    pub splitter: Splitter,
+    /// The size the type declares.
+    pub type_chars: usize,
+    /// The size this ingest resolved.
+    pub ingest_chars: usize,
+}
+
+impl ArtifactTypeCover {
+    /// Refuses unless the size this ingest cuts at is the type's.
+    ///
+    /// `ingest` is `None` for an ingest that cuts nothing — one that embeds
+    /// nothing, or whose declared fallback rejects over-size content — and
+    /// there is then no size to disagree with.
+    ///
+    /// # Errors
+    /// [`TypeSplitMismatch`] naming both sizes.
+    pub fn check_split(&self, ingest: Option<SplitSize>) -> Result<(), TypeSplitMismatch> {
+        match ingest {
+            Some(size) if size.chars() != self.split.max_chars.get() => Err(TypeSplitMismatch {
+                artifact_type: self.name.clone(),
+                splitter: self.split.splitter,
+                type_chars: self.split.max_chars.get(),
+                ingest_chars: size.chars(),
+            }),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// One kind the declared type does not cover.
@@ -366,11 +412,59 @@ mod tests {
         assert_eq!(Unparseable::from_files(&[], &[]), None);
     }
 
+    fn type_split(splitter: Splitter, chars: usize) -> TypeSplit {
+        TypeSplit {
+            splitter,
+            max_chars: std::num::NonZeroUsize::new(chars).expect("positive"),
+        }
+    }
+
+    fn split_size(chars: usize) -> SplitSize {
+        SplitSize::checked_against_cap(
+            std::num::NonZeroUsize::new(chars).expect("positive"),
+            u64::MAX,
+        )
+        .expect("under any cap")
+    }
+
+    /// The type and the ingest's split are checked together: a size either
+    /// side declares alone is refused, naming both and the fixes.
+    #[test]
+    fn a_split_size_the_type_does_not_declare_is_refused() {
+        let cover = ArtifactTypeCover {
+            name: "paper".into(),
+            covers: BTreeSet::from(["pdf".to_owned()]),
+            split: type_split(Splitter::Paragraphs, 2000),
+        };
+        assert_eq!(cover.check_split(Some(split_size(2000))), Ok(()));
+        assert_eq!(
+            cover.check_split(None),
+            Ok(()),
+            "an ingest that cuts nothing"
+        );
+        let err = cover
+            .check_split(Some(split_size(4000)))
+            .expect_err("4000 is not the type's size");
+        assert_eq!((err.type_chars, err.ingest_chars), (2000, 4000));
+        let text = err.to_string();
+        for part in [
+            "\"paper\"",
+            "paragraphs at 2000",
+            "4000",
+            "split_max_chars",
+            "ingest.split.max_chars",
+            "Nothing was ingested",
+        ] {
+            assert!(text.contains(part), "{part:?} missing from {text}");
+        }
+    }
+
     #[test]
     fn a_type_refuses_every_uncovered_kind_by_name() {
         let cover = ArtifactTypeCover {
             name: "paper".into(),
             covers: BTreeSet::from(["pdf".to_owned()]),
+            split: type_split(Splitter::Lines, 4000),
         };
         let readme = Utf8PathBuf::from("README.md");
         let pdf = Utf8PathBuf::from("p.pdf");

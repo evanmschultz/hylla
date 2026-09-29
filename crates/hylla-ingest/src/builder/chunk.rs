@@ -4,9 +4,10 @@
 //! `doc.Doc -> doc.Page` spine [`crate::builder::docload`] builds — that spine
 //! stays the multimodal layer.
 //!
-//! A page's text is split at the DECLARED character size (DL-319, DL-320) by the
-//! same splitter every oversized content unit goes through
-//! ([`crate::split`]), with ZERO overlap (DL-386 item 3): the chunks PARTITION
+//! A page's text is split at the DECLARED character size (DL-319, DL-320) under
+//! the splitter the artifact type declares (DL-395 item 3) — the same rule
+//! every oversized content unit of that type is cut under ([`crate::split`]) —
+//! with ZERO overlap (DL-386 item 3): the chunks PARTITION
 //! the page text, so their concatenation in `chunk-n` order is the page text
 //! byte for byte and each byte is stored once (DL-348 item 7). With no size
 //! declared — an ingest that embeds nothing — a page is one chunk: no number is
@@ -15,16 +16,17 @@
 //! Page text is EXTRACTED, not sliced from disk, so chunks carry `locator: None`
 //! and hold their text in `NodeCore.content`.
 //!
-//! Deterministic in `(text, size)` alone, so a re-ingest of unchanged bytes at
-//! an unchanged size mints the same `artifact/file/page/chunk-n` ids.
+//! Deterministic in `(text, size, splitter)` alone, so a re-ingest of unchanged
+//! bytes under an unchanged declaration mints the same
+//! `artifact/file/page/chunk-n` ids.
 
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, Scope, Snapshot,
-    SnapshotWindow,
+    SnapshotWindow, Splitter,
 };
 
 use crate::builder::ids;
-use crate::split::{ClusterOverSize, Cuts, SplitSize, split_text};
+use crate::split::{ClusterOverSize, SplitSize, split_text};
 
 /// The enrichment leaf hung under each page, named because the prompt taxonomy
 /// keys on it and a guard that re-spells it cannot notice a rename here.
@@ -41,9 +43,9 @@ pub struct ChunkBuildOutput {
 }
 
 /// Builds the `doc.Chunk` leaves under one `doc.Page`: splits `page_text` at
-/// `size`, mints a node per chunk with id `artifact/file/page/chunk-n` (`n`
-/// 0-based within THIS page), and links each under `page_id` with a `Contains`
-/// edge.
+/// `size` under `splitter`, mints a node per chunk with id
+/// `artifact/file/page/chunk-n` (`n` 0-based within THIS page), and links each
+/// under `page_id` with a `Contains` edge.
 ///
 /// `page_segments` is the page node's own segment chain (`[file, page-index]`),
 /// so a chunk id is that chain plus a `chunk-{n}` segment, composed through
@@ -54,6 +56,7 @@ pub struct ChunkBuildOutput {
 ///
 /// # Errors
 /// [`ClusterOverSize`] when the page holds one character longer than `size`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_page_chunks(
     artifact: &ArtifactRef,
     scope: &Scope,
@@ -62,9 +65,13 @@ pub fn build_page_chunks(
     version: Snapshot,
     page_text: &str,
     size: Option<SplitSize>,
+    splitter: Splitter,
 ) -> Result<ChunkBuildOutput, ClusterOverSize> {
     let mut out = ChunkBuildOutput::default();
-    for (n, content) in chunk_text(page_text, size)?.into_iter().enumerate() {
+    for (n, content) in chunk_text(page_text, size, splitter)?
+        .into_iter()
+        .enumerate()
+    {
         let segment = format!("chunk-{n}");
         let mut segments = page_segments.to_vec();
         segments.push(segment.clone());
@@ -76,18 +83,22 @@ pub fn build_page_chunks(
     Ok(out)
 }
 
-/// `text` split into chunks of at most `size` characters that partition it,
-/// or one whole chunk when no size is declared. Empty for whitespace-only
-/// text.
+/// `text` split under `splitter` into chunks of at most `size` characters that
+/// partition it, or one whole chunk when no size is declared. Empty for
+/// whitespace-only text.
 ///
 /// # Errors
 /// [`ClusterOverSize`] when `text` holds one character longer than `size`.
-pub fn chunk_text(text: &str, size: Option<SplitSize>) -> Result<Vec<String>, ClusterOverSize> {
+pub fn chunk_text(
+    text: &str,
+    size: Option<SplitSize>,
+    splitter: Splitter,
+) -> Result<Vec<String>, ClusterOverSize> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
     match size {
-        Some(size) => split_text(text, size.chars(), Cuts::Lines),
+        Some(size) => split_text(text, size.chars(), splitter),
         None => Ok(vec![text.to_owned()]),
     }
 }
@@ -167,9 +178,10 @@ mod tests {
         format!("{para}\n\n{para}\n{para}\n")
     }
 
-    /// `chunk_text` over text whose every character fits any size used here.
+    /// `chunk_text` under the line rule, over text whose every character fits
+    /// any size used here.
     fn chunks(text: &str, size: Option<SplitSize>) -> Vec<String> {
-        chunk_text(text, size).expect("no character is longer than the size")
+        chunk_text(text, size, Splitter::Lines).expect("no character is longer than the size")
     }
 
     #[test]
@@ -238,6 +250,22 @@ mod tests {
         );
     }
 
+    /// The type's declared splitter decides the cut: the same page under the
+    /// paragraph rule ends its first chunk at the blank line.
+    #[test]
+    fn a_page_chunks_under_the_declared_splitter() {
+        let text = "First line.\n\nSecond line.\nThird line runs on and on.";
+        let paragraphs =
+            chunk_text(text, size(30), Splitter::Paragraphs).expect("no character over size");
+        assert_eq!(paragraphs[0], "First line.\n\n", "{paragraphs:?}");
+        assert_eq!(
+            paragraphs.concat(),
+            text,
+            "the chunks still partition the page"
+        );
+        assert_ne!(paragraphs, chunks(text, size(30)));
+    }
+
     /// A page holding one character longer than the declared size refuses
     /// rather than tearing it into two chunks.
     #[test]
@@ -251,6 +279,7 @@ mod tests {
             Snapshot::new(1),
             "a \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
             size(4),
+            Splitter::Lines,
         )
         .expect_err("a 5-code-point family at size 4");
         assert_eq!((error.at_byte, error.chars, error.limit), (2, 5, 4));
@@ -270,6 +299,7 @@ mod tests {
                 Snapshot::new(1),
                 &text,
                 size(200),
+                Splitter::Lines,
             )
             .expect("fits")
         };
@@ -295,6 +325,7 @@ mod tests {
             Snapshot::new(1),
             &text,
             size(100),
+            Splitter::Lines,
         )
         .expect("fits");
         assert_eq!(out.nodes.len(), 2);

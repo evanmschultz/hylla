@@ -154,6 +154,10 @@ pub enum FeError {
     /// zero nodes published.
     #[error(transparent)]
     TypeDoesNotCover(hylla_ingest::TypeDoesNotCover),
+    /// The ingest would split at a size the declared type does not declare.
+    /// Caller's to fix, the type or the size; zero nodes published.
+    #[error(transparent)]
+    TypeSplitMismatch(hylla_ingest::TypeSplitMismatch),
     /// Files a text route reached are not what the route says: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Caller's to fix, the file or the ignore list; zero

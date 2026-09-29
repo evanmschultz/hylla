@@ -177,6 +177,10 @@ where
     /// before the first write.
     #[error(transparent)]
     TypeDoesNotCover(#[from] crate::unparseable::TypeDoesNotCover),
+    /// The ingest would split at a size its declared artifact type does not
+    /// declare (DL-395 item 3). Raised before the walk and every write.
+    #[error(transparent)]
+    TypeSplitMismatch(#[from] crate::unparseable::TypeSplitMismatch),
     /// Files a text route reached cannot be built as that route: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Raised before the first write.
@@ -862,6 +866,25 @@ where
         self
     }
 
+    /// The size this ingest cuts content at: the content-embedding runtime's,
+    /// the one constructor that checks a size against the model's cap. `None`
+    /// for an ingest that cuts nothing.
+    fn split_size(&self) -> Option<crate::split::SplitSize> {
+        self.content_embedding
+            .as_ref()
+            .and_then(ContentEmbeddingRuntime::split_size)
+    }
+
+    /// The rule this ingest cuts under: the declared type's splitter. A
+    /// pipeline with no declared type — no host builds one — cuts under the
+    /// line rule, so the `_N` pieces and page chunks an existing corpus holds
+    /// keep their ids.
+    fn splitter(&self) -> hylla_model::Splitter {
+        self.artifact_type
+            .as_ref()
+            .map_or(hylla_model::Splitter::Lines, |cover| cover.split.splitter)
+    }
+
     /// The three build-surface walks, under the call's ignore list, and the
     /// kind each surviving surface file counts as for the type check.
     fn walk_surfaces(
@@ -1229,6 +1252,11 @@ where
         if self.structural_only && self.content_embedding.is_some() {
             return Err(IngestError::StructuralOnlyWithEmbedding);
         }
+        // A pure declaration check, so it costs no walk and precedes every
+        // write: the type and this ingest's split must name one size.
+        if let Some(cover) = &self.artifact_type {
+            cover.check_split(self.split_size())?;
+        }
         if let Some(mapping) = publication_mapping.as_ref()
             && mapping.snapshot != version
         {
@@ -1494,10 +1522,7 @@ where
         // The text routes are chosen by declaration, not by reading, so their
         // bytes are read and checked here: a file that is not what its route
         // says refuses the ingest before anything is written.
-        let split_size = self
-            .content_embedding
-            .as_ref()
-            .and_then(ContentEmbeddingRuntime::split_size);
+        let split_size = self.split_size();
         let plain_text_files: Vec<Utf8PathBuf> = walked
             .iter()
             .filter(|file| file.route == Route::PlainText)
@@ -1667,11 +1692,10 @@ where
 
         let phase = PhaseClock::start(&artifact, "parse");
         // Pages and plain text chunk at the same declared size, from the same
-        // cap-checked source, as the content split below.
-        let page_split = self
-            .content_embedding
-            .as_ref()
-            .and_then(ContentEmbeddingRuntime::split_size);
+        // cap-checked source, as the content split below; pages under the
+        // type's splitter, plain text under its own route's rule.
+        let page_split = self.split_size();
+        let splitter = self.splitter();
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
         // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway. The
@@ -1694,6 +1718,7 @@ where
                 &source,
                 file,
                 page_split,
+                splitter,
             )
             .await?;
             per_file[idx] = Some(FileWork::from_outcome(&file.path, outcome));
@@ -1889,10 +1914,7 @@ where
         // constructor that checks a size against the model's cap. A second
         // builder-level entry point would be a route on which a size no piece
         // could ever be embedded at reaches the walk unchecked.
-        let split_size = self
-            .content_embedding
-            .as_ref()
-            .and_then(ContentEmbeddingRuntime::split_size);
+        let split_size = self.split_size();
         let mut content_splits = ContentSplitReport::default();
         if let Some(size) = split_size {
             // What splits is what the embedding plan below would embed. A kind
@@ -1920,6 +1942,7 @@ where
                 &mut nodes,
                 &mut edges,
                 size,
+                splitter,
                 &is_content_unit,
                 &region_text,
             )?;
@@ -6187,6 +6210,7 @@ mod tests {
             .with_artifact_type(ArtifactTypeCover {
                 name: "paper".into(),
                 covers: BTreeSet::from(["pdf".to_owned()]),
+                split: type_split(hylla_model::Splitter::Lines, 4000),
             })
             .ingest(
                 &utf8_root(&repo),
@@ -6212,6 +6236,7 @@ mod tests {
         let paper = || ArtifactTypeCover {
             name: "paper".into(),
             covers: BTreeSet::from(["pdf".to_owned()]),
+            split: type_split(hylla_model::Splitter::Lines, 40),
         };
         let run = |files: &'static [(&'static str, &'static str)], id: &'static str| async move {
             let repo = repo_with(files);
@@ -6377,6 +6402,128 @@ mod tests {
             first_page_chunks > 3,
             "the first page must split at the declared size, got {first_page_chunks}"
         );
+    }
+
+    fn type_split(splitter: hylla_model::Splitter, chars: usize) -> hylla_model::TypeSplit {
+        hylla_model::TypeSplit {
+            splitter,
+            max_chars: std::num::NonZeroUsize::new(chars).expect("positive"),
+        }
+    }
+
+    fn paper_type(split: hylla_model::TypeSplit) -> ArtifactTypeCover {
+        ArtifactTypeCover {
+            name: "paper".into(),
+            covers: BTreeSet::from(["pdf".to_owned()]),
+            split,
+        }
+    }
+
+    /// The chunk texts of page 0 of `paper.pdf`, in chunk order.
+    fn first_page_chunks(nodes: &[Node]) -> Vec<String> {
+        let mut chunks: Vec<(usize, String)> = nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() == "doc.Chunk")
+            .filter_map(|n| {
+                let (page, ordinal) = n.core.id.as_str().rsplit_once("/chunk-")?;
+                page.ends_with("paper.pdf/0").then(|| {
+                    (
+                        ordinal.parse().expect("ordinal"),
+                        n.core.content.clone().expect("chunk text"),
+                    )
+                })
+            })
+            .collect();
+        chunks.sort_by_key(|(ordinal, _)| *ordinal);
+        chunks.into_iter().map(|(_, text)| text).collect()
+    }
+
+    /// A paper ingest under a declared type cuts its pages under the type's
+    /// splitter: the same page and size give different chunks under `lines`
+    /// and `paragraphs`, and each set still reads back as the page.
+    #[tokio::test]
+    async fn a_page_is_cut_under_the_declared_types_splitter() {
+        const SIZE: usize = 40;
+        let page = "First line of the page.\n\nSecond line.\nThird line runs on and on.\n";
+        let run = |splitter: hylla_model::Splitter, id: &'static str| async move {
+            let repo = TempDir::new().expect("tempdir");
+            std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+            let artifact = ArtifactRef::new(id, "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            IngestPipeline::<_, TextPagesLoader, _>::new(
+                storage.clone(),
+                Some(TextPagesLoader(vec![page.to_owned()])),
+                blobs,
+            )
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_artifact_type(paper_type(type_split(splitter, SIZE)))
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("ingest the paper");
+            first_page_chunks(&artifact_nodes(&storage, &artifact).await)
+        };
+        let lines = run(hylla_model::Splitter::Lines, "github.com/me/paper-lines").await;
+        let paragraphs = run(
+            hylla_model::Splitter::Paragraphs,
+            "github.com/me/paper-paragraphs",
+        )
+        .await;
+        assert_eq!(lines.concat(), page);
+        assert_eq!(paragraphs.concat(), page);
+        assert_eq!(lines[0], "First line of the page.\n\nSecond line.\n");
+        assert_eq!(paragraphs[0], "First line of the page.\n\n");
+    }
+
+    /// A type and an ingest that name two sizes refuse before the walk, and
+    /// nothing is written; the same ingest at the type's size publishes.
+    #[tokio::test]
+    async fn a_split_size_the_type_does_not_declare_refuses_before_any_write() {
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        let artifact = ArtifactRef::new("github.com/me/split-mismatch", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let ingest = |chars: usize| {
+            IngestPipeline::<_, TextPagesLoader, _>::new(
+                storage.clone(),
+                Some(TextPagesLoader(vec!["One page.\n".to_owned()])),
+                blobs.clone(),
+            )
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(chars))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_artifact_type(paper_type(type_split(
+                hylla_model::Splitter::Paragraphs,
+                2000,
+            )))
+        };
+        let err = ingest(120)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("120 is not the type's size");
+        let IngestError::TypeSplitMismatch(refusal) = &err else {
+            panic!("expected TypeSplitMismatch, got {err:?}");
+        };
+        assert_eq!((refusal.type_chars, refusal.ingest_chars), (2000, 120));
+        assert_untouched(&storage, &artifact).await;
+
+        ingest(2000)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("the type's own size publishes");
     }
 
     /// Every row the artifact holds after an ingest.

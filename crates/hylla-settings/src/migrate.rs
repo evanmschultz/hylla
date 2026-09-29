@@ -69,7 +69,8 @@
 //! the owner about, then [`NOTICES_STEP`] the shipped `notices` row into a file
 //! that predates it, then [`NEEDS_HUMAN_STEP`] `workflow_board_columns.needs_human`,
 //! the declared column property that makes a card entering it ask the
-//! developer). Each
+//! developer, then [`TYPE_SPLIT_STEP`] `artifact_types.splitter` and
+//! `.split_max_chars`, the break points a type declares). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -84,7 +85,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = NEEDS_HUMAN_STEP;
+pub const SCHEMA_VERSION: i64 = TYPE_SPLIT_STEP;
+
+/// The version the step adding each artifact type's declared splitter and
+/// size stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const TYPE_SPLIT_STEP: i64 = NEEDS_HUMAN_STEP + 1;
 
 /// The version the step adding `workflow_board_columns.needs_human` stamps. ONE
 /// constant, so its place in the sequence moves in one place.
@@ -1257,6 +1262,22 @@ CREATE TABLE IF NOT EXISTS artifact_type_default_prompt (
     )
 }
 
+/// The first [`TYPE_SPLIT_STEP`] column: `artifact_types.splitter`, the name of
+/// the splitting rule a type declares. Nullable: a row an earlier release wrote
+/// has none until one is declared, and an ingest of it refuses by name.
+/// FROZEN once shipped.
+const DDL_TYPE_SPLITTER: &str = r#"
+ALTER TABLE artifact_types ADD COLUMN splitter TEXT;
+"#;
+
+/// The second [`TYPE_SPLIT_STEP`] column: `artifact_types.split_max_chars`, the
+/// size in characters the type's content is cut at. Nullable as above.
+/// FROZEN once shipped.
+const DDL_TYPE_SPLIT_MAX_CHARS: &str = r#"
+ALTER TABLE artifact_types ADD COLUMN split_max_chars INTEGER
+    CHECK (split_max_chars IS NULL OR split_max_chars > 0);
+"#;
+
 /// The [`TRUST_REQUESTS_STEP`] table: one row per path a refused GDD leg asks
 /// the owner to decide. `path` is the canonical key, so asking twice keeps one
 /// row. A request grants nothing — decisions live in `trusted_paths` only.
@@ -2195,6 +2216,20 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
             {
                 tx.execute_batch(DDL_NEEDS_HUMAN).await.seal()?;
                 tx.execute_batch(DDL_NEEDS_HUMAN_SEED).await.seal()?;
+            }
+        }
+        from if from == TYPE_SPLIT_STEP - 1 => {
+            // Per-column probe as on the `LSP_STATUS_STEP` arm: `ALTER ADD
+            // COLUMN` is not self-idempotent.
+            if table_exists(tx, "artifact_types").await? {
+                for (column, ddl) in [
+                    ("splitter", DDL_TYPE_SPLITTER),
+                    ("split_max_chars", DDL_TYPE_SPLIT_MAX_CHARS),
+                ] {
+                    if !column_exists(tx, "artifact_types", column).await? {
+                        tx.execute_batch(ddl).await.seal()?;
+                    }
+                }
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -5934,9 +5969,10 @@ mod tests {
                 TRUST_REQUESTS_STEP,
                 NOTICES_STEP,
                 NEEDS_HUMAN_STEP,
+                TYPE_SPLIT_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 43, 43],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 44],
             "a shipped step number never moves; a new step appends"
         );
     }
@@ -5992,6 +6028,62 @@ mod tests {
             "path is the key"
         );
         assert_every_uuid_mint_is_total(db.conn()).await;
+    }
+
+    /// A file a released build left at the needs-human step gains the two
+    /// split columns; a type it already held reads back declaring no split
+    /// until the next seed or edit gives it one.
+    #[tokio::test]
+    async fn type_split_step_upgrades_a_shipped_file_to_no_declared_split() {
+        assert_eq!(NEEDS_HUMAN_STEP, 43, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..NEEDS_HUMAN_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        early
+            .execute(
+                "INSERT INTO artifact_types (name, description, covers, created_at, updated_at)
+                 VALUES ('notes', 'Notes.', '[\"markdown\"]', '2026-01-01T00:00:00Z',
+                         '2026-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("a type the prior build held");
+        assert!(
+            !column_exists(&early, "artifact_types", "splitter")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let notes = db
+            .artifact_type_get(&crate::ProfileName::parse("notes").expect("name"))
+            .await
+            .expect("the type survives the step");
+        assert_eq!(notes.split, None);
+        assert!(
+            db.conn()
+                .execute(
+                    "UPDATE artifact_types SET splitter = 'lines', split_max_chars = 0",
+                    ()
+                )
+                .await
+                .is_err(),
+            "a zero size is refused by the column"
+        );
     }
 
     /// A file a released build left at the artifact-types step gains
