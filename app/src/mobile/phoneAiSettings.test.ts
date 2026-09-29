@@ -56,7 +56,7 @@ async function load(mode: string) {
   return { commands, settings };
 }
 
-describe("phone build: no ai.toggle, no open_settings_window", () => {
+describe("no ai.toggle on any build; the phone never opens a settings window", () => {
   beforeEach(() => {
     invoke.mockClear();
     toast.mockClear();
@@ -82,10 +82,29 @@ describe("phone build: no ai.toggle, no open_settings_window", () => {
     expect(useSettingsSheet.getState().open).toBe(true);
   });
 
-  it("desktop control: ai.toggle present and settings window invoked", async () => {
+  // A keyword is searchable text: "hidden from ai" would surface a command by
+  // promising a privacy boundary against a chat the build does not have.
+  it("no palette command names AI in its title or keywords, on either build", async () => {
+    for (const mode of ["mobile", "development"]) {
+      const { commands } = await load(mode);
+      const items = commands.createCommandItems(ctx());
+      // Control: the private terminal is still offered.
+      expect(items.map((i) => i.id)).toContain("tab.newPrivate");
+      const mentions = items.filter((i) =>
+        [i.title, ...(i.keywords ?? [])].some((w) => /\bai\b/i.test(w)),
+      );
+      expect({ mode, mentions: mentions.map((i) => i.id) }).toEqual({
+        mode,
+        mentions: [],
+      });
+    }
+  });
+
+  it("desktop control: no ai.* either, and settings opens its window", async () => {
     const { commands, settings } = await load("development");
     const ids = commands.createCommandItems(ctx()).map((i) => i.id);
-    expect(ids).toContain("ai.toggle");
+    expect(ids).toContain("settings.open");
+    expect(ids.filter((id) => id.startsWith("ai."))).toEqual([]);
     await settings.openSettingsWindow("models");
     expect(invoke).toHaveBeenCalledWith("open_settings_window", {
       tab: "models",

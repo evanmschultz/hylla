@@ -2,9 +2,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> std::process::ExitCode {
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // The app started itself as the terminal-session daemon, which must never
+    // open a window or read the app's state: it only serves its socket.
+    #[cfg(unix)]
+    if argv
+        .get(1)
+        .is_some_and(|a| a == hylla_sessions::serve::APP_ARG)
+    {
+        return hylla_sessions::serve::main_from(argv.into_iter().skip(1));
+    }
     // First, before any window: an agent this app spawned launched it as its lagom gate or as the
     // MCP server behind that gate, and stdout is that agent's JSON-RPC channel from the first byte.
-    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let Some(invocation) = hylla_fe_api::gate_invocation(&argv) {
         let served = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -21,6 +30,11 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
         return std::process::ExitCode::SUCCESS;
+    }
+    // The app carries the CLI: "Install hylla command" links this binary onto PATH as `hylla`,
+    // and under that name it is the CLI and never opens a window.
+    if hylla_cli::host::invoked_as_command(&argv) {
+        return hylla_cli::host::main_with(argv);
     }
     if let Some(code) = hylla_cli::host::serve_main(argv) {
         return code;

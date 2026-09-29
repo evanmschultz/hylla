@@ -17,6 +17,7 @@ skip = [
     { crate = "bitflags@1.3.2", reason = "bitflags 1 is still used by png 0.17 and the Linux webview's gtk 0.18 family; held here by javascriptcore-rs 1.1.2, png 0.17.16, webkit2gtk 2.0.2, webkit2gtk-sys 2.0.2" },
     { crate = "getrandom@0.3.4", reason = "getrandom 0.2/0.3/0.4 generations have not converged; held here by rand_core 0.9.5, snow 0.10.0, tauri 2.11.5" },
     { crate = "hashbrown@0.12.3", reason = "hashbrown has four live generations, each held by one crate family; held here by indexmap 1.9.3" },
+    { crate = "hashbrown@0.16.1", reason = "wasm32 only: rusqlite's in-browser SQLite VFS; held here by rsqlite-vfs 0.1.1" },
     { crate = "heck@0.4.1", reason = "build time only: gtk 0.18 macros (Linux webview); held here by glib-macros 0.18.5" },
     { crate = "indexmap@1.9.3", reason = "follows schemars 0.8 (Tauri); held here by schemars 0.8.22" },
     { crate = "miniz_oxide@0.8.9", reason = "png is on miniz_oxide 0.8; flate2 on 0.9; held here by png 0.17.16, png 0.18.1" },

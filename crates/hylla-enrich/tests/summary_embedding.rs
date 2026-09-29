@@ -144,6 +144,7 @@ impl World {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("setup: committed")),
             enrichment: None,
@@ -437,6 +438,62 @@ async fn an_unreachable_endpoint_refuses_the_submit_and_writes_nothing() {
         world.facets(&unit.core.id).await,
         ["content".to_owned()].into(),
         "only the content vector seeded before the submit survives"
+    );
+}
+
+/// A structural-only node promises no summaries and no vectors (DL-320 item 4,
+/// DL-328), so a summary for one is refused and the node stays exactly as the
+/// label describes it. Accepting it would leave a labelled node holding a
+/// summary vector, which the artifact's label then denies.
+#[tokio::test]
+async fn a_summary_for_a_structural_only_node_is_refused_and_writes_nothing() {
+    let world = World::new().await;
+    let mut container = world.node("shapes", "code.mod_item", None);
+    container.core.structural_only = true;
+    world
+        .storage
+        .apply(ChangeSet {
+            scope: world.scope(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![container.clone()],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("setup: seed the graph");
+
+    let outcomes = submit_summaries(
+        &RealStore(world.storage.clone()),
+        &policy(),
+        &embedder(),
+        &world.scope(),
+        vec![submission(container.core.id.clone(), "a module summary")],
+    )
+    .await;
+    match outcomes.as_slice() {
+        [SubmitOutcome::Rejected { node_id, error }] => {
+            assert_eq!(*node_id, container.core.id);
+            assert!(
+                matches!(
+                    error,
+                    hylla_enrich::HandlerError::TargetIneligible {
+                        reason: hylla_enrich::IneligibleReason::StructuralOnly,
+                        ..
+                    }
+                ),
+                "the refusal must name the structural-only label, got {error:?}"
+            );
+        }
+        other => panic!("a structural-only node must refuse a summary: {other:?}"),
+    }
+
+    let stored = Storage::get_node(&world.storage, &world.scope(), &container.core.id)
+        .await
+        .expect("read the target back");
+    assert!(stored.enrichment.is_none(), "no summary is written");
+    assert!(stored.core.structural_only, "the label is untouched");
+    assert!(
+        world.facets(&container.core.id).await.is_empty(),
+        "a structural-only node holds no vector"
     );
 }
 

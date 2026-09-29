@@ -21,10 +21,10 @@ type Ctx = {
 function tabInfo(
   tabs: Tab[],
   leafId: number,
-): { tabId: number; title: string } | null {
+): { tabId: number; title: string; private: boolean } | null {
   for (const t of tabs) {
     if (t.kind === "terminal" && hasLeaf(t.paneTree, leafId)) {
-      return { tabId: t.id, title: t.title };
+      return { tabId: t.id, title: t.title, private: t.private === true };
     }
   }
   return null;
@@ -52,6 +52,7 @@ function route(
     allowToast: kind === "attention",
     tabId: session.tabId,
     leafId: session.leafId,
+    private: info?.private ?? false,
     onActivate: () => ctx.onActivate(session.tabId, session.leafId),
   });
 }
@@ -73,11 +74,15 @@ function handleSignal(sig: AgentSignal, ctx: Ctx): void {
       return;
     case "attention": {
       store.setStatus(leafId, "waiting");
-      const session = store.sessions[leafId];
+      // A hook can mark the same wait many times; the person hears it once.
+      // A wait they answered is reported as `working` before the next ask.
+      if (!store.claimAttention(leafId)) return;
+      const session = useAgentStore.getState().sessions[leafId];
       if (session) route(session, "attention", ctx);
       return;
     }
     case "finished": {
+      store.releaseAttention(leafId);
       store.setStatus(leafId, "waiting");
       const session = store.sessions[leafId];
       if (session) route(session, "finished", ctx);

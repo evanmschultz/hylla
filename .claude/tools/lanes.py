@@ -72,7 +72,7 @@ import reap  # noqa: E402
 import worktrees  # noqa: E402
 
 SEEDS = reap.SEEDS_DIR
-STAMP = ".hylla-seed.json"
+STAMP = reap.SEED_STAMP
 LOCK = ".lock"
 REFRESH_LOCK = ".refresh.lock"
 CARGO_BIN = os.path.expanduser("~/.cargo/bin")
@@ -259,13 +259,23 @@ def _seed_lock(root, exclusive, wait_s=None):
 
 
 def clone(src, dest):
-    """APFS clone of `src` to `dest`, mtimes kept. `dest` must not exist."""
+    """APFS clone of `src` to `dest`, mtimes kept, tagged as cargo's. `dest` must not exist.
+
+    WHY THE TAG: cargo tags only a target dir it creates, and a clone is created by `cp`, so an
+    untagged seed made untagged lanes that no reap would `cargo clean`.
+    """
     if os.path.lexists(dest):
         raise LaneError(f"{dest} already exists; refusing to clone over it")
     reap._confine(dest)
     p = subprocess.run(["cp", "-c", "-p", "-R", src, dest], capture_output=True, text=True)
     if p.returncode:
         raise LaneError(f"cp -c -p -R {src} {dest}: {(p.stderr or p.stdout).strip()}")
+    try:
+        reap.write_cargo_tag(dest)
+    except OSError as e:
+        # Nothing else has seen `dest` yet, and callers track a clone only once it returns.
+        shutil.rmtree(dest, ignore_errors=True)
+        raise LaneError(f"cannot tag {dest} as cargo's ({e}); removed the clone") from e
 
 
 # ------------------------------------------------------------------ seeds
@@ -403,7 +413,9 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         with _seed_lock(root, exclusive=False):
             clone(seed, build)
     else:
+        # Made here, before cargo runs, so cargo will not tag it.
         os.mkdir(build)
+        reap.write_cargo_tag(build)
     _placeholder_frontend(src, set_name)
     times = {}
     try:

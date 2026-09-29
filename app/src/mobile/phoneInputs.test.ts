@@ -5,7 +5,43 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const CSS = readFileSync(resolve(__dirname, "phoneInputs.css"), "utf8");
+
+const FLOOR_OPEN = "@layer phone-floor {";
+
+/** The body of the `phone-floor` block, braces matched. */
+function floorBlock(css: string): { start: number; end: number; body: string } {
+  const start = css.indexOf(FLOOR_OPEN);
+  if (start < 0) return { start: -1, end: -1, body: "" };
+  let depth = 0;
+  for (let i = start + FLOOR_OPEN.length - 1; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}" && --depth === 0) {
+      return {
+        start,
+        end: i + 1,
+        body: css.slice(start + FLOOR_OPEN.length, i),
+      };
+    }
+  }
+  throw new Error("phone-floor block never closes");
+}
+
+/**
+ * jsdom implements no cascade layers and drops a layer block, so the rules are
+ * handed to it unwrapped; the layer itself is read from the source below.
+ */
+function unlayered(css: string): string {
+  const { start, end, body } = floorBlock(css);
+  return start < 0 ? css : css.slice(0, start) + body + css.slice(end);
+}
 const MAIN = readFileSync(resolve(__dirname, "main.tsx"), "utf8");
+const LAYERS = (() => {
+  try {
+    return readFileSync(resolve(__dirname, "phoneLayers.css"), "utf8");
+  } catch {
+    return "";
+  }
+})();
 
 /** iOS WebKit zooms the page when a focused text field computes under 16px. */
 const IOS_NO_ZOOM_PX = 16;
@@ -33,7 +69,7 @@ describe("phone: every focusable text field renders >= 16px", () => {
   let style: HTMLStyleElement;
   beforeEach(() => {
     style = document.createElement("style");
-    style.textContent = CSS;
+    style.textContent = unlayered(CSS);
     document.head.appendChild(style);
   });
   afterEach(() => {
@@ -80,6 +116,31 @@ describe("phone: every focusable text field renders >= 16px", () => {
     );
   });
 
+  // Tailwind keeps its utilities in cascade layers, and an !important in a
+  // layer outranks every unlayered !important: the header search's
+  // `text-[13px]!` did exactly that, and the page zoomed the moment the field
+  // took focus. Among layers the FIRST declared wins for !important, so the
+  // floor sits in a layer the phone entry declares before Tailwind's. jsdom
+  // does not implement layers, so this reads the order; the Simulator run is
+  // the computed-style proof.
+  it("the floors sit in a layer declared before Tailwind's", () => {
+    const imports = [...MAIN.matchAll(/^import "([^"]+\.css)";/gm)].map(
+      (m) => m[1],
+    );
+    expect(imports[0]).toBe("./phoneLayers.css");
+    expect(imports).toContain("../styles/globals.css");
+    expect(LAYERS.replace(/\/\*[\s\S]*?\*\//g, "").trim()).toBe(
+      "@layer phone-floor;",
+    );
+    const layered = floorBlock(CSS).body;
+    expect(layered).toMatch(
+      /textarea,\s*select,\s*\[contenteditable\]:not\(\[contenteditable="false"\]\) \{\s*font-size: max\(16px, 1em\) !important;/,
+    );
+    expect(layered).toMatch(
+      /\.cm-editor \.cm-scroller \{\s*font-size: max\(16px,[^;]*\) !important;/,
+    );
+  });
+
   it("control: without the phone sheet the same input computes under 16px", () => {
     style.remove();
     const el = mountCase(
@@ -106,6 +167,35 @@ describe("phone: every focusable text field renders >= 16px", () => {
     expect(getComputedStyle(document.documentElement).touchAction).not.toBe(
       "manipulation",
     );
+  });
+
+  // Panels and dialogs portal out of the shell, so without these they keep
+  // the full layout viewport and the keyboard covers their lower part.
+  it("panels and dialogs end where the keyboard starts", () => {
+    const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[];
+    const rule = (selector: string) =>
+      rules.find((r) => r.selectorText.split(/,\s*/).includes(selector))?.style;
+    const side = rule('[data-slot="sheet-content"][data-side="right"]');
+    expect(side?.getPropertyValue("height")).toBe("var(--vv-height, 100dvh)");
+    expect(side?.getPropertyValue("top")).toBe("var(--vv-top, 0px)");
+    expect(
+      rule('[data-slot="sheet-content"][data-side="left"]')?.getPropertyValue(
+        "height",
+      ),
+    ).toBe("var(--vv-height, 100dvh)");
+    expect(
+      rule('[data-slot="sheet-content"][data-side="bottom"]')?.getPropertyValue(
+        "bottom",
+      ),
+    ).toBe("var(--vv-bottom, 0px)");
+    for (const dialog of [
+      '[data-slot="dialog-content"]',
+      '[data-slot="alert-dialog-content"]',
+    ]) {
+      expect(rule(dialog)?.getPropertyValue("max-height")).toBe(
+        "var(--vv-height, 100dvh)",
+      );
+    }
   });
 
   it("is loaded only by the phone entry", () => {

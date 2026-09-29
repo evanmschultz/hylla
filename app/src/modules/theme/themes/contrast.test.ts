@@ -173,8 +173,11 @@ describe("the class resolver the button and tab checks read", () => {
     const on = new Set(["dark", "hover"]);
     expect(resolveColours(classes, on, colors).bg?.key).toBe("transparent");
     expect(
-      resolveColours(["bg-destructive", "hover:dark:bg-transparent"], on, colors)
-        .bg?.key,
+      resolveColours(
+        ["bg-destructive", "hover:dark:bg-transparent"],
+        on,
+        colors,
+      ).bg?.key,
     ).toBe("transparent");
     expect(resolveColours(classes, new Set(["hover"]), colors).bg).toEqual({
       key: "destructive",
@@ -278,13 +281,18 @@ describe("shipped theme contrast", () => {
    * A fill with an alpha is composited over every surface the button may sit
    * on, the way the browser draws `color-mix(in oklab, <c> N%, transparent)`.
    */
-  it.each(cases)("$id: the destructive button's label clears AA at rest and hovered", ({
+  it.each(
+    cases,
+  )("$id: the destructive button's label clears AA at rest and hovered", ({
     mode,
     colors,
   }) => {
     const classes = cn(buttonVariants({ variant: "destructive" })).split(/\s+/);
     const failures = (["rest", "hover"] as const).flatMap((state) => {
-      const on = new Set([...modeVariants(mode), ...(state === "hover" ? ["hover"] : [])]);
+      const on = new Set([
+        ...modeVariants(mode),
+        ...(state === "hover" ? ["hover"] : []),
+      ]);
       const { text, bg: fill } = resolveColours(classes, on, colors);
       if (text === undefined) return [`${state}: no label colour`];
       const fg = paint(text, colors);
@@ -308,23 +316,33 @@ describe("shipped theme contrast", () => {
    * `bg-background`. The open tab's fill is drawn over the strip and its
    * border over that fill.
    */
-  it.each(cases)("$id: the open tab's border stands out from the strip at 3:1", ({
+  it.each(
+    cases,
+  )("$id: the open tab's border stands out from the strip at 3:1", ({
     mode,
     colors,
   }) => {
-    const strip = over(
-      colors.muted,
-      0.4,
-      over(colors.card, 0.6, colors.background),
-    );
+    const { muted, card, background } = colors;
+    // Absent, the strip would be measured from nothing and pass or fail at random.
+    if (!muted || !card || !background) {
+      throw new Error("the strip needs muted, card and background declared");
+    }
+    const strip = over(muted, 0.4, over(card, 0.6, background));
     const on = new Set([...modeVariants(mode), "data-active"]);
     const classes = cn(...tabsTriggerClasses).split(/\s+/);
     const { bg, border } = resolveColours(classes, on, colors);
     expect(border, "the open tab draws a border").toBeDefined();
     const fill = bg === undefined ? strip : paint(bg, colors, strip);
-    const edge = paint(border ?? { key: "transparent", alpha: 0 }, colors, fill);
+    const edge = paint(
+      border ?? { key: "transparent", alpha: 0 },
+      colors,
+      fill,
+    );
     const r = contrast(edge, strip);
-    expect(r, `${edge} on strip ${strip} ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(3);
+    expect(
+      r,
+      `${edge} on strip ${strip} ${r.toFixed(2)}:1`,
+    ).toBeGreaterThanOrEqual(3);
   });
 
   /**

@@ -17,6 +17,13 @@
       "Bash(git push -f:*)",
       "Bash(git push --force-with-lease:*)",
       "Bash(git reset --hard:*)",
+      "Bash(lldb:*)",
+      "Bash(xcrun lldb:*)",
+      "Bash(gdb:*)",
+      "Bash(rust-lldb:*)",
+      "Bash(rust-gdb:*)",
+      "Bash(*/lldb:*)",
+      "Bash(*/debugserver:*)",
       "DesignSync",
       "NotebookEdit",
       "PushNotification",
@@ -38,6 +45,10 @@
       {
         "matcher": "Bash",
         "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/secret_guard.py\""
+          },
           {
             "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/board_write_guard.py\""

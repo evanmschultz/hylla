@@ -4,13 +4,14 @@ import path from "node:path";
 
 import { expect, type Page, test } from "@playwright/test";
 
+import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
 import {
-  answerCommands,
-  BACKEND,
-  SETTINGS_ROUTES,
-  settled,
-} from "./a11y-ipc";
-import { hasVisibleIndicator, judgePage, tabStops } from "./a11y-scan";
+  hasVisibleIndicator,
+  hideBehindOpaqueModal,
+  judgePage,
+  judgeSideways,
+  tabStops,
+} from "./a11y-scan";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
 
@@ -279,7 +280,7 @@ const PHONE_SETTINGS_TABS = [
   "Shortcuts",
   "Harnesses",
   "Prompts",
-  "About",
+  "About & licences",
 ] as const;
 
 /**
@@ -293,9 +294,29 @@ const PHONE_SETTINGS_TABS = [
 async function openPhoneSettings(page: Page): Promise<void> {
   const origin = await phoneOrigin();
   await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES);
-  await answerCommands(page, { pty_list_shells: [], wsl_list_distros: [] });
+  await answerCommands(page, {
+    pty_list_shells: [],
+    wsl_list_distros: [],
+    // The browser leg's answer: no theme authority serves this page.
+    theme_authority_snapshot: null,
+    // The phone app's own identity, which About shows.
+    "plugin:app|name": "Hylla",
+    "plugin:app|version": "0.0.0",
+    "plugin:app|identifier": "app.hylla.fixture",
+    // The phone's own store, fresh, answered as its store plugin shapes
+    // replies: a flat null breaks the reads that destructure them.
+    "plugin:store|load": 1,
+    "plugin:store|get": [null, false],
+    "plugin:store|entries": [],
+    "plugin:store|keys": [],
+    "plugin:store|values": [],
+    "plugin:store|length": 0,
+    "plugin:store|has": false,
+  });
+  const linked = await linkToBridge(page);
   await page.goto(`${origin}/`, { waitUntil: "load" });
   await page.waitForLoadState("networkidle");
+  linked();
   // The phone app's own input sizing, which its entry loads and the desktop's
   // does not.
   await page.addStyleTag({ url: `${origin}/src/mobile/phoneInputs.css` });
@@ -307,6 +328,45 @@ async function openPhoneSettings(page: Page): Promise<void> {
 }
 
 const SHEET = '[data-slot="sheet-content"]';
+
+/** The sheet's tab strip, which scrolls sideways on a phone. */
+const STRIP = `${SHEET} [role="tablist"]`;
+
+/**
+ * The line in the phone's IPC shim that holds desktop commands until a link,
+ * as Vite serves it: types stripped.
+ */
+const UNLINKED = /let remote(?:: Invoker)? = disconnected;/;
+
+/**
+ * Serves the phone's IPC shim with the link already live, the page's Tauri
+ * bridge standing in for the desktop at the far end. Without it every desktop
+ * command refuses as not connected, and the sheet judged would be its errors.
+ * The returned check fails loudly unless the shim was served, and held the
+ * line rewritten.
+ */
+async function linkToBridge(page: Page): Promise<() => void> {
+  let served: "no" | "rewritten" | "line missing" = "no";
+  await page.route(/\/src\/mobile\/ipc\/routes\.ts(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const source = await response.text();
+    if (!UNLINKED.test(source)) {
+      served = "line missing";
+      await route.fulfill({ response });
+      return;
+    }
+    served = "rewritten";
+    await route.fulfill({
+      response,
+      body: source.replace(
+        UNLINKED,
+        "let remote = (cmd, args, options) => window.__TAURI_INTERNALS__.invoke(cmd, args, options);",
+      ),
+    });
+  });
+  return () =>
+    expect(served, `the phone's IPC shim ${UNLINKED}`).toBe("rewritten");
+}
 
 for (const scheme of ["light", "dark"] as const) {
   test(`phone settings sheet, ${scheme}: every tab, zero WCAG A/AA and target-size violations`, async ({
@@ -322,23 +382,43 @@ for (const scheme of ["light", "dark"] as const) {
       await page.setViewportSize(phone);
       await openPhoneSettings(page);
       const sheet = page.locator(SHEET);
-      await expect(sheet.getByRole("tab")).toHaveText([
-        ...PHONE_SETTINGS_TABS,
-      ]);
+      await expect(sheet.getByRole("tab")).toHaveText([...PHONE_SETTINGS_TABS]);
       for (const label of PHONE_SETTINGS_TABS) {
         await page.setViewportSize(phone);
         await sheet.getByRole("tab", { name: label }).click();
-        await expect(
-          sheet.getByRole("tab", { name: label }),
-        ).toHaveAttribute("aria-selected", "true");
+        await expect(sheet.getByRole("tab", { name: label })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
         await settled(page);
-        await expect(sheet.locator(ERRORS)).toHaveCount(0);
-        const name = `phone-settings-${label.toLowerCase()}-${phone.name}-${scheme}`;
+        // Polled as text, so a failure names the error drawn.
+        await expect
+          .poll(() => sheet.locator(ERRORS).allTextContents())
+          .toEqual([]);
+        const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+        const name = `phone-settings-${slug}-${phone.name}-${scheme}`;
         await page.screenshot({
           path: testInfo.outputPath(`${name}-as-seen.png`),
         });
-        await judgePage(page, testInfo, name, SHEET);
+        // The sheet covers the whole phone, opaque; the app under it cannot
+        // show through, so it is hidden rather than confuse axe.
+        const unhide = await hideBehindOpaqueModal(page, SHEET);
+        // The strip scrolls sideways and is judged across its width below.
+        await judgePage(page, testInfo, name, {
+          include: SHEET,
+          exclude: STRIP,
+        });
+        await unhide();
       }
+      await page.setViewportSize(phone);
+      const unhide = await hideBehindOpaqueModal(page, SHEET);
+      await judgeSideways(
+        page,
+        testInfo,
+        `phone-settings-tabs-${phone.name}-${scheme}`,
+        STRIP,
+      );
+      await unhide();
     }
   });
 }

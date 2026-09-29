@@ -12,7 +12,8 @@
 //!   isolation the secret-service collection would have otherwise.
 //!
 //! The frontend talks to `secrets_get`, `secrets_set`, `secrets_delete`,
-//! and `secrets_get_all` — no platform branching in JS.
+//! and `secrets_get_all` — no platform branching in JS. None is registered
+//! while the in-app AI chat is off: it is the only reader of these keys.
 //!
 //! All commands take `&AppHandle` so we can resolve the data directory
 //! once via Tauri's path API.

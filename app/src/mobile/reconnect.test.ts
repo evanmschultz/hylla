@@ -11,7 +11,11 @@ import {
   readRetryPolicy,
   refusedBy,
   retryDelay,
+  SETTING_WORDS,
 } from "./reconnect";
+
+/** A dotted identifier (`link.retry_attempts`) or a code quote: a key, not words. */
+const RAW_KEY = /[A-Za-z0-9_]\.[A-Za-z_]|`/;
 
 /** The default the phone shell seeds into an empty store. */
 function shipped(): Record<string, unknown> {
@@ -38,19 +42,21 @@ describe("reconnect declaration", () => {
     );
   });
 
-  it("names the missing or unusable key, and never guesses a value", () => {
+  it("names the missing or unusable setting in plain words, and never guesses a value", () => {
     for (const key of Object.values(RETRY_KEYS)) {
       const missing = { ...shipped() };
       delete missing[key];
       expect(readRetryPolicy((k) => missing[k])).toEqual({
         ok: false,
-        problem: `\`${key}\` is not set`,
+        problem: `${SETTING_WORDS[key]} is not set`,
       });
       for (const bad of [0, -1, 1.5, "500", true]) {
         const wrong = { ...shipped(), [key]: bad };
         const read = readRetryPolicy((k) => wrong[k]);
         expect(read.ok, `${key}=${String(bad)}`).toBe(false);
-        expect(read.ok ? "" : read.problem).toContain(`\`${key}\``);
+        expect(read.ok ? "" : read.problem).toBe(
+          `${SETTING_WORDS[key]} is not a whole number above 0`,
+        );
       }
     }
     const inverted: Record<string, unknown> = {
@@ -70,7 +76,7 @@ describe("reconnect declaration", () => {
     expect(readRetryPolicy((k) => noAlive[k]).ok).toBe(true);
     expect(readAliveCheck((k) => noAlive[k])).toEqual({
       ok: false,
-      problem: `\`${ALIVE_KEY}\` is not set`,
+      problem: `${SETTING_WORDS[ALIVE_KEY]} is not set`,
     });
 
     for (const key of Object.values(RETRY_KEYS)) {
@@ -85,7 +91,68 @@ describe("reconnect declaration", () => {
       };
       const read = readAliveCheck((k) => wrong[k]);
       expect(read.ok, `${ALIVE_KEY}=${String(bad)}`).toBe(false);
-      expect(read.ok ? "" : read.problem).toContain(`\`${ALIVE_KEY}\``);
+      expect(read.ok ? "" : read.problem).toContain(SETTING_WORDS[ALIVE_KEY]);
+    }
+  });
+
+  // A key with no words of its own reaches the band as "undefined is not set":
+  // no raw key, and still nothing the reader can act on.
+  it("every setting the phone reads has words of its own on the band", () => {
+    const keys = [...Object.values(RETRY_KEYS), ALIVE_KEY];
+    const said = keys.map((key) => {
+      const store = { ...shipped(), [key]: undefined };
+      const read =
+        key === ALIVE_KEY
+          ? readAliveCheck((k) => store[k])
+          : readRetryPolicy((k) => store[k]);
+      return read.ok ? "" : read.problem;
+    });
+    const inverted: Record<string, unknown> = {
+      ...shipped(),
+      [RETRY_KEYS.firstMs]: 900,
+      [RETRY_KEYS.maxMs]: 100,
+    };
+    const flipped = readRetryPolicy((k) => inverted[k]);
+    said.push(flipped.ok ? "" : flipped.problem);
+
+    expect(said.filter((p) => !/^the [a-z ]+ (is|are) /.test(p))).toEqual([]);
+    expect(said.filter((p) => /undefined|null/.test(p))).toEqual([]);
+    expect(new Set(said).size).toBe(keys.length + 1);
+  });
+
+  // These words land on the phone's band as they are; a key name there is a
+  // setting the reader cannot find, so no problem either reader can produce
+  // may carry one.
+  it("no problem either reader can produce carries a raw key name", () => {
+    const problems: string[] = [];
+    const add = (d: { ok: boolean; problem?: string }) => {
+      if (!d.ok) problems.push(d.problem ?? "");
+    };
+    const keys = [...Object.values(RETRY_KEYS), ALIVE_KEY];
+    for (const key of keys) {
+      for (const value of [undefined, null, 0, -1, 1.5, "500", true]) {
+        const store = { ...shipped(), [key]: value };
+        add(readRetryPolicy((k) => store[k]));
+        add(readAliveCheck((k) => store[k]));
+      }
+    }
+    const inverted: Record<string, unknown> = {
+      ...shipped(),
+      [RETRY_KEYS.firstMs]: 900,
+      [RETRY_KEYS.maxMs]: 100,
+    };
+    add(readRetryPolicy((k) => inverted[k]));
+
+    // The check itself sees a key, quoted or bare.
+    expect([
+      RAW_KEY.test("`link.retry_attempts` is not set"),
+      RAW_KEY.test("link.alive_check_ms is not set"),
+    ]).toEqual([true, true]);
+    // 4 keys x 7 values, and the inverted pair: every failure branch.
+    expect(problems).toHaveLength(keys.length * 7 + 1);
+    for (const p of problems) {
+      expect(p).not.toMatch(RAW_KEY);
+      for (const key of keys) expect(p).not.toContain(key);
     }
   });
 });

@@ -791,6 +791,97 @@ fn a_disabled_sink_gets_no_request_and_says_disabled() {
     assert!(log.lock().expect("log").is_empty());
 }
 
+/// Writes the notices row the way the desktop app does, through `settings.db`
+/// itself: no CLI verb declares it.
+fn set_notices(data_dir: &Path, notices: &hylla_settings::Notices) {
+    let path = data_dir.join("settings.db");
+    let path = path.to_str().expect("utf8 data dir").to_owned();
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            let db = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("open settings.db");
+            db.notices_set(notices).await.expect("write notices");
+        });
+}
+
+/// The developer's phone choice outranks an enabled sink: with phone questions
+/// off, nothing is sent and the call says so. With it on again, the same serve
+/// root sends, so the choice is read per question rather than at startup.
+#[test]
+fn phone_questions_turned_off_send_nothing_and_say_off() {
+    let (base, log) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let env = env_notifying(&base, true);
+    let shipped = hylla_settings::shipped_notices().expect("seed");
+    let off = hylla_settings::Notices {
+        phone: hylla_settings::DeviceNotices {
+            question: false,
+            ..shipped.phone
+        },
+        ..shipped
+    };
+    set_notices(&env.data_dir, &off);
+
+    let (asked, followed, _, _) = ask_and_follow_up(&env.data_dir, "Run cards too?");
+
+    assert_eq!(asked, json!({"status": "off"}));
+    assert_eq!(followed, json!({"status": "off"}));
+    assert!(log.lock().expect("log").is_empty());
+
+    set_notices(&env.data_dir, &shipped);
+    let asked = ok(
+        &env.data_dir,
+        "hylla_question_ask",
+        json!({"card_id": CARD, "author": ORCH, "title": TITLE, "body": BODY}),
+    );
+    assert_eq!(asked["notify"], json!({"status": "sent"}));
+    assert_eq!(log.lock().expect("log").len(), 1);
+}
+
+/// A removed notices row is a choice nobody can read, so the push is refused
+/// loudly rather than sent by default, and the question stays on the board.
+#[test]
+fn a_removed_notices_row_sends_nothing_and_says_why() {
+    let (base, log) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let env = env_notifying(&base, true);
+    let path = env.data_dir.join("settings.db");
+    let path = path.to_str().expect("utf8 data dir").to_owned();
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            let db = hylla_settings::SettingsDb::open(&path)
+                .await
+                .expect("open settings.db");
+            // Seeded first, so the removal is the developer's and serve keeps it.
+            db.seed_default_notices().await.expect("seed");
+            assert!(
+                db.setting_delete(hylla_settings::NOTICES_KEY)
+                    .await
+                    .expect("remove")
+            );
+        });
+
+    let (asked, followed, question, _) = ask_and_follow_up(&env.data_dir, "Run cards too?");
+
+    for notify in [&asked, &followed] {
+        assert_eq!(notify["status"], json!("failed"), "{notify}");
+        assert!(
+            text(&notify["error"]).contains(hylla_settings::NOTICES_KEY),
+            "the failure names the missing setting: {notify}"
+        );
+    }
+    assert!(log.lock().expect("log").is_empty());
+    let board = ok(&env.data_dir, "hylla_board_get", json!({}));
+    assert_eq!(
+        board["cards"][0]["questions"][0]["node_id"],
+        json!(question),
+        "{board}"
+    );
+}
+
 /// The question is written before the push, so a sink that refuses leaves the
 /// question on the board and says why the push failed.
 #[test]

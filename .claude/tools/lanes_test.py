@@ -7,6 +7,7 @@ CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 """
 
 import atexit
+import contextlib
 import fcntl
 import json
 import os
@@ -446,6 +447,36 @@ def dead_refresh_leftovers_cleared():
         live.wait()
 
 
+def cargo_tag_bytes(path):
+    try:
+        with open(os.path.join(path, reap.CACHEDIR_TAG), encoding="utf-8") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+
+
+def lane_dirs_carry_cargos_tag():
+    """A seed and every lane cloned from it carry cargo's own CACHEDIR.TAG, so `cargo clean` on a
+    landed lane frees it. The seed's dir existed before cargo ran, and cargo tags only a dir it
+    creates: every clone was untagged, and landing kept them all."""
+    repo, root = make_case("tagged")
+    lanes.refresh(repo, ["workspace"], root)
+    seed = lanes.seed_path(root, "workspace")
+    if cargo_tag_bytes(seed) != reap.CARGO_TAG_BODY:
+        fail(f"a refreshed seed carries no cargo tag: {cargo_tag_bytes(seed)!r}")
+    # A seed minted before this fix: its clones must be tagged all the same.
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(seed, reap.CACHEDIR_TAG))
+    lane, targets = new(repo, "tagged", ["workspace"], root, pnpm=False)
+    target = targets["workspace"]
+    if cargo_tag_bytes(target) != reap.CARGO_TAG_BODY:
+        fail(f"a lane cloned from an untagged seed carries no cargo tag: {cargo_tag_bytes(target)!r}")
+    status, detail = reap.cargo_clean(target, lane)
+    left = [f for _, _, fs in os.walk(target) for f in fs if f.endswith(".rlib")]
+    if status != "cleaned" or left:
+        fail(f"cargo clean did not free a lane's build dir: {status} {detail} ({len(left)} rlibs)")
+
+
 def sweep_keeps_seeds():
     repo, root = make_case("sweep")
     lanes.refresh(repo, ["workspace"], root)
@@ -463,7 +494,8 @@ def main():
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
-                 short_disk_refused_before_any_write, lane_env_matches_the_seed):
+                 short_disk_refused_before_any_write, lane_env_matches_the_seed,
+                 lane_dirs_carry_cargos_tag):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

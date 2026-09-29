@@ -199,11 +199,12 @@ export function PairScreen({
               autoCorrect="off"
               autoComplete="off"
               spellCheck={false}
-              inputMode="url"
               enterKeyHint="go"
               placeholder="From Copy link on the computer"
-              // The link carries a one-time secret: masked so a shoulder or a screenshot does not carry it.
-              className={trimmed ? "[-webkit-text-security:disc]" : undefined}
+              // The link carries a one-time secret. The platform's secure
+              // field hides it from a shoulder, a screenshot AND accessibility
+              // tools; dots drawn over a plain field still read it out whole.
+              type="password"
             />
             <Button
               type="submit"

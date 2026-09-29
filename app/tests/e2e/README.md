@@ -75,8 +75,17 @@ contrast axe could not judge. A control plants a grey line below the fold and wa
 verdict miss it unrevealed and catch it revealed. Lone symbol glyphs (ⓘ, ⌘) are the one
 thing axe never judges; they are listed, not passed.
 
-Hosted CI runs none of this. It runs the jsdom tier, `src/a11y-surfaces.test.tsx` — names,
-roles and ARIA wiring for the same surfaces — through `frontend-unit`.
+A page taller than one 16,000px pass is judged in overlapping slices. A control pads a tab
+past that height, plants a grey line at its bottom, and watches the first pass miss it and
+the slices catch it. A region nobody can see, such as a closed licence list, is left out.
+
+Hosted CI runs none of this. It runs the jsdom tier through `frontend-unit`, on every push
+and in the pre-push hook:
+
+- `src/a11y-surfaces.test.tsx`: the settings shell, every pairing state, the phone screens.
+- `src/settings/a11y-sections.test.tsx`: every settings section, and each form it opens.
+- Names, roles and ARIA wiring only. It also fails a field named only by its placeholder
+  or title, which axe accepts.
 
 What axe can and cannot see:
 
@@ -187,7 +196,10 @@ not match under an offset. `a11y.spec.ts` reads `HYLLA_FE_API_ADDR`, which the c
 `--seed-concepts` writes the concept groups `fixtures/e2e-seed-concepts.json` declares over it
 (`concept-groups.spec.ts`). `--seed-board` writes the board cards
 `fixtures/e2e-seed-board.json` declares into `work.db` — one per viewport project, because a
-question takes one answer and `board-card.spec.ts` answers it. Specs
+question takes one answer and `board-card.spec.ts` answers it — plus one card per viewport size
+holding a single long question, which `board-long-question.spec.ts` reads and never answers. That
+spec also runs in the `webkit-*` projects, the desktop app's engine, which need Playwright's WebKit
+browser installed (`pnpm exec playwright install webkit`). Specs
 that deep-link `/graph.html` with no scope take the largest artifact and run against that.
 
 That fixture is a committed, dependency-free crate carrying its own `[workspace]`, and it has

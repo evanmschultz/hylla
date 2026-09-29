@@ -517,6 +517,112 @@ describe("useTerminalSession remote leaf", () => {
     );
   });
 
+  /**
+   * A link that is away is the link dot's to say. Grid text about it stays in
+   * the scrollback after the link is back, reading as a fault; and the screen
+   * the phone measured meanwhile still has to reach the desktop, once.
+   */
+  it("holds a screen measured with the link away and says it once on the next attach", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
+    let linkUp = false;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      if (!linkUp) throw new RemoteNotConnected(cmd);
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      return null;
+    });
+
+    mod.reportRemoteScreen(leafId, 51, 43);
+    mod.reportRemoteScreen(leafId, 40, 30);
+    await microtasks();
+    await microtasks();
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events.join("")).not.toContain("[hylla]");
+    expect(calls).toEqual([]);
+
+    linkUp = true;
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    await microtasks();
+
+    expect(calls).toEqual([
+      { cmd: "pty_resize", args: { id: 3, cols: 40, rows: 30 } },
+    ]);
+  });
+
+  /**
+   * A resize already in flight when the link closes is rejected by the rpc
+   * client as `disconnected`, not by the shim: the same drop, in the other shape.
+   */
+  it("keeps a resize the closing link rejected in flight out of the grid", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    let linkUp = false;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      if (!linkUp) {
+        throw new RemoteError(
+          "disconnected",
+          "link to the desktop closed (1006)",
+        );
+      }
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      return null;
+    });
+
+    mod.reportRemoteScreen(leafId, 44, 33);
+    await microtasks();
+    await microtasks();
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events.join("")).not.toContain("[hylla]");
+
+    linkUp = true;
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    await microtasks();
+    expect(calls).toEqual([
+      { cmd: "pty_resize", args: { id: 3, cols: 44, rows: 33 } },
+    ]);
+  });
+
+  /**
+   * A desktop that breaks the protocol ends the link, and the rpc client rejects
+   * every call in flight with that reason. It is the link's fault, said on the
+   * link dot, never this terminal's: grid text would blame the pane for it.
+   */
+  it("keeps a resize a protocol failure ended out of the grid, and says it on the next attach", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    let linkUp = false;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      if (!linkUp) {
+        throw new RemoteError(
+          "protocol",
+          "desktop sent OK_JSON for id 9, which has no call in flight",
+        );
+      }
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      return null;
+    });
+
+    mod.reportRemoteScreen(leafId, 46, 31);
+    await microtasks();
+    await microtasks();
+    const term = termOf(leafId);
+    term.flush();
+    expect(term.events.join("")).not.toContain("[hylla]");
+    expect(term.events.join("")).not.toContain("no call in flight");
+
+    linkUp = true;
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    await microtasks();
+    expect(calls).toEqual([
+      { cmd: "pty_resize", args: { id: 3, cols: 46, rows: 31 } },
+    ]);
+  });
+
   it("a remote leaf never respawns", async () => {
     const { mod, leafId, conn } = await mountRemote();
     conn.emit("close", { kind: "session-ended", code: 1001, reason: "" });
@@ -894,6 +1000,255 @@ describe("useTerminalSession desktop leaf", () => {
     }
   });
 
+  it("a restored shell that ended while no window held it keeps its screen, says so, and starts none", async () => {
+    const leafId = nextLeaf++;
+    const exits: number[] = [];
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        send((args as { onData: unknown }).onData, "LASTOUT");
+        return {
+          cols: 80,
+          rows: 24,
+          replayed: "full",
+          replayBytes: 7,
+          exited: 9,
+          lost: null,
+        };
+      }
+      if (cmd === "pty_open") return 41;
+      return null;
+    });
+    session.claimRestoredPty(leafId, 57);
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container,
+        visible: true,
+        onExit: (code: number) => exits.push(code),
+      }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    await waitFor(() => {
+      term.flush();
+      expect(term.events.join("")).toContain("has ended");
+    });
+    const shown = term.events.join("|");
+    expect(shown.indexOf("LASTOUT")).toBeLessThan(shown.indexOf("has ended"));
+    expect(shown).toContain("exit code 9");
+    // Closing the pane is what an exit does; this shell's screen must stay.
+    expect(exits).toEqual([]);
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_open");
+    // Kept until the user is done with it: a quit now must find it again.
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+    expect(session.ptyIdForLeaf(leafId)).toBe(57);
+
+    // Enter asks for a new shell, as after any shell that could not start,
+    // and only then lets the ended one go.
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
+    expect(
+      calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+    ).toEqual([57]);
+  });
+
+  it("a restored shell whose terminal service stopped says so in plain words and is kept", async () => {
+    const leafId = nextLeaf++;
+    const exits: number[] = [];
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_reattach") {
+        // After the reply, as a channel message may be: the words must still
+        // land under the screen, never above it.
+        const onData = (args as { onData: unknown }).onData;
+        setTimeout(() => send(onData, "BEFORE"), 30);
+        return {
+          cols: 80,
+          rows: 24,
+          replayed: "full",
+          replayBytes: 6,
+          exited: null,
+          lost: "The terminal service stopped, so this shell has ended.",
+        };
+      }
+      return null;
+    });
+    session.claimRestoredPty(leafId, 58);
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container,
+        visible: true,
+        onExit: (code: number) => exits.push(code),
+      }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    await waitFor(() => {
+      term.flush();
+      expect(term.events.join("")).toContain("terminal service stopped");
+    });
+    const shown = term.events.join("");
+    expect(shown).toContain("Press Enter for a new shell.");
+    expect(shown).not.toContain("exit code");
+    expect(shown.indexOf("BEFORE")).toBeGreaterThan(-1);
+    expect(shown.indexOf("BEFORE")).toBeLessThan(
+      shown.indexOf("terminal service stopped"),
+    );
+    expect(exits).toEqual([]);
+    expect(session.ptyIdForLeaf(leafId)).toBe(58);
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+  });
+
+  it("a shown shell lost to a stopped service keeps its pane, says so, and Enter starts a new one", async () => {
+    const leafId = nextLeaf++;
+    const exits: number[] = [];
+    let opened = 0;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") {
+        opened += 1;
+        return opened === 1 ? 61 : 62;
+      }
+      return null;
+    });
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container,
+        visible: true,
+        onExit: (code: number) => exits.push(code),
+      }),
+    );
+    await waitFor(() => expect(session.leafIdForPty(61)).toBe(leafId));
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    session.markPtyLost(
+      61,
+      "The terminal service stopped, so this shell has ended.\x1b[2J",
+    );
+    term.flush();
+    const shown = term.events.join("");
+    expect(shown).toContain("The terminal service stopped");
+    expect(shown).not.toContain("\x1b[2J");
+    expect(exits).toEqual([]);
+    expect(session.ptyIdForLeaf(leafId)).toBe(61);
+
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    await waitFor(() => expect(session.leafIdForPty(62)).toBe(leafId));
+    expect(
+      calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+    ).toEqual([61]);
+  });
+
+  /** Mounts a desktop leaf whose `pty_open` hands back its exit channel. */
+  async function mountWithExit(visible: boolean) {
+    const leafId = nextLeaf++;
+    const exits: number[] = [];
+    let exitChannel: unknown = null;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") {
+        exitChannel = (args as { onExit: unknown }).onExit;
+        return 41;
+      }
+      return null;
+    });
+    const container = { current: document.createElement("div") };
+    const hook = renderHook(
+      ({ shown }: { shown: boolean }) =>
+        session.useTerminalSession({
+          leafId,
+          container,
+          visible: shown,
+          onExit: (code: number) => exits.push(code),
+        }),
+      { initialProps: { shown: visible } },
+    );
+    await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
+    const exit = (code: number) =>
+      (exitChannel as { onmessage: (c: number) => void }).onmessage(code);
+    return { leafId, exits, exit, hook };
+  }
+
+  it("a shell that ends in a tab out of sight keeps its tab, marked ended, and its session", async () => {
+    const { leafId, exits, exit, hook } = await mountWithExit(false);
+    exit(3);
+    await microtasks();
+    // Closing the pane is what an exit in the tab being looked at does.
+    expect(exits).toEqual([]);
+    expect(session.ptyIdForLeaf(leafId)).toBe(41);
+    expect(calls.map((c) => c.cmd)).not.toContain("pty_close");
+
+    hook.rerender({ shown: true });
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    term.flush();
+    const shown = term.events.join("");
+    expect(shown).toContain("This shell has ended (exit code 3).");
+    expect(shown).toContain("Press Enter for a new shell.");
+    expect(exits).toEqual([]);
+
+    // Enter starts a new shell, and only then lets the ended one go.
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.cmd === "pty_close").map((c) => c.args.id),
+      ).toEqual([41]),
+    );
+  });
+
+  it("a shell that ends in the tab being looked at closes its pane and its session", async () => {
+    const { leafId, exits, exit } = await mountWithExit(true);
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    exit(0);
+    await waitFor(() => expect(exits).toEqual([0]));
+    await waitFor(() =>
+      expect(calls).toContainEqual({ cmd: "pty_close", args: { id: 41 } }),
+    );
+    expect(termOf(leafId).events.join("")).not.toContain("has ended");
+  });
+
+  it("a tab whose shell was gone at launch says its new shell is new, before anything else", async () => {
+    let opened: unknown = null;
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") {
+        opened = (args as { onData: unknown }).onData;
+        return 41;
+      }
+      return null;
+    });
+    const leafId = nextLeaf;
+    session.claimGoneShell(leafId);
+    await mount();
+    await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
+    send(opened, "fresh$ ");
+    const term = termOf(leafId);
+    term.flush();
+    const shown = term.events.join("");
+    const said = shown.indexOf(
+      "The shell this tab had ended while Hylla was closed. This is a new shell.",
+    );
+    expect(said).toBeGreaterThan(-1);
+    expect(said).toBeLessThan(shown.indexOf("fresh$ "));
+
+    // Once: a later new shell in the same leaf says nothing of the kind.
+    await session.respawnSession(leafId);
+    expect(
+      termOf(leafId).events.join("").split("This is a new shell").length,
+    ).toBe(2);
+  });
+
   it("closing a restored leaf never shown still ends its shell", async () => {
     session.claimRestoredPty(999_001, 58);
     session.disposeSession(999_001);
@@ -1008,5 +1363,92 @@ describe("useTerminalSession desktop leaf", () => {
       await microtasks();
       expect(typed()).toEqual([]);
     });
+  });
+});
+
+describe("useTerminalSession writes that fail", () => {
+  /** `gone` in `src-tauri/src/modules/pty/mod.rs`, as the phone link carries it. */
+  const GONE =
+    "pty-gone: pty_write: terminal 41 is gone; the desktop no longer has it";
+
+  /** A desktop leaf whose `pty_write` answers `refuse(body)` when it throws. */
+  async function mountRefusing(refuse: (body: Uint8Array) => unknown) {
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") return 41;
+      if (cmd === "pty_write") throw refuse(args as unknown as Uint8Array);
+      return null;
+    });
+    const m = await mount();
+    await waitFor(() => expect(m.mod.leafIdForPty(41)).toBe(m.leafId));
+    return m;
+  }
+
+  const shownIn = async (leafId: number) => {
+    await new Promise((r) => setTimeout(r, 0));
+    const term = termOf(leafId);
+    term.flush();
+    return term.events.join("");
+  };
+
+  it("a terminal the desktop no longer has is said in the pane and handed to whoever closes it", async () => {
+    const { mod, leafId } = await mountRefusing(() => GONE);
+    const gone: number[] = [];
+    const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
+    try {
+      pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("touch file\r");
+      await waitFor(() => expect(gone).toEqual([leafId]));
+      const shown = await shownIn(leafId);
+      expect(shown).toContain("The desktop no longer has this terminal.");
+      expect(statsOf(mod, leafId)?.shellExited).toBe(true);
+    } finally {
+      off();
+    }
+  });
+
+  it("a refusal is shown in the pane, once, never swallowed", async () => {
+    const { leafId, hook } = await mountRefusing(
+      () =>
+        "pty_write: terminal 41 was opened by another phone; only that phone may use it",
+    );
+    hook.result.current.write("a");
+    hook.result.current.write("b");
+    const shown = await shownIn(leafId);
+    expect(shown.split("was opened by another phone").length).toBe(2);
+    expect(shown).toContain("[hylla] Typing did not reach this shell:");
+  });
+
+  it("a link that is away says Not sent once, not per keystroke", async () => {
+    const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
+    const { leafId } = await mountRefusing(
+      () => new RemoteNotConnected("pty_write"),
+    );
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    bridge?.writeToPty("l");
+    bridge?.writeToPty("s");
+    const shown = await shownIn(leafId);
+    expect(shown.split("Not sent").length).toBe(2);
+  });
+
+  it("asks the desktop whether each of its own terminals is still there, and never a mirrored one", async () => {
+    const { mod, leafId } = await mountRefusing((body) =>
+      body.length === 0 ? GONE : "unexpected",
+    );
+    const { conn } = await mountRemote();
+    const gone: number[] = [];
+    const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
+    try {
+      mod.probeOwnTerminals();
+      await waitFor(() => expect(gone).toEqual([leafId]));
+      expect(
+        calls
+          .filter((c) => c.cmd === "pty_write")
+          .map((c) => (c.args as unknown as Uint8Array).length),
+      ).toEqual([0]);
+      expect(conn.sendInput).not.toHaveBeenCalled();
+    } finally {
+      off();
+    }
   });
 });

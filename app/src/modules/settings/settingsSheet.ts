@@ -1,3 +1,4 @@
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { create } from "zustand";
 import type { SettingsTab } from "./openSettingsWindow";
 
@@ -36,8 +37,12 @@ export function isPhoneBuild(): boolean {
 }
 
 export function visibleSettingsTabs(): SettingsTab[] {
-  if (!isPhoneBuild()) return [...ALL_SETTINGS_TABS];
-  return ALL_SETTINGS_TABS.filter((t) => !PHONE_HIDDEN_TABS.has(t));
+  // Agents holds only the in-app chat's personas and snippets.
+  const tabs = AI_CHAT_ON_THIS_BUILD
+    ? ALL_SETTINGS_TABS
+    : ALL_SETTINGS_TABS.filter((t) => t !== "agents");
+  if (!isPhoneBuild()) return [...tabs];
+  return tabs.filter((t) => !PHONE_HIDDEN_TABS.has(t));
 }
 
 type SettingsSheetState = {

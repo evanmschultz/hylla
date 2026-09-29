@@ -34,7 +34,7 @@ use libsql::{Connection, Row, Value};
 
 use hylla_storage::{GraphHead, WorkingBandState};
 
-use crate::cursor::ResumeKey;
+use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
@@ -46,7 +46,7 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
      locator_json, version_start, version_end, enrichment_json, \
      CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
-     split_label_json";
+     split_label_json, structural_only";
 
 /// The stored form of a node's external calls: NULL for none, so a node
 /// without any reads the same as every row written before the column.
@@ -86,6 +86,21 @@ pub(crate) fn split_label_from(
     json.map(|json| serde_json::from_str(&json))
         .transpose()
         .map_err(Into::into)
+}
+
+/// The flag a `structural_only` column holds. Anything but 0 or 1 is a row no
+/// writer made, so it fails loud rather than reading as either answer.
+///
+/// # Errors
+/// [`LibsqlError::CorruptRow`] for any other stored value.
+pub(crate) fn structural_only_from(stored: i64) -> Result<bool, LibsqlError> {
+    match stored {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(LibsqlError::CorruptRow(format!(
+            "stored structural_only is {other}, not 0 or 1"
+        ))),
+    }
 }
 
 /// The id-only projection `node_ids` reads — named so the guard test can
@@ -365,8 +380,22 @@ impl LibsqlStorage {
     /// DEFAULT read shape. A caller draining this to completion sees every
     /// matching row; there is no implicit page-size cap.
     pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, LibsqlError>> {
-        let (sql, params) = nodes_sql(&q, None, None);
-        Box::pin(row_stream(self.read_handle(), sql, params, row_to_node))
+        self.nodes_chunked(q, STREAM_CHUNK_ROWS)
+    }
+
+    /// [`LibsqlStorage::nodes`] fetching `chunk_rows` rows per statement.
+    pub(crate) fn nodes_chunked(
+        &self,
+        q: NodeQuery,
+        chunk_rows: NonZeroU32,
+    ) -> BoxStream<'static, Result<Node, LibsqlError>> {
+        let read = node_keyset_read(&q, NODE_COLUMNS);
+        Box::pin(row_stream(
+            self.read_handle(),
+            read,
+            row_to_node,
+            chunk_rows,
+        ))
     }
 
     /// Streams the ID ONLY of every node matching `q` — the same rows and the
@@ -379,8 +408,13 @@ impl LibsqlStorage {
     /// predicates come from the same [`node_predicates`] the row read uses, so
     /// the two answers cannot drift.
     pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, LibsqlError>> {
-        let (sql, params) = node_ids_sql(&q);
-        Box::pin(row_stream(self.read_handle(), sql, params, row_to_node_id))
+        let read = node_keyset_read(&q, NODE_ID_COLUMN);
+        Box::pin(row_stream(
+            self.read_handle(),
+            read,
+            row_to_node_id,
+            STREAM_CHUNK_ROWS,
+        ))
     }
 
     /// Reads one bounded page of nodes matching `q`. `limit` is the ONLY
@@ -396,27 +430,66 @@ impl LibsqlStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, LibsqlError> {
-        let after_id = after.as_ref().map(ResumeKey::node_id_from).transpose()?;
+        let read = node_keyset_read(&q, NODE_COLUMNS);
+        self.keyset_page(read, ResumeKind::Node, row_to_node, limit, after)
+            .await
+    }
+
+    /// One page of `read`: the stream's own statement and keys, so a page walk
+    /// and a stream select the same rows in the same order, and a page resumes
+    /// on every key the stream resumes on. A cursor carrying fewer keys than
+    /// the read would skip the rest of a run of rows sharing them — every
+    /// window of one identity after the first, in a history read.
+    async fn keyset_page<T>(
+        &self,
+        read: KeysetRead,
+        kind: ResumeKind,
+        decode: fn(&Row) -> Result<T, LibsqlError>,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<T>, LibsqlError> {
+        let after = after
+            .as_ref()
+            .map(|cursor| ResumeKey::decode(cursor, kind, &read.keys))
+            .transpose()?;
         let fetch_limit = i64::from(limit.get()) + 1;
-        let (sql, params) = nodes_sql(&q, after_id.as_deref(), Some(fetch_limit));
+        let (sql, params) = read.chunk_sql(after.as_ref().map(ResumeKey::values), fetch_limit);
 
         let _read_guard = self.lock_read().await;
         let mut rows = self.conn.query(&sql, params).await?;
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {
-            items.push(row_to_node(&row)?);
+            let key = chunk_row_key(&row, &read.keys, read.keys.len())?;
+            items.push((decode(&row)?, ResumeKey::new(kind, key)?));
         }
 
-        Ok(build_page(items, limit, |n| {
-            ResumeKey::Node(n.core.id.as_str().to_string())
-        }))
+        let page = build_page(items, limit, |(_, key)| key.clone());
+        let items = page.items.into_iter().map(|(item, _)| item).collect();
+        Ok(match page.next_cursor {
+            Some(cursor) => Page::truncated(items, cursor),
+            None => Page::complete(items),
+        })
     }
 
     /// Streams every edge matching `q` — see [`LibsqlStorage::nodes`] for the
     /// cursor-drained-by-default contract this mirrors.
     pub fn edges(&self, q: EdgeQuery) -> BoxStream<'static, Result<Edge, LibsqlError>> {
-        let (sql, params) = edges_sql(&q, None, None);
-        Box::pin(row_stream(self.read_handle(), sql, params, row_to_edge))
+        self.edges_chunked(q, STREAM_CHUNK_ROWS)
+    }
+
+    /// [`LibsqlStorage::edges`] fetching `chunk_rows` rows per statement.
+    pub(crate) fn edges_chunked(
+        &self,
+        q: EdgeQuery,
+        chunk_rows: NonZeroU32,
+    ) -> BoxStream<'static, Result<Edge, LibsqlError>> {
+        let read = edge_keyset_read(&q);
+        Box::pin(row_stream(
+            self.read_handle(),
+            read,
+            row_to_edge,
+            chunk_rows,
+        ))
     }
 
     /// Reads one bounded page of edges matching `q` — see
@@ -432,76 +505,179 @@ impl LibsqlStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, LibsqlError> {
-        let after_key = after.as_ref().map(ResumeKey::edge_key_from).transpose()?;
-        let fetch_limit = i64::from(limit.get()) + 1;
-        let (sql, params) = edges_sql(&q, after_key.as_ref(), Some(fetch_limit));
-
-        let _read_guard = self.lock_read().await;
-        let mut rows = self.conn.query(&sql, params).await?;
-        let mut items = Vec::new();
-        while let Some(row) = rows.next().await? {
-            items.push(row_to_edge(&row)?);
-        }
-
-        Ok(build_page(items, limit, |e| {
-            ResumeKey::Edge(
-                e.from.as_str().to_string(),
-                e.to.as_str().to_string(),
-                e.edge_family.as_str().to_string(),
-                e.relation_kind.as_deref().unwrap_or("").to_string(),
-            )
-        }))
+        let read = edge_keyset_read(&q);
+        self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
+            .await
     }
 }
 
-/// Drains a query's `Rows` cursor into a `Stream`, running the query itself
-/// lazily on first poll (a `fn nodes(&self, ...) -> BoxStream<'_, ...>` is
-/// not `async`, so the query can't be issued eagerly before the stream
-/// exists).
+/// Rows one statement of a stream read fetches.
+///
+/// Bounds the memory one chunk holds while decoded rows wait to be yielded;
+/// it never bounds how many rows the stream yields. A chunk small enough to
+/// keep a statement short and large enough that a whole-scope drain issues
+/// few statements.
+const STREAM_CHUNK_ROWS: NonZeroU32 = NonZeroU32::new(256).expect("nonzero");
+
+/// A stream read, restated once per chunk: the projection, table and filters
+/// never change, and each chunk resumes strictly after the previous chunk's
+/// last `keys`.
+///
+/// `keys` must be unique among the rows the filters select, or a chunk
+/// boundary falling inside a run of equal keys would drop the rest of the
+/// run. They are NOT NULL columns, because a row-value comparison against
+/// NULL is never true and would drop the row just as silently.
+struct KeysetRead {
+    projection: &'static str,
+    table: &'static str,
+    clauses: Vec<String>,
+    params: Vec<Value>,
+    keys: Vec<&'static str>,
+}
+
+impl KeysetRead {
+    /// One chunk's statement. The key columns follow the projection, so a
+    /// decoder reading the projection by position never sees them.
+    fn chunk_sql(&self, after: Option<&[Value]>, limit: i64) -> (String, Vec<Value>) {
+        let mut clauses = self.clauses.clone();
+        let mut params = self.params.clone();
+        let keys = self.keys.join(", ");
+        if let Some(after) = after {
+            let marks = vec!["?"; after.len()].join(", ");
+            clauses.push(format!("({keys}) > ({marks})"));
+            params.extend(after.iter().cloned());
+        }
+        let order = self
+            .keys
+            .iter()
+            .map(|key| format!("{key} ASC"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        params.push(Value::Integer(limit));
+        (
+            format!(
+                "SELECT {}, {keys} FROM {} {} ORDER BY {order} LIMIT ?",
+                self.projection,
+                self.table,
+                where_clause(&clauses)
+            ),
+            params,
+        )
+    }
+}
+
+/// Drains a read as a `Stream` of chunked keyset statements, issuing the
+/// first lazily on first poll (a `fn nodes(&self, ...) -> BoxStream<'_, ...>`
+/// is not `async`, so nothing can be issued before the stream exists).
+///
+/// Chunked rather than one cursor held across the drain, because a cursor is
+/// borrowed from its statement: a stream that must be `'static` and yield
+/// between steps cannot hold one on a driver whose rows borrow the statement.
+/// Each chunk runs to completion and is decoded before the gate is released.
 ///
 /// The stream owns its handle rather than borrowing `&self`, which is what
 /// lets it be `'static`.
 ///
-/// The gate is taken per STEP, never across the drain: a caller that writes
+/// The gate is taken per CHUNK, never across the drain: a caller that writes
 /// through the same handle while holding an undrained stream would otherwise
-/// deadlock on the non-reentrant gate. A step therefore never runs inside an
-/// open transaction, while a write may commit between two steps — the same
+/// deadlock on the non-reentrant gate. A chunk therefore never runs inside an
+/// open transaction, while a write may commit between two chunks — the same
 /// committed-state guarantee a paged read gives between pages.
-fn row_stream<T>(
+fn row_stream<T: Send + 'static>(
     handle: ReadHandle,
-    sql: String,
-    params: Vec<Value>,
+    read: KeysetRead,
     decode: fn(&Row) -> Result<T, LibsqlError>,
+    chunk_rows: NonZeroU32,
 ) -> impl futures::Stream<Item = Result<T, LibsqlError>> {
-    let gate = handle.gate;
-    try_unfold(
-        RowStreamState::Pending {
-            conn: handle.conn,
-            sql,
-            params,
-        },
-        move |state| {
-            let gate = std::sync::Arc::clone(&gate);
-            async move {
-                let _read_guard = gate.lock_owned().await;
-                let mut rows = match state {
-                    RowStreamState::Pending { conn, sql, params } => {
-                        #[cfg(test)]
-                        record_issued_statement(&sql);
-                        conn.query(&sql, params).await?
-                    }
-                    RowStreamState::Started(rows) => rows,
-                };
-                match rows.next().await? {
-                    Some(row) => {
-                        let item = decode(&row)?;
-                        Ok(Some((item, RowStreamState::Started(rows))))
-                    }
-                    None => Ok(None),
-                }
+    let state = ChunkedStream {
+        handle,
+        read,
+        decode,
+        chunk_rows: i64::from(chunk_rows.get()),
+        after: None,
+        buffered: std::collections::VecDeque::new(),
+        exhausted: false,
+    };
+    try_unfold(state, |mut state| async move {
+        loop {
+            if let Some(item) = state.buffered.pop_front() {
+                return Ok(Some((item, state)));
             }
-        },
-    )
+            if state.exhausted {
+                return Ok(None);
+            }
+            state.fetch_chunk().await?;
+        }
+    })
+}
+
+/// [`row_stream`]'s state between polls: the rows decoded but not yet
+/// yielded, and where the next chunk resumes.
+struct ChunkedStream<T> {
+    handle: ReadHandle,
+    read: KeysetRead,
+    decode: fn(&Row) -> Result<T, LibsqlError>,
+    chunk_rows: i64,
+    after: Option<Vec<Value>>,
+    buffered: std::collections::VecDeque<T>,
+    exhausted: bool,
+}
+
+impl<T> ChunkedStream<T> {
+    async fn fetch_chunk(&mut self) -> Result<(), LibsqlError> {
+        let (sql, params) = self.read.chunk_sql(self.after.as_deref(), self.chunk_rows);
+        let _read_guard = std::sync::Arc::clone(&self.handle.gate).lock_owned().await;
+        #[cfg(test)]
+        record_issued_statement(&sql);
+        let mut rows = self.handle.conn.query(&sql, params).await?;
+        let key_count = self.read.keys.len();
+        let mut fetched: i64 = 0;
+        let mut last_key = None;
+        while let Some(row) = rows.next().await? {
+            self.buffered.push_back((self.decode)(&row)?);
+            last_key = Some(chunk_row_key(&row, &self.read.keys, key_count)?);
+            fetched += 1;
+        }
+        // A short chunk is the last one; a full chunk may have been the last
+        // too, and the next, empty, chunk says so.
+        self.exhausted = fetched < self.chunk_rows;
+        if last_key.is_some() {
+            self.after = last_key;
+        }
+        Ok(())
+    }
+}
+
+/// The trailing key columns [`KeysetRead::chunk_sql`] appended to `row`.
+///
+/// # Errors
+/// [`LibsqlError::CorruptRow`] for a NULL key: the next chunk's row-value
+/// comparison against it would silently select nothing.
+fn chunk_row_key(
+    row: &Row,
+    keys: &[&'static str],
+    key_count: usize,
+) -> Result<Vec<Value>, LibsqlError> {
+    let columns = usize::try_from(row.column_count()).unwrap_or(0);
+    let first = columns.checked_sub(key_count).ok_or_else(|| {
+        LibsqlError::CorruptRow(format!(
+            "a stream chunk row carries {columns} columns, fewer than its {key_count} keys"
+        ))
+    })?;
+    (first..columns)
+        .zip(keys)
+        .map(|(index, key)| {
+            let index = i32::try_from(index).map_err(|_| {
+                LibsqlError::CorruptRow(format!("stream key column {index} is out of range"))
+            })?;
+            match row.get_value(index)? {
+                Value::Null => Err(LibsqlError::CorruptRow(format!(
+                    "stream key column {key} is NULL"
+                ))),
+                value => Ok(value),
+            }
+        })
+        .collect()
 }
 
 /// What a `'static` read stream carries in place of `&LibsqlStorage`.
@@ -541,18 +717,6 @@ fn record_issued_statement(sql: &str) {
 #[cfg(test)]
 fn take_issued_statements() -> Vec<String> {
     ISSUED_STATEMENTS.with(|s| std::mem::take(&mut *s.borrow_mut()))
-}
-
-/// Internal state for [`row_stream`]'s `try_unfold`: the query has either
-/// not run yet (`Pending`, holding everything needed to issue it) or is
-/// mid-drain (`Started`, holding the live `libsql::Rows` cursor).
-enum RowStreamState {
-    Pending {
-        conn: Connection,
-        sql: String,
-        params: Vec<Value>,
-    },
-    Started(libsql::Rows),
 }
 
 /// Builds the `WHERE` predicate clauses + bound params shared by every
@@ -881,70 +1045,72 @@ fn where_clause(clauses: &[String]) -> String {
     }
 }
 
-/// Builds the full SQL + params for a `nodes` read: `q`'s filters, an
-/// optional `node_id > after` pagination predicate, ordered by `node_id`
-/// (the pagination + resume-key ordering `cursor.rs`'s [`ResumeKey::Node`]
-/// assumes), and an optional `LIMIT`.
-fn nodes_sql(q: &NodeQuery, after: Option<&str>, limit: Option<i64>) -> (String, Vec<Value>) {
-    let (mut clauses, mut params) = node_predicates(q);
-    if let Some(after) = after {
-        clauses.push("node_id > ?".to_string());
-        params.push(Value::Text(after.to_string()));
-    }
-
-    let mut sql = format!(
-        "SELECT {NODE_COLUMNS} FROM nodes {} ORDER BY node_id ASC",
-        where_clause(&clauses)
-    );
-    if let Some(limit) = limit {
-        sql.push_str(" LIMIT ?");
-        params.push(Value::Integer(limit));
-    }
-    (sql, params)
-}
-
-/// Builds the full SQL + params for a `node_ids` read: [`nodes_sql`]'s
-/// statement with `NODE_ID_COLUMN` in place of `NODE_COLUMNS`. Shares
-/// [`node_predicates`] and the `node_id` ordering rather than restating them,
-/// so the id read and the row read can only ever select the same rows.
-fn node_ids_sql(q: &NodeQuery) -> (String, Vec<Value>) {
+/// The stream read over `nodes` for `q`, projecting `projection`.
+///
+/// The row stream and the id stream both come from here with only the
+/// projection differing, so the two can only ever select the same rows.
+///
+/// The keys run in the primary key's order — scope, identity, then
+/// `version_start` — so every chunk, scoped or not, seeks that index to its
+/// resume point. Keyed any other way, an unscoped chunk scans and sorts the
+/// whole table, and a drain costs the square of the table.
+fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
     let (clauses, params) = node_predicates(q);
-    let sql = format!(
-        "SELECT {NODE_ID_COLUMN} FROM nodes {} ORDER BY node_id ASC",
-        where_clause(&clauses)
-    );
-    (sql, params)
+    let mut keys = Vec::new();
+    if q.scope.is_none() {
+        keys.extend(["scope_kind", "artifact_id", "branch"]);
+    }
+    keys.push("node_id");
+    if selects_several_windows(q.snapshot) {
+        keys.push("version_start");
+    }
+    KeysetRead {
+        projection,
+        table: "nodes",
+        clauses,
+        params,
+        keys,
+    }
 }
 
-/// Builds the full SQL + params for an `edges` read — mirrors
-/// [`nodes_sql`], ordered by the `(from_id, to_id, edge_family,
-/// relation_kind)` edge identity and resuming via a SQLite row-value
-/// comparison against that same tuple (the ordering + resume-key shape
-/// `cursor.rs`'s [`ResumeKey::Edge`] assumes).
-fn edges_sql(
-    q: &EdgeQuery,
-    after: Option<&(String, String, String, String)>,
-    limit: Option<i64>,
-) -> (String, Vec<Value>) {
-    let (mut clauses, mut params) = edge_predicates(q);
-    if let Some((from, to, edge_family, relation_kind)) = after {
-        clauses.push("(from_id, to_id, edge_family, relation_kind) > (?, ?, ?, ?)".to_string());
-        params.push(Value::Text(from.clone()));
-        params.push(Value::Text(to.clone()));
-        params.push(Value::Text(edge_family.clone()));
-        params.push(Value::Text(relation_kind.clone()));
+/// The stream read over `edges` for `q`; see [`node_keyset_read`].
+fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
+    let (clauses, params) = edge_predicates(q);
+    let mut keys = Vec::new();
+    if q.scope.is_none() {
+        keys.extend(["scope_kind", "artifact_id", "branch"]);
     }
+    keys.extend(["from_id", "to_id", "edge_family", "relation_kind"]);
+    if selects_several_windows(q.snapshot) {
+        keys.push("version_start");
+    }
+    KeysetRead {
+        projection: EDGE_COLUMNS,
+        table: "edges",
+        clauses,
+        params,
+        keys,
+    }
+}
 
-    let mut sql = format!(
-        "SELECT {EDGE_COLUMNS} FROM edges {} \
-         ORDER BY from_id ASC, to_id ASC, edge_family ASC, relation_kind ASC",
-        where_clause(&clauses)
-    );
-    if let Some(limit) = limit {
-        sql.push_str(" LIMIT ?");
-        params.push(Value::Integer(limit));
+/// Whether `pred` can select more than one window of one identity, which is
+/// what decides whether `version_start` belongs in a stream's keys.
+///
+/// HEAD and a point-in-time read select at most one window per identity, and
+/// keying them on the identity alone is what keeps a revision committed
+/// between two chunks from yielding one node twice: its successor window
+/// shares the identity the stream already passed. A range read selects every
+/// window it covers, so it needs `version_start` to tell them apart.
+fn selects_several_windows(pred: Option<SnapshotPredicate>) -> bool {
+    match pred {
+        None | Some(SnapshotPredicate::At(_)) => false,
+        Some(
+            SnapshotPredicate::Before(_)
+            | SnapshotPredicate::AtOrBefore(_)
+            | SnapshotPredicate::After(_)
+            | SnapshotPredicate::AtOrAfter(_),
+        ) => true,
     }
-    (sql, params)
 }
 
 /// Reconstructs a [`Scope`] from the `(scope_kind, artifact_id, branch)`
@@ -1054,6 +1220,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     let embedding_rejected: bool = row.get::<i64>(12)? != 0;
     let external_calls_json: Option<String> = row.get(13)?;
     let split_label = split_label_from(row.get(14)?)?;
+    let structural_only = structural_only_from(row.get(15)?)?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
@@ -1080,6 +1247,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
                 .transpose()?
                 .unwrap_or_default(),
             split_label,
+            structural_only,
         },
         version: SnapshotWindow {
             version_start: Snapshot::new(version_start),
@@ -1227,12 +1395,13 @@ mod tests {
     }
 
     /// The id read's statement differs from the row read's in the SELECT LIST
-    /// AND NOWHERE ELSE. Stripping the exact projection off each and comparing
-    /// the remainders proves both halves at once: nothing but `node_id` is
-    /// selected (the prefix strips, so no other column precedes `FROM`), and
-    /// the predicates plus their bound params are the row read's own — a
-    /// substring hunt for column names could not say either, since
-    /// `scope_kind = ?` carries `kind` in the WHERE clause.
+    /// AND NOWHERE ELSE, on the first chunk and on a resumed one. Stripping the
+    /// exact projection off each and comparing the remainders proves both
+    /// halves at once: nothing but `node_id` and the stream keys is selected
+    /// (the prefix strips, so no other column precedes `FROM`), and the
+    /// predicates plus their bound params are the row read's own — a substring
+    /// hunt for column names could not say either, since `scope_kind = ?`
+    /// carries `kind` in the WHERE clause.
     #[test]
     fn the_id_read_projects_only_the_id_column_under_the_row_read_predicates() {
         let q = NodeQuery {
@@ -1241,25 +1410,31 @@ mod tests {
             snapshot: Some(SnapshotPredicate::at(Snapshot::new(7))),
             ..Default::default()
         };
+        let id_read = node_keyset_read(&q, NODE_ID_COLUMN);
+        let row_read = node_keyset_read(&q, NODE_COLUMNS);
+        let keys = id_read.keys.join(", ");
+        let resumed = [Value::Text("some/node".into())];
 
-        let (id_sql, id_params) = node_ids_sql(&q);
-        let (row_sql, row_params) = nodes_sql(&q, None, None);
+        for after in [None, Some(&resumed[..])] {
+            let (id_sql, id_params) = id_read.chunk_sql(after, 5);
+            let (row_sql, row_params) = row_read.chunk_sql(after, 5);
 
-        let id_tail = id_sql
-            .strip_prefix(&format!("SELECT {NODE_ID_COLUMN} FROM nodes"))
-            .expect("the id read selects the id column and nothing else");
-        let row_tail = row_sql
-            .strip_prefix(&format!("SELECT {NODE_COLUMNS} FROM nodes"))
-            .expect("the row read selects the full column set");
-        assert_eq!(
-            id_tail, row_tail,
-            "the id read must carry the row read's predicates and ordering verbatim"
-        );
-        assert_eq!(
-            format!("{id_params:?}"),
-            format!("{row_params:?}"),
-            "the id read must bind the row read's params verbatim"
-        );
+            let id_tail = id_sql
+                .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
+                .expect("the id read selects the id column and its keys, nothing else");
+            let row_tail = row_sql
+                .strip_prefix(&format!("SELECT {NODE_COLUMNS}, {keys} FROM nodes"))
+                .expect("the row read selects the full column set");
+            assert_eq!(
+                id_tail, row_tail,
+                "the id read must carry the row read's predicates and ordering verbatim"
+            );
+            assert_eq!(
+                format!("{id_params:?}"),
+                format!("{row_params:?}"),
+                "the id read must bind the row read's params verbatim"
+            );
+        }
     }
 
     /// The id-only projection must survive TRAIT DISPATCH, not merely exist as
@@ -1310,9 +1485,11 @@ mod tests {
             .expect("a SELECT over one table")
             .0;
         // Equality, never a substring: `NODE_COLUMNS` CONTAINS `node_id`, so a
-        // containment check would pass on the hydrating default.
+        // containment check would pass on the hydrating default. A scoped HEAD
+        // read keys on `node_id` alone, so that is the whole projection.
         assert_eq!(
-            projection, NODE_ID_COLUMN,
+            projection,
+            format!("{NODE_ID_COLUMN}, node_id"),
             "trait-dispatched node_ids must project the id column, not {NODE_COLUMNS}"
         );
     }
@@ -1492,6 +1669,7 @@ mod tests {
             display_name: "labelled".into(),
             latest_version: hylla_model::Snapshot::committed(1).expect("committed"),
             split_label: Some(label.clone()),
+            structural_only: false,
         };
         storage
             .upsert_artifact(&artifact, &meta)
@@ -1500,6 +1678,76 @@ mod tests {
         assert_eq!(storage.get_artifact(&artifact).await.expect("get"), meta);
         let listed = storage.list_artifacts().await.expect("list");
         assert!(listed.contains(&(artifact.clone(), meta)), "{listed:?}");
+    }
+
+    /// The structural-only label (DL-320 item 4) round-trips on a node through
+    /// apply and both read paths, and on the artifact through upsert, get and
+    /// list; an unlabelled node beside it reads back unlabelled.
+    #[tokio::test]
+    async fn structural_only_labels_round_trip_on_nodes_and_on_the_artifact() {
+        let storage = store().await;
+        let artifact = artifact();
+        let embedded = make_node(&artifact, "embedded", 1);
+        let mut labelled = make_node(&artifact, "labelled", 1);
+        labelled.core.structural_only = true;
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![embedded.clone(), labelled.clone()],
+            ),
+        )
+        .await;
+        for node in [&embedded, &labelled] {
+            let got = storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .expect("get_node");
+            assert_eq!(&got, node);
+        }
+        let streamed: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect()
+            .await;
+        let flags: Vec<(String, bool)> = streamed
+            .iter()
+            .map(|n| (n.core.id.as_str().to_owned(), n.core.structural_only))
+            .collect();
+        assert!(
+            flags.contains(&(labelled.core.id.as_str().to_owned(), true))
+                && flags.contains(&(embedded.core.id.as_str().to_owned(), false)),
+            "the stream read lost a label: {flags:?}"
+        );
+
+        let meta = hylla_storage::ArtifactMeta {
+            display_name: "structural".into(),
+            latest_version: hylla_model::Snapshot::committed(1).expect("committed"),
+            split_label: None,
+            structural_only: true,
+        };
+        storage
+            .upsert_artifact(&artifact, &meta)
+            .await
+            .expect("upsert artifact");
+        assert_eq!(storage.get_artifact(&artifact).await.expect("get"), meta);
+        let listed = storage.list_artifacts().await.expect("list");
+        assert!(listed.contains(&(artifact.clone(), meta)), "{listed:?}");
+    }
+
+    /// A stored flag no writer makes fails loud instead of reading as either
+    /// answer.
+    #[test]
+    fn a_structural_only_value_other_than_zero_or_one_is_corrupt() {
+        assert!(!structural_only_from(0).expect("0"));
+        assert!(structural_only_from(1).expect("1"));
+        assert!(matches!(
+            structural_only_from(2),
+            Err(LibsqlError::CorruptRow(_))
+        ));
     }
 
     /// The acceptance test this unit exists for: a fixture well over 100
@@ -1568,6 +1816,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -2868,5 +3117,641 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nodes_stream_never_sees_another_tasks_open_revision() {
         a_read_never_sees_a_half_revised_node(RacingRead::Stream).await;
+    }
+
+    fn chunk(rows: u32) -> NonZeroU32 {
+        NonZeroU32::new(rows).expect("nonzero chunk")
+    }
+
+    /// Statements a drain of `rows` at `chunk_rows` issues: every full chunk,
+    /// then the short one that ends it — empty when the rows divide evenly.
+    fn statements_for(rows: usize, chunk_rows: u32) -> usize {
+        rows / chunk_rows as usize + 1
+    }
+
+    async fn drain<T: std::fmt::Debug>(
+        stream: BoxStream<'static, Result<T, LibsqlError>>,
+    ) -> Vec<T> {
+        stream
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("drain")
+    }
+
+    /// A stream whose chunks are smaller than the fixture yields exactly the
+    /// rows a page walk does, in the same order — at a chunk that does not
+    /// divide the rows, one that does (so the last chunk is empty), and one row
+    /// per chunk. The statement count proves the chunks were real: a single
+    /// statement would give the same rows.
+    #[tokio::test]
+    async fn a_stream_chunked_smaller_than_the_fixture_equals_the_drained_pages() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        const NODES: usize = 23;
+        let edges: Vec<Edge> = (0..11)
+            .map(|i| edge_between(&artifact, &format!("fn_{i}"), &format!("fn_{}", i + 1), 1))
+            .collect();
+        apply(
+            &storage,
+            ChangeSet {
+                edges: edges.clone(),
+                ..make_changeset(scope.clone(), make_many_nodes(&artifact, NODES, 1))
+            },
+        )
+        .await;
+        let node_q = NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let edge_q = EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+
+        let mut paged_nodes = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .nodes_page(node_q.clone(), chunk(5), after)
+                .await
+                .expect("node page");
+            paged_nodes.extend(page.items);
+            match page.next_cursor {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        let mut paged_edges = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .edges_page(edge_q.clone(), chunk(3), after)
+                .await
+                .expect("edge page");
+            paged_edges.extend(page.items);
+            match page.next_cursor {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(paged_nodes.len(), NODES, "the page walk reaches every node");
+        assert_eq!(paged_edges.len(), edges.len(), "and every edge");
+
+        for rows in [1, 4, 23] {
+            let _ = take_issued_statements();
+            let streamed = drain(storage.nodes_chunked(node_q.clone(), chunk(rows))).await;
+            assert_eq!(
+                take_issued_statements().len(),
+                statements_for(NODES, rows),
+                "chunk {rows}"
+            );
+            assert_eq!(streamed, paged_nodes, "nodes at chunk {rows}");
+
+            let _ = take_issued_statements();
+            let streamed = drain(storage.edges_chunked(edge_q.clone(), chunk(rows))).await;
+            assert_eq!(
+                take_issued_statements().len(),
+                statements_for(edges.len(), rows),
+                "chunk {rows}"
+            );
+            assert_eq!(streamed, paged_edges, "edges at chunk {rows}");
+        }
+    }
+
+    /// A range read selects several windows of one identity, all sharing its
+    /// id, so a chunk boundary inside that run must not drop the rest of it.
+    /// One row per chunk puts a boundary between every window.
+    ///
+    /// The unscoped read runs over the same ids in two scopes. The schema keys
+    /// a row by scope AND id, so nothing stops one id living in two scopes, and
+    /// only the scope columns in the stream key keep the second from being
+    /// skipped. The copy is raw SQL because `apply` derives the scope from the
+    /// node and would never write that shape.
+    #[tokio::test]
+    async fn a_chunked_history_stream_yields_every_window_of_every_identity() {
+        let storage = store().await;
+        let first = artifact();
+        let scope = Scope::Artifact(first.clone());
+        for band in 1..=4 {
+            let vs = Snapshot::committed(band).unwrap().value();
+            apply(
+                &storage,
+                make_changeset(scope.clone(), make_many_nodes(&first, 3, vs)),
+            )
+            .await;
+        }
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                     file_path, locator_json, version_start, version_end, enrichment_json,
+                     enrichment_status, review_due, review_pass, content, veracity,
+                     embedding_rejected, external_calls_json, split_label_json, structural_only)
+                 SELECT scope_kind, artifact_id, 'mirror', node_id, kind, name,
+                     file_path, locator_json, version_start, version_end, enrichment_json,
+                     enrichment_status, review_due, review_pass, content, veracity,
+                     embedding_rejected, external_calls_json, split_label_json, structural_only
+                 FROM nodes",
+                (),
+            )
+            .await
+            .expect("mirror every row into a second scope");
+        let history = |scope: Option<Scope>| NodeQuery {
+            scope,
+            snapshot: Some(SnapshotPredicate::AtOrAfter(
+                Snapshot::committed(1).unwrap(),
+            )),
+            ..Default::default()
+        };
+        let windows = |nodes: Vec<Node>| {
+            nodes
+                .into_iter()
+                .map(|n| {
+                    (
+                        n.core.id.as_str().to_owned(),
+                        n.version.version_start.value(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let scoped = Some(Scope::Artifact(first.clone()));
+        let whole =
+            windows(drain(storage.nodes_chunked(history(scoped.clone()), chunk(10_000))).await);
+        assert_eq!(whole.len(), 3 * 4, "one statement sees every window");
+        let one_by_one = windows(drain(storage.nodes_chunked(history(scoped), chunk(1))).await);
+        assert_eq!(one_by_one, whole, "scoped, one row per chunk");
+
+        let whole = windows(drain(storage.nodes_chunked(history(None), chunk(10_000))).await);
+        assert_eq!(whole.len(), 2 * 3 * 4, "both scopes, every window");
+        let one_by_one = windows(drain(storage.nodes_chunked(history(None), chunk(1))).await);
+        assert_eq!(one_by_one, whole, "unscoped, one row per chunk");
+    }
+
+    /// Walks every page of `q` at `limit` rows a page.
+    async fn node_page_walk(storage: &LibsqlStorage, q: &NodeQuery, limit: u32) -> Vec<Node> {
+        let mut out = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .nodes_page(q.clone(), chunk(limit), after)
+                .await
+                .expect("node page");
+            out.extend(page.items);
+            match page.next_cursor {
+                Some(next) => after = Some(next),
+                None => return out,
+            }
+        }
+    }
+
+    /// Walks every page of `q` at `limit` rows a page.
+    async fn edge_page_walk(storage: &LibsqlStorage, q: &EdgeQuery, limit: u32) -> Vec<Edge> {
+        let mut out = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .edges_page(q.clone(), chunk(limit), after)
+                .await
+                .expect("edge page");
+            out.extend(page.items);
+            match page.next_cursor {
+                Some(next) => after = Some(next),
+                None => return out,
+            }
+        }
+    }
+
+    /// Copies every row of `table` into the `mirror` branch of the same
+    /// artifact, so one identity lives in two scopes. Raw SQL because `apply`
+    /// derives the scope from the row and would never write that shape.
+    async fn mirror_into_a_second_scope(storage: &LibsqlStorage, table: &str) {
+        let columns = column_list(storage, table).await;
+        let source = columns
+            .iter()
+            .map(|c| {
+                if c == "branch" {
+                    "'mirror'".to_owned()
+                } else {
+                    c.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        storage
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO {table} ({}) SELECT {source} FROM {table}",
+                    columns.join(", ")
+                ),
+                (),
+            )
+            .await
+            .expect("mirror every row into a second scope");
+    }
+
+    /// Four revisions of three nodes and two edges in one artifact, then the
+    /// same rows again in a second scope: every identity has four windows in
+    /// each of two scopes.
+    async fn two_scope_history(storage: &LibsqlStorage) {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        for band in 1..=4 {
+            let vs = Snapshot::committed(band).unwrap().value();
+            apply(
+                storage,
+                ChangeSet {
+                    edges: vec![
+                        edge_between(&artifact, "fn_0", "fn_1", vs),
+                        edge_between(&artifact, "fn_1", "fn_2", vs),
+                    ],
+                    ..make_changeset(scope.clone(), make_many_nodes(&artifact, 3, vs))
+                },
+            )
+            .await;
+        }
+        mirror_into_a_second_scope(storage, "nodes").await;
+        mirror_into_a_second_scope(storage, "edges").await;
+    }
+
+    fn history_from_band_one() -> Option<SnapshotPredicate> {
+        Some(SnapshotPredicate::AtOrAfter(
+            Snapshot::committed(1).unwrap(),
+        ))
+    }
+
+    fn edge_windows(edges: Vec<Edge>) -> Vec<(String, String, String, i64)> {
+        edges
+            .into_iter()
+            .map(|e| {
+                let Scope::Artifact(artifact) = &e.scope else {
+                    panic!("an artifact edge: {e:?}");
+                };
+                (
+                    artifact.branch.to_string(),
+                    e.from.as_str().to_owned(),
+                    e.to.as_str().to_owned(),
+                    e.version.version_start.value(),
+                )
+            })
+            .collect()
+    }
+
+    /// The edge half of the history stream: a chunk boundary between two
+    /// windows of one edge, or between one edge's two scopes, drops nothing.
+    #[tokio::test]
+    async fn a_chunked_history_edge_stream_yields_every_window_of_every_identity() {
+        let storage = store().await;
+        two_scope_history(&storage).await;
+        let history = |scope: Option<Scope>| EdgeQuery {
+            scope,
+            snapshot: history_from_band_one(),
+            ..Default::default()
+        };
+        let scoped = Some(Scope::Artifact(artifact()));
+        let whole = edge_windows(
+            drain(storage.edges_chunked(history(scoped.clone()), chunk(10_000))).await,
+        );
+        assert_eq!(whole.len(), 2 * 4, "one statement sees every window");
+        let one_by_one =
+            edge_windows(drain(storage.edges_chunked(history(scoped), chunk(1))).await);
+        assert_eq!(one_by_one, whole, "scoped, one row per chunk");
+
+        let whole = edge_windows(drain(storage.edges_chunked(history(None), chunk(10_000))).await);
+        assert_eq!(whole.len(), 2 * 2 * 4, "both scopes, every window");
+        let one_by_one = edge_windows(drain(storage.edges_chunked(history(None), chunk(1))).await);
+        assert_eq!(one_by_one, whole, "unscoped, one row per chunk");
+    }
+
+    /// A page walk of a history read returns every window, scoped and not, at
+    /// one row a page and at a size that splits a run of windows: the pages
+    /// resume on every key the stream does, so they return what it returns.
+    #[tokio::test]
+    async fn a_history_page_walk_returns_every_window_of_every_identity() {
+        let storage = store().await;
+        two_scope_history(&storage).await;
+        for scope in [Some(Scope::Artifact(artifact())), None] {
+            let scopes = if scope.is_some() { 1 } else { 2 };
+            let node_q = NodeQuery {
+                scope: scope.clone(),
+                snapshot: history_from_band_one(),
+                ..Default::default()
+            };
+            let edge_q = EdgeQuery {
+                scope: scope.clone(),
+                snapshot: history_from_band_one(),
+                ..Default::default()
+            };
+            let streamed_nodes = drain(storage.nodes_chunked(node_q.clone(), chunk(10_000))).await;
+            let streamed_edges = drain(storage.edges_chunked(edge_q.clone(), chunk(10_000))).await;
+            assert_eq!(streamed_nodes.len(), scopes * 3 * 4, "{scope:?}");
+            assert_eq!(streamed_edges.len(), scopes * 2 * 4, "{scope:?}");
+            for limit in [1, 3] {
+                assert_eq!(
+                    node_page_walk(&storage, &node_q, limit).await,
+                    streamed_nodes,
+                    "nodes, {scope:?}, {limit} a page"
+                );
+                assert_eq!(
+                    edge_page_walk(&storage, &edge_q, limit).await,
+                    streamed_edges,
+                    "edges, {scope:?}, {limit} a page"
+                );
+            }
+        }
+    }
+
+    /// A HEAD page's cursor names fewer keys than a history read orders by, so
+    /// handing it to one is refused rather than resumed from a position it
+    /// does not state.
+    #[tokio::test]
+    async fn a_cursor_from_a_differently_keyed_read_is_refused() {
+        let storage = store().await;
+        two_scope_history(&storage).await;
+        let scope = Some(Scope::Artifact(artifact()));
+        let head = NodeQuery {
+            scope: scope.clone(),
+            ..Default::default()
+        };
+        let cursor = storage
+            .nodes_page(head, chunk(1), None)
+            .await
+            .expect("head page")
+            .next_cursor
+            .expect("more than one node");
+        for q in [
+            NodeQuery {
+                scope: scope.clone(),
+                snapshot: history_from_band_one(),
+                ..Default::default()
+            },
+            NodeQuery::default(),
+        ] {
+            let refused = storage.nodes_page(q, chunk(1), Some(cursor.clone())).await;
+            assert!(
+                matches!(refused, Err(LibsqlError::CorruptRow(_))),
+                "{refused:?}"
+            );
+        }
+        let refused = storage
+            .edges_page(
+                EdgeQuery {
+                    scope,
+                    ..Default::default()
+                },
+                chunk(1),
+                Some(cursor),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(LibsqlError::CorruptRow(_))),
+            "a node cursor on an edge read: {refused:?}"
+        );
+    }
+
+    /// A chunked drain re-issues its statement once per chunk, so each chunk
+    /// must SEEK to its resume key in index order: a chunk that scanned and
+    /// sorted the table would make a drain quadratic — measured before the
+    /// unscoped keys took the primary key's order: 50k rows drained in 1.5 s,
+    /// 200k in 29 s. Every read shape, scoped or not, HEAD or history, nodes
+    /// or edges, is held to it; pages issue the same statement.
+    #[tokio::test]
+    async fn every_stream_chunk_seeks_its_index_without_sorting() {
+        let storage = store().await;
+        let mut reads = Vec::new();
+        for scope in [Some(Scope::Artifact(artifact())), None] {
+            let label = if scope.is_some() {
+                "scoped"
+            } else {
+                "unscoped"
+            };
+            for (window, snapshot) in [("head", None), ("history", history_from_band_one())] {
+                let node_q = NodeQuery {
+                    scope: scope.clone(),
+                    snapshot,
+                    ..Default::default()
+                };
+                let edge_q = EdgeQuery {
+                    scope: scope.clone(),
+                    snapshot,
+                    ..Default::default()
+                };
+                reads.push((
+                    format!("{label} nodes {window}"),
+                    node_keyset_read(&node_q, NODE_COLUMNS),
+                ));
+                reads.push((format!("{label} edges {window}"), edge_keyset_read(&edge_q)));
+            }
+        }
+        assert_eq!(reads.len(), 8);
+        for (name, read) in reads {
+            let after: Vec<Value> = read
+                .keys
+                .iter()
+                .map(|key| {
+                    if *key == "version_start" {
+                        Value::Integer(1)
+                    } else {
+                        Value::Text("k".into())
+                    }
+                })
+                .collect();
+            let (sql, params) = read.chunk_sql(Some(&after), 8);
+            let mut rows = storage
+                .conn
+                .query(&format!("EXPLAIN QUERY PLAN {sql}"), params)
+                .await
+                .expect("explain");
+            let mut plan = Vec::new();
+            while let Some(row) = rows.next().await.expect("plan row") {
+                plan.push(row.get::<String>(3).expect("plan detail"));
+            }
+            assert!(
+                plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+                "{name}: the chunk sorts instead of walking an index: {plan:?}"
+            );
+            assert!(
+                plan.iter().any(|step| step.starts_with("SEARCH")),
+                "{name}: the chunk scans instead of seeking: {plan:?}"
+            );
+        }
+    }
+
+    /// A HEAD stream yields each identity once even when a revision commits
+    /// between two of its chunks: the successor window shares the identity the
+    /// stream already passed. A revision AHEAD of the stream is read at its
+    /// new window, as any read after the commit would.
+    #[tokio::test]
+    async fn a_head_stream_yields_a_node_revised_between_chunks_once() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), make_many_nodes(&artifact, 3, 1)),
+        )
+        .await;
+        let mut stream = storage.nodes_chunked(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            chunk(1),
+        );
+        let first = stream.next().await.expect("first row").expect("decode");
+        assert_eq!(first.core.name, "fn_0");
+
+        apply(
+            &storage,
+            make_changeset(
+                scope,
+                vec![
+                    make_node(&artifact, "fn_0", 2),
+                    make_node(&artifact, "fn_2", 2),
+                ],
+            ),
+        )
+        .await;
+        let rest = drain(stream).await;
+        let seen: Vec<(String, i64)> = std::iter::once(first)
+            .chain(rest)
+            .map(|n| (n.core.name.to_string(), n.version.version_start.value()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![("fn_0".into(), 1), ("fn_1".into(), 1), ("fn_2".into(), 2)]
+        );
+    }
+
+    /// Nodes and edges written straight into the tables, cloned from one real
+    /// row each so every clone decodes: `count` of each, alternating between
+    /// the `main` and `mirror` branches so an unscoped read spans two scopes.
+    async fn corpus_of(storage: &LibsqlStorage, count: i64) {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            storage,
+            ChangeSet {
+                edges: vec![edge_between(&artifact, "fn_0", "fn_1", 1)],
+                ..make_changeset(scope, make_many_nodes(&artifact, 2, 1))
+            },
+        )
+        .await;
+        storage
+            .conn
+            .execute_batch(&format!(
+                "CREATE TEMP TABLE n(i INTEGER PRIMARY KEY);
+                 WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i < {last})
+                 INSERT INTO n SELECT i FROM c;
+                 CREATE TEMP TABLE seed_node AS SELECT * FROM nodes WHERE node_id LIKE '%/fn_0';
+                 CREATE TEMP TABLE seed_edge AS SELECT * FROM edges;
+                 DELETE FROM nodes; DELETE FROM edges;
+                 UPDATE seed_node SET node_id = replace(node_id, '/fn_0', '/g_');
+                 UPDATE seed_edge SET from_id = replace(from_id, '/fn_0', '/g_'),
+                                      to_id = replace(to_id, '/fn_1', '/h_');",
+                last = count - 1
+            ))
+            .await
+            .expect("scratch tables");
+        let node_columns = column_list(storage, "nodes").await;
+        let edge_columns = column_list(storage, "edges").await;
+        let pick = |columns: &[String], renamed: &[(&str, &str)]| {
+            columns
+                .iter()
+                .map(|c| {
+                    renamed
+                        .iter()
+                        .find(|(name, _)| name == c)
+                        .map_or_else(|| c.clone(), |(_, expr)| (*expr).to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let branch = "CASE WHEN n.i % 2 = 0 THEN 'main' ELSE 'mirror' END";
+        let node_id = "node_id || printf('%06d', n.i)";
+        let from_id = "from_id || printf('%06d', n.i)";
+        let to_id = "to_id || printf('%06d', n.i)";
+        storage
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO nodes ({}) SELECT {} FROM temp.seed_node, temp.n",
+                    node_columns.join(", "),
+                    pick(&node_columns, &[("branch", branch), ("node_id", node_id)])
+                ),
+                (),
+            )
+            .await
+            .expect("clone nodes");
+        storage
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO edges ({}) SELECT {} FROM temp.seed_edge, temp.n",
+                    edge_columns.join(", "),
+                    pick(
+                        &edge_columns,
+                        &[("branch", branch), ("from_id", from_id), ("to_id", to_id)]
+                    )
+                ),
+                (),
+            )
+            .await
+            .expect("clone edges");
+        storage
+            .conn
+            .execute_batch("ANALYZE")
+            .await
+            .expect("analyze");
+    }
+
+    async fn column_list(storage: &LibsqlStorage, table: &str) -> Vec<String> {
+        let mut rows = storage
+            .conn
+            .query(
+                &format!("SELECT name FROM pragma_table_info('{table}')"),
+                (),
+            )
+            .await
+            .expect("columns");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("column") {
+            out.push(row.get::<String>(0).expect("name"));
+        }
+        out
+    }
+
+    /// The measurement behind the unscoped stream's key order: drains an
+    /// unscoped HEAD read of nodes and of edges over a generated corpus and
+    /// prints rows, statements and wall time. Ignored because it measures; the
+    /// plan test is the guard.
+    #[tokio::test]
+    #[ignore = "measurement: run with --run-ignored only"]
+    async fn measure_unscoped_stream_cost_at_corpus_scale() {
+        let rows: i64 = std::env::var("HYLLA_MEASURE_ROWS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(50_000);
+        let storage = store().await;
+        corpus_of(&storage, rows).await;
+        let _ = take_issued_statements();
+        let started = std::time::Instant::now();
+        let nodes = drain(storage.nodes(NodeQuery::default())).await.len();
+        let node_time = started.elapsed();
+        let node_statements = take_issued_statements().len();
+        let started = std::time::Instant::now();
+        let edges = drain(storage.edges(EdgeQuery::default())).await.len();
+        let edge_time = started.elapsed();
+        let edge_statements = take_issued_statements().len();
+        println!(
+            "MEASURED rows={rows} nodes={nodes} statements={node_statements} time={node_time:?} \
+             | edges={edges} statements={edge_statements} time={edge_time:?}"
+        );
+        assert_eq!(nodes as i64, rows);
+        assert_eq!(edges as i64, rows);
     }
 }

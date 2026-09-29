@@ -16,6 +16,7 @@
 //! a `Storage`-shaped API.
 
 pub mod contract;
+pub mod data_compare;
 pub mod dev_route;
 pub mod fixture_server;
 pub mod fixtures;

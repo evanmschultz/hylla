@@ -1,0 +1,694 @@
+//! Notices: a terminal that needs the person, a long command that ended, a
+//! board question. The webview reports the event and what the person is
+//! looking at; this module reads the declared choices (`settings` row
+//! `notices`), decides where the notice goes, and sends it.
+//!
+//! The rules, from what comparable tools do:
+//! - no desktop notice for what the person is already looking at in the
+//!   focused window (iTerm2's "suppress alerts from active session", kitty's
+//!   `notify_on_cmd_finish unfocused`, Warp: "only if you are using a different
+//!   app");
+//! - the phone gets a notice when the desktop is not in use — screen locked, or
+//!   no input for the declared time (Slack's "when I'm not active on desktop") —
+//!   or when a phone is on the link, which is where the person is working;
+//! - a suppressed notice is never dropped: the webview still lists it in-app.
+//!
+//! A phone push goes to the declared `notify` sink, the one board questions use.
+//! Board questions themselves are pushed by `hylla serve`, which writes them, so
+//! the desktop never pushes one a second time.
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+use hylla_config::{Cascade, Layer, NotifyConfig};
+use hylla_mcp::notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
+use hylla_settings::{NoticeKind, Notices, SettingsDb};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::hylla::HyllaState;
+
+/// The event a tapped desktop notice arrives as, carrying its [`NoticeTarget`].
+pub const NOTICE_OPEN_EVENT: &str = "hylla:notice-open";
+
+/// What a tap on the notice opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NoticeTarget {
+    /// A terminal pane: the webview's tab and leaf, and the desktop session the
+    /// phone mirrors it by.
+    Terminal {
+        #[serde(rename = "tabId")]
+        tab_id: u64,
+        #[serde(rename = "leafId")]
+        leaf_id: u64,
+        session: Option<u32>,
+    },
+    /// A board question.
+    Question {
+        #[serde(rename = "questionId")]
+        question_id: String,
+    },
+}
+
+/// One event the webview saw.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoticeRequest {
+    pub kind: NoticeKind,
+    /// One line naming what happened.
+    pub title: String,
+    /// One line of context: the tab, the command and how long it ran.
+    pub body: String,
+    /// How long the command ran; required for a long command, refused otherwise.
+    pub duration_ms: Option<u64>,
+    pub target: NoticeTarget,
+    /// The Hylla window has keyboard focus.
+    pub window_focused: bool,
+    /// The person is looking at the target right now.
+    pub looking: bool,
+    /// The terminal is a private tab: its notice carries only fixed words and
+    /// never reaches the phone.
+    pub private: bool,
+}
+
+/// The words a private tab's notice carries. One file the webview reads too,
+/// so what it sends and what [`check`] admits cannot drift apart.
+const PRIVATE_WORDS_JSON: &str = include_str!("../../../src/modules/notices/private-words.json");
+
+#[derive(Debug, Deserialize)]
+struct PrivateWords {
+    attention: String,
+    long_command: String,
+}
+
+static PRIVATE_WORDS: std::sync::LazyLock<Result<PrivateWords, String>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(PRIVATE_WORDS_JSON).map_err(|e| e.to_string())
+    });
+
+/// The only words a private tab's notice may carry, by kind; `None` for a
+/// board question, which is never private.
+///
+/// # Errors
+/// [`NoticeRefusal::PrivateWords`] when the shipped words do not parse.
+pub fn private_title(kind: NoticeKind) -> Result<Option<&'static str>, NoticeRefusal> {
+    let words = PRIVATE_WORDS
+        .as_ref()
+        .map_err(|e| NoticeRefusal::PrivateWords(e.clone()))?;
+    Ok(match kind {
+        NoticeKind::Attention => Some(words.attention.as_str()),
+        NoticeKind::LongCommand => Some(words.long_command.as_str()),
+        NoticeKind::Question => None,
+    })
+}
+
+/// Where the notice went on the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopRoute {
+    /// A system notice, because Hylla is not the focused window.
+    System,
+    /// Hylla is focused but on something else: an in-app toast.
+    InApp,
+    /// The person is looking at it; listed in-app, already read.
+    Seen,
+    /// The desktop's choice for this kind is off; listed in-app only.
+    Off,
+    /// A command shorter than the desktop's declared time: not a notice.
+    Short,
+}
+
+/// What happened on the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneRoute {
+    /// Pushed to the declared sink.
+    Sent,
+    /// The desktop is in use and no phone is on the link.
+    DesktopInUse,
+    /// The phone's choice for this kind is off.
+    Off,
+    /// A command shorter than the phone's declared time.
+    Short,
+    /// A board question: `hylla serve` pushes it when it is asked.
+    ByBoard,
+    /// A private tab: nothing about it leaves this computer.
+    Private,
+    /// The `notify` sink is declared off.
+    SinkOff,
+    /// The push failed; `phone_error` says why.
+    Failed,
+}
+
+/// What [`hylla_notice_post`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeOutcome {
+    pub desktop: DesktopRoute,
+    pub phone: PhoneRoute,
+    pub phone_error: Option<String>,
+}
+
+/// What the desktop knows about the person at the moment of the event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Presence {
+    /// The screen is locked or there was no input for the declared time.
+    pub away: bool,
+    /// A phone is connected over the link.
+    pub phone_live: bool,
+}
+
+impl Presence {
+    /// Reads what the desktop measured: a locked screen is away at once, and
+    /// so is `idle_ms` of no input reaching `away_after_ms`.
+    #[must_use]
+    pub fn read(locked: bool, idle_ms: u64, away_after_ms: u64, phones_on_link: usize) -> Self {
+        Self {
+            away: locked || idle_ms >= away_after_ms,
+            phone_live: phones_on_link > 0,
+        }
+    }
+}
+
+/// Why a notice was refused before anything was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoticeRefusal {
+    EmptyTitle,
+    MultiLine { field: &'static str },
+    NoDuration,
+    StrayDuration,
+    PrivateText,
+    PrivateQuestion,
+    PrivateWords(String),
+    Missing,
+}
+
+impl std::fmt::Display for NoticeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyTitle => write!(f, "a notice needs a title"),
+            Self::MultiLine { field } => write!(f, "a notice's {field} must be one line"),
+            Self::NoDuration => write!(f, "a long command notice needs how long the command ran"),
+            Self::StrayDuration => write!(f, "only a long command notice carries a duration"),
+            Self::PrivateText => write!(
+                f,
+                "a private tab's notice carries only its fixed words, never a command"
+            ),
+            Self::PrivateQuestion => write!(f, "a board question is never private"),
+            Self::PrivateWords(e) => write!(f, "the private tab words do not parse: {e}"),
+            Self::Missing => write!(
+                f,
+                "The Notices setting is missing. Set it again in Settings."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NoticeRefusal {}
+
+fn one_line(field: &'static str, text: &str) -> Result<(), NoticeRefusal> {
+    if text.contains(['\n', '\r']) {
+        return Err(NoticeRefusal::MultiLine { field });
+    }
+    Ok(())
+}
+
+/// Refuses a request no route could send faithfully.
+///
+/// # Errors
+/// The first [`NoticeRefusal`] that applies.
+pub fn check(request: &NoticeRequest) -> Result<(), NoticeRefusal> {
+    if request.title.trim().is_empty() {
+        return Err(NoticeRefusal::EmptyTitle);
+    }
+    one_line("title", &request.title)?;
+    one_line("body", &request.body)?;
+    if request.private {
+        match private_title(request.kind)? {
+            None => return Err(NoticeRefusal::PrivateQuestion),
+            Some(fixed) if request.title != fixed || !request.body.is_empty() => {
+                return Err(NoticeRefusal::PrivateText);
+            }
+            Some(_) => {}
+        }
+    }
+    match (request.kind, request.duration_ms) {
+        (NoticeKind::LongCommand, None) => Err(NoticeRefusal::NoDuration),
+        (NoticeKind::LongCommand, Some(_)) | (_, None) => Ok(()),
+        (_, Some(_)) => Err(NoticeRefusal::StrayDuration),
+    }
+}
+
+fn long_enough(kind: NoticeKind, duration_ms: Option<u64>, threshold_ms: u64) -> bool {
+    kind != NoticeKind::LongCommand || duration_ms.is_some_and(|d| d >= threshold_ms)
+}
+
+/// Where `request` goes under `notices`, given what the desktop knows about
+/// the person. Pure: every rule the module doc names is decided here.
+#[must_use]
+pub fn decide(
+    notices: &Notices,
+    request: &NoticeRequest,
+    presence: Presence,
+) -> (DesktopRoute, PhoneRoute) {
+    let kind = request.kind;
+    let desktop = if !long_enough(
+        kind,
+        request.duration_ms,
+        notices.desktop.long_command_ms.get(),
+    ) {
+        DesktopRoute::Short
+    } else if !notices.desktop.wants(kind) {
+        DesktopRoute::Off
+    } else if request.window_focused && request.looking {
+        DesktopRoute::Seen
+    } else if request.window_focused {
+        DesktopRoute::InApp
+    } else {
+        DesktopRoute::System
+    };
+    let phone = if kind == NoticeKind::Question {
+        PhoneRoute::ByBoard
+    } else if request.private {
+        PhoneRoute::Private
+    } else if !long_enough(
+        kind,
+        request.duration_ms,
+        notices.phone.long_command_ms.get(),
+    ) {
+        PhoneRoute::Short
+    } else if !notices.phone.wants(kind) {
+        PhoneRoute::Off
+    } else if !(presence.away || presence.phone_live) {
+        PhoneRoute::DesktopInUse
+    } else {
+        PhoneRoute::Sent
+    };
+    (desktop, phone)
+}
+
+/// The `notify` sink as `hylla serve` resolves it: the shipped definition, the
+/// `settings.db` row, then this process's environment.
+async fn notify_config(settings: &SettingsDb) -> Result<NotifyConfig, String> {
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(hylla_config::NOTIFY_DEFAULTS_TOML).map_err(|e| e.to_string())?);
+    if let Some(row) = settings
+        .setting_get(hylla_config::NOTIFY_ROW)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        cascade.push(
+            hylla_config::component_layer([(hylla_config::NOTIFY_ROW.to_owned(), row.value)])
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    cascade.push(Layer::from_env());
+    hylla_config::resolve_notify_config(&cascade).map_err(|e| e.to_string())
+}
+
+/// Sends one push to the phone and says what happened. The text is the
+/// request's title and body on one line; the tap opens the terminal on the
+/// phone when this root declares a phone app and `shell_pid` still finds the
+/// shell the session runs. Without it the push goes with no tap target: the
+/// phone could not open that terminal anyway.
+pub async fn push_to_phone(
+    settings: &SettingsDb,
+    request: &NoticeRequest,
+    shell_pid: impl FnOnce(u32) -> Option<u32>,
+) -> (PhoneRoute, Option<String>) {
+    let heading = match request.kind {
+        NoticeKind::Attention => NotifyHeading::Attention,
+        NoticeKind::LongCommand => NotifyHeading::LongCommand,
+        NoticeKind::Question => return (PhoneRoute::ByBoard, None),
+    };
+    let failed = |e: String| {
+        log::error!("phone notice: {e}");
+        (PhoneRoute::Failed, Some(e))
+    };
+    let config = match notify_config(settings).await {
+        Ok(config) => config,
+        Err(e) => return failed(e),
+    };
+    let link = match settings.question_link().await {
+        Ok(link) => link,
+        Err(e) => return failed(e.to_string()),
+    };
+    let url = match (&request.target, link) {
+        (
+            NoticeTarget::Terminal {
+                session: Some(session),
+                ..
+            },
+            Some(link),
+        ) => match shell_pid(*session) {
+            Some(pid) => match hylla_mcp::notify::terminal_url(&link, *session, pid) {
+                Ok(url) => Some(url),
+                Err(e) => return failed(e.to_string()),
+            },
+            None => {
+                log::info!(
+                    "phone notice: session {session} is closed or not shared; sent with no tap target"
+                );
+                None
+            }
+        },
+        _ => None,
+    };
+    let text = if request.body.trim().is_empty() {
+        request.title.clone()
+    } else {
+        format!("{} · {}", request.title, request.body)
+    };
+    let push = match QuestionSummary::new(text, url) {
+        Ok(push) => push,
+        Err(e) => return failed(e.to_string()),
+    };
+    match hylla_mcp::notify::notify_push(&config, heading, &push).await {
+        Ok(NotifyReceipt::Sent { .. }) => (PhoneRoute::Sent, None),
+        Ok(NotifyReceipt::Disabled) => (PhoneRoute::SinkOff, None),
+        Err(e) => failed(e.to_string()),
+    }
+}
+
+/// The desktop's own read of whether the person is at it.
+fn presence(notices: &Notices) -> Presence {
+    let (locked, idle_ms) = locked_and_idle();
+    Presence::read(
+        locked,
+        idle_ms,
+        notices.away_after_ms.get(),
+        crate::modules::remote::live_connections().len(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn locked_and_idle() -> (bool, u64) {
+    (macos::screen_locked(), macos::idle_ms())
+}
+
+/// Only macOS is an MVP desktop; elsewhere the desktop always counts as in use,
+/// so the phone hears only while a phone is on the link.
+#[cfg(not(target_os = "macos"))]
+fn locked_and_idle() -> (bool, u64) {
+    (false, 0)
+}
+
+/// This run of the app, named in every notice it posts: macOS keeps notices
+/// across a restart, and a click must tell an earlier run's from this one's.
+static LAUNCH: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+
+/// This run of the app's name; see [`notice_id`].
+#[must_use]
+pub fn launch() -> &'static str {
+    &LAUNCH
+}
+
+/// A posted notice's identifier: this launch, then a fresh id. macOS keeps
+/// notices across a restart, so a click that finds no target can tell one from
+/// an earlier launch from one this launch let go.
+#[must_use]
+pub fn notice_id(launch: &str) -> String {
+    format!("{launch}.{}", uuid::Uuid::new_v4())
+}
+
+/// Why a clicked notice has nothing left to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LostReason {
+    /// Posted by an earlier run of the app.
+    EarlierLaunch,
+    /// One of the oldest, let go past the cap of notices kept.
+    TooOld,
+}
+
+/// The event a click on a notice with nothing left to open arrives as,
+/// carrying its [`LostReason`], so the person is told rather than left
+/// wondering why nothing opened.
+pub const NOTICE_LOST_EVENT: &str = "hylla:notice-lost";
+
+/// Why a clicked notice `id` has no target left.
+#[must_use]
+pub fn why_no_target(id: &str, launch: &str) -> LostReason {
+    match id.strip_prefix(launch) {
+        Some(rest) if rest.starts_with('.') => LostReason::TooOld,
+        _ => LostReason::EarlierLaunch,
+    }
+}
+
+/// The shell desktop session `session` runs, when a phone can mirror that
+/// session: the phone's tap names both, so an id handed to another shell since
+/// is refused on the phone rather than opened.
+fn shell_pid_of(session: u32) -> Option<u32> {
+    crate::modules::pty::desktop_sessions()
+        .into_iter()
+        .find(|s| s.id == session)
+        .map(|s| s.shell_pid)
+        .filter(|&pid| pid != 0)
+}
+
+/// Posted desktop notices a click can still reach, oldest first, so a click
+/// opens its own target and the map stays bounded. A notice with no target
+/// (`None`) only brings the app forward.
+#[derive(Debug)]
+pub struct Targets {
+    entries: std::collections::VecDeque<Posted>,
+    cap: usize,
+}
+
+#[derive(Debug)]
+struct Posted {
+    id: String,
+    target: Option<NoticeTarget>,
+    /// macOS said it reached Notification Center.
+    delivered: bool,
+}
+
+impl Targets {
+    #[must_use]
+    pub const fn new(cap: usize) -> Self {
+        Self {
+            entries: std::collections::VecDeque::new(),
+            cap,
+        }
+    }
+
+    /// Remembers `id`; past the cap the oldest goes, and the count evicted is
+    /// returned so the caller can say so.
+    pub fn insert(&mut self, id: String, target: Option<NoticeTarget>) -> usize {
+        self.entries.push_back(Posted {
+            id,
+            target,
+            delivered: false,
+        });
+        let over = self.entries.len().saturating_sub(self.cap);
+        self.entries.drain(..over);
+        over
+    }
+
+    pub fn mark_delivered(&mut self, id: &str) {
+        if let Some(p) = self.entries.iter_mut().find(|p| p.id == id) {
+            p.delivered = true;
+        }
+    }
+
+    /// The target of a clicked notice, forgotten once taken: `None` when this
+    /// run never posted `id` or let it go, `Some(None)` for a notice that only
+    /// brings the app forward.
+    pub fn take(&mut self, id: &str) -> Option<Option<NoticeTarget>> {
+        let at = self.entries.iter().position(|p| p.id == id)?;
+        self.entries.remove(at).map(|p| p.target)
+    }
+
+    /// Forgets every notice macOS delivered that Notification Center no longer
+    /// shows: the person dismissed it, so no click can come. One not yet
+    /// delivered stays, since its absence says nothing. Returns the count.
+    pub fn prune(&mut self, still_shown: &std::collections::HashSet<String>) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|p| !p.delivered || still_shown.contains(&p.id));
+        before - self.entries.len()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Decides where `request` goes, shows it on the desktop when that is the
+/// route, and pushes it to the phone when that is. `show` is the desktop's
+/// system notice; `shell_pid` finds the shell a session runs, for the phone's
+/// tap target.
+///
+/// # Errors
+/// A refused request, a missing or unreadable Notices row, or a system notice
+/// that could not be shown.
+pub async fn deliver(
+    settings: &SettingsDb,
+    request: &NoticeRequest,
+    presence: impl FnOnce(&Notices) -> Presence,
+    show: impl FnOnce(&NoticeRequest) -> Result<(), String>,
+    shell_pid: impl FnOnce(u32) -> Option<u32>,
+) -> Result<NoticeOutcome, String> {
+    check(request).map_err(|e| e.to_string())?;
+    let notices = settings
+        .notices()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| NoticeRefusal::Missing.to_string())?;
+    let (desktop, phone) = decide(&notices, request, presence(&notices));
+    if desktop == DesktopRoute::System {
+        show(request)?;
+    }
+    let (phone, phone_error) = if phone == PhoneRoute::Sent {
+        push_to_phone(settings, request, shell_pid).await
+    } else {
+        (phone, None)
+    };
+    // Kinds and routes only: the text can name a command or a path.
+    log::info!(
+        "notices: {:?} went to desktop {desktop:?}, phone {phone:?}",
+        request.kind
+    );
+    Ok(NoticeOutcome {
+        desktop,
+        phone,
+        phone_error,
+    })
+}
+
+fn show_on_desktop(app: &tauri::AppHandle, request: &NoticeRequest) -> Result<(), String> {
+    system_notice(
+        app,
+        &request.title,
+        &request.body,
+        Some(request.target.clone()),
+    )
+}
+
+/// One system notice; a click opens `target`, or only brings the app forward.
+///
+/// On macOS every system notice the app shows goes through here, never the
+/// notification plugin: both post to one `NSUserNotificationCenter`, which
+/// holds one delegate, and the plugin's own would take the clicks meant for
+/// ours.
+#[cfg(target_os = "macos")]
+fn system_notice(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    target: Option<NoticeTarget>,
+) -> Result<(), String> {
+    macos::post(app, title, body, target)
+}
+
+/// Hears clicks on this app's system notices from launch, including notices an
+/// earlier run left in Notification Center. Call from app setup.
+#[cfg(target_os = "macos")]
+pub fn install(app: &tauri::AppHandle) {
+    macos::install(app);
+}
+
+/// Elsewhere the notification plugin posts, and a click only brings the app
+/// forward, so there is nothing to hear.
+#[cfg(not(target_os = "macos"))]
+pub fn install(_app: &tauri::AppHandle) {}
+
+#[cfg(not(target_os = "macos"))]
+fn system_notice(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    _target: Option<NoticeTarget>,
+) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
+/// A system notice outside the Notices choices: an agent's finished turn, a
+/// phone asking to pair. A click opens `target` when there is one.
+#[tauri::command]
+pub fn hylla_system_notice(
+    app: tauri::AppHandle,
+    title: String,
+    body: String,
+    target: Option<NoticeTarget>,
+) -> Result<(), String> {
+    if title.trim().is_empty() {
+        return Err(NoticeRefusal::EmptyTitle.to_string());
+    }
+    system_notice(&app, &title, &body, target)
+}
+
+/// The declared choices and what ships, so the settings page can show a
+/// missing row and offer the shipped one.
+#[derive(Debug, Serialize)]
+pub struct NoticesView {
+    pub notices: Option<Notices>,
+    pub shipped: Notices,
+}
+
+#[tauri::command]
+pub async fn hylla_notices_get(state: State<'_, HyllaState>) -> Result<NoticesView, String> {
+    Ok(NoticesView {
+        notices: state
+            .settings()
+            .notices()
+            .await
+            .map_err(|e| e.to_string())?,
+        shipped: hylla_settings::shipped_notices().map_err(|e| e.to_string())?,
+    })
+}
+
+/// The event every window hears after the choices change, so the main window
+/// re-reads them without a reload.
+pub const NOTICES_CHANGED_EVENT: &str = "hylla:notices-changed";
+
+#[tauri::command]
+pub async fn hylla_notices_set(
+    app: tauri::AppHandle,
+    state: State<'_, HyllaState>,
+    notices: Notices,
+) -> Result<(), String> {
+    state
+        .settings()
+        .notices_set(&notices)
+        .await
+        .map_err(|e| e.to_string())?;
+    use tauri::Emitter;
+    if let Err(e) = app.emit(NOTICES_CHANGED_EVENT, ()) {
+        log::error!("notices: saved, but the windows were not told: {e}");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn hylla_notice_post(
+    app: tauri::AppHandle,
+    state: State<'_, HyllaState>,
+    request: NoticeRequest,
+) -> Result<NoticeOutcome, String> {
+    deliver(
+        state.settings(),
+        &request,
+        presence,
+        |r| show_on_desktop(&app, r),
+        shell_pid_of,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests;

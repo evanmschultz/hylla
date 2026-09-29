@@ -11,7 +11,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use libsql::Value;
 use time::OffsetDateTime;
 
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::trust::normalize_abs_gated;
 use crate::{SealDriverError, SettingsDb, SettingsError, TrustDecision, TrustKind, util};
 
@@ -108,10 +108,12 @@ impl SettingsDb {
     ) -> Result<bool, SettingsError> {
         let canonical = normalize_abs_gated(path.as_ref())?;
         let params = vec![Value::Text(canonical.into_string())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn()
-                    .execute("DELETE FROM trust_requests WHERE path = ?1", params.clone())
+                self.conn().query(
+                    "DELETE FROM trust_requests WHERE path = ?1 RETURNING path",
+                    params.clone(),
+                )
             },
             |_| std::future::ready(()),
         )

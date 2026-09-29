@@ -29,6 +29,11 @@ export const CLOSE = {
   UNKNOWN_SESSION: 4004,
   /** The desktop is holding every phone off. Enrolment stands. */
   PAUSED: 4006,
+  /**
+   * The desktop's listener is restarting, as saving its phone settings does.
+   * Enrolment stands, and the phone dials again by itself.
+   */
+  RESTARTING: 4010,
   SESSION_ENDED: 1001,
   UNSUPPORTED: 1003,
 } as const;
@@ -65,6 +70,7 @@ export type CloseKind =
   | "dead-viewer"
   | "unknown-session"
   | "desktop-paused"
+  | "desktop-restarting"
   | "session-ended"
   | "unsupported"
   | "normal"
@@ -326,6 +332,8 @@ export function decodeClose(code: number, reason: string): CloseInfo {
         return "unknown-session";
       case CLOSE.PAUSED:
         return "desktop-paused";
+      case CLOSE.RESTARTING:
+        return "desktop-restarting";
       case CLOSE.SESSION_ENDED:
         return "session-ended";
       case CLOSE.UNSUPPORTED:

@@ -54,8 +54,14 @@ export async function scan(page: Page, include?: string): Promise<Result[]> {
 }
 
 /**
+ * The region a scan judges: a selector to include, or an include and an
+ * exclude. An excluded region is judged by a scan of its own, never dropped.
+ */
+export type Scope = string | { include?: string; exclude?: string };
+
+/**
  * WCAG 2.0–2.1 A/AA PLUS the 2.2 target-size floor — the broadest single
- * claim a scan here makes. Whole document unless `include` names a region.
+ * claim a scan here makes. Whole document unless `scope` names a region.
  *
  * `unjudged` is every node axe could NOT decide contrast for. Axe judges
  * contrast only for what is on screen, and reports the rest as incomplete
@@ -70,10 +76,15 @@ export async function scan(page: Page, include?: string): Promise<Result[]> {
  */
 export async function scanWithTargets(
   page: Page,
-  include?: string,
+  scope?: Scope,
 ): Promise<{ violations: Result[]; unjudged: string[]; glyphOnly: string[] }> {
   const builder = new AxeBuilder({ page }).withTags([...WCAG_TAGS, "wcag22aa"]);
+  const { include, exclude } =
+    typeof scope === "string"
+      ? { include: scope, exclude: undefined }
+      : (scope ?? {});
   if (include !== undefined) builder.include(include);
+  if (exclude !== undefined) builder.exclude(exclude);
   const { violations, incomplete } = await builder.analyze();
   const nodes = incomplete
     .filter((r) => r.id === "color-contrast")
@@ -90,11 +101,34 @@ export async function scanWithTargets(
 }
 
 /**
- * Grows the viewport to the page's full content height — the tallest
- * scrolling region included — so every node is on screen for the scan.
- * Width is kept: the layout under test is the one at this width.
+ * The tallest viewport one scan uses. Past it the browser's surface limits
+ * start to bite, so a taller page is scanned in slices.
  */
-export async function revealAll(page: Page): Promise<void> {
+export const MAX_PASS = 16_000;
+
+/** Slices overlap, so a line cut by a slice edge is whole in one of them. */
+const SLICE_OVERLAP = 200;
+
+type Scan = Awaited<ReturnType<typeof scanWithTargets>>;
+
+async function twoFrames(page: Page): Promise<void> {
+  // The resize or scroll handlers run, then the layout they cause.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      ),
+  );
+}
+
+/**
+ * Grows the viewport toward the page's full content height — the tallest
+ * scrolling region included — so every node is on screen for the scan. Width
+ * is kept: the layout under test is the one at this width. Returns the full
+ * height; above {@link MAX_PASS} the viewport stops there, and
+ * {@link scanRevealed} walks the rest in slices.
+ */
+export async function revealAll(page: Page): Promise<number> {
   const size = page.viewportSize();
   if (size === null) throw new Error("revealAll needs a fixed viewport");
   const height = await page.evaluate(() => {
@@ -103,6 +137,9 @@ export async function revealAll(page: Page): Promise<void> {
       const overflow = getComputedStyle(el).overflowY;
       if (overflow !== "auto" && overflow !== "scroll") continue;
       if (el.scrollHeight <= el.clientHeight) continue;
+      // A region nobody can see — in a closed <details>, say — is judged by
+      // no one and would only inflate the page.
+      if (!el.checkVisibility()) continue;
       const hidden = el.scrollHeight - el.clientHeight;
       tallest = Math.max(
         tallest,
@@ -111,18 +148,132 @@ export async function revealAll(page: Page): Promise<void> {
     }
     return tallest;
   });
-  // A bound on the walk, not a silent cap: a taller page fails loudly here.
-  if (height > 16_000) {
-    throw new Error(`page is ${height}px tall — too tall to scan in one pass`);
+  await page.setViewportSize({
+    width: size.width,
+    height: Math.min(height, MAX_PASS),
+  });
+  await twoFrames(page);
+  return height;
+}
+
+/**
+ * Scrolls the document and every scrolling region to `top`, each clamped to
+ * its own end. True while any of them still hides content below.
+ */
+async function scrollAllTo(page: Page, top: number): Promise<boolean> {
+  const more = await page.evaluate((to) => {
+    const scrollers = [
+      document.scrollingElement,
+      ...document.querySelectorAll<HTMLElement>("*"),
+    ].filter((el): el is Element => {
+      if (el === null || el.scrollHeight <= el.clientHeight) return false;
+      if (el === document.scrollingElement) return true;
+      if (!el.checkVisibility()) return false;
+      const overflow = getComputedStyle(el).overflowY;
+      return overflow === "auto" || overflow === "scroll";
+    });
+    let below = false;
+    for (const el of scrollers) {
+      el.scrollTop = Math.min(to, el.scrollHeight - el.clientHeight);
+      if (to + el.clientHeight < el.scrollHeight) below = true;
+    }
+    return below;
+  }, top);
+  await twoFrames(page);
+  return more;
+}
+
+/** One verdict from several slices of one page. */
+function mergeSlices(slices: readonly Scan[]): Scan {
+  const byRule = new Map<string, Result>();
+  for (const v of slices.flatMap((s) => s.violations)) {
+    const held = byRule.get(v.id);
+    if (held === undefined) {
+      byRule.set(v.id, { ...v, nodes: [...v.nodes] });
+      continue;
+    }
+    const seen = new Set(held.nodes.map((n) => n.target.join(" ")));
+    held.nodes.push(...v.nodes.filter((n) => !seen.has(n.target.join(" "))));
   }
-  await page.setViewportSize({ width: size.width, height });
-  // Two frames: the resize handlers run, then the layout they cause.
-  await page.evaluate(
-    () =>
-      new Promise<void>((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => done())),
-      ),
-  );
+  // Unjudged only if NO slice judged it: judged once is judged.
+  const unjudged = slices
+    .map((s) => s.unjudged)
+    .reduce((kept, next) => {
+      const there = new Set(next.map(targetOf));
+      return kept.filter((l) => there.has(targetOf(l)));
+    });
+  return {
+    violations: [...byRule.values()],
+    unjudged,
+    glyphOnly: [...new Set(slices.flatMap((s) => s.glyphOnly))],
+  };
+}
+
+/**
+ * {@link scanWithTargets} over the whole page: one pass when it fits
+ * {@link MAX_PASS}, else one per slice, merged. `onSlice` runs with each slice
+ * on screen, before it is scanned.
+ */
+export async function scanRevealed(
+  page: Page,
+  scope?: Scope,
+  onSlice: (slice: number, of: number) => Promise<void> = async () => {},
+): Promise<Scan> {
+  const height = await revealAll(page);
+  if (height <= MAX_PASS) {
+    await onSlice(1, 1);
+    return await scanWithTargets(page, scope);
+  }
+  const step = MAX_PASS - SLICE_OVERLAP;
+  const of = Math.ceil((height - SLICE_OVERLAP) / step);
+  const slices: Scan[] = [];
+  for (let top = 0; ; top += step) {
+    const more = await scrollAllTo(page, top);
+    await onSlice(slices.length + 1, of);
+    slices.push(await scanWithTargets(page, scope));
+    if (!more) break;
+    // A bound on the walk, not a silent cap: a page growing as it scrolls fails.
+    if (slices.length > of) {
+      throw new Error(`page kept growing past ${of} slices of ${step}px`);
+    }
+  }
+  await scrollAllTo(page, 0);
+  return mergeSlices(slices);
+}
+
+/**
+ * A region that scrolls SIDEWAYS, such as the phone's tab strip, judged
+ * across its whole width: a label cut by the strip's edge is one axe cannot
+ * judge, so the strip is scrolled through in slices and the slices merged.
+ */
+export async function scanSideways(
+  page: Page,
+  selector: string,
+  onSlice: (slice: number) => Promise<void> = async () => {},
+): Promise<Scan> {
+  const slices: Scan[] = [];
+  for (let left = 0; ; ) {
+    const at = await page.evaluate(
+      ([sel, x]) => {
+        const el = document.querySelector(sel);
+        if (el === null) throw new Error(`${sel} is not in the page`);
+        el.scrollLeft = x;
+        return {
+          width: el.clientWidth,
+          more: x + el.clientWidth < el.scrollWidth,
+        };
+      },
+      [selector, left] as const,
+    );
+    await twoFrames(page);
+    await onSlice(slices.length + 1);
+    slices.push(await scanWithTargets(page, selector));
+    if (!at.more) break;
+    // Half a strip per step: a label is whole in at least one slice.
+    left += Math.max(1, Math.floor(at.width / 2));
+    if (slices.length > 50) throw new Error(`${selector} never ended`);
+  }
+  return mergeSlices(slices);
 }
 
 /**
@@ -134,23 +285,149 @@ export async function judgePage(
   page: Page,
   testInfo: TestInfo,
   name: string,
-  include?: string,
+  scope?: Scope,
 ): Promise<void> {
-  await revealAll(page);
-  await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
-  const { violations, unjudged, glyphOnly } = await scanWithTargets(
-    page,
-    include,
-  );
+  const scan = await scanRevealed(page, scope, async (slice, of) => {
+    const shot = of === 1 ? name : `${name}-slice-${slice}-of-${of}`;
+    await page.screenshot({ path: testInfo.outputPath(`${shot}.png`) });
+  });
+  await assertJudged(page, testInfo, name, scan, JSON.stringify(scope ?? ""));
+}
+
+/** {@link judgePage} for a region that scrolls sideways; see {@link scanSideways}. */
+export async function judgeSideways(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+  selector: string,
+): Promise<void> {
+  const scan = await scanSideways(page, selector, async (slice) => {
+    await page.screenshot({
+      path: testInfo.outputPath(`${name}-slice-${slice}.png`),
+    });
+  });
+  await assertJudged(page, testInfo, name, scan, selector);
+}
+
+async function assertJudged(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+  { violations, unjudged, glyphOnly }: Scan,
+  region: string,
+): Promise<void> {
   await testInfo.attach(`axe-${name}.json`, {
     body: JSON.stringify({ violations, unjudged, glyphOnly }, null, 2),
     contentType: "application/json",
   });
   assertClean(
     violations,
-    `axe ${WCAG_TAGS.join(",")},wcag22aa on ${name}${include ? ` (${include})` : ""}`,
+    `axe ${WCAG_TAGS.join(",")},wcag22aa on ${name} (${region})`,
   );
-  expect(unjudged, `contrast axe could not judge on ${name}`).toEqual([]);
+  const covers =
+    unjudged.length === 0 ? [] : await coveredBy(page, unjudged.map(targetOf));
+  expect(
+    unjudged,
+    `contrast axe could not judge on ${name}; drawn over them:\n${covers.join("\n")}`,
+  ).toEqual([]);
+}
+
+/**
+ * Hides everything behind a full-screen, OPAQUE modal for the scan, and
+ * returns the undo. Axe counts a box under the modal that the text's box
+ * sticks out of as "partially overlapping" and gives up on contrast, though
+ * nothing under an opaque sheet can show through it. REFUSES a modal that is
+ * translucent or leaves any of the screen uncovered: then what is behind DOES
+ * show, and hiding it would hide a real contrast risk.
+ */
+export async function hideBehindOpaqueModal(
+  page: Page,
+  selector: string,
+): Promise<() => Promise<void>> {
+  const refusal = await page.evaluate((sel) => {
+    const modal = document.querySelector<HTMLElement>(sel);
+    if (modal === null) return `${sel} is not in the page`;
+    const bg = getComputedStyle(modal).backgroundColor;
+    const alpha = /rgba?\([^)]*,\s*([\d.]+)\s*\)$/.exec(bg)?.[1];
+    if (bg === "transparent" || (alpha !== undefined && Number(alpha) < 1)) {
+      return `${sel} is translucent (${bg}): what is behind it shows`;
+    }
+    const r = modal.getBoundingClientRect();
+    if (
+      r.left > 0 ||
+      r.top > 0 ||
+      r.right < window.innerWidth ||
+      r.bottom < window.innerHeight
+    ) {
+      return `${sel} leaves part of the screen uncovered`;
+    }
+    for (let el: HTMLElement = modal; el.parentElement; el = el.parentElement) {
+      for (const sibling of el.parentElement.children) {
+        if (sibling === el || !(sibling instanceof HTMLElement)) continue;
+        sibling.dataset.a11yHidden = "";
+      }
+    }
+    // A rule, not inline styles: a descendant that sets its own visibility
+    // (xterm does) would otherwise stay painted.
+    const style = document.createElement("style");
+    style.id = "a11y-hide-behind";
+    style.textContent =
+      "[data-a11y-hidden],[data-a11y-hidden] *{visibility:hidden!important}";
+    document.head.append(style);
+    return null;
+  }, selector);
+  if (refusal !== null) throw new Error(`hideBehindOpaqueModal: ${refusal}`);
+  return async () => {
+    await page.evaluate(() => {
+      document.getElementById("a11y-hide-behind")?.remove();
+      for (const el of document.querySelectorAll<HTMLElement>(
+        "[data-a11y-hidden]",
+      )) {
+        delete el.dataset.a11yHidden;
+      }
+    });
+  };
+}
+
+/** The selector an unjudged line starts with. */
+function targetOf(line: string): string {
+  return line.slice(0, line.indexOf(": "));
+}
+
+/**
+ * For each node, what paints over its corners and middle: axe gives up on a
+ * background when another element covers the text, and says only that.
+ */
+async function coveredBy(page: Page, selectors: string[]): Promise<string[]> {
+  return await page.evaluate((sels) => {
+    const describe = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      const cls = [...el.classList].slice(0, 4).join(".");
+      return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}${cls ? `.${cls}` : ""} @${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`;
+    };
+    return sels.map((sel) => {
+      const el = document.querySelector(sel);
+      if (el === null) return `${sel}: no longer in the page`;
+      const r = el.getBoundingClientRect();
+      const points = [
+        [r.left + 1, r.top + 1],
+        [r.right - 1, r.top + 1],
+        [r.left + 1, r.bottom - 1],
+        [r.right - 1, r.bottom - 1],
+        [(r.left + r.right) / 2, (r.top + r.bottom) / 2],
+      ];
+      // Above it or under it: axe gives up either way when a box that is not
+      // its own ancestor shares its pixels.
+      const over = new Set<string>();
+      for (const [x, y] of points) {
+        for (const hit of document.elementsFromPoint(x, y)) {
+          if (hit === el || el.contains(hit) || hit.contains(el)) continue;
+          over.add(describe(hit));
+        }
+      }
+      return `${describe(el)} <- ${[...over].join(" | ") || "nothing shares its pixels"}`;
+    });
+  }, selectors);
 }
 
 /**
@@ -281,8 +558,9 @@ export function paintedShadows(boxShadow: string): string[] {
   return topLevel(boxShadow).filter((shadow) => {
     const colour = /^(?:[a-z-]+\([^)]*\)|#[0-9a-f]+|[a-z]+)/i.exec(shadow);
     if (colour === null || colourAlpha(colour[0]) === 0) return false;
-    const lengths = [...shadow.slice(colour[0].length).matchAll(/-?[\d.]+px/g)]
-      .map((m) => Number.parseFloat(m[0]));
+    const lengths = [
+      ...shadow.slice(colour[0].length).matchAll(/-?[\d.]+px/g),
+    ].map((m) => Number.parseFloat(m[0]));
     return lengths.some((n) => n !== 0);
   });
 }
@@ -383,20 +661,25 @@ export async function selectionMark(
   selected: Locator,
   unselected: Locator,
 ): Promise<SelectionMark> {
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.evaluate(() =>
+    (document.activeElement as HTMLElement | null)?.blur(),
+  );
   await page.mouse.move(0, 0);
   const png = await strip.screenshot({ animations: "disabled" });
   const boxes = await Promise.all(
     [strip, selected, unselected].map(async (l) => {
       const box = await l.boundingBox();
-      if (box === null) throw new Error("selectionMark: an item is not laid out");
+      if (box === null)
+        throw new Error("selectionMark: an item is not laid out");
       return box;
     }),
   );
   return await page.evaluate(
     async ({ b64, boxes: [s, on, off] }) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const bmp = await createImageBitmap(
+        new Blob([bytes], { type: "image/png" }),
+      );
       const scale = bmp.width / s.width;
       const canvas = new OffscreenCanvas(bmp.width, bmp.height);
       const ctx = canvas.getContext("2d");
@@ -431,7 +714,8 @@ export async function selectionMark(
       };
       const offBand = band(off);
       const counts = new Map<string, number>();
-      for (const p of offBand) counts.set(p.join(","), (counts.get(p.join(",")) ?? 0) + 1);
+      for (const p of offBand)
+        counts.set(p.join(","), (counts.get(p.join(",")) ?? 0) + 1);
       const [top] = [...counts.entries()].sort((a, b) => b[1] - a[1]);
       if (top === undefined) throw new Error("selectionMark: empty band");
       const strip = top[0].split(",").map(Number);

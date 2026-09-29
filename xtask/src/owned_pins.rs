@@ -22,7 +22,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 /// The org that marks a git dependency as ours to keep current.
-const OWNED_ORG: &str = "hylla-io";
+pub(crate) const OWNED_ORG: &str = "hylla-io";
 
 /// How a git dependency selects its upstream commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,7 +412,7 @@ fn push_dep_kinds<'a>(table: &'a toml::Table, out: &mut Vec<&'a toml::Table>) {
 }
 
 /// The org segment of a git URL, for `https://`, `ssh://` and scp-style `git@host:org/repo`.
-fn url_org(url: &str) -> Option<&str> {
+pub(crate) fn url_org(url: &str) -> Option<&str> {
     let rest = url
         .split_once("://")
         .map(|(_, r)| r)

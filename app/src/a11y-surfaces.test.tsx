@@ -62,6 +62,28 @@ describe("the instrument", () => {
     rerender(<button type="button">Named</button>);
     await judge(container);
   });
+
+  it("fires on a field named only by its placeholder or title, and clears once labelled", async () => {
+    const { container, rerender } = render(
+      <main>
+        <input placeholder="Name" />
+        <textarea title="Notes" />
+      </main>,
+    );
+    await expect(judge(container)).rejects.toThrow(
+      /"unlabelled": \[\s*"input \\"Name\\"",\s*"textarea \\"Notes\\""/,
+    );
+    rerender(
+      <main>
+        <label>
+          Name <input placeholder="Name" />
+        </label>
+        <span id="notes">Notes</span>
+        <textarea aria-labelledby="notes" title="Notes" />
+      </main>,
+    );
+    await judge(container);
+  });
 });
 
 // ---------------------------------------------------------------- settings
@@ -131,7 +153,8 @@ function expectTabsWired(): void {
   });
 }
 
-describe("settings window shell", () => {
+// One axe pass per tab: well past the 5s default on a loaded machine.
+describe("settings window shell", { timeout: 60_000 }, () => {
   afterAll(unmockSections);
 
   for (const [embedded, mode] of [

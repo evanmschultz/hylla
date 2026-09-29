@@ -173,17 +173,43 @@ pub fn volume_owner_args(arch: &str, volume: &str) -> Vec<String> {
 }
 
 /// Linux cargo build output, kept across act runs so a push rebuilds only what changed. Hosted CI
-/// gets the same from `Swatinem/rust-cache`; without it every local Linux job compiles the whole
-/// dependency graph from nothing. Tests still all run: this caches compilation, never results.
+/// gets the dependency half of this from `Swatinem/rust-cache`; without it every local Linux job
+/// compiles the whole dependency graph from nothing. Tests still all run: this caches
+/// compilation, never results.
 ///
-/// **Only DEPENDENCIES may be reused from it.** Cargo hashes a path package's id relative to its
-/// workspace root and judges a path package fresh by file mtimes, so every checkout's build of
-/// our own crates lands under the same names, and a checkout whose sources are older than another
-/// checkout's build reuses that build — its job passes on code it does not contain. So before
-/// every job [`guarded_run`] removes every entry of ours, under [`TARGET_LOCK`] held until the
-/// run's last job ends, so no other checkout builds ours in between.
+/// **Our own crates are reused only by the pre-push hook's reused checkout, and only while a push
+/// holds it.** Cargo hashes a path package's id relative to its workspace root and judges it
+/// fresh by file mtimes, so every checkout's build of our crates lands under the same names, and a
+/// checkout whose sources are older than ANOTHER checkout's build reuses that build — its job
+/// passes on code it does not contain. Even ONE checkout is not safe from itself: act copies the
+/// tree when a job starts, cargo stamps a crate's build when its compile starts, and an edit made
+/// between the two is older than the build of the code before it. Only `prepush::REUSED_DIR`'s
+/// checkout rules that out: its push holds `prepush::REUSED_LOCK` throughout, and only git moves
+/// it, rewriting every changed file with the current time. So [`OWNER_FILE`] only ever names that
+/// checkout ([`claim`]); a job from any other checkout removes every entry of ours and clears the
+/// record, every job. All of it under [`TARGET_LOCK`], held until the run's last job ends, so no
+/// other checkout builds ours in between.
 pub const TARGET_VOLUME: &str = "hylla-lin-target";
 pub const TARGET_MOUNT: &str = "/act-cargo-target";
+/// Where every job builds: a directory inside [`TARGET_VOLUME`], never its root.
+///
+/// The root is where an xtask from before [`OWNER_FILE`] builds, and such an xtask neither reads
+/// nor updates the file, so a build of ours it left there would be trusted under whatever checkout
+/// the file names. None builds in here: everything here was built under the claim.
+pub const TARGET_SUBDIR: &str = "owned";
+/// The canonical host path of the reused pre-push checkout, when [`TARGET_SUBDIR`] holds only its
+/// builds of our crates. Absent or empty means unknown, which is never a match.
+pub const OWNER_FILE: &str = ".hylla-checkout";
+
+/// `CARGO_TARGET_DIR` inside a job container.
+pub fn target_dir() -> String {
+    format!("{TARGET_MOUNT}/{TARGET_SUBDIR}")
+}
+
+/// [`TARGET_SUBDIR`] as the maintenance containers see it.
+fn volume_target() -> String {
+    format!("{VOLUME_ROOT}/{TARGET_SUBDIR}")
+}
 /// Downloaded and extracted crates, kept for the same reason. It must sit at `CARGO_HOME/registry`
 /// because cargo has no setting for the registry alone, and a stable source path is also what lets
 /// the target volume's dependency artifacts stay fresh from one run to the next.
@@ -287,8 +313,145 @@ fn target_volume_args(arch: &str, stdin: bool, entrypoint: &str) -> Vec<String> 
 
 pub fn list_units_args(arch: &str) -> Vec<String> {
     let mut a = target_volume_args(arch, false, "find");
-    a.extend(unit_listing_args(VOLUME_ROOT));
+    a.extend(unit_listing_args(&volume_target()));
     a
+}
+
+/// Makes [`TARGET_SUBDIR`] exist and belong to `runner` — docker creates nothing inside a volume,
+/// and a root-owned one would fail the job's build with `EACCES` — then prints [`OWNER_FILE`], or
+/// nothing when there is none.
+pub fn read_owner_args(arch: &str) -> Vec<String> {
+    let (dir, file) = (volume_target(), format!("{}/{OWNER_FILE}", volume_target()));
+    let mut a = target_volume_args(arch, false, "sh");
+    a.push("-c".to_owned());
+    a.push(format!(
+        "mkdir -p {dir} && chown {RUNNER_IDS} {dir} && if [ -f {file} ]; then cat {file}; fi"
+    ));
+    a
+}
+
+/// Writes [`OWNER_FILE`] from stdin, byte for byte.
+pub fn write_owner_args(arch: &str) -> Vec<String> {
+    let mut a = target_volume_args(arch, true, "tee");
+    a.push(format!("{}/{OWNER_FILE}", volume_target()));
+    a
+}
+
+/// What a job may reuse from [`TARGET_VOLUME`], settled before it runs.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// The reused pre-push checkout built what is there; cargo's own freshness check decides
+    /// what rebuilds.
+    Reused,
+    /// The reused pre-push checkout found builds of ours it cannot vouch for and removed this
+    /// many entries; the record now names it.
+    Cleaned(usize),
+    /// A checkout that never reuses: this many entries of ours were removed, and the record
+    /// names no checkout.
+    Purged(usize),
+}
+
+/// Settles what the job from `here` may reuse, given the recorded owner. `reusable` is whether
+/// `here` is the reused pre-push checkout with a push holding it
+/// (`prepush::reused_checkout_in_use`).
+///
+/// A reusable checkout reuses on an exact match and otherwise cleans, then records itself: a
+/// missing record (a new volume, a `cargo clean`) or a garbled one costs a rebuild, a wrong match a
+/// false green. Any other checkout cleans every time and leaves NO record, since the reused
+/// checkout would otherwise trust builds this one leaves. `record(None)` clears it. Each record is
+/// written only after the clean succeeded and before the job builds, so it never names a checkout
+/// whose builds are not the only ones of ours there.
+pub fn claim(
+    owner: Option<&str>,
+    here: &str,
+    reusable: bool,
+    clean: impl FnOnce() -> Result<usize>,
+    record: impl FnOnce(Option<&str>) -> Result<()>,
+) -> Result<Claim> {
+    if !reusable {
+        let n = clean()?;
+        if owner.is_some() {
+            record(None).context("clearing the record of which checkout built the target")?;
+        }
+        return Ok(Claim::Purged(n));
+    }
+    if owner == Some(here) {
+        return Ok(Claim::Reused);
+    }
+    let n = clean()?;
+    record(Some(here)).context("recording which checkout the target now belongs to")?;
+    Ok(Claim::Cleaned(n))
+}
+
+/// The key [`OWNER_FILE`] holds for `root`: its canonical path, since one directory reached by
+/// two spellings is still one set of files.
+pub fn checkout_key(root: &Path) -> Result<String> {
+    let p = root
+        .canonicalize()
+        .with_context(|| format!("resolving {}", root.display()))?;
+    p.to_str()
+        .map(str::to_owned)
+        .with_context(|| format!("{} is not UTF-8", p.display()))
+}
+
+fn read_owner(docker: &Path, arch: &str) -> Result<Option<String>> {
+    let out = Command::new(docker)
+        .args(read_owner_args(arch))
+        .stdin(Stdio::null())
+        .output()
+        .context("running docker to read the target volume's owner")?;
+    if !out.status.success() {
+        bail!(
+            "`docker {}` exited {}: {}",
+            read_owner_args(arch).join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    Ok((!text.is_empty()).then_some(text))
+}
+
+fn write_owner(docker: &Path, arch: &str, here: &str) -> Result<()> {
+    let mut child = Command::new(docker)
+        .args(write_owner_args(arch))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .context("running docker to record the target volume's owner")?;
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().expect("stdin piped");
+        stdin
+            .write_all(here.as_bytes())
+            .context("handing the owner to docker")?;
+    }
+    let status = child.wait().context("waiting on docker")?;
+    if !status.success() {
+        bail!(
+            "`docker {}` exited {status}",
+            write_owner_args(arch).join(" ")
+        );
+    }
+    Ok(())
+}
+
+/// [`claim`] against the real volume. An empty record is no record ([`read_owner`]).
+fn claim_target(
+    docker: &Path,
+    root: &Path,
+    here: &str,
+    reusable: bool,
+    arch: &str,
+) -> Result<Claim> {
+    let owner = read_owner(docker, arch)?;
+    claim(
+        owner.as_deref(),
+        here,
+        reusable,
+        || clean_workspace_units(docker, root, arch),
+        |h| write_owner(docker, arch, h.unwrap_or("")),
+    )
 }
 
 /// Paths arrive NUL-separated on stdin: an argv would cap how many one run can remove.
@@ -423,7 +586,7 @@ pub fn workspace_units(
         .collect())
 }
 
-/// Removes every build entry of ours from [`TARGET_VOLUME`]; returns how many went.
+/// Removes every build entry of ours from [`TARGET_SUBDIR`]; returns how many went.
 fn clean_workspace_units(docker: &Path, root: &Path, arch: &str) -> Result<usize> {
     let lock = root.join("Cargo.lock");
     let keep = dependency_names(
@@ -446,7 +609,7 @@ fn clean_workspace_units(docker: &Path, root: &Path, arch: &str) -> Result<usize
     if doomed.is_empty() {
         return Ok(0);
     }
-    let inside = format!("{VOLUME_ROOT}/");
+    let inside = format!("{}/", volume_target());
     if let Some(p) = doomed
         .iter()
         .find(|p| !p.starts_with(&inside) || p.contains("/../"))
@@ -699,7 +862,7 @@ pub fn orphan_removal(listing: &str) -> Option<String> {
 fn guarded_run<J, Held>(
     jobs: &[J],
     lock: impl FnOnce() -> Result<Held>,
-    mut clean: impl FnMut(&J) -> Result<usize>,
+    mut clean: impl FnMut(&J) -> Result<Claim>,
     mut run: impl FnMut(&J, &Held) -> JobVerdict,
 ) -> Vec<JobVerdict> {
     let held = match lock() {
@@ -713,8 +876,22 @@ fn guarded_run<J, Held>(
     let verdicts = jobs
         .iter()
         .map(|j| match clean(j) {
-            Ok(n) => {
-                println!("act: removed {n} build entries of our own crates from {TARGET_VOLUME}");
+            Ok(c) => {
+                match c {
+                    Claim::Reused => println!(
+                        "act: {TARGET_VOLUME} holds this checkout's own build; cargo rebuilds \
+                         only what changed"
+                    ),
+                    Claim::Cleaned(n) => println!(
+                        "act: removed {n} build entries of our own crates from {TARGET_VOLUME}: \
+                         no record says this checkout built them"
+                    ),
+                    Claim::Purged(n) => println!(
+                        "act: removed {n} build entries of our own crates from {TARGET_VOLUME}: \
+                         only the pre-push hook's reused checkout keeps them, because cargo cannot \
+                         see an edit made to a working tree while a job runs"
+                    ),
+                }
                 run(j, &held)
             }
             Err(e) => JobVerdict::Fail(format!(
@@ -939,6 +1116,9 @@ pub fn act_args(
         // reporting red never does. Without this each job leaks a container and both volumes,
         // forever, on a host many agents share.
         "--rm",
+        // act re-resolves every image against the registry by default. [`RUNNER_IMAGE`] is a
+        // digest, so a present copy IS that image; an absent one is still pulled.
+        "--pull=false",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -950,7 +1130,7 @@ pub fn act_args(
     a.push("--env".to_owned());
     a.push(PNPM_STORE_ENV.to_owned());
     a.push("--env".to_owned());
-    a.push(format!("CARGO_TARGET_DIR={TARGET_MOUNT}"));
+    a.push(format!("CARGO_TARGET_DIR={}", target_dir()));
     a.push("--env".to_owned());
     a.push(format!("CARGO_HOME={CARGO_HOME}"));
     if let Some(n) = build_jobs {
@@ -1327,6 +1507,7 @@ fn run_jobs_with(root: &Path, p: &Programs, jobs: &[&Job]) -> Result<()> {
     let lock_wait = lock_wait((p.env)(LOCK_WAIT_ENV).as_deref())?;
     let arch = arch_from((p.env)(ARCH_ENV).as_deref());
     println!("\nact: {}", arch_note(&arch));
+    let here = checkout_key(root)?;
     let bridge = GitBridge::create(root, &crate::prepush::scratch_parent(root))?;
     if bridge.is_some() {
         println!(
@@ -1360,19 +1541,29 @@ fn run_jobs_with(root: &Path, p: &Programs, jobs: &[&Job]) -> Result<()> {
             build_jobs,
         )
     };
+    let reusable = std::cell::Cell::new(false);
     let verdicts = guarded_run(
         jobs,
         || {
-            let held = lock_target_volume(&target_lock_dir(&p.python, root)?, lock_wait)?;
+            let scratch = target_lock_dir(&p.python, root)?;
+            let held = lock_target_volume(&scratch, lock_wait)?;
             refuse_running_writers(&p.docker)?;
             // Under the lock too, so another run's chown container is never running when this
             // run looks for orphans, and read as one.
             hand_volumes_to_runner(&p.docker, &arch);
+            // Undecidable is the same answer as "not the reused checkout": a purge, which costs
+            // a rebuild and never a false green.
+            reusable.set(
+                crate::prepush::reused_checkout_in_use(&scratch, root).unwrap_or_else(|e| {
+                    println!("act: {e:#}; so this run keeps none of our crates' builds");
+                    false
+                }),
+            );
             Ok(held)
         },
         |j| {
             println!("\n\x1b[1m■ {} {}\x1b[0m", p.label, args_of(j).join(" "));
-            clean_workspace_units(&p.docker, root, &arch)
+            claim_target(&p.docker, root, &here, reusable.get(), &arch)
         },
         |j, held| {
             let mut c = p.act_command(&args_of(j));
@@ -1734,7 +1925,12 @@ mod tests {
                         .to_owned()
                 };
                 let target = env_of(&a, "CARGO_TARGET_DIR").expect("CARGO_TARGET_DIR");
-                assert_eq!(mount("hylla-lin-target"), target, "{a:?}");
+                // Inside the volume, never its root: see TARGET_SUBDIR.
+                assert_eq!(
+                    target,
+                    format!("{}/{TARGET_SUBDIR}", mount("hylla-lin-target")),
+                    "{a:?}"
+                );
                 let home = env_of(&a, "CARGO_HOME").expect("CARGO_HOME");
                 assert_eq!(
                     mount("hylla-cargo-reg"),
@@ -2168,7 +2364,7 @@ version = "0.0.0"
         assert_eq!(at("--platform"), "linux/arm64");
         assert_eq!(at("-v"), format!("{TARGET_VOLUME}:/t"));
         assert_eq!(at("--entrypoint"), "find");
-        assert_eq!(at(RUNNER_IMAGE), "/t");
+        assert_eq!(at(RUNNER_IMAGE), "/t/owned");
         let r = remove_units_args("linux/arm64");
         let at = |flag: &str| r[r.iter().position(|x| x == flag).unwrap() + 1].clone();
         assert!(r.contains(&"-i".to_owned()), "{r:?}");
@@ -2287,7 +2483,7 @@ version = "0.0.0"
             lock,
             |j| {
                 order.borrow_mut().push(("clean", *j, held.get()));
-                Ok(3)
+                Ok(Claim::Cleaned(3))
             },
             |j, g: &Recorded| {
                 assert_eq!(g.1, 7, "the job must be handed the guard the lock returned");
@@ -2319,7 +2515,7 @@ version = "0.0.0"
                 if *j == "a" {
                     bail!("docker gone")
                 }
-                Ok(0)
+                Ok(Claim::Reused)
             },
             |j, _| {
                 ran.borrow_mut().push((*j, held.get()));
@@ -2344,7 +2540,7 @@ version = "0.0.0"
             || -> Result<()> { bail!("lock file unwritable") },
             |_| {
                 cleaned.set(true);
-                Ok(0)
+                Ok(Claim::Cleaned(0))
             },
             |_, _| {
                 ran.set(true);
@@ -2440,7 +2636,8 @@ version = "0.0.0"
     /// and whether the REAL lock file is held at each step. The fake python answers `reap.py
     /// root` with `scratch` (refusing while `root.fails` exists, answering `root.answer`'s text
     /// while that does). docker's orphan listing fails while `ps.fails` exists, else prints the
-    /// file `ps`, plus the container named in `ctr` (`<pid> <name>`) while that pid lives. act
+    /// file `ps`, plus the container named in `ctr` (`<pid> <name>`) while that pid lives. The
+    /// volume's owner record is the file `owner`; writing it fails while `tee.fails` exists. act
     /// records whether its stdin IS the lock file, and its whole argv. Every declaration reads as
     /// undeclared.
     #[cfg(unix)]
@@ -2456,8 +2653,8 @@ version = "0.0.0"
     #[cfg(unix)]
     impl FakeHost {
         const OURS: [&str; 2] = [
-            "/t/debug/.fingerprint/hylla-model-0123456789abcdef",
-            "/t/debug/deps/libhylla_model-0123456789abcdef.rlib",
+            "/t/owned/debug/.fingerprint/hylla-model-0123456789abcdef",
+            "/t/owned/debug/deps/libhylla_model-0123456789abcdef.rlib",
         ];
 
         fn new(rm_exit: u8) -> Self {
@@ -2488,8 +2685,8 @@ version = "0.0.0"
             std::fs::write(
                 &listing,
                 format!(
-                    "{}\n/t/debug/.fingerprint/serde-fedcba9876543210\n{}\n\
-                     /t/debug/deps/libserde-fedcba9876543210.rlib\n",
+                    "{}\n/t/owned/debug/.fingerprint/serde-fedcba9876543210\n{}\n\
+                     /t/owned/debug/deps/libserde-fedcba9876543210.rlib\n",
                     Self::OURS[0],
                     Self::OURS[1]
                 ),
@@ -2534,6 +2731,12 @@ version = "0.0.0"
                      if kill -0 \"$pid\" 2>/dev/null; then echo \"c0ffee $name\"; fi; fi ;;\n\
                      *\" --entrypoint id \"*) echo 1001 ;;\n\
                      *\" --entrypoint chown \"*) echo \"chown {held}\" >> '{ev}' ;;\n\
+                     *\" --entrypoint sh \"*) echo \"owner {held}\" >> '{ev}'; \
+                     if [ -e '{base_s}/owner' ]; then cat '{base_s}/owner'; fi ;;\n\
+                     *\" --entrypoint tee \"*) cat > '{base_s}/owner.part'; \
+                     echo \"claim {held} $(cat '{base_s}/owner.part')\" >> '{ev}'; \
+                     if [ -e '{base_s}/tee.fails' ]; then exit 1; fi; \
+                     mv '{base_s}/owner.part' '{base_s}/owner' ;;\n\
                      *\" --entrypoint find \"*) echo \"find {held}\" >> '{ev}'; cat '{}' ;;\n\
                      *\" --entrypoint xargs \"*) echo \"rm {held} $(tr '\\000' ' ')\" >> '{ev}'; \
                      exit {rm_exit} ;;\n\
@@ -2592,6 +2795,20 @@ version = "0.0.0"
                 .collect()
         }
 
+        /// A checkout at the reused pre-push checkout's path under the fake scratch root, holding
+        /// what the fake root holds.
+        fn reused_root(&self) -> PathBuf {
+            let co = self
+                .lock
+                .parent()
+                .unwrap()
+                .join(crate::prepush::REUSED_DIR)
+                .join("checkout");
+            std::fs::create_dir_all(co.join(".git")).unwrap();
+            std::fs::copy(self.root.join("Cargo.lock"), co.join("Cargo.lock")).unwrap();
+            co
+        }
+
         /// The argv the fake act received, one entry per job it ran.
         fn act_argvs(&self) -> Vec<Vec<String>> {
             let all = std::fs::read_to_string(self.base.join("act.argv")).unwrap_or_default();
@@ -2627,26 +2844,209 @@ version = "0.0.0"
 
     /// The wiring, end to end through [`run_jobs`]'s own body: with the lock under the declared
     /// scratch root held throughout, the run looks for orphan writers and hands the volumes over
-    /// once, then every job cleans our entries (and only ours) and runs with the lock as stdin.
+    /// once. A job from a working tree removes our entries (and only ours) and clears the record,
+    /// every job, even when the record names that very tree. Every job runs with the lock as
+    /// stdin.
     #[cfg(unix)]
     #[test]
-    fn every_act_job_cleans_then_runs_under_the_scratch_root_lock() {
+    fn every_act_job_claims_then_runs_under_the_scratch_root_lock() {
         let h = FakeHost::new(0);
+        let here = checkout_key(&h.root).unwrap();
+        std::fs::write(h.base.join("owner"), &here).unwrap();
         let jobs = two_linux_jobs();
         run_jobs_with(&h.root, &h.programs, &jobs).unwrap();
         let rm = format!("rm held {} {}", FakeHost::OURS[0], FakeHost::OURS[1]);
         let mut want = vec!["ps held".to_owned()];
         want.extend(RUNNER_VOLUMES.iter().map(|_| "chown held".to_owned()));
-        for j in &jobs {
-            want.extend([
-                "find held".to_owned(),
-                rm.clone(),
-                format!("act held stdin-lock {}", j.name),
-            ]);
-        }
-        want.push("sweep".to_owned());
+        want.extend([
+            "owner held".to_owned(),
+            "find held".to_owned(),
+            rm.clone(),
+            "claim held".to_owned(),
+            format!("act held stdin-lock {}", jobs[0].name),
+            "owner held".to_owned(),
+            "find held".to_owned(),
+            rm,
+            format!("act held stdin-lock {}", jobs[1].name),
+            "sweep".to_owned(),
+        ]);
         assert_eq!(h.events(), want);
         assert_eq!(probe_lock(&h.lock), "free", "the run must release the lock");
+        assert_eq!(std::fs::read_to_string(h.base.join("owner")).unwrap(), "");
+    }
+
+    /// The reused pre-push checkout, while a push holds it: its first job cleans and records it,
+    /// every later job reuses, and the next run reuses too. The same directory with no push
+    /// holding it is a working tree like any other.
+    #[cfg(unix)]
+    #[test]
+    fn the_reused_checkout_keeps_its_build_only_while_a_push_holds_it() {
+        let h = FakeHost::new(0);
+        std::fs::write(h.base.join("owner"), "/some/other/checkout").unwrap();
+        let scratch = h.lock.parent().unwrap();
+        let jobs = two_linux_jobs();
+        let rm = format!("rm held {} {}", FakeHost::OURS[0], FakeHost::OURS[1]);
+
+        // No push has ever held it, so no lock of this test can linger into the check.
+        let co = h.reused_root();
+        run_jobs_with(&co, &h.programs, &jobs).unwrap();
+        let ev = h.events();
+        assert_eq!(ev.iter().filter(|l| **l == rm).count(), 2, "{ev:?}");
+        assert_eq!(std::fs::read_to_string(h.base.join("owner")).unwrap(), "");
+
+        let push = crate::prepush::ReusedCheckout::take(scratch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(push.path(), co);
+        let here = checkout_key(&co).unwrap();
+        std::fs::remove_file(&h.events).unwrap();
+        run_jobs_with(&co, &h.programs, &jobs).unwrap();
+        let mut want = vec!["ps held".to_owned()];
+        want.extend(RUNNER_VOLUMES.iter().map(|_| "chown held".to_owned()));
+        want.extend([
+            "owner held".to_owned(),
+            "find held".to_owned(),
+            rm,
+            format!("claim held {here}"),
+            format!("act held stdin-lock {}", jobs[0].name),
+            "owner held".to_owned(),
+            format!("act held stdin-lock {}", jobs[1].name),
+            "sweep".to_owned(),
+        ]);
+        assert_eq!(h.events(), want);
+        assert_eq!(std::fs::read_to_string(h.base.join("owner")).unwrap(), here);
+
+        std::fs::remove_file(&h.events).unwrap();
+        run_jobs_with(&co, &h.programs, &jobs).unwrap();
+        let ev = h.events();
+        assert!(
+            !ev.iter()
+                .any(|l| l.starts_with("find ") || l.starts_with("rm ") || l.starts_with("claim ")),
+            "{ev:?}"
+        );
+        drop(push);
+    }
+
+    /// A record that cannot be written or cleared fails the job unrun: running it would leave
+    /// builds of this checkout under a record naming another, which that other would trust.
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_that_cannot_be_recorded_fails_the_job_unrun() {
+        let h = FakeHost::new(0);
+        std::fs::write(h.base.join("tee.fails"), "").unwrap();
+        let push = crate::prepush::ReusedCheckout::take(h.lock.parent().unwrap())
+            .unwrap()
+            .unwrap();
+        let co = h.reused_root();
+        assert_eq!(push.path(), co);
+        let e = format!(
+            "{:#}",
+            run_jobs_with(&co, &h.programs, &two_linux_jobs()).unwrap_err()
+        );
+        assert!(e.contains("recording which checkout"), "{e}");
+        let ev = h.events();
+        assert!(!ev.iter().any(|l| l.starts_with("act ")), "{ev:?}");
+        assert!(!h.base.join("owner").exists());
+
+        // A working tree that cannot clear a record naming the reused checkout.
+        std::fs::remove_file(&h.events).unwrap();
+        let named = checkout_key(&co).unwrap();
+        std::fs::write(h.base.join("owner"), &named).unwrap();
+        let e = format!(
+            "{:#}",
+            run_jobs_with(&h.root, &h.programs, &two_linux_jobs()).unwrap_err()
+        );
+        assert!(e.contains("clearing the record"), "{e}");
+        let ev = h.events();
+        assert!(!ev.iter().any(|l| l.starts_with("act ")), "{ev:?}");
+        drop(push);
+    }
+
+    /// For the reused checkout only an exact match reuses: no record, another checkout, and a
+    /// record that differs by a byte all clean first and then record it. Any other checkout cleans
+    /// every time, the record naming itself included, and clears whatever record there is. A failed
+    /// clean records nothing.
+    #[test]
+    fn only_the_reused_checkout_the_volume_names_reuses_its_build() {
+        let here = "/v/hylla-prepush/checkout";
+        let run = |owner: Option<&str>, reusable: bool, clean_ok: bool| {
+            let recorded = std::cell::RefCell::new(None);
+            let r = claim(
+                owner,
+                here,
+                reusable,
+                || {
+                    if clean_ok {
+                        Ok(5)
+                    } else {
+                        bail!("docker gone")
+                    }
+                },
+                |h| {
+                    *recorded.borrow_mut() = Some(h.map(str::to_owned));
+                    Ok(())
+                },
+            );
+            (r.map_err(|e| e.to_string()), recorded.into_inner())
+        };
+        assert_eq!(run(Some(here), true, true), (Ok(Claim::Reused), None));
+        let others = [
+            Some(""),
+            Some("/v/hylla-prepush-abc/checkout"),
+            Some("/v/hylla-prepush/checkout\n"),
+            Some("/v/hylla-prepush/checkou"),
+        ];
+        for owner in std::iter::once(None).chain(others) {
+            assert_eq!(
+                run(owner, true, true),
+                (Ok(Claim::Cleaned(5)), Some(Some(here.to_owned()))),
+                "{owner:?}"
+            );
+            let (r, rec) = run(owner, true, false);
+            assert!(r.is_err() && rec.is_none(), "{owner:?}");
+        }
+        for owner in std::iter::once(Some(here)).chain(others) {
+            assert_eq!(
+                run(owner, false, true),
+                (Ok(Claim::Purged(5)), Some(None)),
+                "{owner:?}"
+            );
+            let (r, rec) = run(owner, false, false);
+            assert!(r.is_err() && rec.is_none(), "{owner:?}");
+        }
+        assert_eq!(run(None, false, true), (Ok(Claim::Purged(5)), None));
+    }
+
+    /// The owner record lives beside the builds it vouches for, is written as root from stdin, and
+    /// the read makes the build dir `runner`'s before any job writes it.
+    #[test]
+    fn the_owner_record_is_read_and_written_inside_the_target_dir() {
+        let r = read_owner_args("linux/arm64");
+        let at =
+            |a: &[String], flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+        assert_eq!(at(&r, "--user"), "0");
+        assert_eq!(at(&r, "-v"), format!("{TARGET_VOLUME}:/t"));
+        assert_eq!(at(&r, "--entrypoint"), "sh");
+        let script = r.last().unwrap();
+        assert!(script.contains("mkdir -p /t/owned"), "{script}");
+        assert!(
+            script.contains(&format!("chown {RUNNER_IDS} /t/owned")),
+            "{script}"
+        );
+        assert!(script.contains("cat /t/owned/.hylla-checkout"), "{script}");
+        let w = write_owner_args("linux/arm64");
+        assert!(w.contains(&"-i".to_owned()), "{w:?}");
+        assert_eq!(at(&w, "--entrypoint"), "tee");
+        assert_eq!(w.last().unwrap(), "/t/owned/.hylla-checkout");
+        assert_eq!(target_dir(), "/act-cargo-target/owned");
+    }
+
+    /// A pinned digest cannot move, so act must not re-resolve it against the registry each job.
+    #[test]
+    fn act_does_not_force_a_pull_of_the_pinned_image() {
+        let a = act_args(j("test"), "linux/arm64", None, None);
+        assert!(a.contains(&"--pull=false".to_owned()), "{a:?}");
+        assert!(!a.iter().any(|x| x == "-p" || x == "--pull"), "{a:?}");
     }
 
     /// A clean that fails fails every job, which then never runs: blocked, never a named skip.
@@ -3246,119 +3646,42 @@ version = "0.0.0"
         }
     }
 
-    /// The false green, reproduced with a real cargo, and closed by the real listing and
-    /// selection: two checkouts of one crate share a target dir, the second's code is WRONG and
-    /// its files are older than the first's build. Cargo reuses the first's build and the wrong
-    /// code passes; after the clean the same command compiles it and fails, while the dependency
-    /// standing in for a registry crate is still reused.
+    /// The false green, reproduced with a real cargo, and closed by [`claim`] over the real
+    /// listing and selection: two checkouts of one crate share a target dir, the second's code is
+    /// WRONG and its files are older than the first's build. Cargo reuses the first's build and
+    /// the wrong code passes; once the second checkout claims the dir the same command compiles it
+    /// and fails, while the dependency standing in for a registry crate is still reused. The
+    /// reused checkout's next run reuses its own build, and still rebuilds what it changes.
     #[test]
     fn another_checkouts_build_of_our_crate_cannot_pass_a_job() {
-        let d = tempfile::tempdir().unwrap();
-        let target = d.path().join("shared-target");
-        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        let checkout = |dir: &str, value: u32, age: Option<std::time::SystemTime>| {
-            let root = d.path().join(dir);
-            let files = [
-                (
-                    "Cargo.toml",
-                    "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
-                     [dependencies]\ncached = { path = \"cached\" }\n\n[workspace]\n"
-                        .to_owned(),
-                ),
-                (
-                    "src/lib.rs",
-                    format!(
-                        "pub fn v() -> u32 {{ cached::zero() + {value} }}\n\
-                         #[test]\nfn is_one() {{ assert_eq!(v(), 1); }}\n"
-                    ),
-                ),
-                (
-                    "cached/Cargo.toml",
-                    "[package]\nname = \"cached\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"
-                        .to_owned(),
-                ),
-                (
-                    "cached/src/lib.rs",
-                    "pub fn zero() -> u32 { 0 }\n".to_owned(),
-                ),
-            ];
-            for (rel, body) in files {
-                let p = root.join(rel);
-                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-                std::fs::write(&p, body).unwrap();
-                if let Some(t) = age {
-                    std::fs::File::options()
-                        .write(true)
-                        .open(&p)
-                        .unwrap()
-                        .set_modified(t)
-                        .unwrap();
-                }
-            }
-            root
-        };
-        let cargo_test = |root: &Path| {
-            Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
-                .args(["test", "--offline", "-v", "--target-dir"])
-                .arg(&target)
-                .current_dir(root)
-                .env_remove("CARGO_TARGET_DIR")
-                .output()
-                .unwrap()
-        };
-        let text = |o: &std::process::Output| {
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            )
-        };
-        let wrong = checkout("b", 2, Some(past));
-        let right = checkout("a", 1, None);
-
-        let o = cargo_test(&right);
-        assert!(
-            o.status.success(),
-            "the right checkout must pass: {}",
-            text(&o)
-        );
-        let o = cargo_test(&wrong);
-        assert!(
-            o.status.success(),
-            "PRECONDITION: cargo no longer reuses another checkout's build by mtime, so this test \
-             no longer reproduces the hazard; re-judge the clean: {}",
-            text(&o)
-        );
-
-        let listing = Command::new("find")
-            .args(unit_listing_args(target.to_str().unwrap()))
-            .output()
+        let p = CargoProbe::new();
+        // The wrong code is the reused pre-push checkout's, with a push holding it: the one
+        // checkout that ever reuses, so the one whose record another checkout could exploit.
+        let push = crate::prepush::ReusedCheckout::take(&p.scratch())
+            .unwrap()
             .unwrap();
-        assert!(listing.status.success(), "{listing:?}");
-        let doomed = workspace_units(
-            &String::from_utf8_lossy(&listing.stdout),
-            &names(&["cached"]),
-        )
-        .unwrap();
-        assert!(
-            doomed.iter().any(|p| p.contains("/.fingerprint/probe-")),
-            "{doomed:?}"
-        );
-        assert!(!doomed.iter().any(|p| p.contains("cached")), "{doomed:?}");
-        for p in &doomed {
-            let p = Path::new(p);
-            if p.is_dir() {
-                std::fs::remove_dir_all(p).unwrap();
-            } else {
-                std::fs::remove_file(p).unwrap();
-            }
-        }
+        let wrong = p.checkout(&push.path(), 2, Some(CargoProbe::past()));
+        let right = p.checkout(&p.dir("a"), 1, None);
 
-        let o = cargo_test(&wrong);
-        let out = text(&o);
+        assert_eq!(p.claim_for(&right), Claim::Purged(0));
+        let (ok, out) = p.cargo_test(&right);
+        assert!(ok, "the right checkout must pass: {out}");
+        let (ok, out) = p.cargo_test(&wrong);
         assert!(
-            !o.status.success(),
-            "the wrong checkout passed after the clean: {out}"
+            ok,
+            "PRECONDITION: cargo no longer reuses another checkout's build by mtime, so this test \
+             no longer reproduces the hazard; re-judge the claim: {out}"
+        );
+
+        // Another checkout: the right one's build of ours must go before the wrong one builds.
+        assert!(
+            matches!(p.claim_for(&wrong), Claim::Cleaned(n) if n > 0),
+            "the wrong checkout was handed the right one's build"
+        );
+        let (ok, out) = p.cargo_test(&wrong);
+        assert!(
+            !ok,
+            "the wrong checkout passed on another checkout's build: {out}"
         );
         assert!(out.contains("left: 2"), "{out}");
         assert!(out.contains("Compiling probe"), "{out}");
@@ -3366,5 +3689,196 @@ version = "0.0.0"
             out.contains("Fresh cached"),
             "the dependency must be reused: {out}"
         );
+
+        // The same checkout again: its own build is reused, and a change it makes is rebuilt.
+        assert_eq!(p.claim_for(&wrong), Claim::Reused);
+        let (_, out) = p.cargo_test(&wrong);
+        assert!(out.contains("Fresh probe"), "{out}");
+        p.write_lib(&wrong, 1, None);
+        assert_eq!(p.claim_for(&wrong), Claim::Reused);
+        let (ok, out) = p.cargo_test(&wrong);
+        assert!(ok, "the fixed code must pass: {out}");
+        assert!(out.contains("Compiling probe"), "{out}");
+        assert!(out.contains("Fresh cached"), "{out}");
+
+        // And back: the first checkout never runs on the second one's build, and leaves the
+        // reused checkout no record to trust its own build by.
+        assert!(matches!(p.claim_for(&right), Claim::Purged(n) if n > 0));
+        let (_, out) = p.cargo_test(&right);
+        assert!(out.contains("Compiling probe"), "{out}");
+        assert!(matches!(p.claim_for(&wrong), Claim::Cleaned(n) if n > 0));
+        drop(push);
+    }
+
+    /// The hazard a checkout meets from ITSELF: act copies the tree when the job starts, but cargo
+    /// stamps a crate's build when that crate's compile starts, which is later. An edit landing
+    /// between the two is older than a build of the code from before it, so cargo judges the
+    /// edited file fresh and reuses the old build. A working tree is edited while jobs run, so
+    /// every run from one purges our crates, its own included.
+    #[test]
+    fn a_working_tree_edited_after_the_act_copy_never_passes_on_its_own_stale_build() {
+        let p = CargoProbe::new();
+        let lane = p.checkout(&p.dir("lane"), 1, None);
+        assert_eq!(p.claim_for(&lane), Claim::Purged(0));
+        let (ok, out) = p.cargo_test(&lane);
+        assert!(ok, "the unedited tree must pass: {out}");
+
+        // Wrong code, stamped older than the build: the edit made during the last run.
+        p.write_lib(&lane, 2, Some(CargoProbe::past()));
+        let (ok, out) = p.cargo_test(&lane);
+        assert!(
+            ok,
+            "PRECONDITION: cargo no longer reuses a build newer than an edited file, so this test \
+             no longer reproduces the hazard; re-judge the claim: {out}"
+        );
+
+        assert!(matches!(p.claim_for(&lane), Claim::Purged(n) if n > 0));
+        let (ok, out) = p.cargo_test(&lane);
+        assert!(
+            !ok,
+            "a working tree passed on its own build from before an edit: {out}"
+        );
+        assert!(out.contains("left: 2"), "{out}");
+        assert!(out.contains("Compiling probe"), "{out}");
+    }
+
+    /// A crate `probe` over a path dependency `cached` that stands in for a registry crate, built
+    /// by a real cargo into ONE target dir every checkout shares, as the act volume is shared.
+    /// `is_one` passes only when `v()` is 1. The owner record is a file standing in for the one
+    /// in the volume.
+    struct CargoProbe {
+        d: tempfile::TempDir,
+        target: PathBuf,
+        record: PathBuf,
+    }
+
+    impl CargoProbe {
+        fn new() -> Self {
+            let d = tempfile::tempdir().unwrap();
+            let target = d.path().join("shared-target");
+            std::fs::create_dir_all(&target).unwrap();
+            let record = d.path().join("owner");
+            CargoProbe { d, target, record }
+        }
+
+        fn past() -> std::time::SystemTime {
+            std::time::SystemTime::now() - Duration::from_secs(3600)
+        }
+
+        fn dir(&self, name: &str) -> PathBuf {
+            self.d.path().join(name)
+        }
+
+        fn write(p: &Path, body: &str, age: Option<std::time::SystemTime>) {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+            if let Some(t) = age {
+                std::fs::File::options()
+                    .write(true)
+                    .open(p)
+                    .unwrap()
+                    .set_modified(t)
+                    .unwrap();
+            }
+        }
+
+        fn write_lib(&self, root: &Path, value: u32, age: Option<std::time::SystemTime>) {
+            Self::write(
+                &root.join("src/lib.rs"),
+                &format!(
+                    "pub fn v() -> u32 {{ cached::zero() + {value} }}\n\
+                     #[test]\nfn is_one() {{ assert_eq!(v(), 1); }}\n"
+                ),
+                age,
+            );
+        }
+
+        fn checkout(&self, root: &Path, value: u32, age: Option<std::time::SystemTime>) -> PathBuf {
+            Self::write(
+                &root.join("Cargo.toml"),
+                "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
+                 [dependencies]\ncached = { path = \"cached\" }\n\n[workspace]\n",
+                age,
+            );
+            self.write_lib(root, value, age);
+            Self::write(
+                &root.join("cached/Cargo.toml"),
+                "[package]\nname = \"cached\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+                age,
+            );
+            Self::write(
+                &root.join("cached/src/lib.rs"),
+                "pub fn zero() -> u32 { 0 }\n",
+                age,
+            );
+            root.to_path_buf()
+        }
+
+        /// Whether `cargo test` passed, and everything it printed.
+        fn cargo_test(&self, root: &Path) -> (bool, String) {
+            // Colour off: CI declares `CARGO_TERM_COLOR=always`, which splits "Compiling probe"
+            // with escape codes and hides the words this test reads.
+            let o = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
+                .args([
+                    "test",
+                    "--offline",
+                    "-v",
+                    "--color",
+                    "never",
+                    "--target-dir",
+                ])
+                .arg(&self.target)
+                .current_dir(root)
+                .env_remove("CARGO_TARGET_DIR")
+                .output()
+                .unwrap();
+            (
+                o.status.success(),
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+            )
+        }
+
+        /// The scratch root the reused pre-push checkout lives under.
+        fn scratch(&self) -> PathBuf {
+            self.dir("scratch")
+        }
+
+        /// The production decision over the real listing and selection.
+        fn claim_for(&self, root: &Path) -> Claim {
+            let owner = std::fs::read_to_string(&self.record)
+                .ok()
+                .filter(|o| !o.is_empty());
+            claim(
+                owner.as_deref(),
+                &checkout_key(root).unwrap(),
+                crate::prepush::reused_checkout_in_use(&self.scratch(), root).unwrap(),
+                || {
+                    let listing = Command::new("find")
+                        .args(unit_listing_args(self.target.to_str().unwrap()))
+                        .output()?;
+                    assert!(listing.status.success(), "{listing:?}");
+                    let doomed = workspace_units(
+                        &String::from_utf8_lossy(&listing.stdout),
+                        &names(&["cached"]),
+                    )?;
+                    assert!(!doomed.iter().any(|p| p.contains("cached")), "{doomed:?}");
+                    for p in &doomed {
+                        let p = Path::new(p);
+                        if p.is_dir() {
+                            std::fs::remove_dir_all(p)?;
+                        } else {
+                            std::fs::remove_file(p)?;
+                        }
+                    }
+                    Ok(doomed.len())
+                },
+                |h| Ok(std::fs::write(&self.record, h.unwrap_or(""))?),
+            )
+            .unwrap()
+        }
     }
 }

@@ -1436,7 +1436,44 @@ pub struct IngestReport {
     /// no file went that way, which is every ingest without the opt-in.
     #[serde(default)]
     pub plain_text: Option<PlainTextReport>,
+    /// Present when this ingest was declared structural-only (DL-320 item 4):
+    /// what the published graph lacks, in words a reader acts on. `None` on
+    /// every embedding ingest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_only: Option<StructuralOnlyReport>,
 }
+
+/// What a structural-only ingest owes its reader (DL-320 item 4): the graph
+/// has no embeddings and no summaries, and it says so before anyone searches
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructuralOnlyReport {
+    /// The warning, in words a reader acts on.
+    pub warning: String,
+}
+
+impl StructuralOnlyReport {
+    /// The report every structural-only ingest carries.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            warning: STRUCTURAL_ONLY_WARNING.to_owned(),
+        }
+    }
+}
+
+impl Default for StructuralOnlyReport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The one wording of the structural-only warning, shared by every surface
+/// that reports such an ingest.
+pub const STRUCTURAL_ONLY_WARNING: &str = "Structural-only ingest: no embeddings and no \
+     summaries were written. Vector search cannot find these nodes by meaning. Every node and \
+     the artifact are labelled `structural_only`. Ingest again with embeddings to make them \
+     searchable.";
 
 /// What an ingest owes a reader whose files were split as plain text (DL-386
 /// item 2): a loud warning that the result is weaker, the label its nodes
@@ -2018,6 +2055,7 @@ mod tests {
                 vec![Utf8PathBuf::from("notes.txt")],
                 800,
             )),
+            structural_only: Some(StructuralOnlyReport::new()),
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();
@@ -2028,10 +2066,15 @@ mod tests {
         old_wire.as_object_mut().unwrap().remove("content_splits");
         old_wire.as_object_mut().unwrap().remove("skip_list");
         old_wire.as_object_mut().unwrap().remove("plain_text");
+        old_wire.as_object_mut().unwrap().remove("structural_only");
         let old: IngestReport = serde_json::from_value(old_wire).unwrap();
         assert_eq!(
             old.plain_text, None,
             "an older report took no plain-text split"
+        );
+        assert_eq!(
+            old.structural_only, None,
+            "an older report came from an embedding ingest or a refusal"
         );
         assert_eq!(old.skip_list, SkipListReport::default());
         assert_eq!(old.embedding, EmbeddingRunReport::default());

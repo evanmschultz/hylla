@@ -4,10 +4,15 @@ import { initLaunchDir } from "@/lib/launchDir";
 import { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
 import { LinkDot, type LinkTone } from "@/lib/remote/LinkDot";
+import {
+  clearLinkNotices,
+  linkNotices,
+  onLinkNotices,
+} from "@/lib/remote/linkStatus";
 import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
-import * as React from "react";
 import { getName } from "@tauri-apps/api/app";
+import * as React from "react";
 import {
   type DialOptions,
   dialDesktop,
@@ -514,6 +519,7 @@ export function PhoneDesktop({
   // cannot act on.
   const offerReconnect = aliveOff !== null;
   const body = bodyOf(state);
+  const lost = React.useSyncExternalStore(onLinkNotices, linkNotices);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -576,6 +582,29 @@ export function PhoneDesktop({
               Reconnect
             </Button>
           ) : null}
+        </div>
+      ) : null}
+      {/* Stays through the link coming back: that is when the reader looks for
+          what they typed, so only they take it down. */}
+      {lost.length > 0 ? (
+        <div
+          role="alert"
+          data-tone="error"
+          className="flex shrink-0 items-center gap-2 border-destructive/40 border-t bg-destructive/15 px-3 py-1 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            {lost.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </div>
+          {/* 44 pt: the smallest target a finger hits reliably. */}
+          <Button
+            variant="outline"
+            className="h-11 min-w-11"
+            onClick={clearLinkNotices}
+          >
+            Dismiss
+          </Button>
         </div>
       ) : null}
       {App ? (

@@ -1,4 +1,4 @@
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WindowControls } from "@/components/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
@@ -117,7 +117,7 @@ const TABS: {
   },
   {
     id: "about",
-    label: "About",
+    label: "About & licences",
     icon: InformationCircleIcon,
     component: AboutSection,
   },
@@ -151,17 +151,9 @@ export function SettingsApp({
   );
   const init = usePreferencesStore((s) => s.init);
   const ActiveSection = VISIBLE_TABS.find((t) => t.id === active)?.component;
-  // One panel whose content follows the tab: every tab controls it, and it is
-  // named by the tab showing. Radix would point each tab at a panel of its own
-  // that this window never mounts.
   const ids = useId();
   const panelId = `${ids}-panel`;
   const tabId = (tab: SettingsTab) => `${ids}-tab-${tab}`;
-  const panel = (
-    <div role="tabpanel" id={panelId} aria-labelledby={tabId(active)}>
-      {ActiveSection && <ActiveSection />}
-    </div>
-  );
 
   useEffect(() => {
     void init();
@@ -196,16 +188,30 @@ export function SettingsApp({
     };
   }, [embedded]);
 
+  // One mounted panel whose content follows the tab, inside one Tabs root.
+  // Every tab controls THAT panel and it is named by the tab showing: Radix
+  // would point each tab at a panel of its own, and only the open one exists.
+  const panel = (
+    <TabsContent
+      value={active}
+      id={panelId}
+      aria-labelledby={tabId(active)}
+      className={PANEL_CLASS}
+    >
+      {ActiveSection && <ActiveSection />}
+    </TabsContent>
+  );
+
   if (embedded) {
     return (
-      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground select-none">
+      <Tabs
+        value={active}
+        onValueChange={(v) => setActive(v as SettingsTab)}
+        orientation="horizontal"
+        className="flex h-full min-h-0 flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
+      >
         <header className="flex h-12 shrink-0 items-center border-b border-border/60 bg-card/60 pr-14 pl-3">
-          <Tabs
-            value={active}
-            onValueChange={(v) => setActive(v as SettingsTab)}
-            orientation="horizontal"
-            className="min-w-0 flex-1 items-center"
-          >
+          <div className="flex min-w-0 flex-1 flex-col items-center">
             <TabsList className="h-8 max-w-full justify-start overflow-x-auto bg-muted/40 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {VISIBLE_TABS.map((t) => (
                 <TabsTrigger
@@ -221,29 +227,31 @@ export function SettingsApp({
                 </TabsTrigger>
               ))}
             </TabsList>
-          </Tabs>
+          </div>
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
           <ShippedDefaultsNotice />
           {panel}
         </main>
-      </div>
+      </Tabs>
     );
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground select-none">
+    <Tabs
+      value={active}
+      onValueChange={(v) => setActive(v as SettingsTab)}
+      orientation="horizontal"
+      className="flex h-screen flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
+    >
       <header
         data-tauri-drag-region
         className={`flex min-h-11 shrink-0 items-center border-b border-border/60 bg-card/60 py-1.5 ${
           IS_MAC ? "pr-3 pl-22" : "pr-0 pl-3"
         }`}
       >
-        <Tabs
-          value={active}
-          onValueChange={(v) => setActive(v as SettingsTab)}
-          orientation="horizontal"
-          className="min-w-0 flex-1 items-center"
+        <div
+          className="flex min-w-0 flex-1 flex-col items-center"
           data-tauri-drag-region
         >
           {/* Wraps rather than scrolls: a tab off the edge is a tab nobody finds. */}
@@ -262,7 +270,7 @@ export function SettingsApp({
               </TabsTrigger>
             ))}
           </TabsList>
-        </Tabs>
+        </div>
         {USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />}
       </header>
 
@@ -272,6 +280,10 @@ export function SettingsApp({
           {panel}
         </div>
       </main>
-    </div>
+    </Tabs>
   );
 }
+
+/** Sections set their own type sizes; the panel only adds a visible focus ring. */
+const PANEL_CLASS =
+  "flex-none rounded-md text-[length:inherit] focus-visible:ring-3 focus-visible:ring-ring/30";

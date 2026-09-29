@@ -607,6 +607,31 @@ impl RunSpec {
     }
 }
 
+/// Whether one drive logged its run's `run_started`. A caller accounting for a drive that returned
+/// an error needs this, because only a drive that started the run ended it: every error before
+/// `run_started` leaves the run as the drive found it.
+///
+/// It is the DRIVE's own account, never read back from the log, so another drive of the same run
+/// and the order event ids sort in cannot change it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunStart {
+    /// Refused before `run_started` was logged.
+    NotStarted,
+    /// This drive logged `run_started` as this event.
+    Started(EventId),
+    /// Logging `run_started` failed, so whether the log holds it is not known.
+    Unknown,
+}
+
+/// One drive's result together with whether it started its run.
+#[derive(Debug)]
+pub struct Driven {
+    /// Whether this drive logged `run_started`.
+    pub start: RunStart,
+    /// What [`Engine::run`] or [`Engine::resume`] returns.
+    pub result: Result<RunReport, EngineError>,
+}
+
 /// Terminal disposition of a workflow run (mirrors the harness
 /// success/failure/cancel split — infra errors are `Err(EngineError)`, run
 /// dispositions are `Ok(RunReport)`).
@@ -1023,6 +1048,22 @@ impl<S: AgentSpawner + 'static> Engine<S> {
     /// failures (cache io, event persist, invalid def); a failed/cancel run is a
     /// successful `Ok(RunReport)` with the matching [`RunStatus`].
     pub async fn run(&self, spec: RunSpec, cancel: CancelToken) -> Result<RunReport, EngineError> {
+        self.drive(spec, cancel).await.result
+    }
+
+    /// [`Self::run`], also reporting whether THIS drive logged the run's `run_started`.
+    pub async fn drive(&self, spec: RunSpec, cancel: CancelToken) -> Driven {
+        let mut start = RunStart::NotStarted;
+        let result = self.drive_inner(spec, cancel, &mut start).await;
+        Driven { start, result }
+    }
+
+    async fn drive_inner(
+        &self,
+        spec: RunSpec,
+        cancel: CancelToken,
+        start: &mut RunStart,
+    ) -> Result<RunReport, EngineError> {
         validate(&spec.definition).map_err(EngineError::Invalid)?;
         // W9-C rider: the ArtifactRef mandatory-non-empty invariant must hold at
         // the ENGINE door, before any step spawns — a spawner minting a lagom
@@ -1063,6 +1104,9 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             cancel,
         });
 
+        // A failed append may or may not have stored the row, so until it returns the drive
+        // cannot say whether it started the run.
+        *start = RunStart::Unknown;
         let run_started = ctx
             .emit_caused(
                 EventName::RunStarted,
@@ -1071,6 +1115,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
                 json!({ "content_hash": content_hash }),
             )
             .await?;
+        *start = RunStart::Started(run_started.clone());
 
         // A resumed run's first activations exist because of the resume event
         // itself, so they name it directly; a fresh run's name its start.
@@ -1187,6 +1232,35 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         answer: Value,
         cancel: CancelToken,
     ) -> Result<RunReport, EngineError> {
+        self.drive_resume(spec, gate, answer, cancel).await.result
+    }
+
+    /// [`Self::resume`], also reporting whether THIS drive logged the run's `run_started`. A
+    /// resume refused at the gate — including one that lost the answer to a concurrent resume —
+    /// reports [`RunStart::NotStarted`], whatever that other drive went on to log.
+    pub async fn drive_resume(
+        &self,
+        spec: RunSpec,
+        gate: &str,
+        answer: Value,
+        cancel: CancelToken,
+    ) -> Driven {
+        match self.answer_gate(&spec, gate, answer).await {
+            Ok(answered) => self.drive(spec.resumed_by(answered), cancel).await,
+            Err(refused) => Driven {
+                start: RunStart::NotStarted,
+                result: Err(refused),
+            },
+        }
+    }
+
+    /// Record `answer` at the waiting gate and settle it, returning the answer event.
+    async fn answer_gate(
+        &self,
+        spec: &RunSpec,
+        gate: &str,
+        answer: Value,
+    ) -> Result<EventId, EngineError> {
         validate(&spec.definition).map_err(EngineError::Invalid)?;
         let db = self.emitter.settings();
         let not_waiting = |state| EngineError::GateNotWaiting {
@@ -1243,7 +1317,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         {
             return Err(not_waiting("settled concurrently"));
         }
-        self.run(spec.resumed_by(answered.id), cancel).await
+        Ok(answered.id)
     }
 }
 
@@ -4942,6 +5016,114 @@ mod tests {
         let started = row_for(&rows, "step_started", "next");
         assert_eq!(started.caused_by.as_deref(), Some(answer.id.as_str()));
         row_for(&rows, "human_gate_waiting", "ask");
+    }
+
+    /// Two resumes race for one gate. Each drive reports only what IT did: the one whose answer
+    /// settled the gate started the run, under a `run_started` caused by its own answer; the one
+    /// that lost reports it never started, although the log now holds the winner's
+    /// `run_started`.
+    #[tokio::test]
+    async fn a_resume_that_loses_its_gate_to_another_reports_it_never_started() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+        let run_id = "run-gate-race";
+        let definition = gate_def(600_000, GateExpiry::Fail);
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
+        let first = engine
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+
+        let (a, b) = tokio::join!(
+            engine.drive_resume(
+                spec(run_id, definition.clone()),
+                "ask",
+                json!("from a"),
+                CancelToken::new()
+            ),
+            engine.drive_resume(
+                spec(run_id, definition),
+                "ask",
+                json!("from b"),
+                CancelToken::new()
+            ),
+        );
+        let (won, lost) = match (&a.start, &b.start) {
+            (RunStart::Started(_), RunStart::NotStarted) => (a, b),
+            (RunStart::NotStarted, RunStart::Started(_)) => (b, a),
+            other => panic!("exactly one drive starts the run: {other:?}"),
+        };
+        assert!(
+            matches!(lost.result, Err(EngineError::GateNotWaiting { .. })),
+            "{:?}",
+            lost.result
+        );
+        let report = won.result.expect("the winner drives the run");
+        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+        let RunStart::Started(started) = won.start else {
+            unreachable!("matched above")
+        };
+        let rows = all_rows(&db, run_id).await;
+        let logged = rows
+            .iter()
+            .find(|r| r.id == started.0)
+            .expect("the reported run_started is logged");
+        assert_eq!(logged.name, "run_started");
+        let settled = db
+            .gate_get(run_id, "ask")
+            .await
+            .expect("read the gate")
+            .expect("the gate row stays");
+        let answer = rows
+            .iter()
+            .find(|r| Some(r.id.as_str()) == logged.caused_by.as_deref())
+            .expect("the winner's run_started names its cause");
+        assert_eq!(answer.name, "human_gate_resumed");
+        assert_eq!(
+            Some(answer.id.as_str()),
+            settled.settled_event.as_deref(),
+            "the cause is the answer that settled the gate"
+        );
+    }
+
+    /// A drive whose `run_started` append fails cannot say whether the log holds it, and says
+    /// exactly that; a drive refused before the append says it never started.
+    #[tokio::test]
+    async fn a_drive_says_when_it_cannot_tell_whether_it_started() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+        let definition = gate_def(600_000, GateExpiry::Fail);
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let spawns = fake.spawns.clone();
+        let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
+
+        // The store refuses a cause that is not in the log, so the append fails.
+        let unlogged = spec("run-start-unknown", definition.clone())
+            .resumed_by(EventId("0000-not-in-the-log".to_owned()));
+        let driven = engine.drive(unlogged, CancelToken::new()).await;
+        assert_eq!(driven.start, RunStart::Unknown);
+        assert!(driven.result.is_err(), "{:?}", driven.result);
+        assert_eq!(spawns.load(Ordering::SeqCst), 0, "nothing ran");
+
+        let refused = engine
+            .drive_resume(
+                spec("run-never-suspended", definition),
+                "ask",
+                json!("an answer to no gate"),
+                CancelToken::new(),
+            )
+            .await;
+        assert_eq!(refused.start, RunStart::NotStarted);
+        assert!(
+            matches!(refused.result, Err(EngineError::GateNotWaiting { .. })),
+            "{:?}",
+            refused.result
+        );
     }
 
     /// THE ORACLE (b): a gate whose short declared timeout lapses unanswered

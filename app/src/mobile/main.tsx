@@ -1,3 +1,4 @@
+import "./phoneLayers.css";
 import "@xterm/xterm/css/xterm.css";
 import "../styles/globals.css";
 import "./phoneInputs.css";
@@ -6,8 +7,8 @@ import * as React from "react";
 import ReactDOM from "react-dom/client";
 import { MobileApp } from "./MobileApp";
 import { MobileShell } from "./MobileShell";
-import { QuestionLinks } from "./QuestionLinks";
 import { applyMobileTheme } from "./mobileTheme";
+import { QuestionLinks } from "./QuestionLinks";
 import { trackVisualViewport } from "./viewport";
 
 applyMobileTheme(document.documentElement);

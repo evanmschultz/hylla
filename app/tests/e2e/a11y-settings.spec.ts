@@ -1,16 +1,13 @@
 import { expect, type Page, test } from "@playwright/test";
 
-import {
-  answerCommands,
-  BACKEND,
-  SETTINGS_ROUTES,
-  settled,
-} from "./a11y-ipc";
+import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
 import {
   assertClean,
   hasVisibleIndicator,
   judgePage,
+  MAX_PASS,
   revealAll,
+  scanRevealed,
   scanWithTargets,
   selectionMark,
   tabStops,
@@ -124,19 +121,22 @@ function nativeAnswers(link: object, pairing: object): Record<string, unknown> {
   };
 }
 
-/** `ALL_SETTINGS_TABS` (`src/modules/settings/settingsSheet.ts`) and its labels. */
+/**
+ * `visibleSettingsTabs()` on the desktop (`src/modules/settings/settingsSheet.ts`)
+ * and their labels. Agents is hidden while the in-app chat is; the test below
+ * fails if the strip and this list ever part.
+ */
 const TABS = [
   ["general", "General"],
   ["editor", "Editor"],
   ["themes", "Themes"],
   ["shortcuts", "Shortcuts"],
   ["models", "Models"],
-  ["agents", "Agents"],
   ["harness", "Harnesses"],
   ["prompts", "Prompts"],
   ["pairing", "Pairing"],
   ["trust", "Trusted folders"],
-  ["about", "About"],
+  ["about", "About & licences"],
 ] as const;
 
 async function openSettings(
@@ -184,6 +184,12 @@ const ERRORS = '[role="alert"], [data-tone="error"]';
 test.describe("settings and pairing accessibility floor", () => {
   test.describe.configure({ timeout: 120_000 });
 
+  // A tab the strip shows and this list lacks is a tab no scan opens.
+  test("the scans cover every tab the strip shows", async ({ page }) => {
+    await openSettings(page, "general", "General");
+    await expect(page.getByRole("tab")).toHaveText(TABS.map(([, l]) => l));
+  });
+
   // Contrast is a property of the palette, and each mode draws its own: a pass
   // in one says nothing about the other.
   for (const scheme of ["light", "dark"] as const) {
@@ -196,7 +202,10 @@ test.describe("settings and pairing accessibility floor", () => {
         }, testInfo) => {
           await openSettings(page, tab, label);
           // The scan judges the working screen, not an error standing in for it.
-          await expect(page.locator(ERRORS)).toHaveCount(0);
+          // Polled as text, so a failure names the error drawn.
+          await expect
+            .poll(() => page.locator(ERRORS).allTextContents())
+            .toEqual([]);
           await judgePage(page, testInfo, `settings-${tab}-${scheme}`);
         });
       }
@@ -379,6 +388,50 @@ test.describe("settings and pairing accessibility floor", () => {
   });
 
   /**
+   * POSITIVE CONTROL ON THE SLICES. A page taller than one pass is judged in
+   * slices, so its bottom is judged only by a later one. A spacer makes the
+   * General tab that tall, and a grey line under it must be missed by the
+   * first pass alone and caught by the sliced scan. DOM-only, in the page.
+   */
+  test("the sliced scan reaches the bottom of a page taller than one pass", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "instrument control, not a rendering property — runs once",
+    );
+    await openSettings(page, "general", "General");
+    await page.evaluate((tall) => {
+      const panel = document.querySelector('[role="tabpanel"]');
+      if (panel === null) throw new Error("no tab panel");
+      const spacer = document.createElement("div");
+      spacer.style.height = `${tall}px`;
+      const line = document.createElement("p");
+      line.id = "a11y-slice-control";
+      line.textContent = "Planted low-contrast line";
+      line.style.cssText = "color:#c8c8c8;background:#ffffff;margin:0";
+      panel.append(spacer, line);
+    }, MAX_PASS * 1.5);
+    const planted = (r: { violations: { nodes: { target: unknown[] }[] }[] }) =>
+      r.violations
+        .flatMap((v) => v.nodes)
+        .some((n) => n.target.join(" ").includes("a11y-slice-control"));
+
+    const height = await revealAll(page);
+    expect(height).toBeGreaterThan(MAX_PASS);
+    await expect(page.locator("#a11y-slice-control")).not.toBeInViewport();
+    const firstPass = await scanWithTargets(page);
+    expect(planted(firstPass), "one pass judged the page's bottom").toBe(false);
+
+    let slices = 0;
+    const sliced = await scanRevealed(page, undefined, async (_, of) => {
+      slices = of;
+    });
+    expect(slices).toBeGreaterThan(1);
+    expect(planted(sliced), "the slices did not reach the bottom").toBe(true);
+  });
+
+  /**
    * POSITIVE CONTROL ON THE FOCUS CHECK the Tab walks rest on. Three planted
    * buttons, walked by Tab like any other stop: one whose focus draws
    * Tailwind's `ring-0` stack (zero shadows, the false green this check once
@@ -415,7 +468,10 @@ test.describe("settings and pairing accessibility floor", () => {
     const verdict = Object.fromEntries(
       ["a11y-ring-zero", "a11y-ring-same", "a11y-ring-real"].map((id) => {
         const stop = stops.find((s) => s.name === id);
-        return [id, stop === undefined ? "not reached" : hasVisibleIndicator(stop)];
+        return [
+          id,
+          stop === undefined ? "not reached" : hasVisibleIndicator(stop),
+        ];
       }),
     );
     expect(verdict, JSON.stringify(stops, null, 2)).toEqual({

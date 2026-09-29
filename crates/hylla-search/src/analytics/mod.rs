@@ -2,8 +2,9 @@
 //! ([`god_nodes`]), [`shortest_path`] lookup, one-call multi-hop
 //! [`neighbourhood`] subgraphs, whole-scope [`graph_stats`], concept groups
 //! ([`get_concept_group`] — a concept plus its `expresses` members, NOT
-//! topological detection), and the declared-weight graph projection
-//! topological detection runs over ([`community_projection`]).
+//! topological detection), the weighted graph projection
+//! ([`community_projection`]) and the topological detection run over it
+//! ([`communities()`]).
 //!
 //! Each submodule is a thin function over
 //! [`hylla_storage::Storage`]'s already-cursor-drained `nodes`/`edges`
@@ -11,6 +12,7 @@
 //! round-trip beyond what `Storage` already exposes, consistent with this
 //! crate's "thin projection" design documented at the crate root.
 
+pub mod communities;
 pub mod community_projection;
 pub mod concept_group;
 pub(crate) mod endpoint;
@@ -19,6 +21,7 @@ pub mod neighbourhood;
 pub mod shortest_path;
 pub mod stats;
 
+pub use communities::{Communities, Community, communities};
 pub use community_projection::{
     CommunityError, CommunityProjection, DroppedRows, EdgeKindWeights, WeightedEdge,
     community_projection,

@@ -35,7 +35,7 @@ const DRIFT_FINDING_NODE_KIND: &str = "deps.Finding";
 /// findings and SARIF-ingested findings are queryable by the identical
 /// [`cross_surface_findings`] JOIN without either crate depending on the
 /// other.
-const FLAGS_EDGE_KIND: &str = "flags";
+pub const FLAGS_EDGE_KIND: &str = "flags";
 
 /// The `algo_provenance` tag stamped on every `flags` edge this module
 /// writes — `<algo-name>@<semver>` per SPEC §4.1, so a later change to the
@@ -167,6 +167,7 @@ pub async fn land_drift_findings(
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,

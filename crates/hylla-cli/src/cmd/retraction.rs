@@ -466,6 +466,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -492,6 +493,7 @@ mod tests {
                 display_name: "retraction-cli".to_string(),
                 latest_version: Snapshot::committed(1).unwrap(),
                 split_label: None,
+                structural_only: false,
             },
         )
         .await

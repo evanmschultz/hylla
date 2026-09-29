@@ -369,7 +369,7 @@ impl SettingsDb {
         };
         match self.lock_budget() {
             // The budget's loop re-runs its closure whole; a read replays safely.
-            Some(budget) => crate::retry::open_with_lock_budget(budget, read).await,
+            Some(budget) => crate::retry::open_with_lock_budget(budget, |_| read()).await,
             None => read().await,
         }
     }

@@ -1484,6 +1484,7 @@ fn contract_concept_node(segment: &str, version: Snapshot) -> Node {
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -4731,6 +4732,7 @@ where
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
@@ -4776,6 +4778,7 @@ where
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
@@ -4828,6 +4831,7 @@ where
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
@@ -5023,6 +5027,7 @@ where
         display_name: "x".into(),
         latest_version: Snapshot::committed(1).expect("committed(1)"),
         split_label: None,
+        structural_only: false,
     };
     let err = store
         .upsert_artifact(&bad_ref, &meta)
@@ -5063,6 +5068,7 @@ where
         display_name: "keep".into(),
         latest_version: Snapshot::committed(1).expect("committed(1)"),
         split_label: None,
+        structural_only: false,
     };
     store
         .upsert_artifact(&good, &meta)
@@ -7540,6 +7546,7 @@ where
                 display_name: "Named".to_string(),
                 latest_version: Snapshot::committed(3).expect("c3"),
                 split_label: None,
+                structural_only: false,
             },
         )
         .await

@@ -125,8 +125,8 @@ impl WalHome {
 
     /// Every other process's log whose owner is gone, each now locked by this process.
     ///
-    /// A log whose lock is held by a live process is skipped. So is one that vanished mid-scan:
-    /// another starting process took it first.
+    /// A log whose lock is held by a live process is skipped. So is one another starting process
+    /// took first, whether it vanished before its lock file was opened here or after.
     ///
     /// # Errors
     /// [`WalHomeError::Io`] on a scan or lock failure; [`WalHomeError::Unlocked`] for a log that
@@ -155,15 +155,37 @@ impl WalHome {
                 }
                 Err(e) => return Err(io_err("open", &lock_path)(e)),
             };
-            match lock.try_lock() {
-                Ok(()) => out.push(Orphan { dir, _lock: lock }),
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Error(e)) => return Err(io_err("lock", &lock_path)(e)),
-            }
+            out.extend(take(dir, &lock_path, lock)?);
         }
         out.sort_by(|a, b| a.dir.cmp(&b.dir));
         Ok(out)
     }
+}
+
+/// `dir`'s log, locked through `lock` — a handle opened on its lock file — when its owner is gone.
+///
+/// The handle may have been opened just before another starting process, which had taken this
+/// log, released it: release unlinks the lock file before letting go of its lock, so a lock taken
+/// afterwards is on a file that no longer names the log, which is gone or someone else's. Only a
+/// lock on the file the path still names proves the log is this process's to replay.
+fn take(dir: PathBuf, lock_path: &Path, lock: File) -> Result<Option<Orphan>, WalHomeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(e)) => return Err(io_err("lock", lock_path)(e)),
+    }
+    let held = lock.metadata().map_err(io_err("stat", lock_path))?;
+    let named = match std::fs::metadata(lock_path) {
+        Ok(named) => named,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err("stat", lock_path)(e)),
+    };
+    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+        return Ok(None);
+    }
+    Ok(Some(Orphan { dir, _lock: lock }))
 }
 
 /// Removes a directory that must be empty. Gone already is fine; not empty is loud.
@@ -344,6 +366,47 @@ mod tests {
             orphan.release().unwrap();
         }
         assert!(!dead_dir.exists(), "gone once the stray file is");
+    }
+
+    /// Two processes starting at once: one opens a gone owner's lock file just before the other,
+    /// which took that log first, releases it. The lock that then comes free names no log.
+    #[test]
+    fn a_log_released_under_an_open_lock_handle_is_not_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let dead = WalHome::claim(root.path()).unwrap();
+        let dead_dir = dead.dir().to_path_buf();
+        drop(dead);
+        let lock_path = dead_dir.join(LOCK_FILE);
+        let first = WalHome::claim(root.path()).unwrap();
+        let [taken] = <[Orphan; 1]>::try_from(first.orphans().unwrap()).unwrap();
+
+        let opened_first = File::open(&lock_path).unwrap();
+        assert_eq!(taken.release().unwrap(), None);
+        assert!(!dead_dir.exists(), "precondition: the log is gone");
+        let late = take(dead_dir.clone(), &lock_path, opened_first).unwrap();
+        assert!(late.is_none(), "a released log was taken again");
+    }
+
+    /// The same race when release had to keep the log and put a new lock file back: the lock
+    /// that comes free is on the old file, and the log belongs to whoever locks the new one.
+    #[test]
+    fn a_log_whose_lock_file_was_replaced_is_not_taken_through_the_old_one() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(format!("{SESSION_PREFIX}x"));
+        std::fs::create_dir(&dir).unwrap();
+        let lock_path = dir.join(LOCK_FILE);
+        std::fs::write(&lock_path, b"").unwrap();
+        let opened_first = File::open(&lock_path).unwrap();
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::write(&lock_path, b"").unwrap();
+        assert!(
+            take(dir.clone(), &lock_path, opened_first)
+                .unwrap()
+                .is_none()
+        );
+        // Positive control: through the file the path names now, it is taken.
+        let current = File::open(&lock_path).unwrap();
+        assert!(take(dir, &lock_path, current).unwrap().is_some());
     }
 
     #[test]

@@ -362,9 +362,10 @@ export function AlgoModelsPanel() {
             void save();
           }}
         >
-          <h3 className="text-sm font-semibold">
+          {/* The section's title is the page's h1, so the form's is an h2. */}
+          <h2 className="text-sm font-semibold">
             {isNew ? "New algo setting" : `Edit “${draft.algo_id}”`}
-          </h3>
+          </h2>
 
           {formError ? (
             <Alert

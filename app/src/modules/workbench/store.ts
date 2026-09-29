@@ -81,6 +81,9 @@ export async function initWorkbench(opts: {
   client = opts.client ?? createHyllaClient();
   try {
     const row = await client.uiLayoutGet();
+    // The row is written whole, so a size no component has seeded yet (a
+    // panel not opened this session) must survive the next write.
+    slices.sizes = row === null ? {} : { ...row.sizes };
     boot = {
       row,
       loadError: null,
@@ -172,6 +175,22 @@ export function seedSize(group: SidebarGroupId, px: number): void {
 }
 export function seedMain(main: MainViews): void {
   slices.main = main;
+}
+
+/**
+ * A panel's or box's size the user chose, by name, px; `undefined` when none
+ * is known. Kept in memory where nothing persists (the phone, a standalone
+ * route), so it lasts the session there.
+ */
+export function uiSize(key: string): number | undefined {
+  const px = slices.sizes[key];
+  return typeof px === "number" && Number.isFinite(px) ? px : undefined;
+}
+
+/** Records a size the user chose; written with the rest of the row. */
+export function saveUiSize(key: string, px: number): void {
+  slices.sizes[key] = Math.round(px);
+  schedule();
 }
 
 export function saveSidebar(layout: SidebarLayout): void {

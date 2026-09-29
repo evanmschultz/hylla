@@ -20,6 +20,7 @@ import {
   SHORTCUTS,
   type Shortcut,
   type ShortcutId,
+  shortcutOnThisBuild,
 } from "@/modules/shortcuts/shortcuts";
 import {
   ArrowTurnBackwardIcon,
@@ -38,7 +39,9 @@ export function ShortcutsSection() {
 
   const filteredShortcuts = useMemo(() => {
     // Filter out internal/non-overridable shortcuts like tab.selectByIndex.
-    const base = SHORTCUTS.filter((s) => s.id !== "tab.selectByIndex");
+    const base = SHORTCUTS.filter(
+      (s) => s.id !== "tab.selectByIndex" && shortcutOnThisBuild(s.id),
+    );
     if (!search) return base;
     const lower = search.toLowerCase();
     return base.filter(
@@ -100,6 +103,7 @@ export function ShortcutsSection() {
           className="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
         />
         <Input
+          aria-label="Search shortcuts"
           placeholder="Search shortcuts..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
