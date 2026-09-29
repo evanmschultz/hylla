@@ -315,7 +315,7 @@ pub(crate) struct Fusion {
 impl Fusion {
     /// `route` is the declared route file resolved against the declaration's directory.
     pub(crate) fn from_decl(decl: &FusionDecl, route: Option<&Path>) -> Result<Self, BenchError> {
-        refuse_ambient_config(std::env::vars_os().map(|(name, _)| name))?;
+        refuse_ambient_config(hylla_config::hylla_env_names())?;
         decl.weights().check()?;
         if decl.k == 0 {
             return Err(invalid("k must be greater than zero"));
@@ -793,18 +793,12 @@ impl Drop for Scratch {
 /// Refuses a run while any `HYLLA_`-prefixed variable is set. The ingest and the query
 /// embedder resolve every setting through the full cascade, where such a variable
 /// outranks the route file; the manifest records the route file, so it would name a
-/// model, width or split the run never used. Only names are read, never values.
-fn refuse_ambient_config(
-    names: impl Iterator<Item = std::ffi::OsString>,
-) -> Result<(), BenchError> {
-    let mut set: Vec<String> = names
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(hylla_config::ENV_PREFIX))
-        .collect();
+/// model, width or split the run never used. `set` is the prefixed names only, so
+/// no value ever reaches the message.
+fn refuse_ambient_config(set: Vec<String>) -> Result<(), BenchError> {
     if set.is_empty() {
         return Ok(());
     }
-    set.sort();
     Err(invalid(format!(
         "the environment sets {}, which would override the declared route; unset {} \
          and declare the setting in the route file",
@@ -954,16 +948,18 @@ mod tests {
 
     #[test]
     fn an_ambient_hylla_variable_is_refused_by_name() {
-        let names = |n: &[&str]| n.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
-        refuse_ambient_config(names(&["PATH", "OPENROUTER_API_KEY", "HYLLAX"]).into_iter())
-            .expect("no HYLLA_ variable");
-        let err = refuse_ambient_config(
-            names(&["PATH", "HYLLA_SPLIT__MAX_CHARS", "HYLLA_DATA_DIR"]).into_iter(),
-        )
-        .unwrap_err();
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        refuse_ambient_config(Vec::new()).expect("no HYLLA_ variable");
+        let err = refuse_ambient_config(names(&["HYLLA_DATA_DIR", "HYLLA_SPLIT__MAX_CHARS"]))
+            .unwrap_err();
         assert!(
             matches!(&err, BenchError::Fusion { reason }
-                if reason.contains("HYLLA_DATA_DIR, HYLLA_SPLIT__MAX_CHARS") && !reason.contains("PATH")),
+                if reason.contains("HYLLA_DATA_DIR, HYLLA_SPLIT__MAX_CHARS") && reason.contains("unset them")),
+            "{err:?}"
+        );
+        let err = refuse_ambient_config(names(&["HYLLA_DATA_DIR"])).unwrap_err();
+        assert!(
+            matches!(&err, BenchError::Fusion { reason } if reason.contains("unset it")),
             "{err:?}"
         );
     }
