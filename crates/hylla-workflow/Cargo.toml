@@ -25,7 +25,6 @@ schemars.workspace = true
 tracing = { workspace = true }
 
 [dev-dependencies]
-pretty_assertions = { workspace = true }
 camino = { workspace = true }
 tempfile = { workspace = true }
 # The shipped rendered bodies are graded by the render path's OWN enclosure

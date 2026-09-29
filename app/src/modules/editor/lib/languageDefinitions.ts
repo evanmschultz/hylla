@@ -1,5 +1,9 @@
 import type { StreamParser } from "@codemirror/language";
 import type { Extension } from "@codemirror/state";
+import {
+  LEGACY_THEME_FILE_EXT,
+  THEME_FILE_EXT,
+} from "@/modules/theme/themeFileExt";
 
 type LanguageLoader = () => Promise<Extension>;
 
@@ -458,7 +462,7 @@ export const LANGUAGES: LanguageDefinition[] = [
   },
   {
     name: "Hylla Theme",
-    extensions: ["hylla-theme", "terax-theme"],
+    extensions: [THEME_FILE_EXT.slice(1), LEGACY_THEME_FILE_EXT.slice(1)],
     loader: async () => {
       const [{ json }, { colorSwatches }] = await Promise.all([
         import("@codemirror/lang-json"),

@@ -34,7 +34,7 @@ use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Subcommand, ValueEnum};
 use hylla_blob_fs::FsBlobStore;
-use hylla_config::Resolved;
+use hylla_config::{Cascade, Resolved};
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::{
     CommitProvenance, GitError, IngestError, IngestPipeline, IngestReport, head_provenance,
@@ -166,9 +166,10 @@ pub enum IngestMode {
     Full,
     /// Structural + embeddings, no summaries.
     Embeddings,
-    /// Structural only — no vector rows. Content that is embedding-ELIGIBLE
-    /// still fails loud in the pipeline rather than publishing vector-less, so
-    /// this tier serves artifacts whose nodes carry no embeddable content.
+    /// Structural only: nodes and edges, NO embeddings and NO summaries (DL-320
+    /// item 4). Vector search cannot find the result by meaning, so every node
+    /// and the artifact metadata carry `structural_only: true` and the report
+    /// warns. Refused over a graph that already holds embeddings or summaries.
     Structural,
 }
 
@@ -378,17 +379,11 @@ pub async fn run(
         return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
     }
 
-    // Validate + bit-pack `--release-version` FIRST, before ANY write (before
-    // `pipeline.ingest` consumes a committed band). The mapping row is recorded
-    // AFTER a successful ingest, but parsing must fail BEFORE it: a malformed or
-    // overflowing `--release-version` used to error only inside
-    // `record_release_mapping`, AFTER `ingest` had already committed a band that
-    // no retry could reclaim (write-once). Parsing up-front keeps the band
-    // uncommitted on a bad flag. The packed value, when present, takes DL-3
-    // precedence as a `SemverBitpack` release stamp; with no `--release-version`
-    // a git ingest instead records a `GitOrdinal` stamp (DL-24), so the
-    // explicit-wins precedence is resolved in `build_release_mapping` before the
-    // write, never after a band is spent.
+    // Validate + bit-pack `--release-version` FIRST, before ANY write: a bad
+    // flag must leave the band uncommitted. The packed value, when present,
+    // takes DL-3 precedence as a `SemverBitpack` release stamp; with no
+    // `--release-version` a git ingest records a `GitOrdinal` stamp (DL-24),
+    // resolved in `build_release_mapping`.
     let release_version = args
         .release_version
         .as_deref()
@@ -463,7 +458,7 @@ pub async fn run(
     // the platform default owns it, so ingest never writes under `pwd`.
     let blobs = FsBlobStore::new(dirs.blobs.path.clone());
 
-    let doc_loader = resolve_doc_loader(config_path)?;
+    let doc_loader = resolve_doc_loader(&cascade)?;
     let pipeline = declaration.install(
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
             .with_language_servers(language_servers)
@@ -493,9 +488,8 @@ pub async fn run(
     // a client and stores strings).
     //
     // `--mode structural` WITHHOLDS the runtime even when the declaration
-    // resolves, which is the whole content of that tier. It does not weaken the
-    // guard: eligible content still fails loud below, so structural serves only
-    // walks that carry none.
+    // resolves, and DECLARES the ingest structural-only, which is what lets
+    // eligible content publish vector-less under a label rather than refuse.
     let pipeline = match embedding_dim.as_ref().filter(|_| embed_content) {
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
@@ -520,20 +514,36 @@ pub async fn run(
             if args.split_max_chars.is_some() {
                 return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
             }
-            pipeline
+            if embed_content {
+                pipeline
+            } else {
+                pipeline.with_structural_only()
+            }
         }
     };
-    // Dirty-tree default-reject flows through the pipeline (ratified): a dirty
-    // work tree without `--allow-dirty` errors BEFORE any write, so
-    // `record_release_mapping` below never runs and no provenance-lying mapping
-    // row is recorded. `--allow-dirty` ingests the dirty tree and (F11) records
-    // no mapping row either.
+    // The mapping publishes in the SAME transaction as the graph head, so a
+    // mapping the store would refuse — this commit already ingested — refuses
+    // the whole ingest before any write instead of after it. A dirty tree
+    // matches no commit, so `--allow-dirty` claims no release identity (F11).
     // The refusal is lifted out of `IngestError`: its transparent variant
     // forwards `source()`, so left wrapped the typed refusal is never a chain
     // element and `--json` could not report it as data.
-    let report = pipeline
-        .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, args.allow_dirty)
-        .await
+    let ingested = if args.allow_dirty {
+        pipeline
+            .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, true)
+            .await
+    } else {
+        let mapping = release_mapping(
+            snapshot,
+            &args.repo,
+            release_version,
+            args.release_label.clone(),
+        )?;
+        pipeline
+            .ingest_with_publication(&args.repo, artifact.clone(), snapshot, mapping)
+            .await
+    };
+    let report = ingested
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
             IngestError::Unparseable(refusal) => anyhow::Error::new(refusal),
@@ -550,21 +560,8 @@ pub async fn run(
         })
         .with_context(|| format!("ingest {}", args.repo))?;
 
-    // Mapping recorded AFTER a successful ingest so a failed ingest never
-    // leaves a stray write-once row that could not later be rewritten.
-    record_release_mapping(
-        &storage,
-        &artifact,
-        snapshot,
-        &args.repo,
-        release_version,
-        args.release_label,
-        args.allow_dirty,
-    )
-    .await?;
-
     // The checkout these path ids are relative to (DL-348 item 4). Recorded
-    // AFTER a successful ingest, for the same reason as the mapping above, and
+    // AFTER a successful ingest, so a refused one leaves no root behind, and
     // CANONICAL so it is the same string the GDD trust gate resolves a target
     // to. Nothing else on the machine can supply it: the corpus deliberately
     // holds no absolute path, and one trusted directory may cover many
@@ -780,31 +777,17 @@ fn parse_release_version(s: &str) -> anyhow::Result<Version> {
     })
 }
 
-/// Records the write-once snapshot↔version mapping row for this ingest, or
-/// nothing when there is no release identity to claim.
+/// The snapshot↔version mapping this ingest publishes, or `None` when there is
+/// no release identity to claim.
 ///
-/// F11: `allow_dirty` ingests record NO row (dirty tree matches no commit).
-/// Otherwise git provenance is resolved via [`head_provenance`] (a non-git root
-/// is fine — `None`, no hash; any other git error is fail-loud) and the row is
-/// composed by [`build_release_mapping`]. Duplicate `(artifact, snapshot)` is a
-/// loud [`StorageError::SnapshotVersionConflict`].
-///
-/// `release_version` arrives ALREADY validated + bit-packed (an `i64` from
-/// [`parse_release_version`] hoisted to the top of [`run`]) — this fn performs
-/// NO further parse, so a malformed flag can never reach here after a committed
-/// band exists.
-async fn record_release_mapping(
-    storage: &LibsqlStorage,
-    artifact: &ArtifactRef,
+/// A non-git root carries no provenance; any other git error is fail-loud,
+/// before any write.
+fn release_mapping(
     snapshot: Snapshot,
     repo: &Utf8Path,
     release_version: Option<i64>,
     release_label: Option<String>,
-    allow_dirty: bool,
-) -> anyhow::Result<()> {
-    if allow_dirty {
-        return Ok(());
-    }
+) -> anyhow::Result<Option<SnapshotVersion>> {
     let provenance = match head_provenance(repo) {
         Ok(prov) => Some(prov),
         Err(GitError::NotAGitRepo { .. }) => None,
@@ -813,17 +796,12 @@ async fn record_release_mapping(
                 .context("resolve git HEAD provenance for snapshot↔version mapping"));
         }
     };
-    let Some(mapping) = build_release_mapping(
+    Ok(build_release_mapping(
         snapshot,
         release_version,
         release_label,
         provenance.as_ref(),
-    ) else {
-        return Ok(());
-    };
-    Storage::record_snapshot_version(storage, artifact, &mapping)
-        .await
-        .map_err(|e| anyhow::Error::new(e).context("record snapshot↔version mapping row"))
+    ))
 }
 
 /// Composes the write-once snapshot↔version mapping row (pure, no I/O), or
@@ -874,27 +852,32 @@ fn build_release_mapping(
     })
 }
 
-/// Resolves `doc.pdfium_lib_path` from `config_path`'s cascade and, when
-/// set, binds [`PdfiumDocLoader`] at that path.
+/// Resolves `doc.pdfium_lib_path` from `cascade` and, when set, binds
+/// [`PdfiumDocLoader`] at that path under the declared `doc.pdf_gate` caps.
 ///
-/// A binding failure (e.g. the configured path has no native pdfium
-/// library) is a loud, typed error via `anyhow::Context` — never silently
+/// `cascade` is the settings-aware one, so a `doc.pdf_gate` settings.db row
+/// reaches the gate. A binding failure (e.g. the configured path has no native
+/// pdfium library) is a loud, typed error via `anyhow::Context` — never silently
 /// falling back to "no doc loader" the way an unset key does, because the
 /// operator explicitly asked for PDF support and got a broken path instead.
-fn resolve_doc_loader(config_path: Option<&Utf8Path>) -> anyhow::Result<Option<PdfiumDocLoader>> {
-    let cascade = common::build_cascade(config_path)?;
+fn resolve_doc_loader(cascade: &Cascade) -> anyhow::Result<Option<PdfiumDocLoader>> {
     let lib_path: Option<Resolved<String>> = cascade
         .resolve_optional("doc.pdfium_lib_path")
         .context("resolve doc.pdfium_lib_path")?;
     let Some(lib_path) = lib_path else {
         return Ok(None);
     };
-    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value)).with_context(|| {
-        format!(
-            "bind native pdfium library at doc.pdfium_lib_path={}",
-            lib_path.value
-        )
-    })?;
+    let declared = hylla_config::resolve_pdf_gate_caps(cascade)
+        .context("resolve the doc.pdf_gate caps every PDF is screened under")?;
+    let caps = hylla_doc::PdfGateCaps::from_declared(&declared)
+        .context("read the declared doc.pdf_gate caps")?;
+    let loader =
+        PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value), caps).with_context(|| {
+            format!(
+                "bind native pdfium library at doc.pdfium_lib_path={}",
+                lib_path.value
+            )
+        })?;
     Ok(Some(loader))
 }
 
@@ -1249,6 +1232,99 @@ mod tests {
         );
     }
 
+    /// A `doc.pdf_gate` row stored through `hylla settings set` reaches the
+    /// loader an ingest binds: a PDF over the row's cap is refused by the gate,
+    /// naming that cap. The shipped cap is 256 MiB, so `cap of 64` can only
+    /// come from the row.
+    ///
+    /// pdfium comes from `HYLLA_DOC__PDFIUM_LIB_PATH` when set, else the
+    /// vendored library; with neither it SKIPS loudly, and FAILS when
+    /// `HYLLA_REQUIRE_PDFIUM` is set.
+    #[tokio::test]
+    async fn a_settings_row_pdf_gate_cap_refuses_an_ingested_pdf() {
+        const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
+        let vendored = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/pdfium/lib/libpdfium.dylib");
+        let declared = std::env::var(LIB_KEY).ok();
+        if declared.is_none() && !vendored.exists() {
+            assert!(
+                std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
+                "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
+            );
+            eprintln!("SKIP: no pdfium library ({LIB_KEY} unset, none at {vendored})");
+            return;
+        }
+
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path =
+            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{}",
+                config_dir.path().to_str().unwrap(),
+                embed_declaration()
+            ),
+        )
+        .unwrap();
+        crate::cmd::settings::run(
+            Some(&config_path),
+            crate::cmd::settings::SettingsArgs {
+                action: crate::cmd::settings::SettingsAction::Set {
+                    key: "doc.pdf_gate".into(),
+                    value: r#"{"max_file_bytes": 64}"#.into(),
+                },
+            },
+        )
+        .await
+        .expect("store the doc.pdf_gate row");
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            repo_dir.path().join("paper.pdf"),
+            format!("%PDF-1.4\n{}", "%".repeat(200)),
+        )
+        .unwrap();
+        let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
+
+        if declared.is_none() {
+            // SAFETY: nextest runs this test alone in its own process, so no
+            // sibling reads the environment while it is set.
+            unsafe {
+                std::env::set_var(LIB_KEY, vendored.as_str());
+            }
+        }
+        let result = run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                mode: IngestMode::Embeddings,
+                artifact_id: "github.com/hylla-io/pdf-gate-row".to_string(),
+                branch: "main".to_string(),
+                release_version: None,
+                release_label: None,
+                allow_dirty: false,
+                doi: None,
+                split_max_chars: None,
+                artifact_type: "paper".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+            },
+        )
+        .await;
+        if declared.is_none() {
+            // SAFETY: see above.
+            unsafe {
+                std::env::remove_var(LIB_KEY);
+            }
+        }
+        let chain = format!("{:#}", result.expect_err("the row's cap refuses the pdf"));
+        assert!(
+            chain.contains("pdf too large") && chain.contains("cap of 64"),
+            "expected the declared cap to refuse: {chain}"
+        );
+    }
+
     /// An invalid `--artifact-id` surfaces as an error whose ROOT CAUSE is
     /// still the concrete typed `hylla_model::ModelError` (reachable via
     /// `anyhow::Error::downcast_ref`, never lost behind a flattened
@@ -1514,10 +1590,8 @@ mod tests {
 
     /// REFUTE-1 lock: a malformed/overflowing `--release-version` is rejected
     /// BEFORE `pipeline.ingest` runs, so NO committed band is consumed — the
-    /// artifact must be ABSENT after the error. Guards against the pre-fix
-    /// ordering where parsing happened only inside `record_release_mapping`,
-    /// AFTER `ingest` had already committed a band that write-once mapping could
-    /// never later reclaim. `2097152.0.0` = component ≥ 2^21 (a typed overflow),
+    /// artifact must be ABSENT after the error. `2097152.0.0` = component ≥
+    /// 2^21 (a typed overflow),
     /// exercising the pack path, not just the split path.
     #[tokio::test]
     async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {
@@ -1963,6 +2037,8 @@ mod tests {
                     veracity: None,
                     embedding_rejected: false,
                     external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
@@ -2428,8 +2504,9 @@ mod tests {
     /// Both narrow tiers are driven, because each fails differently under a
     /// refusal widened to every mode. `embeddings` is the arm that COMPLETES
     /// over real eligible content and lands rows. `structural` runs a walk
-    /// carrying no embeddable content — the artifacts that tier exists for —
-    /// and completes with the embedder withheld.
+    /// carrying no embeddable content and completes with the embedder
+    /// withheld; its eligible-content arm is
+    /// `structural_mode_publishes_eligible_content_labelled`.
     #[tokio::test]
     async fn the_narrow_modes_are_not_refused_and_still_complete() {
         let repo_dir = tempfile::tempdir().unwrap();
@@ -2461,10 +2538,9 @@ mod tests {
         .node_count;
         assert!(published > 0, "the report's count must be backed by rows");
 
-        // No source file: nothing embeddable, which is exactly the walk
-        // `structural` serves. The declaration stays PRESENT, so a completion
-        // here proves the tier WITHHELD the embedder rather than never having
-        // had one.
+        // No source file: nothing embeddable. The declaration stays PRESENT,
+        // so a completion here proves the tier WITHHELD the embedder rather
+        // than never having had one.
         let structural_repo = tempfile::tempdir().unwrap();
         let structural_config = tempfile::tempdir().unwrap();
         let (empty, structural_path) =
@@ -2477,6 +2553,61 @@ mod tests {
         run(Some(&structural_path), args)
             .await
             .expect("structural over content with nothing embeddable must complete");
+    }
+
+    /// DL-320 item 4 through the CLI entry: `--mode structural` over a real
+    /// Rust crate WITH eligible content completes, and what it published says
+    /// so on every node and on the artifact. Read back from the corpus, never
+    /// the report. The embedding declaration stays present, so the ingest
+    /// really withheld it.
+    #[tokio::test]
+    async fn structural_mode_publishes_eligible_content_labelled() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, &embed_declaration());
+        let artifact_id = "github.com/hylla-io/cli-structural-labelled-fixture";
+        let mut args = ingest_args(repo, artifact_id);
+        args.mode = IngestMode::Structural;
+        let report = run(Some(&config_path), args)
+            .await
+            .expect("structural over eligible content completes");
+        assert!(report.ingest.structural_only.is_some(), "{report:?}");
+        assert!(report.ingest.embedding.is_vectorless(), "{report:?}");
+
+        let storage = reopen_corpus(&config_path).await;
+        let artifact = ArtifactRef::new(artifact_id, "main").unwrap();
+        let page = Storage::nodes_page(
+            &storage,
+            hylla_model::NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(1000).unwrap(),
+            None,
+        )
+        .await
+        .expect("read the published nodes");
+        assert!(!page.truncated, "the read must see every node");
+        let nodes = page.items;
+        assert!(
+            nodes.iter().any(|n| matches!(
+                n.core.embedding_eligibility(),
+                hylla_model::EmbeddingEligibility::Eligible
+            )),
+            "the fixture must carry eligible content or it proves nothing: {nodes:?}"
+        );
+        let unlabelled: Vec<&str> = nodes
+            .iter()
+            .filter(|n| !n.core.structural_only)
+            .map(|n| n.core.id.as_str())
+            .collect();
+        assert!(unlabelled.is_empty(), "unlabelled nodes: {unlabelled:?}");
+        assert!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only
+        );
     }
 
     /// The selector is DECLARED on the command line, so an operator discovers it

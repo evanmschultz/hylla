@@ -182,6 +182,128 @@ async fn real_app_ipc_reports_the_real_corpus() {
     println!("real IPC node_count = {node_count}");
 }
 
+/// Calls each named command through the real bridge and reports how each
+/// settled, so one round trip covers the control and every refusal.
+const INVOKE_EACH: &str = r"
+const [names, done] = [arguments[0], arguments[arguments.length - 1]];
+const internals = window.__TAURI_INTERNALS__;
+if (!internals || typeof internals.invoke !== 'function') {
+  done({ error: 'no __TAURI_INTERNALS__.invoke in this document' });
+} else {
+  Promise.all(
+    names.map((name) =>
+      internals
+        .invoke(name, {})
+        .then((value) => ({ name, ok: true, value }))
+        .catch((e) => ({ name, ok: false, error: String(e) })),
+    ),
+  ).then((results) => done({ results }));
+}
+";
+
+/// The in-app AI chat's commands, which no MVP build serves over IPC: a hidden
+/// button alone would leave the keychain one `invoke` away. Kept in step with `CHAT_ONLY_UNSERVED` in `shipped_commands.rs`,
+/// which fails if the crate defines one this list could miss.
+const CHAT_ONLY: &[&str] = &[
+    "ai_http_request",
+    "ai_http_stream",
+    "lm_ping",
+    "secrets_delete",
+    "secrets_get",
+    "secrets_get_all",
+    "secrets_set",
+];
+
+/// Needs no corpus, only a wdio build and a data dir of its own, because the
+/// refusal happens before any command body runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_refuses_the_in_app_chat_commands() {
+    let (Ok(bin), Ok(data_dir)) = (std::env::var(BIN_ENV), std::env::var(DATA_ENV)) else {
+        println!("SKIP real_app_refuses_the_in_app_chat_commands: set {BIN_ENV} and {DATA_ENV}");
+        return;
+    };
+
+    let port = free_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let child = Command::new(&bin)
+        .env("TAURI_WEBDRIVER_PORT", port.to_string())
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn {bin}: {e}"));
+    let mut app = Reaped(child);
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .expect("client");
+    wait_for_status(&client, &base, &mut app.0).await;
+
+    let session = post_json(
+        &client,
+        format!("{base}/session"),
+        serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } }),
+    )
+    .await;
+    let session_id = session["value"]["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no sessionId in {session}"))
+        .to_owned();
+
+    // Control first: a served command with no side effect answers, so every
+    // refusal below is the handler saying no, not a bridge that is not there.
+    let mut names = vec!["pty_list_shells"];
+    names.extend_from_slice(CHAT_ONLY);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let answer = loop {
+        let answer = post_json(
+            &client,
+            format!("{base}/session/{session_id}/execute/async"),
+            serde_json::json!({ "script": INVOKE_EACH, "args": [names] }),
+        )
+        .await;
+        if answer["value"]["error"].is_null() {
+            break answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the real webview never served the IPC bridge: {answer}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let _ = client
+        .delete(format!("{base}/session/{session_id}"))
+        .send()
+        .await;
+
+    let results = answer["value"]["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no results in {answer}"));
+    let control = &results[0];
+    assert!(
+        control["ok"] == true && control["value"].is_array(),
+        "the control command did not answer, so the refusals prove nothing: {control}"
+    );
+    for (name, got) in CHAT_ONLY.iter().zip(&results[1..]) {
+        assert_eq!(
+            got["name"], *name,
+            "results came back out of order: {answer}"
+        );
+        let refused = got["ok"] == false
+            && got["error"]
+                .as_str()
+                .is_some_and(|e| e.contains(&format!("Command {name} not found")));
+        assert!(refused, "{name} was not refused as unknown over IPC: {got}");
+    }
+    println!(
+        "real IPC refused {} chat commands; control answered {}",
+        CHAT_ONLY.len(),
+        control["value"]
+    );
+}
+
 /// Standard base64 with no dependency: the screenshot is the only decoder this
 /// tier needs, and a new dependency for it would outweigh sixteen lines.
 fn decode_b64(input: &str) -> Vec<u8> {

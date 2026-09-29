@@ -16,6 +16,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -34,10 +35,6 @@ pub const HOSTED_ARCH: &str = "linux/amd64";
 /// What is given up is stated where the run reports, not hidden here: see [`arch_note`].
 /// Forces the container architecture, for a host that wants hosted parity and can pay for it.
 pub const ARCH_ENV: &str = "HYLLA_ACT_ARCH";
-
-pub fn container_arch() -> String {
-    arch_from(std::env::var(ARCH_ENV).ok().as_deref())
-}
 
 pub fn arch_from(declared: Option<&str>) -> String {
     match declared.map(str::trim) {
@@ -122,8 +119,8 @@ pub fn judge_uid(stdout: &str) -> Result<u32> {
     Ok(uid)
 }
 
-fn container_uid(arch: &str) -> Result<u32> {
-    let out = Command::new("docker")
+fn container_uid(docker: &Path, arch: &str) -> Result<u32> {
+    let out = Command::new(docker)
         .args(uid_probe_args(arch))
         .output()
         .context("act: run docker to read the container's uid")?;
@@ -145,13 +142,16 @@ pub const TOOLCACHE_VOLUME: &str = "act-toolcache";
 /// `runner`'s ids in [`RUNNER_IMAGE`], which is who owns the tool cache on a hosted runner.
 pub const RUNNER_IDS: &str = "1001:1001";
 
-/// Hands the shared tool cache to `runner`.
+/// Hands a shared volume to `runner`.
 ///
-/// Any act run as root on this host — the `act-` image, from any checkout — leaves the
+/// For the tool cache: any act run as root on this host — the `act-` image, from any checkout — leaves the
 /// cached toolchains root-owned, and `runner` then cannot `npm install -g` into them: the job dies
 /// with `EACCES` in setup, before any check, for a reason a hosted runner never has. Idempotent,
 /// and root keeps full access, so no other user of the volume loses anything.
-pub fn toolcache_owner_args(arch: &str) -> Vec<String> {
+///
+/// The same holds for every other shared volume a job writes as `runner`: docker creates a new
+/// named volume root-owned, so without this the first job to write one dies with `EACCES`.
+pub fn volume_owner_args(arch: &str, volume: &str) -> Vec<String> {
     [
         "run",
         "--rm",
@@ -160,34 +160,571 @@ pub fn toolcache_owner_args(arch: &str) -> Vec<String> {
         "--user",
         "0",
         "-v",
-        &format!("{TOOLCACHE_VOLUME}:/t"),
+        &format!("{volume}:{VOLUME_ROOT}"),
         "--entrypoint",
         "chown",
         RUNNER_IMAGE,
         "-R",
         RUNNER_IDS,
-        "/t",
+        VOLUME_ROOT,
     ]
     .map(str::to_owned)
     .to_vec()
 }
 
-/// Never fails the run: a job that still meets a root-owned cache fails loudly on its own, and
+/// Linux cargo build output, kept across act runs so a push rebuilds only what changed. Hosted CI
+/// gets the same from `Swatinem/rust-cache`; without it every local Linux job compiles the whole
+/// dependency graph from nothing. Tests still all run: this caches compilation, never results.
+///
+/// **Only DEPENDENCIES may be reused from it.** Cargo hashes a path package's id relative to its
+/// workspace root and judges a path package fresh by file mtimes, so every checkout's build of
+/// our own crates lands under the same names, and a checkout whose sources are older than another
+/// checkout's build reuses that build — its job passes on code it does not contain. So before
+/// every job [`guarded_run`] removes every entry of ours, under [`TARGET_LOCK`] held until the
+/// run's last job ends, so no other checkout builds ours in between.
+pub const TARGET_VOLUME: &str = "hylla-lin-target";
+pub const TARGET_MOUNT: &str = "/act-cargo-target";
+/// Downloaded and extracted crates, kept for the same reason. It must sit at `CARGO_HOME/registry`
+/// because cargo has no setting for the registry alone, and a stable source path is also what lets
+/// the target volume's dependency artifacts stay fresh from one run to the next.
+pub const REGISTRY_VOLUME: &str = "hylla-cargo-reg";
+/// `dtolnay/rust-toolchain`'s own default, declared so the registry mount and cargo agree.
+pub const CARGO_HOME: &str = "/home/runner/.cargo";
+
+/// Every shared volume a job container writes as `runner`.
+pub const RUNNER_VOLUMES: &[&str] = &[TOOLCACHE_VOLUME, TARGET_VOLUME, REGISTRY_VOLUME];
+
+/// The cache mounts, as `--container-options` text.
+///
+/// The image has no `CARGO_HOME`, and docker creates a missing mount point's parents ROOT-owned,
+/// so mounting the registry alone would leave `CARGO_HOME` unwritable and rustup's install would
+/// fail with `EACCES`. A runner-owned tmpfs gives `CARGO_HOME` a writable, per-container parent;
+/// the rest of it (rustup's bin, git checkouts) stays per container, so concurrent runs never
+/// overwrite a binary another container is executing.
+pub fn cache_options() -> String {
+    let (uid, gid) = RUNNER_IDS.split_once(':').expect("RUNNER_IDS is uid:gid");
+    format!(
+        "--tmpfs {CARGO_HOME}:uid={uid},gid={gid},mode=0755,exec \
+         -v {TARGET_VOLUME}:{TARGET_MOUNT} -v {REGISTRY_VOLUME}:{CARGO_HOME}/registry"
+    )
+}
+
+/// Never fails the run: a job that still meets a root-owned volume fails loudly on its own, and
 /// this line says why before it does.
-fn hand_toolcache_to_runner(arch: &str) {
-    match Command::new("docker")
-        .args(toolcache_owner_args(arch))
-        .status()
-    {
-        Ok(s) if s.success() => {}
-        Ok(s) => println!(
-            "\x1b[31mact: could not hand {TOOLCACHE_VOLUME} to {RUNNER_IDS} (docker exited {s}); \
-             a setup step writing the tool cache will fail with EACCES\x1b[0m"
-        ),
-        Err(e) => println!(
-            "\x1b[31mact: could not run docker to hand {TOOLCACHE_VOLUME} to {RUNNER_IDS} ({e})\x1b[0m"
-        ),
+fn hand_volumes_to_runner(docker: &Path, arch: &str) {
+    for vol in RUNNER_VOLUMES {
+        match Command::new(docker)
+            .args(volume_owner_args(arch, vol))
+            .status()
+        {
+            Ok(s) if s.success() => {}
+            Ok(s) => println!(
+                "\x1b[31mact: could not hand {vol} to {RUNNER_IDS} (docker exited {s}); a step \
+                 writing it will fail with EACCES\x1b[0m"
+            ),
+            Err(e) => println!(
+                "\x1b[31mact: could not run docker to hand {vol} to {RUNNER_IDS} ({e})\x1b[0m"
+            ),
+        }
     }
+}
+
+/// Where a volume sits inside the one-shot maintenance containers.
+const VOLUME_ROOT: &str = "/t";
+
+/// The build-dir subdirectories holding one entry per compiled unit, each named after its package
+/// or crate plus cargo's metadata hash: the entries `cargo clean -p` removes for a package.
+///
+/// WHY not `cargo clean --workspace`, which cargo documents for exactly this: it needs a cargo and
+/// the checkout in a container holding the volume, and the image has no cargo until a job's own
+/// toolchain step installs one — after `cargo xtask` would already have been built from the
+/// stale entries. The layout is documented as internal to cargo and subject to change, so the
+/// selection below is written to fail CLOSED: it keeps only what it can name as a dependency, and
+/// a layout it does not recognise costs a rebuild, never a reused build of ours.
+const UNIT_DIRS: &[&str] = &[".fingerprint", "build", "deps", "examples", "incremental"];
+
+/// `find` arguments listing every entry directly inside a unit dir, at any profile depth
+/// (`debug/`, `<triple>/debug/`, `llvm-cov-target/<triple>/debug/`), without descending into one:
+/// a build script's output tree is large, and is judged by its own name.
+pub fn unit_listing_args(root: &str) -> Vec<String> {
+    let mut a: Vec<String> = [root, "-mindepth", "2", "-maxdepth", "5", "("]
+        .map(str::to_owned)
+        .to_vec();
+    for (i, d) in UNIT_DIRS.iter().enumerate() {
+        if i > 0 {
+            a.push("-o".to_owned());
+        }
+        a.push("-path".to_owned());
+        a.push(format!("*/{d}/*"));
+    }
+    a.extend([")", "-prune", "-print"].map(str::to_owned));
+    a
+}
+
+/// A root container over [`TARGET_VOLUME`]: root, because a unit a root-run job left behind must
+/// go too.
+fn target_volume_args(arch: &str, stdin: bool, entrypoint: &str) -> Vec<String> {
+    let mut a: Vec<String> = ["run", "--rm"].map(str::to_owned).to_vec();
+    if stdin {
+        a.push("-i".to_owned());
+    }
+    a.extend(
+        [
+            "--platform",
+            arch,
+            "--user",
+            "0",
+            "-v",
+            &format!("{TARGET_VOLUME}:{VOLUME_ROOT}"),
+            "--entrypoint",
+            entrypoint,
+            RUNNER_IMAGE,
+        ]
+        .map(str::to_owned),
+    );
+    a
+}
+
+pub fn list_units_args(arch: &str) -> Vec<String> {
+    let mut a = target_volume_args(arch, false, "find");
+    a.extend(unit_listing_args(VOLUME_ROOT));
+    a
+}
+
+/// Paths arrive NUL-separated on stdin: an argv would cap how many one run can remove.
+pub fn remove_units_args(arch: &str) -> Vec<String> {
+    let mut a = target_volume_args(arch, true, "xargs");
+    a.extend(["-0", "rm", "-rf", "--"].map(str::to_owned));
+    a
+}
+
+/// The package and crate names that may keep their build entries: every registry or git package
+/// in `Cargo.lock`, minus any name a path package also has.
+///
+/// A path package is ours or a checkout's own — its freshness rests on mtimes, which is the whole
+/// hazard — so a name it shares with a dependency is removed rather than guessed at: the cost of
+/// the wrong guess one way is a rebuild, the other way a false green.
+pub fn dependency_names(lock: &str) -> Result<std::collections::BTreeSet<String>> {
+    let doc: toml::Table = lock.parse().context("parsing Cargo.lock")?;
+    let pkgs = doc
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .filter(|p| !p.is_empty())
+        .context("Cargo.lock lists no [[package]]")?;
+    let (mut sourced, mut local) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for p in pkgs {
+        let name = p
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .context("a Cargo.lock [[package]] has no name")?;
+        let set = if p.get("source").is_some() {
+            &mut sourced
+        } else {
+            &mut local
+        };
+        // Build and fingerprint entries carry the package name, deps and incremental the crate's.
+        set.insert(name.to_owned());
+        set.insert(name.replace('-', "_"));
+    }
+    Ok(sourced.difference(&local).cloned().collect())
+}
+
+/// The package or crate an entry belongs to — its name up to the first `.`, less cargo's 16-hex
+/// metadata hash — and that hash. An `incremental` session dir carries a hash of another shape,
+/// and a crate name holds no `-`, so there the last `-` is the separator. A name without a
+/// recognisable hash is taken whole, which can only fail to match a dependency.
+fn unit_owner<'a>(dir: &str, name: &'a str) -> (&'a str, Option<&'a str>) {
+    let stem = name.split('.').next().unwrap_or(name);
+    match stem.rsplit_once('-') {
+        Some((owner, _)) if dir == "incremental" => (owner, None),
+        Some((owner, hash))
+            if hash.len() == 16
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            (owner, Some(hash))
+        }
+        _ => (stem, None),
+    }
+}
+
+/// The entries of `listing` (one path per line, from [`unit_listing_args`]) that are not a
+/// dependency's: every build of our own crates, and of anything else not named in `keep`.
+///
+/// A dependency's `deps/` outputs are named after its LIB target, which need not be its package
+/// name (`rustls-webpki` builds `libwebpki-<hash>.rlib`), and a lockfile names only packages. They
+/// carry the same hash as the unit's `.fingerprint/<package>-<hash>` entry, so an entry whose hash
+/// is a kept fingerprint's is kept too. Without that each such crate, and everything above it,
+/// would rebuild on every job.
+///
+/// A profile dir is one holding a `.fingerprint` entry, which keeps a `build/` or `deps/` that is
+/// merely a directory name in some other tree — rustdoc's `doc/src/<crate>/build/` — out of it.
+/// A profile dir with no fingerprint at all is rebuilt whole by cargo anyway. Unit entries with
+/// no fingerprint ANYWHERE mean cargo keeps its fingerprints somewhere this does not look, so
+/// nothing here would be removed: that refuses rather than reporting a clean.
+pub fn workspace_units(
+    listing: &str,
+    keep: &std::collections::BTreeSet<String>,
+) -> Result<Vec<String>> {
+    let paths: Vec<&Path> = listing
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .map(Path::new)
+        .collect();
+    let profiles: std::collections::BTreeSet<&Path> = paths
+        .iter()
+        .filter_map(|p| {
+            let parent = p.parent()?;
+            (parent.file_name()? == ".fingerprint")
+                .then(|| parent.parent())
+                .flatten()
+        })
+        .collect();
+    if profiles.is_empty()
+        && let Some(p) = paths.first()
+    {
+        bail!(
+            "the target volume holds build entries ({}) but no `.fingerprint` entry: an \
+             unrecognised cargo layout, so none of our crates' builds could be found to remove",
+            p.display()
+        );
+    }
+    // (unit dir, entry name), for every entry inside a profile dir's unit dirs.
+    let units: Vec<(&Path, &str, &str)> = paths
+        .into_iter()
+        .filter_map(|p| {
+            let parent = p.parent()?;
+            let dir = parent.file_name()?.to_str()?;
+            let name = p.file_name()?.to_str()?;
+            (UNIT_DIRS.contains(&dir) && parent.parent().is_some_and(|g| profiles.contains(g)))
+                .then_some((p, dir, name))
+        })
+        .collect();
+    let kept_hashes: std::collections::BTreeSet<&str> = units
+        .iter()
+        .filter(|(_, dir, _)| *dir == ".fingerprint")
+        .filter_map(|(_, dir, name)| match unit_owner(dir, name) {
+            (owner, Some(hash)) if keep.contains(owner) => Some(hash),
+            _ => None,
+        })
+        .collect();
+    Ok(units
+        .into_iter()
+        .filter(|(_, dir, name)| {
+            let (owner, hash) = unit_owner(dir, name);
+            !keep.contains(owner) && !hash.is_some_and(|h| kept_hashes.contains(h))
+        })
+        .map(|(p, _, _)| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+/// Removes every build entry of ours from [`TARGET_VOLUME`]; returns how many went.
+fn clean_workspace_units(docker: &Path, root: &Path, arch: &str) -> Result<usize> {
+    let lock = root.join("Cargo.lock");
+    let keep = dependency_names(
+        &std::fs::read_to_string(&lock).with_context(|| format!("reading {}", lock.display()))?,
+    )
+    .with_context(|| lock.display().to_string())?;
+    let out = Command::new(docker)
+        .args(list_units_args(arch))
+        .output()
+        .context("running docker to list the target volume")?;
+    if !out.status.success() {
+        bail!(
+            "`docker {}` exited {}: {}",
+            list_units_args(arch).join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let doomed = workspace_units(&String::from_utf8_lossy(&out.stdout), &keep)?;
+    if doomed.is_empty() {
+        return Ok(0);
+    }
+    let inside = format!("{VOLUME_ROOT}/");
+    if let Some(p) = doomed
+        .iter()
+        .find(|p| !p.starts_with(&inside) || p.contains("/../"))
+    {
+        bail!("refusing to remove {p}: not inside the mounted volume");
+    }
+    let mut child = Command::new(docker)
+        .args(remove_units_args(arch))
+        .stdin(Stdio::piped())
+        .spawn()
+        .context("running docker to clean the target volume")?;
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().expect("stdin piped");
+        stdin
+            .write_all(doomed.join("\0").as_bytes())
+            .context("handing the paths to remove to docker")?;
+    }
+    let status = child.wait().context("waiting on docker")?;
+    if !status.success() {
+        bail!(
+            "`docker {}` exited {status}",
+            remove_units_args(arch).join(" ")
+        );
+    }
+    Ok(doomed.len())
+}
+
+/// The host lock an act run holds from before anything touches [`TARGET_VOLUME`] until its last
+/// job ends, serialising act runs host-wide: correctness over speed.
+///
+/// Removing our entries closes the false green only if nothing rebuilds them from another
+/// checkout before this job's cargo runs, and the jobs of two concurrent pushes interleave. The
+/// volume belongs to the Docker daemon, so every clone on the host shares it, and the lock lives
+/// where every clone agrees: under the declared scratch root (see [`target_lock_dir`]).
+///
+/// The OS drops a `flock` only when every descriptor of it is closed, and each act process is
+/// handed one as its stdin, so a killed xtask frees the lock only once its act is gone too. That
+/// is NOT as long as the job lives, and cannot be: act's output is piped to this process, so
+/// once xtask dies act dies at its next log line (Go exits on a write to a broken stdout or
+/// stderr), while its job container and the step inside it run on. Measured with act 0.2.89:
+/// act gone 0.2s after its reader, the container and its step still running. So a killed run
+/// frees the lock with a build still going, and [`refuse_running_writers`] is what fails the
+/// next run closed. The copy still earns its place: while act lives it may start a container
+/// or a step, and no other run may begin until it cannot.
+///
+/// It must never be deleted while held: the next run would lock a new file beside the holder.
+/// It is a regular file, and `reap.py sweep` removes only directories and links at the root.
+pub const TARGET_LOCK: &str = "hylla-lin-target.lock";
+
+/// Declares, in whole seconds, how long a run waits for another run's [`TARGET_LOCK`] before
+/// its jobs fail. Undeclared, a held lock fails them at once: an unbounded wait behind a wedged
+/// run is a hang, and a hang reports nothing.
+pub const LOCK_WAIT_ENV: &str = "HYLLA_ACT_LOCK_WAIT_SECS";
+
+/// How often a waiting run retries the lock. `flock` has no timed wait.
+const LOCK_POLL: Duration = Duration::from_millis(250);
+
+/// The declared [`LOCK_WAIT_ENV`]; a blank one is no declaration, a malformed one fails the run
+/// before any job.
+pub fn lock_wait(declared: Option<&str>) -> Result<Option<Duration>> {
+    match declared.map(str::trim) {
+        Some(d) if !d.is_empty() => match d.parse::<u64>() {
+            Ok(n) => Ok(Some(Duration::from_secs(n))),
+            Err(_) => bail!("{LOCK_WAIT_ENV}={d:?} is not a whole number of seconds"),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// The checkout's own copy of the scratch-root tool: the one reader of the declaration, so this
+/// and the cargo guard can never disagree about where scratch lives.
+pub const REAP_TOOL: &str = ".claude/tools/reap.py";
+
+fn reap_root_command(python: &Path, root: &Path) -> Command {
+    let mut c = Command::new(python);
+    c.arg("-B")
+        .arg(root.join(REAP_TOOL))
+        .arg("root")
+        .current_dir(root)
+        .stdin(Stdio::null());
+    c
+}
+
+fn reap_root(mut cmd: Command) -> Result<PathBuf> {
+    let out = cmd
+        .output()
+        .context("running reap.py to find the declared scratch root")?;
+    if !out.status.success() {
+        bail!(
+            "`reap.py root` exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    if !dir.is_absolute() || !dir.is_dir() {
+        bail!(
+            "`reap.py root` answered {:?}, which is not an existing absolute directory",
+            dir.display().to_string()
+        );
+    }
+    Ok(dir)
+}
+
+/// Where [`TARGET_LOCK`] lives: the declared scratch root, as `reap.py root` resolves it.
+///
+/// A git common dir is one per clone and a temp dir one per shell's `TMPDIR`, so either lets two
+/// runs that share the volume hold two different locks. An undeclared or unmarked root FAILS the
+/// run, never falls back: an unlocked job could pass on another checkout's build.
+pub(crate) fn target_lock_dir(python: &Path, root: &Path) -> Result<PathBuf> {
+    reap_root(reap_root_command(python, root))
+}
+
+/// Takes [`TARGET_LOCK`] in `dir`, waiting at most `wait` for another run to let go of it.
+fn lock_target_volume(dir: &Path, wait: Option<Duration>) -> Result<std::fs::File> {
+    let p = dir.join(TARGET_LOCK);
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&p)
+        .with_context(|| format!("opening {}", p.display()))?;
+    acquire(|| f.try_lock(), wait, &p.display().to_string())?;
+    Ok(f)
+}
+
+/// The waiting policy over one lock attempt, apart from the file, so every outcome of
+/// `try_lock` is testable, including an I/O error no ordinary file produces on demand.
+///
+/// Only [`std::fs::TryLockError::WouldBlock`] means another run holds it; any other error means
+/// this run cannot know, and running unlocked is the outcome the lock exists to rule out.
+fn acquire(
+    mut try_lock: impl FnMut() -> std::result::Result<(), std::fs::TryLockError>,
+    wait: Option<Duration>,
+    what: &str,
+) -> Result<()> {
+    let start = Instant::now();
+    let mut announced = false;
+    loop {
+        match try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("locking {what}"));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+        }
+        let Some(limit) = wait else {
+            bail!(
+                "another act run holds {what}, and no wait is declared: set {LOCK_WAIT_ENV} to \
+                 the seconds a run may wait for it"
+            );
+        };
+        let waited = start.elapsed();
+        if waited >= limit {
+            bail!(
+                "another act run still holds {what} after the declared {LOCK_WAIT_ENV}={}s; if it \
+                 is wedged, `lsof {what}` names it",
+                limit.as_secs()
+            );
+        }
+        if !announced {
+            println!(
+                "act: another act run holds {what}; waiting up to {}s ({LOCK_WAIT_ENV}) so neither \
+                 judges the other's build of our crates",
+                limit.as_secs()
+            );
+            announced = true;
+        }
+        std::thread::sleep((limit - waited).min(LOCK_POLL));
+    }
+}
+
+/// `docker ps` arguments naming every RUNNING container that mounts [`TARGET_VOLUME`].
+pub fn volume_users_args() -> Vec<String> {
+    [
+        "ps",
+        "--no-trunc",
+        "--filter",
+        &format!("volume={TARGET_VOLUME}"),
+        "--format",
+        "{{.ID}} {{.Names}}",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Refuses while any container still mounts [`TARGET_VOLUME`]; called under the lock.
+///
+/// The lock proves no other run's xtask or act is alive, not that no container is: act removes
+/// its job container only on its own way out, so an act killed by its broken output pipe leaves
+/// the container running, and the step inside it building into the volume. Under the lock no
+/// container of ours is running, so any found is such an orphan, and a job beside it could pass
+/// on its build. A `docker ps` that fails says nothing about orphans, so it fails the run too.
+fn refuse_running_writers(docker: &Path) -> Result<()> {
+    let out = Command::new(docker)
+        .args(volume_users_args())
+        .stdin(Stdio::null())
+        .output()
+        .context("running docker to list containers using the target volume")?;
+    if !out.status.success() {
+        bail!(
+            "`docker {}` exited {}: {}",
+            volume_users_args().join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    if let Some(cmd) = orphan_removal(&String::from_utf8_lossy(&out.stdout)) {
+        bail!(
+            "a killed act run left a container still building in {TARGET_VOLUME}. If no other \
+             push is running, remove it and push again:\n{cmd}"
+        );
+    }
+    Ok(())
+}
+
+/// The one command that removes every container `listing` names, or `None` for none.
+///
+/// `listing` is [`volume_users_args`]'s output, one `<id> <names>` per line. The name is what a
+/// reader can check against `docker ps`; the id stands in only when docker printed no name.
+pub fn orphan_removal(listing: &str) -> Option<String> {
+    let names: Vec<&str> = listing
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| match l.split_once(' ') {
+            Some((id, names)) => names
+                .split(',')
+                .map(str::trim)
+                .find(|n| !n.is_empty())
+                .unwrap_or(id),
+            None => l,
+        })
+        .collect();
+    (!names.is_empty()).then(|| format!("docker rm -f {}", names.join(" ")))
+}
+
+/// Every job of one run under ONE hold of the lock `lock` returns, taken before anything touches
+/// the volume and released after the last job ends. `run` is handed the guard so it can pass the
+/// lock on to the job's own process.
+///
+/// A lock that fails FAILS every job, and a clean that fails fails its job, without running it,
+/// never a named skip: running it could pass on another checkout's build, which is the one
+/// outcome this exists to rule out.
+///
+/// The guard is generic so a test can observe exactly when it is dropped: a second `flock` probe
+/// from the same process can read a released lock as still held while other threads spawn
+/// children, so it cannot tell a guard dropped early from one held.
+fn guarded_run<J, Held>(
+    jobs: &[J],
+    lock: impl FnOnce() -> Result<Held>,
+    mut clean: impl FnMut(&J) -> Result<usize>,
+    mut run: impl FnMut(&J, &Held) -> JobVerdict,
+) -> Vec<JobVerdict> {
+    let held = match lock() {
+        Ok(h) => h,
+        Err(e) => {
+            let why =
+                format!("could not start safely under the {TARGET_VOLUME} lock; not run: {e:#}");
+            return jobs.iter().map(|_| JobVerdict::Fail(why.clone())).collect();
+        }
+    };
+    let verdicts = jobs
+        .iter()
+        .map(|j| match clean(j) {
+            Ok(n) => {
+                println!("act: removed {n} build entries of our own crates from {TARGET_VOLUME}");
+                run(j, &held)
+            }
+            Err(e) => JobVerdict::Fail(format!(
+                "could not remove our crates' build entries from {TARGET_VOLUME}, so the job could \
+                 pass on another checkout's build; not run: {e:#}"
+            )),
+        })
+        .collect();
+    drop(held);
+    verdicts
 }
 
 /// Declares how many jobs cargo runs inside the act container.
@@ -213,8 +750,8 @@ pub fn build_jobs(declared: Option<&str>, docker_memory: Option<u64>) -> Result<
     }
 }
 
-fn docker_memory() -> Option<u64> {
-    let out = Command::new("docker")
+fn docker_memory(docker: &Path) -> Option<u64> {
+    let out = Command::new(docker)
         .args(["info", "--format", "{{.MemTotal}}"])
         .output()
         .ok()?;
@@ -258,18 +795,49 @@ impl Runner {
         }
     }
 
-    pub fn command(self, args: &[String]) -> Command {
-        let (prog, prefix) = self.program();
-        let mut c = Command::new(prog);
-        c.args(prefix).args(args);
-        c
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Runner::Standalone => "act",
             Runner::GhExtension => "gh act",
         }
+    }
+}
+
+/// The programs an act run shells out to. Production takes each from `PATH`; a test hands in
+/// recording stand-ins so what [`run_jobs`] does around each job is observable without Docker.
+pub(crate) struct Programs {
+    pub docker: PathBuf,
+    pub act: PathBuf,
+    /// Arguments that precede act's own, as [`Runner::program`] gives them.
+    pub act_prefix: Vec<String>,
+    pub python: PathBuf,
+    pub label: &'static str,
+    /// Reads a declaration ([`LOCK_WAIT_ENV`], [`ARCH_ENV`], [`BUILD_JOBS_ENV`]). The process
+    /// environment in production; a test hands in its own, so what a declaration does to a run
+    /// is observable without racing other tests over the process environment.
+    pub env: Declarations,
+}
+
+/// How [`Programs`] reads a declaration by name.
+pub(crate) type Declarations = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+impl Programs {
+    pub fn on_path(runner: Runner) -> Self {
+        let (prog, prefix) = runner.program();
+        Programs {
+            docker: "docker".into(),
+            act: prog.into(),
+            act_prefix: prefix.iter().map(|s| s.to_string()).collect(),
+            python: "python3".into(),
+            label: runner.label(),
+            env: Box::new(|k| std::env::var(k).ok()),
+        }
+    }
+
+    fn act_command(&self, args: &[String]) -> Command {
+        let mut c = Command::new(&self.act);
+        c.args(&self.act_prefix).args(args);
+        c
     }
 }
 
@@ -376,11 +944,15 @@ pub fn act_args(
     .to_vec();
     a.push("--container-options".to_owned());
     a.push(match container_options {
-        Some(o) => format!("{CONTAINER_INIT} {o}"),
-        None => CONTAINER_INIT.to_owned(),
+        Some(o) => format!("{CONTAINER_INIT} {} {o}", cache_options()),
+        None => format!("{CONTAINER_INIT} {}", cache_options()),
     });
     a.push("--env".to_owned());
     a.push(PNPM_STORE_ENV.to_owned());
+    a.push("--env".to_owned());
+    a.push(format!("CARGO_TARGET_DIR={TARGET_MOUNT}"));
+    a.push("--env".to_owned());
+    a.push(format!("CARGO_HOME={CARGO_HOME}"));
     if let Some(n) = build_jobs {
         a.push("--env".to_owned());
         a.push(format!("CARGO_BUILD_JOBS={n}"));
@@ -733,9 +1305,9 @@ pub const SWEEP_TOOL: &str = ".claude/tools/devices.py";
 /// keeps its container and both of its volumes forever.
 ///
 /// Never fails the run: a leak is a disk cost, a false red is a blocked push.
-fn sweep_agent_resources(root: &Path) {
+fn sweep_agent_resources(python: &Path, root: &Path) {
     println!("\n\x1b[1m■ act teardown: containers, volumes, orphaned simulators\x1b[0m");
-    match Command::new("python3")
+    match Command::new(python)
         .args(["-B", SWEEP_TOOL, "sweep"])
         .current_dir(root)
         .status()
@@ -748,7 +1320,12 @@ fn sweep_agent_resources(root: &Path) {
 
 /// Runs each job in act, continuing past a failure so one run reports every red.
 pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
-    let arch = container_arch();
+    run_jobs_with(root, &Programs::on_path(runner), jobs)
+}
+
+fn run_jobs_with(root: &Path, p: &Programs, jobs: &[&Job]) -> Result<()> {
+    let lock_wait = lock_wait((p.env)(LOCK_WAIT_ENV).as_deref())?;
+    let arch = arch_from((p.env)(ARCH_ENV).as_deref());
     println!("\nact: {}", arch_note(&arch));
     let bridge = GitBridge::create(root, &crate::prepush::scratch_parent(root))?;
     if bridge.is_some() {
@@ -758,18 +1335,14 @@ pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
             root.display()
         );
     }
-    match container_uid(&arch) {
+    match container_uid(&p.docker, &arch) {
         Ok(uid) => println!("act: job steps run as uid {uid}"),
         Err(e) => {
             println!("\x1b[31m{e:#}\x1b[0m\nACT_RESULT: FAIL (container user)");
             return Err(e);
         }
     }
-    hand_toolcache_to_runner(&arch);
-    let build_jobs = build_jobs(
-        std::env::var(BUILD_JOBS_ENV).ok().as_deref(),
-        docker_memory(),
-    )?;
+    let build_jobs = build_jobs((p.env)(BUILD_JOBS_ENV).as_deref(), docker_memory(&p.docker))?;
     match build_jobs {
         Some(n) => {
             println!("act: CARGO_BUILD_JOBS={n} in the container ({BUILD_JOBS_ENV} overrides)")
@@ -779,24 +1352,53 @@ pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
              by signal 9 is memory, not code — set {BUILD_JOBS_ENV}"
         ),
     }
-    let mut results: Vec<(&str, JobVerdict)> = Vec::new();
-    for j in jobs {
-        let args = act_args(
+    let args_of = |j: &Job| {
+        act_args(
             j,
             &arch,
             bridge.as_ref().map(GitBridge::options),
             build_jobs,
-        );
-        println!("\n\x1b[1m■ {} {}\x1b[0m", runner.label(), args.join(" "));
-        let mut c = runner.command(&args);
-        c.current_dir(root);
-        let v = match run_scanning(c) {
-            Ok((status, scan)) => scan.verdict(status.success()),
-            Err(e) => JobVerdict::Fail(format!("could not run {}: {e}", runner.label())),
-        };
-        results.push((j.name, v));
-    }
-    sweep_agent_resources(root);
+        )
+    };
+    let verdicts = guarded_run(
+        jobs,
+        || {
+            let held = lock_target_volume(&target_lock_dir(&p.python, root)?, lock_wait)?;
+            refuse_running_writers(&p.docker)?;
+            // Under the lock too, so another run's chown container is never running when this
+            // run looks for orphans, and read as one.
+            hand_volumes_to_runner(&p.docker, &arch);
+            Ok(held)
+        },
+        |j| {
+            println!("\n\x1b[1m■ {} {}\x1b[0m", p.label, args_of(j).join(" "));
+            clean_workspace_units(&p.docker, root, &arch)
+        },
+        |j, held| {
+            let mut c = p.act_command(&args_of(j));
+            c.current_dir(root);
+            // No argument here makes act prompt for input; as a copy of the lock, its stdin keeps
+            // the lock held for as long as act lives, even when this process is killed.
+            match held.try_clone() {
+                Ok(f) => {
+                    c.stdin(Stdio::from(f));
+                }
+                Err(e) => {
+                    return JobVerdict::Fail(format!(
+                        "could not hand the {TARGET_VOLUME} lock to {}, so a killed run would \
+                         free it while the job still builds; not run: {e}",
+                        p.label
+                    ));
+                }
+            }
+            match run_scanning(c) {
+                Ok((status, scan)) => scan.verdict(status.success()),
+                Err(e) => JobVerdict::Fail(format!("could not run {}: {e}", p.label)),
+            }
+        },
+    );
+    let results: Vec<(&str, JobVerdict)> = jobs.iter().map(|j| j.name).zip(verdicts).collect();
+    sweep_agent_resources(&p.python, root);
 
     println!("\nact summary ({arch}):");
     let (mut failed, mut skipped) = (Vec::new(), Vec::new());
@@ -834,7 +1436,17 @@ pub fn run_jobs(root: &Path, runner: Runner, jobs: &[&Job]) -> Result<()> {
         Ok(())
     } else {
         println!("ACT_RESULT: FAIL ({} failed)", failed.len());
-        bail!("act: {} failed", failed.join(", "))
+        // The reasons again, once each: the error is the last thing a reader sees, and a reason
+        // like an orphan's removal command is what they must act on.
+        let mut why: Vec<&str> = Vec::new();
+        for (_, v) in &results {
+            if let JobVerdict::Fail(w) = v
+                && !why.contains(&w.as_str())
+            {
+                why.push(w);
+            }
+        }
+        bail!("act: {} failed:\n{}", failed.join(", "), why.join("\n"))
     }
 }
 
@@ -967,7 +1579,7 @@ mod tests {
     fn both_runners_pass_act_the_identical_arguments() {
         let args = act_args(j("lint"), "linux/amd64", None, Some(3));
         let argv = |r: Runner| {
-            let c = r.command(&args);
+            let c = Programs::on_path(r).act_command(&args);
             let a: Vec<String> = c
                 .get_args()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -990,7 +1602,10 @@ mod tests {
         assert_eq!(at("-W"), CI_WORKFLOW);
         assert_eq!(at("--container-architecture"), "linux/arm64");
         assert!(at("-P").starts_with("ubuntu-latest="));
-        assert_eq!(at("--container-options"), CONTAINER_INIT);
+        assert_eq!(
+            at("--container-options").split_whitespace().next(),
+            Some(CONTAINER_INIT)
+        );
     }
 
     #[test]
@@ -1073,7 +1688,7 @@ mod tests {
     /// own `chown` as root, on the architecture the jobs run on so no second image is pulled.
     #[test]
     fn the_tool_cache_is_handed_to_runner_as_root_on_the_job_architecture() {
-        let a = toolcache_owner_args("linux/arm64");
+        let a = volume_owner_args("linux/arm64", TOOLCACHE_VOLUME);
         let at = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
         assert_eq!(a[0], "run");
         assert!(a.iter().any(|x| x == "--rm"), "{a:?}");
@@ -1084,12 +1699,91 @@ mod tests {
         assert_eq!(a[a.len() - 4..], [RUNNER_IMAGE, "-R", RUNNER_IDS, "/t"]);
     }
 
+    /// Pairs of `flag value` inside the one `--container-options` string act receives.
+    fn container_opts(a: &[String]) -> Vec<(String, String)> {
+        let i = a.iter().position(|x| x == "--container-options").unwrap();
+        let toks: Vec<&str> = a[i + 1].split_whitespace().collect();
+        toks.windows(2)
+            .filter(|w| w[0].starts_with('-') && !w[1].starts_with('-'))
+            .map(|w| (w[0].to_owned(), w[1].to_owned()))
+            .collect()
+    }
+
+    fn env_of(a: &[String], key: &str) -> Option<String> {
+        a.windows(2)
+            .filter(|w| w[0] == "--env")
+            .find_map(|w| w[1].strip_prefix(&format!("{key}=")).map(str::to_owned))
+    }
+
+    /// Without both caches every push rebuilds the whole Linux dependency graph from nothing.
+    /// The names are the volumes `devices.py` keeps; the mounts must be where cargo looks.
+    #[test]
+    fn every_linux_job_builds_into_the_persistent_target_and_registry_volumes() {
+        for job in linux_jobs() {
+            for bridge in [None, Some("-v /a:/b")] {
+                let a = act_args(job, "linux/arm64", bridge, None);
+                let opts = container_opts(&a);
+                let mount = |vol: &str| {
+                    opts.iter()
+                        .find_map(|(f, v)| {
+                            (f == "-v")
+                                .then(|| v.strip_prefix(&format!("{vol}:")))
+                                .flatten()
+                        })
+                        .unwrap_or_else(|| panic!("{} mounts no {vol}: {a:?}", job.name))
+                        .to_owned()
+                };
+                let target = env_of(&a, "CARGO_TARGET_DIR").expect("CARGO_TARGET_DIR");
+                assert_eq!(mount("hylla-lin-target"), target, "{a:?}");
+                let home = env_of(&a, "CARGO_HOME").expect("CARGO_HOME");
+                assert_eq!(
+                    mount("hylla-cargo-reg"),
+                    format!("{home}/registry"),
+                    "{a:?}"
+                );
+                // docker creates a missing mount point's parents as root, and rustup must write
+                // CARGO_HOME/bin as `runner`: the parent is a runner-owned tmpfs, not a root dir.
+                let (uid, gid) = RUNNER_IDS.split_once(':').unwrap();
+                let tmpfs = opts
+                    .iter()
+                    .find_map(|(f, v)| (f == "--tmpfs").then_some(v.clone()))
+                    .unwrap_or_else(|| panic!("no tmpfs CARGO_HOME: {a:?}"));
+                let (path, flags) = tmpfs.split_once(':').expect("tmpfs options");
+                assert_eq!(path, home, "{a:?}");
+                let flags: Vec<&str> = flags.split(',').collect();
+                for want in [&*format!("uid={uid}"), &*format!("gid={gid}"), "exec"] {
+                    assert!(flags.contains(&want), "{tmpfs}");
+                }
+                if let Some(b) = bridge {
+                    assert!(a.iter().any(|x| x.ends_with(b)), "bridge lost: {a:?}");
+                }
+            }
+        }
+    }
+
+    /// A root-owned cache volume is unwritable for `runner`; each one is handed over before a job.
+    #[test]
+    fn every_shared_volume_is_handed_to_runner() {
+        for vol in [TOOLCACHE_VOLUME, "hylla-lin-target", "hylla-cargo-reg"] {
+            assert!(
+                RUNNER_VOLUMES.contains(&vol),
+                "{vol} is not handed to runner"
+            );
+            let a = volume_owner_args("linux/arm64", vol);
+            let at = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+            assert_eq!(at("--user"), "0");
+            assert_eq!(at("-v"), format!("{vol}:/t"));
+            assert_eq!(a[a.len() - 4..], [RUNNER_IMAGE, "-R", RUNNER_IDS, "/t"]);
+        }
+    }
+
     /// The bridge reaches act as ONE argument; act splits it itself.
     #[test]
     fn container_options_are_passed_through_as_a_single_argument() {
         let a = act_args(j("lint"), "linux/arm64", Some("-v /a:/b -v /c:/d:ro"), None);
         let i = a.iter().position(|x| x == "--container-options").unwrap();
-        assert_eq!(a[i + 1], format!("{CONTAINER_INIT} -v /a:/b -v /c:/d:ro"));
+        assert!(a[i + 1].starts_with(CONTAINER_INIT), "{a:?}");
+        assert!(a[i + 1].ends_with(" -v /a:/b -v /c:/d:ro"), "{a:?}");
     }
 
     /// Cargo inside the container sees every host core but only the VM's memory; the job count
@@ -1400,6 +2094,1286 @@ mod tests {
         assert!(
             matches!(&v, JobVerdict::Fail(w) if w.contains("reached our checks")),
             "the verdict token AFTER the bad byte must still be seen: {v:?}"
+        );
+    }
+
+    fn names(n: &[&str]) -> std::collections::BTreeSet<String> {
+        n.iter().map(|s| s.to_string()).collect()
+    }
+
+    const LOCK: &str = r#"
+version = 4
+
+[[package]]
+name = "serde-json"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "bage"
+version = "0.3.0"
+source = "git+https://github.com/x/bage?tag=v0.3.0#abc"
+
+[[package]]
+name = "hylla-model"
+version = "0.0.0"
+
+[[package]]
+name = "rustls-webpki"
+version = "0.103.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "shadowed"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "shadowed"
+version = "0.0.0"
+"#;
+
+    /// Only a registry or git package keeps its build entries; a path package never does, and a
+    /// name a path package shares is not kept for the dependency either.
+    #[test]
+    fn only_registry_and_git_packages_keep_their_build_entries() {
+        let k = dependency_names(LOCK).unwrap();
+        assert_eq!(
+            k,
+            names(&[
+                "bage",
+                "rustls-webpki",
+                "rustls_webpki",
+                "serde-json",
+                "serde_json"
+            ])
+        );
+        for bad in ["", "version = 4\n", "[[package]]\nversion = \"1\"\n", "{"] {
+            assert!(dependency_names(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The listing reaches every profile depth and stops at each unit, as a real `find` reads it.
+    #[test]
+    fn the_listing_names_every_unit_dir_and_does_not_descend_into_a_unit() {
+        let a = unit_listing_args("/t");
+        assert_eq!(a[..5], ["/t", "-mindepth", "2", "-maxdepth", "5"]);
+        for d in UNIT_DIRS {
+            assert!(a.contains(&format!("*/{d}/*")), "{d}: {a:?}");
+        }
+        assert_eq!(a[a.len() - 3..], [")", "-prune", "-print"]);
+        let l = list_units_args("linux/arm64");
+        let at = |flag: &str| l[l.iter().position(|x| x == flag).unwrap() + 1].clone();
+        assert_eq!(at("--user"), "0");
+        assert_eq!(at("--platform"), "linux/arm64");
+        assert_eq!(at("-v"), format!("{TARGET_VOLUME}:/t"));
+        assert_eq!(at("--entrypoint"), "find");
+        assert_eq!(at(RUNNER_IMAGE), "/t");
+        let r = remove_units_args("linux/arm64");
+        let at = |flag: &str| r[r.iter().position(|x| x == flag).unwrap() + 1].clone();
+        assert!(r.contains(&"-i".to_owned()), "{r:?}");
+        assert_eq!(at("-v"), format!("{TARGET_VOLUME}:/t"));
+        assert_eq!(at("--entrypoint"), "xargs");
+        assert_eq!(r[r.len() - 5..], [RUNNER_IMAGE, "-0", "rm", "-rf", "--"]);
+    }
+
+    /// Every entry of ours goes, at every profile depth, whatever shape it has; every
+    /// dependency's stays; a `build/` that is not in a profile dir is not touched.
+    #[test]
+    fn every_build_entry_of_ours_goes_and_every_dependencys_stays() {
+        let keep = dependency_names(LOCK).unwrap();
+        // One hash per unit, as cargo mints them.
+        let (m, m2, x, fx, sh) = (
+            "0123456789abcdef",
+            "0123456789abcde0",
+            "0123456789abcde1",
+            "0123456789abcde2",
+            "0123456789abcde3",
+        );
+        let (s, b, w) = ("1111111111111111", "2222222222222222", "3333333333333333");
+        let ours = [
+            format!("/t/debug/.fingerprint/hylla-model-{m}"),
+            format!("/t/debug/build/hylla-model-{m}"),
+            format!("/t/debug/deps/hylla_model-{m}"),
+            format!("/t/debug/deps/hylla_model-{m}.d"),
+            format!("/t/debug/deps/libhylla_model-{m}.rlib"),
+            format!("/t/debug/deps/libhylla_model-{m}.rmeta"),
+            format!("/t/debug/deps/hylla_model-{m}.hylla_model.a1b2-cgu.0.rcgu.o"),
+            format!("/t/debug/examples/demo-{m}"),
+            "/t/debug/incremental/hylla_model-1x2y3z4w5v6u".to_owned(),
+            format!("/t/x86_64-unknown-linux-gnu/debug/.fingerprint/hylla-model-{m2}"),
+            format!("/t/llvm-cov-target/x86_64-unknown-linux-gnu/debug/.fingerprint/xtask-{x}"),
+            format!("/t/llvm-cov-target/x86_64-unknown-linux-gnu/debug/deps/hylla_model-{m2}"),
+            // A path package sharing a registry name is ours until proven otherwise.
+            format!("/t/debug/.fingerprint/shadowed-{sh}"),
+            // A fixture crate a test built, named nowhere in the lock.
+            format!("/t/debug/.fingerprint/fixture-{fx}"),
+            // A layout without the hash: taken whole, and still not a dependency.
+            "/t/debug/.fingerprint/hylla-model".to_owned(),
+        ];
+        let deps = [
+            format!("/t/debug/.fingerprint/serde-json-{s}"),
+            format!("/t/debug/build/serde-json-{s}"),
+            format!("/t/debug/deps/serde_json-{s}.d"),
+            format!("/t/debug/deps/libserde_json-{s}.rlib"),
+            format!("/t/debug/.fingerprint/bage-{b}"),
+            format!("/t/debug/deps/libbage-{b}.rmeta"),
+            "/t/debug/incremental/serde_json-1x2y3z4w5v6u".to_owned(),
+            format!("/t/x86_64-unknown-linux-gnu/debug/deps/libbage-{b}.rlib"),
+            "/t/debug/.fingerprint/serde-json".to_owned(),
+            // A lib named other than its package: kept through its fingerprint's hash.
+            format!("/t/debug/.fingerprint/rustls-webpki-{w}"),
+            format!("/t/debug/deps/libwebpki-{w}.rlib"),
+            format!("/t/debug/deps/webpki-{w}.d"),
+            // Not a profile dir: rustdoc's source tree for a crate with a `build` module.
+            "/t/doc/src/hylla_model/build/mod.rs.html".to_owned(),
+        ];
+        let listing = ours
+            .iter()
+            .chain(&deps)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut got = workspace_units(&listing, &keep).unwrap();
+        got.sort();
+        let mut want = ours.to_vec();
+        want.sort();
+        assert_eq!(got, want);
+        // No lock names nothing: every entry in a profile dir goes.
+        assert_eq!(
+            workspace_units(&listing, &names(&[])).unwrap().len(),
+            ours.len() + deps.len() - 1
+        );
+        // An empty volume has nothing of ours in it.
+        assert!(workspace_units("", &keep).unwrap().is_empty());
+    }
+
+    /// Build entries with no fingerprint anywhere are a layout this cannot read. Reporting a
+    /// clean of nothing there would reopen the false green, so it refuses.
+    #[test]
+    fn a_layout_with_no_fingerprints_is_refused_not_reported_clean() {
+        let listing = "/t/debug/build/hylla-model/0123456789abcdef\n\
+                       /t/debug/deps/libhylla_model-0123456789abcdef.rlib\n";
+        let e = workspace_units(listing, &names(&["serde"]))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("unrecognised cargo layout"), "{e}");
+    }
+
+    /// A lock guard that records its own drop, so "held" is a fact about the guard
+    /// [`guarded_run`] was handed rather than a second probe of the OS lock.
+    struct Recorded<'a>(&'a std::cell::Cell<bool>, u32);
+
+    impl Drop for Recorded<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    /// The lock is taken first, once, and held until the last job ends; each job cleans before
+    /// it runs and is handed the guard; a failed clean fails only its own job, unrun; a failed
+    /// lock fails every job with nothing cleaned or run.
+    #[test]
+    fn every_job_runs_only_after_its_clean_and_under_one_hold_of_the_lock() {
+        let held = std::cell::Cell::new(false);
+        let order = std::cell::RefCell::new(Vec::new());
+        let lock = || {
+            order.borrow_mut().push(("lock", "", held.get()));
+            held.set(true);
+            Ok(Recorded(&held, 7))
+        };
+        let v = guarded_run(
+            &["a", "b"],
+            lock,
+            |j| {
+                order.borrow_mut().push(("clean", *j, held.get()));
+                Ok(3)
+            },
+            |j, g: &Recorded| {
+                assert_eq!(g.1, 7, "the job must be handed the guard the lock returned");
+                order.borrow_mut().push(("run", *j, held.get()));
+                JobVerdict::Pass
+            },
+        );
+        assert_eq!(v, [JobVerdict::Pass, JobVerdict::Pass]);
+        assert_eq!(
+            *order.borrow(),
+            [
+                ("lock", "", false),
+                ("clean", "a", true),
+                ("run", "a", true),
+                ("clean", "b", true),
+                ("run", "b", true)
+            ]
+        );
+        assert!(!held.get(), "the lock must be released when the run ends");
+
+        let ran = std::cell::RefCell::new(Vec::new());
+        let v = guarded_run(
+            &["a", "b"],
+            || {
+                held.set(true);
+                Ok(Recorded(&held, 0))
+            },
+            |j| {
+                if *j == "a" {
+                    bail!("docker gone")
+                }
+                Ok(0)
+            },
+            |j, _| {
+                ran.borrow_mut().push((*j, held.get()));
+                JobVerdict::Pass
+            },
+        );
+        assert_eq!(
+            *ran.borrow(),
+            [("b", true)],
+            "only the job whose clean succeeded runs, still under the lock"
+        );
+        assert!(!held.get(), "a failed clean must still release the lock");
+        assert!(
+            matches!(&v[0], JobVerdict::Fail(w) if w.contains("docker gone") && w.contains("not run")),
+            "{v:?}"
+        );
+        assert_eq!(v[1], JobVerdict::Pass);
+
+        let (cleaned, ran) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+        let v = guarded_run(
+            &["a", "b"],
+            || -> Result<()> { bail!("lock file unwritable") },
+            |_| {
+                cleaned.set(true);
+                Ok(0)
+            },
+            |_, _| {
+                ran.set(true);
+                JobVerdict::Pass
+            },
+        );
+        assert!(
+            !cleaned.get() && !ran.get(),
+            "a run that could not lock must neither clean nor run"
+        );
+        assert_eq!(v.len(), 2);
+        for v in &v {
+            assert!(
+                matches!(v, JobVerdict::Fail(w) if w.contains("lock file unwritable") && w.contains("not run")),
+                "{v:?}"
+            );
+        }
+    }
+
+    /// Two separate clones, each asking its own copy of the real `reap.py`, resolve the lock to
+    /// the one declared scratch root, so they serialise though their git common dirs differ. An
+    /// undeclared root, an unmarked one, and a checkout with no tool are errors, never a fallback.
+    #[cfg(unix)]
+    #[test]
+    fn every_clone_on_the_host_shares_the_lock_under_the_declared_scratch_root() {
+        let d = tempfile::tempdir().unwrap();
+        let scratch = d.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let real = scratch.canonicalize().unwrap();
+        std::fs::write(real.join(".hylla-scratch-root"), real.display().to_string()).unwrap();
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(REAP_TOOL);
+        let clones: Vec<PathBuf> = ["clone-a", "clone-b"]
+            .iter()
+            .map(|c| {
+                let root = d.path().join(c);
+                let to = root.join(REAP_TOOL);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(&tool, &to).unwrap();
+                std::fs::create_dir_all(root.join(".git")).unwrap();
+                root
+            })
+            .collect();
+        let ask = |root: &Path, declared: Option<&Path>| {
+            let mut c = reap_root_command(Path::new("python3"), root);
+            c.env_remove("CASCADE_SCRATCH_REQUIRE_MOUNT");
+            match declared {
+                Some(p) => c.env("CASCADE_SCRATCH_ROOT", p),
+                None => c.env_remove("CASCADE_SCRATCH_ROOT"),
+            };
+            reap_root(c).map_err(|e| format!("{e:#}"))
+        };
+        for c in &clones {
+            assert_eq!(ask(c, Some(&scratch)).unwrap(), real, "{}", c.display());
+        }
+
+        let e = ask(&clones[0], None).unwrap_err();
+        assert!(e.contains("CASCADE_SCRATCH_ROOT"), "{e}");
+        let unmarked = d.path().join("unmarked");
+        std::fs::create_dir_all(&unmarked).unwrap();
+        let e = ask(&clones[0], Some(&unmarked)).unwrap_err();
+        assert!(e.contains(".hylla-scratch-root"), "{e}");
+        let bare = d.path().join("no-tool");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert!(ask(&bare, Some(&scratch)).is_err());
+    }
+
+    /// Whether a separate process can take the lock at `path` now: `held` or `free`. Separate,
+    /// so it takes the lock through its own open file and no descriptor of this process counts.
+    #[cfg(unix)]
+    const LOCK_PROBE: &str = "import fcntl, sys\n\
+         with open(sys.argv[1], 'a') as f:\n\
+         \x20   try:\n\
+         \x20       fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
+         \x20       print('free')\n\
+         \x20   except BlockingIOError:\n\
+         \x20       print('held')\n";
+
+    #[cfg(unix)]
+    fn probe_lock(lock: &Path) -> String {
+        let out = Command::new("python3")
+            .args(["-B", "-c", LOCK_PROBE])
+            .arg(lock)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A stand-in for docker, act and python, recording what [`run_jobs_with`] does to the host
+    /// and whether the REAL lock file is held at each step. The fake python answers `reap.py
+    /// root` with `scratch` (refusing while `root.fails` exists, answering `root.answer`'s text
+    /// while that does). docker's orphan listing fails while `ps.fails` exists, else prints the
+    /// file `ps`, plus the container named in `ctr` (`<pid> <name>`) while that pid lives. act
+    /// records whether its stdin IS the lock file, and its whole argv. Every declaration reads as
+    /// undeclared.
+    #[cfg(unix)]
+    struct FakeHost {
+        _d: Option<tempfile::TempDir>,
+        base: PathBuf,
+        root: PathBuf,
+        lock: PathBuf,
+        events: PathBuf,
+        programs: Programs,
+    }
+
+    #[cfg(unix)]
+    impl FakeHost {
+        const OURS: [&str; 2] = [
+            "/t/debug/.fingerprint/hylla-model-0123456789abcdef",
+            "/t/debug/deps/libhylla_model-0123456789abcdef.rlib",
+        ];
+
+        fn new(rm_exit: u8) -> Self {
+            let d = tempfile::tempdir().unwrap();
+            let base = d.path().to_path_buf();
+            let mut h = Self::at(&base, rm_exit, &format!("echo '{CHECK_VERDICT} PASS'"));
+            h._d = Some(d);
+            h
+        }
+
+        /// `act_tail` is the fake act's body after it records itself.
+        fn at(base: &Path, rm_exit: u8, act_tail: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let d = base;
+            let root = d.join("root");
+            let scratch = d.join("scratch");
+            std::fs::create_dir_all(&scratch).unwrap();
+            let lock = scratch.join(TARGET_LOCK);
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            std::fs::write(
+                root.join("Cargo.lock"),
+                "version = 4\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+                 [[package]]\nname = \"hylla-model\"\nversion = \"0.0.0\"\n",
+            )
+            .unwrap();
+            let listing = d.join("listing");
+            std::fs::write(
+                &listing,
+                format!(
+                    "{}\n/t/debug/.fingerprint/serde-fedcba9876543210\n{}\n\
+                     /t/debug/deps/libserde-fedcba9876543210.rlib\n",
+                    Self::OURS[0],
+                    Self::OURS[1]
+                ),
+            )
+            .unwrap();
+            let events = d.join("events");
+            let probe = d.join("probe.py");
+            std::fs::write(&probe, LOCK_PROBE).unwrap();
+            let held = format!("$(python3 -B '{}' '{}')", probe.display(), lock.display());
+            let ev = events.display();
+            let (base_s, lock_s) = (d.display(), lock.display());
+            let script = |name: &str, body: String| {
+                let p = d.join(name);
+                std::fs::write(
+                    &p,
+                    format!("#!/bin/sh\n[ \"$1\" = warmup ] && exit 0\n{body}"),
+                )
+                .unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+                // A child another test thread forked while the file was open for writing makes
+                // exec fail with ETXTBSY until that child execs; wait it out before the run.
+                let ready = (0..200).any(|_| {
+                    let ok = Command::new(&p).arg("warmup").status().is_ok();
+                    if !ok {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    ok
+                });
+                assert!(ready, "{} never became executable", p.display());
+                p
+            };
+            let docker = script(
+                "docker",
+                format!(
+                    "case \" $* \" in\n\
+                     *\" info \"*) echo 8589934592 ;;\n\
+                     *\" ps --no-trunc \"*) echo \"ps {held}\" >> '{ev}'; \
+                     if [ -e '{base_s}/ps.fails' ]; then \
+                     echo 'Cannot connect to the Docker daemon' >&2; exit 1; fi; \
+                     if [ -e '{base_s}/ps' ]; then cat '{base_s}/ps'; fi; \
+                     if [ -e '{base_s}/ctr' ]; then read pid name < '{base_s}/ctr'; \
+                     if kill -0 \"$pid\" 2>/dev/null; then echo \"c0ffee $name\"; fi; fi ;;\n\
+                     *\" --entrypoint id \"*) echo 1001 ;;\n\
+                     *\" --entrypoint chown \"*) echo \"chown {held}\" >> '{ev}' ;;\n\
+                     *\" --entrypoint find \"*) echo \"find {held}\" >> '{ev}'; cat '{}' ;;\n\
+                     *\" --entrypoint xargs \"*) echo \"rm {held} $(tr '\\000' ' ')\" >> '{ev}'; \
+                     exit {rm_exit} ;;\n\
+                     *) echo \"unexpected docker $*\" >> '{ev}'; exit 9 ;;\n\
+                     esac\n",
+                    listing.display()
+                ),
+            );
+            let act = script(
+                "act",
+                format!(
+                    "s=$(python3 -B -c 'import os, sys\n\
+                     a, b = os.fstat(0), os.stat(sys.argv[1])\n\
+                     print(\"stdin-lock\" if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) \
+                     else \"stdin-other\")' '{lock_s}')\n\
+                     echo \"act {held} $s $3\" >> '{ev}'\n\
+                     printf '%s\\n' \"$@\" '{ARGV_END}' >> '{base_s}/act.argv'\n{act_tail}\n"
+                ),
+            );
+            let python = script(
+                "python",
+                format!(
+                    "case \"$3\" in\n\
+                     root) if [ -e '{base_s}/root.fails' ]; then \
+                     echo 'CASCADE_SCRATCH_ROOT is not declared' >&2; exit 1; fi; \
+                     if [ -e '{base_s}/root.answer' ]; then cat '{base_s}/root.answer'; exit 0; fi; \
+                     echo '{}' ;;\n\
+                     sweep) echo sweep >> '{ev}' ;;\n\
+                     *) echo \"unexpected python $*\" >> '{ev}'; exit 9 ;;\n\
+                     esac\n",
+                    scratch.display()
+                ),
+            );
+            FakeHost {
+                _d: None,
+                base: d.to_path_buf(),
+                root,
+                lock,
+                events,
+                programs: Programs {
+                    docker,
+                    act,
+                    act_prefix: Vec::new(),
+                    python,
+                    label: "fake act",
+                    env: Box::new(|_| None),
+                },
+            }
+        }
+
+        fn events(&self) -> Vec<String> {
+            std::fs::read_to_string(&self.events)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim_end().to_owned())
+                .collect()
+        }
+
+        /// The argv the fake act received, one entry per job it ran.
+        fn act_argvs(&self) -> Vec<Vec<String>> {
+            let all = std::fs::read_to_string(self.base.join("act.argv")).unwrap_or_default();
+            let mut runs = vec![Vec::new()];
+            for l in all.lines() {
+                if l == ARGV_END {
+                    runs.push(Vec::new());
+                } else {
+                    runs.last_mut().unwrap().push(l.to_owned());
+                }
+            }
+            if runs.last().is_some_and(Vec::is_empty) {
+                runs.pop();
+            }
+            runs
+        }
+    }
+
+    /// Ends one act run's argv in the fake act's record; no argument act is given is this.
+    #[cfg(unix)]
+    const ARGV_END: &str = "=== end of argv ===";
+
+    #[cfg(unix)]
+    fn two_linux_jobs() -> Vec<&'static Job> {
+        let jobs: Vec<_> = linux_jobs().into_iter().take(2).collect();
+        assert_eq!(
+            jobs.len(),
+            2,
+            "the run needs two Linux jobs to show a per-job clean"
+        );
+        jobs
+    }
+
+    /// The wiring, end to end through [`run_jobs`]'s own body: with the lock under the declared
+    /// scratch root held throughout, the run looks for orphan writers and hands the volumes over
+    /// once, then every job cleans our entries (and only ours) and runs with the lock as stdin.
+    #[cfg(unix)]
+    #[test]
+    fn every_act_job_cleans_then_runs_under_the_scratch_root_lock() {
+        let h = FakeHost::new(0);
+        let jobs = two_linux_jobs();
+        run_jobs_with(&h.root, &h.programs, &jobs).unwrap();
+        let rm = format!("rm held {} {}", FakeHost::OURS[0], FakeHost::OURS[1]);
+        let mut want = vec!["ps held".to_owned()];
+        want.extend(RUNNER_VOLUMES.iter().map(|_| "chown held".to_owned()));
+        for j in &jobs {
+            want.extend([
+                "find held".to_owned(),
+                rm.clone(),
+                format!("act held stdin-lock {}", j.name),
+            ]);
+        }
+        want.push("sweep".to_owned());
+        assert_eq!(h.events(), want);
+        assert_eq!(probe_lock(&h.lock), "free", "the run must release the lock");
+    }
+
+    /// A clean that fails fails every job, which then never runs: blocked, never a named skip.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_clean_fails_the_run_and_no_job_runs() {
+        let h = FakeHost::new(1);
+        let jobs = two_linux_jobs();
+        let e = format!(
+            "{:#}",
+            run_jobs_with(&h.root, &h.programs, &jobs).unwrap_err()
+        );
+        for j in &jobs {
+            assert!(e.contains(j.name), "{e}");
+        }
+        let ev = h.events();
+        assert!(!ev.iter().any(|l| l.starts_with("act ")), "{ev:?}");
+        assert_eq!(
+            ev.iter().filter(|l| l.starts_with("rm held ")).count(),
+            2,
+            "{ev:?}"
+        );
+    }
+
+    /// No declared scratch root, no lock, and nothing touches the volume: every job fails, and
+    /// no temp dir stands in for the root.
+    #[cfg(unix)]
+    #[test]
+    fn an_undeclared_scratch_root_fails_the_run_and_nothing_touches_the_volume() {
+        let h = FakeHost::new(0);
+        std::fs::write(h.base.join("root.fails"), "").unwrap();
+        let jobs = two_linux_jobs();
+        let e = format!(
+            "{:#}",
+            run_jobs_with(&h.root, &h.programs, &jobs).unwrap_err()
+        );
+        for j in &jobs {
+            assert!(e.contains(j.name), "{e}");
+        }
+        assert_eq!(h.events(), ["sweep"]);
+    }
+
+    /// A lock another run holds, with no wait declared, fails every job at once and nothing
+    /// touches the volume.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_lock_with_no_declared_wait_fails_the_run_and_nothing_touches_the_volume() {
+        let h = FakeHost::new(0);
+        let other = lock_target_volume(h.lock.parent().unwrap(), None).unwrap();
+        let jobs = two_linux_jobs();
+        let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
+        // On a thread, so a wait that ignores "undeclared" fails this test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let r = run_jobs_with(&h.root, &h.programs, &jobs).map_err(|e| format!("{e:#}"));
+            tx.send((r, start.elapsed(), h.events())).unwrap();
+        });
+        let got = rx.recv_timeout(Duration::from_secs(20));
+        drop(other);
+        let (r, took, events) = got.expect("an undeclared wait must fail at once, never wait");
+        let e = r.unwrap_err();
+        for n in names {
+            assert!(e.contains(n), "{e}");
+        }
+        assert!(
+            e.contains(LOCK_WAIT_ENV) && e.contains("no wait is declared"),
+            "{e}"
+        );
+        assert!(took < Duration::from_secs(5), "waited undeclared: {took:?}");
+        assert_eq!(events, ["sweep"]);
+    }
+
+    /// A container still mounting the volume under the lock is an orphan of a killed run: the run
+    /// fails before any clean, handover or job.
+    #[cfg(unix)]
+    #[test]
+    fn a_container_left_on_the_volume_fails_the_run_before_any_clean() {
+        let h = FakeHost::new(0);
+        std::fs::write(h.base.join("ps"), "0123abcd act-orphan-lint\n").unwrap();
+        let jobs = two_linux_jobs();
+        let e = format!(
+            "{:#}",
+            run_jobs_with(&h.root, &h.programs, &jobs).unwrap_err()
+        );
+        for j in &jobs {
+            assert!(e.contains(j.name), "{e}");
+        }
+        assert_eq!(h.events(), ["ps held", "sweep"]);
+
+        let e = format!(
+            "{:#}",
+            refuse_running_writers(&h.programs.docker).unwrap_err()
+        );
+        assert!(
+            e.lines().any(|l| l == "docker rm -f act-orphan-lint"),
+            "the refusal must end with the exact command that removes the orphan: {e}"
+        );
+        std::fs::remove_file(h.base.join("ps")).unwrap();
+        refuse_running_writers(&h.programs.docker).unwrap();
+        assert!(volume_users_args().contains(&format!("volume={TARGET_VOLUME}")));
+    }
+
+    /// One command removes every orphan, by the name `docker ps` shows; the id only when there is
+    /// no name.
+    #[test]
+    fn the_orphan_removal_is_one_exact_command() {
+        assert_eq!(orphan_removal(""), None);
+        assert_eq!(orphan_removal("\n  \n"), None);
+        assert_eq!(
+            orphan_removal("0123 act-ci-lint\n4567 act-ci-test,alias\n89ab\n").as_deref(),
+            Some("docker rm -f act-ci-lint act-ci-test 89ab")
+        );
+    }
+
+    /// A `docker ps` that fails has said nothing about orphans: the run fails, it never reads the
+    /// silence as "none", and nothing touches the volume.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_docker_ps_fails_the_run_rather_than_reading_as_no_orphans() {
+        let h = FakeHost::new(0);
+        std::fs::write(h.base.join("ps.fails"), "").unwrap();
+        let jobs = two_linux_jobs();
+        let e = format!(
+            "{:#}",
+            run_jobs_with(&h.root, &h.programs, &jobs).unwrap_err()
+        );
+        for j in &jobs {
+            assert!(e.contains(j.name), "{e}");
+        }
+        assert_eq!(h.events(), ["ps held", "sweep"]);
+        let e = format!(
+            "{:#}",
+            refuse_running_writers(&h.programs.docker).unwrap_err()
+        );
+        assert!(e.contains("Cannot connect to the Docker daemon"), "{e}");
+    }
+
+    /// `reap.py root` answering anything but an existing absolute directory fails the run: a
+    /// relative answer would put the lock under each checkout's own working directory, one lock
+    /// per clone.
+    #[cfg(unix)]
+    #[test]
+    fn a_blank_or_relative_scratch_root_answer_fails_the_run() {
+        let h = FakeHost::new(0);
+        let answer = h.base.join("root.answer");
+        // Asked directly, so a missing check cannot take a lock in this process's own directory.
+        for bad in ["", ".", "src", "rel/dir"] {
+            std::fs::write(&answer, bad).unwrap();
+            let e = format!(
+                "{:#}",
+                target_lock_dir(&h.programs.python, &h.root).unwrap_err()
+            );
+            assert!(
+                e.contains("not an existing absolute directory"),
+                "{bad:?}: {e}"
+            );
+        }
+        let jobs = two_linux_jobs();
+        for bad in ["rel/does-not-exist", "/does/not/exist"] {
+            std::fs::write(&answer, bad).unwrap();
+            // Absent before the first run; each run is judged on its own events.
+            let _ = std::fs::remove_file(&h.events);
+            let e = format!(
+                "{:#}",
+                run_jobs_with(&h.root, &h.programs, &jobs).unwrap_err()
+            );
+            assert!(
+                e.contains("not an existing absolute directory"),
+                "{bad:?}: {e}"
+            );
+            assert_eq!(h.events(), ["sweep"], "{bad:?}");
+        }
+    }
+
+    /// The declared wait reaches the run: a held lock fails it after the declared seconds, naming
+    /// them, and nothing touches the volume.
+    #[cfg(unix)]
+    #[test]
+    fn a_declared_lock_wait_bounds_the_run() {
+        let mut h = FakeHost::new(0);
+        h.programs.env = Box::new(|k| (k == LOCK_WAIT_ENV).then(|| "1".to_owned()));
+        let other = lock_target_volume(h.lock.parent().unwrap(), None).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let r = run_jobs_with(&h.root, &h.programs, &two_linux_jobs())
+                .map_err(|e| format!("{e:#}"));
+            tx.send((r, start.elapsed(), h.events())).unwrap();
+        });
+        let got = rx.recv_timeout(Duration::from_secs(20));
+        drop(other);
+        let (r, took, events) = got.expect("the declared 1s wait did not bound the run");
+        let e = r.unwrap_err();
+        assert!(
+            e.contains("still holds") && e.contains(&format!("{LOCK_WAIT_ENV}=1s")),
+            "{e}"
+        );
+        assert!(took >= Duration::from_secs(1), "gave up after {took:?}");
+        // The declared second, a few polls, and the fake programs around it: a wait honoured
+        // late by any multiple overruns this.
+        assert!(
+            took < Duration::from_secs(3),
+            "overran the declared 1s: {took:?}"
+        );
+        assert_eq!(events, ["sweep"]);
+    }
+
+    /// The declared container architecture and cargo job count reach every job act runs; with
+    /// neither declared, act gets the native architecture and the count Docker's memory gives.
+    #[cfg(unix)]
+    #[test]
+    fn declared_arch_and_build_jobs_reach_every_act_job() {
+        const ARCH: &str = "linux/riscv64";
+        assert_ne!(
+            native_arch(),
+            ARCH,
+            "the declared arch must differ from the default"
+        );
+        let jobs = two_linux_jobs();
+        let run = |env: Declarations| {
+            let mut h = FakeHost::new(0);
+            h.programs.env = env;
+            run_jobs_with(&h.root, &h.programs, &jobs).unwrap();
+            let argvs = h.act_argvs();
+            assert_eq!(argvs.len(), jobs.len(), "{argvs:?}");
+            argvs
+        };
+        let after = |argv: &[String], flag: &str| {
+            let i = argv.iter().position(|a| a == flag);
+            i.and_then(|i| argv.get(i + 1)).cloned()
+        };
+        let cargo_jobs = |argv: &[String]| -> Vec<String> {
+            argv.iter()
+                .enumerate()
+                .filter(|(_, a)| a.starts_with("CARGO_BUILD_JOBS"))
+                .map(|(i, a)| {
+                    assert_eq!(argv[i - 1], "--env", "{argv:?}");
+                    a.clone()
+                })
+                .collect()
+        };
+
+        let declared = run(Box::new(|k| match k {
+            ARCH_ENV => Some(ARCH.to_owned()),
+            BUILD_JOBS_ENV => Some("2".to_owned()),
+            _ => None,
+        }));
+        for argv in &declared {
+            assert_eq!(
+                after(argv, "--container-architecture").as_deref(),
+                Some(ARCH),
+                "{argv:?}"
+            );
+            assert_eq!(cargo_jobs(argv), ["CARGO_BUILD_JOBS=2"], "{argv:?}");
+        }
+
+        // The fake `docker info` answers 8 GiB.
+        let undeclared = run(Box::new(|_| None));
+        for argv in &undeclared {
+            assert_eq!(
+                after(argv, "--container-architecture").as_deref(),
+                Some(native_arch()),
+                "{argv:?}"
+            );
+            assert_eq!(cargo_jobs(argv), ["CARGO_BUILD_JOBS=4"], "{argv:?}");
+        }
+    }
+
+    /// A malformed declaration fails the run before anything runs, naming the setting.
+    #[cfg(unix)]
+    #[test]
+    fn a_malformed_lock_wait_fails_the_run_before_anything_runs() {
+        let mut h = FakeHost::new(0);
+        h.programs.env = Box::new(|k| (k == LOCK_WAIT_ENV).then(|| "ten".to_owned()));
+        let e = format!(
+            "{:#}",
+            run_jobs_with(&h.root, &h.programs, &two_linux_jobs()).unwrap_err()
+        );
+        assert!(e.contains(LOCK_WAIT_ENV), "{e}");
+        assert_eq!(h.events(), Vec::<String>::new());
+    }
+
+    /// Production reads declarations from the process environment.
+    #[test]
+    fn declarations_come_from_the_process_environment() {
+        let env = Programs::on_path(Runner::Standalone).env;
+        assert!(std::env::var("PATH").is_ok());
+        assert_eq!(env("PATH"), std::env::var("PATH").ok());
+    }
+
+    #[cfg(unix)]
+    const KILL_PROBE_ENV: &str = "HYLLA_ACT_KILL_PROBE_DIR";
+
+    /// The xtask [`a_killed_run_frees_the_lock_with_act_and_its_orphan_fails_the_next_run`] runs
+    /// and then kills: a real run through [`run_jobs_with`] whose act behaves as a real act does.
+    /// It starts a stand-in job container (a detached process holding neither the lock nor a
+    /// pipe), stays quiet until told to go, then logs a line every 50ms, as act does while a step
+    /// runs.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run and killed only by a_killed_run_frees_the_lock_with_act_and_its_orphan_fails_the_next_run"]
+    fn kill_probe_xtask() {
+        let Ok(dir) = std::env::var(KILL_PROBE_ENV) else {
+            return;
+        };
+        let base = PathBuf::from(dir);
+        let b = base.display();
+        let h = FakeHost::at(
+            &base,
+            0,
+            &format!(
+                "sleep 120 </dev/null >/dev/null 2>&1 &\n\
+                 echo \"$! act-orphan-job\" > '{b}/ctr'\n\
+                 echo $$ > '{b}/act.pid.part'\nmv '{b}/act.pid.part' '{b}/act.pid'\n\
+                 while [ ! -e '{b}/go' ]; do sleep 0.05; done\n\
+                 while :; do echo '[ci/job] | step output'; sleep 0.05; done"
+            ),
+        );
+        // The verdict is never read: this process is killed while the job runs.
+        let _ = run_jobs_with(&h.root, &h.programs, &two_linux_jobs()[..1]);
+    }
+
+    /// SIGKILL to xtask alone, the case no handler can clean up after, with an act that behaves
+    /// like the real one. While act lives it holds the lock, so no run starts beside it. Once it
+    /// logs into its dead pipe it dies and the lock goes free, but its job container runs on:
+    /// the next run must fail closed, naming the exact command, before it cleans or builds. Once
+    /// the container is gone, runs pass again.
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_run_frees_the_lock_with_act_and_its_orphan_fails_the_next_run() {
+        let d = tempfile::tempdir().unwrap();
+        let mut xtask = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "act::tests::kill_probe_xtask",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(KILL_PROBE_ENV, d.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid_file = d.path().join("act.pid");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !pid_file.exists() {
+            if let Some(s) = xtask.try_wait().unwrap() {
+                panic!("the xtask exited {s} before its act job started");
+            }
+            assert!(Instant::now() < deadline, "the act job never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let act = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_owned();
+        let alive = |pid: &str| {
+            Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let ctr = std::fs::read_to_string(d.path().join("ctr"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        let lock = d.path().join("scratch").join(TARGET_LOCK);
+        let wait_gone = |pid: &str| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while alive(pid) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !alive(pid)
+        };
+
+        let while_running = probe_lock(&lock);
+        xtask.kill().unwrap();
+        xtask.wait().unwrap();
+        let act_outlived = alive(&act);
+        let while_act_lives = probe_lock(&lock);
+        std::fs::write(d.path().join("go"), "").unwrap();
+        let act_died_logging = wait_gone(&act);
+        let after_act = probe_lock(&lock);
+        let orphan_runs = alive(&ctr);
+
+        let jobs = &two_linux_jobs()[..1];
+        let next = FakeHost::at(d.path(), 0, &format!("echo '{CHECK_VERDICT} PASS'"));
+        // Absent when the killed run recorded nothing; each run is judged on its own events.
+        let _ = std::fs::remove_file(&next.events);
+        let refused = run_jobs_with(&next.root, &next.programs, jobs).map_err(|e| format!("{e:#}"));
+        let refused_events = next.events();
+
+        Command::new("kill").arg(&ctr).status().unwrap();
+        let orphan_removed = wait_gone(&ctr);
+        let _ = std::fs::remove_file(&next.events);
+        let after_removal = run_jobs_with(&next.root, &next.programs, jobs);
+        let after_removal_events = next.events();
+
+        for pid in [&act, &ctr] {
+            Command::new("kill")
+                .args(["-9", pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(wait_gone(pid), "stand-in {pid} survived kill -9");
+        }
+        assert_eq!(
+            while_running, "held",
+            "the run must hold the lock while its job runs"
+        );
+        assert!(
+            act_outlived,
+            "act must outlive the killed xtask to prove anything"
+        );
+        assert_eq!(
+            while_act_lives, "held",
+            "act outlived the killed xtask with the lock free, so a run could start beside it"
+        );
+        assert!(
+            act_died_logging,
+            "act must die at its first line into the dead pipe, as act does"
+        );
+        assert_eq!(after_act, "free", "the lock goes when act does");
+        assert!(
+            orphan_runs,
+            "the job container must outlive act, as a real one does"
+        );
+        let e = refused.expect_err("a run beside a killed run's container must fail");
+        assert!(
+            e.lines().any(|l| l == "docker rm -f act-orphan-job"),
+            "the refusal must end with the exact command: {e}"
+        );
+        assert_eq!(
+            refused_events,
+            ["ps held", "sweep"],
+            "nothing may touch the volume"
+        );
+        assert!(orphan_removed);
+        after_removal.expect("with the orphan gone, the run must pass");
+        assert!(
+            after_removal_events.contains(&format!("act held stdin-lock {}", jobs[0].name)),
+            "{after_removal_events:?}"
+        );
+    }
+
+    /// A second act run waits, within the declared wait, for the first rather than building into
+    /// the volume beside it.
+    #[test]
+    fn a_second_run_waits_for_the_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let first = lock_target_volume(d.path(), None).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = d.path().to_path_buf();
+        let t = std::thread::spawn(move || {
+            let _second = lock_target_volume(&dir, Some(Duration::from_secs(30))).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the second run took the lock while the first held it"
+        );
+        drop(first);
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the second run never got the lock after the first let go");
+        t.join().unwrap();
+    }
+
+    /// A lock still held when the declared wait runs out fails loudly, naming the declaration;
+    /// with none declared it fails at once rather than waiting unbounded.
+    #[test]
+    fn a_held_lock_fails_after_the_declared_wait_and_at_once_when_none_is_declared() {
+        let d = tempfile::tempdir().unwrap();
+        let _first = lock_target_volume(d.path(), None).unwrap();
+
+        let start = Instant::now();
+        let e = format!(
+            "{:#}",
+            lock_target_volume(d.path(), Some(Duration::from_secs(1))).unwrap_err()
+        );
+        let took = start.elapsed();
+        assert!(
+            e.contains(LOCK_WAIT_ENV) && e.contains("still holds"),
+            "{e}"
+        );
+        assert!(took >= Duration::from_secs(1), "gave up after {took:?}");
+        assert!(took < Duration::from_secs(2), "overran the wait: {took:?}");
+
+        let start = Instant::now();
+        let e = format!("{:#}", lock_target_volume(d.path(), None).unwrap_err());
+        assert!(
+            e.contains(LOCK_WAIT_ENV) && e.contains("no wait is declared"),
+            "{e}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "waited undeclared"
+        );
+    }
+
+    /// An I/O error from `flock` is not "someone else holds it": the run fails, never proceeds
+    /// unlocked and never waits it out.
+    #[test]
+    fn a_lock_error_fails_the_run_rather_than_running_unlocked() {
+        let calls = std::cell::Cell::new(0);
+        let e = acquire(
+            || {
+                calls.set(calls.get() + 1);
+                Err(std::fs::TryLockError::Error(std::io::Error::other(
+                    "no locks on this filesystem",
+                )))
+            },
+            Some(Duration::from_secs(30)),
+            "the lock",
+        )
+        .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("no locks on this filesystem"),
+            "{e:#}"
+        );
+        assert_eq!(calls.get(), 1, "an error must not be retried as a wait");
+
+        let tries = std::cell::Cell::new(0);
+        acquire(
+            || {
+                tries.set(tries.get() + 1);
+                if tries.get() < 3 {
+                    Err(std::fs::TryLockError::WouldBlock)
+                } else {
+                    Ok(())
+                }
+            },
+            Some(Duration::from_secs(30)),
+            "the lock",
+        )
+        .unwrap();
+        assert_eq!(tries.get(), 3);
+    }
+
+    /// The declared wait is the limit, not a floor: attempts stop once it is spent. Counted
+    /// rather than timed, because a loaded host only ever makes a sleep longer, so fewer attempts.
+    #[test]
+    fn a_held_lock_is_tried_no_longer_than_the_declared_wait() {
+        let limit = Duration::from_secs(1);
+        let tries = std::cell::Cell::new(0u32);
+        let start = Instant::now();
+        acquire(
+            || {
+                tries.set(tries.get() + 1);
+                Err(std::fs::TryLockError::WouldBlock)
+            },
+            Some(limit),
+            "the lock",
+        )
+        .unwrap_err();
+        assert!(
+            start.elapsed() >= limit,
+            "gave up after {:?}",
+            start.elapsed()
+        );
+        let most = (limit.as_millis() / LOCK_POLL.as_millis()) as u32 + 2;
+        assert!(
+            tries.get() <= most,
+            "{} attempts over a declared {limit:?} polled every {LOCK_POLL:?}",
+            tries.get()
+        );
+    }
+
+    /// The same arm, from the real OS: macOS refuses `flock` on a pipe with `ENOTSUP`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_real_flock_error_fails_the_run() {
+        let (r, _w) = std::io::pipe().unwrap();
+        let f = std::fs::File::from(std::os::fd::OwnedFd::from(r));
+        let e = acquire(|| f.try_lock(), Some(Duration::from_secs(30)), "a pipe").unwrap_err();
+        assert!(format!("{e:#}").contains("locking a pipe"), "{e:#}");
+    }
+
+    #[test]
+    fn the_lock_wait_is_a_declared_whole_number_of_seconds() {
+        assert_eq!(lock_wait(None).unwrap(), None);
+        assert_eq!(lock_wait(Some("  ")).unwrap(), None);
+        assert_eq!(lock_wait(Some("0")).unwrap(), Some(Duration::ZERO));
+        assert_eq!(
+            lock_wait(Some(" 900 ")).unwrap(),
+            Some(Duration::from_secs(900))
+        );
+        for bad in ["-1", "1.5", "ten", "5s"] {
+            let e = lock_wait(Some(bad)).unwrap_err().to_string();
+            assert!(e.contains(LOCK_WAIT_ENV), "{bad}: {e}");
+        }
+    }
+
+    /// The false green, reproduced with a real cargo, and closed by the real listing and
+    /// selection: two checkouts of one crate share a target dir, the second's code is WRONG and
+    /// its files are older than the first's build. Cargo reuses the first's build and the wrong
+    /// code passes; after the clean the same command compiles it and fails, while the dependency
+    /// standing in for a registry crate is still reused.
+    #[test]
+    fn another_checkouts_build_of_our_crate_cannot_pass_a_job() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("shared-target");
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let checkout = |dir: &str, value: u32, age: Option<std::time::SystemTime>| {
+            let root = d.path().join(dir);
+            let files = [
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
+                     [dependencies]\ncached = { path = \"cached\" }\n\n[workspace]\n"
+                        .to_owned(),
+                ),
+                (
+                    "src/lib.rs",
+                    format!(
+                        "pub fn v() -> u32 {{ cached::zero() + {value} }}\n\
+                         #[test]\nfn is_one() {{ assert_eq!(v(), 1); }}\n"
+                    ),
+                ),
+                (
+                    "cached/Cargo.toml",
+                    "[package]\nname = \"cached\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"
+                        .to_owned(),
+                ),
+                (
+                    "cached/src/lib.rs",
+                    "pub fn zero() -> u32 { 0 }\n".to_owned(),
+                ),
+            ];
+            for (rel, body) in files {
+                let p = root.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, body).unwrap();
+                if let Some(t) = age {
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&p)
+                        .unwrap()
+                        .set_modified(t)
+                        .unwrap();
+                }
+            }
+            root
+        };
+        let cargo_test = |root: &Path| {
+            // Colour off: CI declares `CARGO_TERM_COLOR=always`, which splits "Compiling probe"
+            // with escape codes and hides the words this test reads.
+            Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
+                .args([
+                    "test",
+                    "--offline",
+                    "-v",
+                    "--color",
+                    "never",
+                    "--target-dir",
+                ])
+                .arg(&target)
+                .current_dir(root)
+                .env_remove("CARGO_TARGET_DIR")
+                .output()
+                .unwrap()
+        };
+        let text = |o: &std::process::Output| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+        };
+        let wrong = checkout("b", 2, Some(past));
+        let right = checkout("a", 1, None);
+
+        let o = cargo_test(&right);
+        assert!(
+            o.status.success(),
+            "the right checkout must pass: {}",
+            text(&o)
+        );
+        let o = cargo_test(&wrong);
+        assert!(
+            o.status.success(),
+            "PRECONDITION: cargo no longer reuses another checkout's build by mtime, so this test \
+             no longer reproduces the hazard; re-judge the clean: {}",
+            text(&o)
+        );
+
+        let listing = Command::new("find")
+            .args(unit_listing_args(target.to_str().unwrap()))
+            .output()
+            .unwrap();
+        assert!(listing.status.success(), "{listing:?}");
+        let doomed = workspace_units(
+            &String::from_utf8_lossy(&listing.stdout),
+            &names(&["cached"]),
+        )
+        .unwrap();
+        assert!(
+            doomed.iter().any(|p| p.contains("/.fingerprint/probe-")),
+            "{doomed:?}"
+        );
+        assert!(!doomed.iter().any(|p| p.contains("cached")), "{doomed:?}");
+        for p in &doomed {
+            let p = Path::new(p);
+            if p.is_dir() {
+                std::fs::remove_dir_all(p).unwrap();
+            } else {
+                std::fs::remove_file(p).unwrap();
+            }
+        }
+
+        let o = cargo_test(&wrong);
+        let out = text(&o);
+        assert!(
+            !o.status.success(),
+            "the wrong checkout passed after the clean: {out}"
+        );
+        assert!(out.contains("left: 2"), "{out}");
+        assert!(out.contains("Compiling probe"), "{out}");
+        assert!(
+            out.contains("Fresh cached"),
+            "the dependency must be reused: {out}"
         );
     }
 }

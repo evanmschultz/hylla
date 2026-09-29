@@ -1,0 +1,1 @@
+The lexer reads characters and emits tokens. next_char advances the cursor.

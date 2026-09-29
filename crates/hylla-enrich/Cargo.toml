@@ -15,15 +15,11 @@ hylla-storage = { path = "../hylla-storage" }
 # vector; hylla-llm is a leaf and carries the bounded-embedder proof
 hylla-llm = { path = "../hylla-llm" }
 petgraph = { workspace = true }
-camino = { workspace = true }
 smol_str = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
@@ -33,7 +29,6 @@ hylla-test-support = { path = "../hylla-test-support" }
 # content_embedding is a required param — an eligible-content ingest under None is
 # refused before publication, so the in-process runtime is the only route.
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
-hylla-blob-fs = { path = "../hylla-blob-fs" }
 # the shipped unit-rule declaration eligibility is read from
 hylla-settings = { path = "../hylla-settings" }
 # vector rows are read back off the file itself: a facet the adapter never
@@ -41,6 +36,7 @@ hylla-settings = { path = "../hylla-settings" }
 libsql = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
+camino = { workspace = true }
 
 [lints]
 workspace = true

@@ -427,6 +427,68 @@ mod tests {
         );
     }
 
+    /// DL-383 item 2 through the one surface that writes bodies: a body that
+    /// would give a stored profile two bodies for one kind is refused as the
+    /// caller's to fix, naming the profile, and nothing is written. The control
+    /// is the same write into a component no profile joins with the holder.
+    #[tokio::test]
+    async fn a_body_that_would_give_a_profile_two_bodies_is_refused_over_mcp() {
+        use hylla_settings::{Description, ProfileName};
+
+        let name = |raw: &str| ProfileName::parse(raw).expect("name");
+        let db = SettingsDb::open_in_memory()
+            .await
+            .expect("in-memory settings.db");
+        for component in ["rust", "docs", "lone"] {
+            db.group_create_described(
+                &name(component),
+                &Description::parse(&format!("{component} prompts")).expect("description"),
+            )
+            .await
+            .expect("component");
+        }
+        db.prompt_upsert(&name("rust"), "code.function", "summarize", "rust body")
+            .await
+            .expect("body");
+        db.profile_create(
+            &name("code"),
+            &Description::parse("code prompts").expect("description"),
+            &[name("rust"), name("docs")],
+        )
+        .await
+        .expect("profile");
+        let server = orch_server(db.clone()).await;
+        let into = |group: &str| AdminPromptUpsertParams {
+            prompt_group: Some(group.to_owned()),
+            ..upsert("summarize it.")
+        };
+
+        let wire: rmcp::ErrorData = server
+            .run_admin_prompt_upsert(into("docs"))
+            .await
+            .expect_err("a second body for one kind in `code` must refuse")
+            .into();
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "{wire:?}"
+        );
+        for part in ["\"code\"", "\"rust\"", "\"docs\"", "code.function"] {
+            assert!(wire.message.contains(part), "{part:?} missing: {wire:?}");
+        }
+        assert!(
+            db.prompt_get(&name("docs"), "code.function", "summarize")
+                .await
+                .is_err(),
+            "a refused body still wrote a row"
+        );
+
+        server
+            .run_admin_prompt_upsert(into("lone"))
+            .await
+            .expect("no profile joins `lone` with the holder");
+    }
+
     /// THE ACCEPT HALF: a body that instructs and fences its slot is written and
     /// reads back byte-identical. Without it the refusals above are satisfied by
     /// a route that refuses everything.

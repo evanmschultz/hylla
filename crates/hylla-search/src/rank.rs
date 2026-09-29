@@ -32,9 +32,10 @@
 //!    leg on the shared `[0, base_scale]` range against a DECLARED bound —
 //!    never a bound read off the returned page, which would make a hit's score
 //!    depend on what else came back;
-//! 3. the normalised scores fuse into one relevance number. One leg serves a
-//!    page today, so fusion is that leg's own normalised score; the stage
-//!    exists as a named step so a second leg has one place to join;
+//! 3. [`fuse`] joins the normalised legs into one relevance number, the
+//!    DECLARED-weight mean per node. A single-leg search skips it: its fused
+//!    score is its own normalised score. [`crate::query`] is the path that fuses
+//!    keyword, vector and graph legs in one call;
 //! 4. [`blend`] applies veracity and activation MULTIPLICATIVELY to the fused
 //!    score and sorts, tier first. **The rulings say "veracity AND trust"; the
 //!    `h(trust)` factor is NOT here.** Node-level trust is deferred as
@@ -403,6 +404,51 @@ impl Normalized {
         Self(hits)
     }
 
+    /// The graph leg's normalisation stage: a hit `depth` hops from a seed scores
+    /// `base_scale · hop_decay^depth`.
+    ///
+    /// Hop distance has no scale of its own to read off, so the DECLARED decay is
+    /// the bound: a seed sits at the top of the range, and each hop keeps
+    /// `hop_decay` of the one before. A [`UnitWeight`] keeps every score inside
+    /// `[0, base_scale]`; at `0` only the seeds score.
+    #[must_use]
+    pub fn from_hop_depth(
+        hits: Vec<(SearchHit, u32)>,
+        hop_decay: UnitWeight,
+        base_scale: BaseScale,
+    ) -> Self {
+        Self(
+            hits.into_iter()
+                .map(|(mut hit, depth)| {
+                    let factor = hop_decay
+                        .get()
+                        .powi(i32::try_from(depth).unwrap_or(i32::MAX));
+                    #[allow(clippy::cast_possible_truncation)]
+                    {
+                        hit.score = (base_scale.get() * factor) as f32;
+                    }
+                    hit
+                })
+                .collect(),
+        )
+    }
+
+    /// The staged hits, each on the shared range.
+    #[must_use]
+    pub fn as_slice(&self) -> &[SearchHit] {
+        &self.0
+    }
+
+    /// Keeps the hits `admit` accepts and counts the rest. Dropping a hit cannot
+    /// move another off the range, so the result is still staged.
+    #[must_use]
+    pub fn retain(mut self, admit: impl Fn(&SearchHit) -> bool) -> (Self, usize) {
+        let before = self.0.len();
+        self.0.retain(|hit| admit(hit));
+        let dropped = before - self.0.len();
+        (self, dropped)
+    }
+
     /// How many hits are staged, so a caller can size the window it will serve
     /// without leaving the type.
     #[must_use]
@@ -415,6 +461,65 @@ impl Normalized {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+}
+
+/// The fusion stage: one score per node, the WEIGHTED MEAN of every leg's
+/// normalised score, a node a leg did not return counting `0` on that leg.
+///
+/// A mean, not a sum, because every leg already sits on `[0, base_scale]` and a
+/// mean of values on one range stays on it — so the output is still a
+/// [`Normalized`] and the multiplicative blend downstream keeps its guarantee.
+/// A sum would widen the range with every leg a query added.
+///
+/// The FIRST leg holding a node supplies its row fields; a later leg fills what
+/// the earlier one left empty (`matched_facet`, `approximate`, `language`), and
+/// the highest [`MatchTier`] any leg assigned is kept, so an exact name match
+/// still ranks above the blended set however the other legs scored it.
+///
+/// `None` when the weights sum to zero: every node would fuse to `0/0`, and a
+/// query that weighted nothing has asked for no order.
+#[must_use]
+pub fn fuse(legs: Vec<(Normalized, UnitWeight)>) -> Option<Normalized> {
+    let total: f64 = legs.iter().map(|(_, w)| w.get()).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut order: Vec<SearchHit> = Vec::new();
+    let mut index: HashMap<NodeId, usize> = HashMap::new();
+    let mut sums: Vec<f64> = Vec::new();
+    for (leg, weight) in legs {
+        for hit in leg.0 {
+            let contribution = f64::from(hit.score) * weight.get();
+            match index.get(&hit.id) {
+                Some(&at) => {
+                    sums[at] += contribution;
+                    let kept = &mut order[at];
+                    kept.match_tier = kept.match_tier.max(hit.match_tier);
+                    if kept.matched_facet.is_none() {
+                        kept.matched_facet = hit.matched_facet;
+                    }
+                    if kept.approximate.is_none() {
+                        kept.approximate = hit.approximate;
+                    }
+                    if kept.language.is_none() {
+                        kept.language = hit.language;
+                    }
+                }
+                None => {
+                    index.insert(hit.id.clone(), order.len());
+                    sums.push(contribution);
+                    order.push(hit);
+                }
+            }
+        }
+    }
+    for (hit, sum) in order.iter_mut().zip(sums) {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            hit.score = (sum / total) as f32;
+        }
+    }
+    Some(Normalized(order))
 }
 
 /// A hit list SORTED TIER-FIRST, which only [`blend`] can produce.
@@ -1211,6 +1316,49 @@ mod tests {
         assert_eq!(
             out.iter().map(|h| h.name.to_string()).collect::<Vec<_>>(),
             before
+        );
+    }
+
+    /// Fusion is a weighted MEAN: a node one leg missed counts `0` there, and the
+    /// result stays on the shared range however many legs join — a sum would
+    /// double the range with a second leg.
+    #[test]
+    fn fuse_takes_the_weighted_mean_and_keeps_the_highest_tier() {
+        let mut exact = hit("a", "code.Function", 10.0);
+        exact.match_tier = MatchTier::ExactQuery;
+        let keyword = staged(vec![exact, hit("b", "code.Function", 4.0)]);
+        let graph = staged(vec![
+            hit("a", "code.Function", 10.0),
+            hit("c", "code.Function", 10.0),
+        ]);
+
+        let fused = fuse(vec![(keyword, uw(1.0)), (graph, uw(0.5))]).expect("weighted");
+        let by_name: HashMap<&str, &SearchHit> = fused
+            .as_slice()
+            .iter()
+            .map(|h| (h.name.as_str(), h))
+            .collect();
+        assert_eq!(
+            by_name["a"].score, 10.0,
+            "top on both legs stays top of range"
+        );
+        assert!((by_name["b"].score - 4.0 / 1.5).abs() < 1e-6);
+        assert!((by_name["c"].score - 5.0 / 1.5).abs() < 1e-6);
+        assert_eq!(by_name["a"].match_tier, MatchTier::ExactQuery);
+        assert!(
+            fused
+                .as_slice()
+                .iter()
+                .all(|h| (0.0..=10.0).contains(&h.score))
+        );
+
+        assert!(
+            fuse(vec![(
+                staged(vec![hit("a", "code.Function", 1.0)]),
+                uw(0.0)
+            )])
+            .is_none(),
+            "no weight, no order"
         );
     }
 

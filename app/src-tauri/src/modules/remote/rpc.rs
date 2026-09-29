@@ -40,6 +40,7 @@ use super::link::{Incoming, SealedSocket};
 use super::presence;
 use super::server::{upgrade, RemoteError, Revocation, Shared};
 use super::share::{next_connection, positive, SessionLimits};
+use crate::modules::pty::PhoneKey;
 use frames::{DesktopFrame, FrameError, PhoneFrame};
 
 /// Bound into the handshake prologue, so a hello for one endpoint never admits
@@ -101,6 +102,8 @@ pub(super) struct Outbound {
     ending: Arc<Ending>,
     /// Names this connection wherever it holds something another may ask about.
     connection: u64,
+    /// The phone at the other end: what a terminal it opens belongs to.
+    phone: PhoneKey,
 }
 
 #[derive(Default)]
@@ -118,7 +121,7 @@ pub(super) enum PushError {
 }
 
 impl Outbound {
-    fn new(bound: usize) -> (Self, mpsc::Receiver<Vec<u8>>) {
+    fn new(bound: usize, phone: PhoneKey) -> (Self, mpsc::Receiver<Vec<u8>>) {
         let (frames, queued) = mpsc::channel(bound);
         let ending = Arc::default();
         let connection = next_connection();
@@ -127,6 +130,7 @@ impl Outbound {
                 frames,
                 ending,
                 connection,
+                phone,
             },
             queued,
         )
@@ -386,10 +390,38 @@ enum LastWord {
     Quiet,
 }
 
+/// Each PTY's writes in the order the phone sent them. A phone sends every
+/// keystroke as its own call without waiting for the answer, and calls run side
+/// by side, so a slow write's successor would otherwise reach the shell first.
+#[derive(Default)]
+struct WriteOrder(HashMap<u32, tokio::sync::oneshot::Receiver<()>>);
+
+impl WriteOrder {
+    /// For a `pty_write`: the write before it on the same PTY, if any, and the
+    /// sender whose drop tells the next one this write is over.
+    fn place(
+        &mut self,
+        call: &PhoneFrame,
+    ) -> Option<(
+        Option<tokio::sync::oneshot::Receiver<()>>,
+        tokio::sync::oneshot::Sender<()>,
+    )> {
+        let PhoneFrame::CallRaw { cmd, headers, .. } = call else {
+            return None;
+        };
+        if cmd != "pty_write" {
+            return None;
+        }
+        let id = pty::written_pty(headers)?;
+        let (over, next) = tokio::sync::oneshot::channel();
+        Some((self.0.insert(id, next), over))
+    }
+}
+
 /// Each call runs as its own task and answers by id when it finishes. Leaving
 /// the loop drops `calls`, which aborts whatever is still running.
 async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: Revocation) {
-    let (out, mut queued) = Outbound::new(rpc.limits.outbound_frames);
+    let (out, mut queued) = Outbound::new(rpc.limits.outbound_frames, revocation.phone());
     let (device_id, label) = revocation.device().unwrap_or_default();
     // Held for the whole loop and released with it, never across the closing
     // handshake: a connection may not be listed as present while it is only
@@ -400,6 +432,7 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         label,
     });
     let mut calls = JoinSet::new();
+    let mut writes = WriteOrder::default();
     let last = loop {
         let admit = calls.len() < rpc.limits.concurrent_calls;
         // Unbiased, so streamed output never starves the phone's input and a
@@ -454,7 +487,17 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
                 break LastWord::Close(CLOSE_INVALID_FRAME);
             }
         };
-        calls.spawn(run_call(rpc.clone(), call, out.clone()));
+        let (before, over) = writes.place(&call).unzip();
+        let (rpc, out) = (rpc.clone(), out.clone());
+        calls.spawn(async move {
+            if let Some(before) = before.flatten() {
+                // A write that ended unanswered is over all the same; only
+                // that it is over matters here.
+                let _ = before.await;
+            }
+            run_call(rpc, call, out).await;
+            drop(over);
+        });
     };
     drop(calls);
     drop(present);
@@ -736,7 +779,7 @@ mod tests {
     /// "Allow the whole app" is one click, so the gate itself, reading the
     /// shipped list, must keep out what no phone should hold.
     #[test]
-    fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_close_all() {
+    fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_the_reaper() {
         let declared = crate::phone_link::full_app_declaration();
         let allow = super::Allowlist::declared(&declared).expect("the shipped list is valid");
         let admitted = |cmd: &str| allow.admits(cmd);
@@ -754,7 +797,7 @@ mod tests {
                     admitted("remote_pty_take_over"),
                     admitted("secrets_get"),
                     admitted("secrets_get_all"),
-                    admitted("pty_close_all"),
+                    admitted("pty_reap_unclaimed"),
                     admitted("open_settings_window"),
                     admitted("remote_pairing_show"),
                     admitted("remote_device_revoke"),
@@ -968,6 +1011,100 @@ mod tests {
         assert_eq!(
             (held.is_err(), first, second),
             (true, ok(1, "waited"), ok(2, "released")),
+        );
+    }
+
+    /// A `pty_write` arm that records what it writes, per pty, and holds any
+    /// write whose body is `slow` until the gate opens.
+    fn recording_writes() -> (Dispatcher, Arc<Gates>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let gates = Arc::new(Gates::default());
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut table = Table::default();
+        let (held, log) = (gates.clone(), written.clone());
+        table.add("pty_write", move |args, _| {
+            let (gates, log) = (held.clone(), log.clone());
+            async move {
+                let super::Args::Raw { headers, body } = args else {
+                    return Err("expected a raw body".to_owned());
+                };
+                if body == b"slow" {
+                    gates.gate.notified().await;
+                }
+                let pty = headers
+                    .iter()
+                    .find(|(k, _)| k == "x-pty-id")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default();
+                let body = String::from_utf8_lossy(&body);
+                log.lock().expect("the log").push(format!("{pty}:{body}"));
+                Ok(Reply::Json(serde_json::Value::Null))
+            }
+        });
+        let allow = super::Allowlist {
+            exact: ["pty_write".to_owned()].into(),
+            prefixes: Vec::new(),
+        };
+        let rpc = Dispatcher {
+            allow,
+            arms: table.arms,
+            limits: CallLimits {
+                outbound_frames: 16,
+                concurrent_calls: 16,
+            },
+        };
+        (rpc, gates, written)
+    }
+
+    fn write_to(id: u32, pty: u32, body: &str) -> PhoneFrame {
+        PhoneFrame::CallRaw {
+            id,
+            cmd: "pty_write".to_owned(),
+            headers: vec![("x-pty-id".to_owned(), pty.to_string())],
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    // A phone sends each keystroke as its own call and does not wait for the
+    // answer, so calls running side by side put a slow write's successor into
+    // the shell first: "hello" arrived as "olhel".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writes_to_one_pty_land_in_the_order_sent_and_another_pty_is_not_held_behind_them() {
+        let (rpc, gates, written) = recording_writes();
+        let bare = serve_bare(rpc).await;
+        let mut ws = bare.phone().await;
+
+        send(&mut ws, write_to(1, 3, "slow")).await;
+        send(&mut ws, write_to(2, 3, "next")).await;
+        send(&mut ws, write_to(3, 4, "other")).await;
+        let other = next(&mut ws).await;
+        let before = written.lock().expect("the log").clone();
+        gates.gate.notify_one();
+        let first = next(&mut ws).await;
+        let second = next(&mut ws).await;
+        let after = written.lock().expect("the log").clone();
+
+        assert_eq!(
+            (other, before, first, second, after),
+            (
+                Answer::Frame(DesktopFrame::OkJson {
+                    id: 3,
+                    value: serde_json::Value::Null
+                }),
+                vec!["4:other".to_owned()],
+                Answer::Frame(DesktopFrame::OkJson {
+                    id: 1,
+                    value: serde_json::Value::Null
+                }),
+                Answer::Frame(DesktopFrame::OkJson {
+                    id: 2,
+                    value: serde_json::Value::Null
+                }),
+                vec![
+                    "4:other".to_owned(),
+                    "3:slow".to_owned(),
+                    "3:next".to_owned()
+                ],
+            )
         );
     }
 
@@ -1232,6 +1369,165 @@ mod tests {
             (true, true, true, true, true),
             "write {write:?}\nresize {resize:?}\nclose {close:?}"
         );
+    }
+
+    /// `pty_open` on `ws`, answered by call `id`: the new terminal's id.
+    async fn open_pty(ws: &mut Ws, id: u32) -> u32 {
+        send(
+            ws,
+            PhoneFrame::Call {
+                id,
+                cmd: "pty_open".to_owned(),
+                args: open_args(),
+            },
+        )
+        .await;
+        match answer_to(ws, id).await {
+            Some(DesktopFrame::OkJson { value, .. }) => value
+                .as_u64()
+                .and_then(|pty| u32::try_from(pty).ok())
+                .expect("pty_open answers a u32 id"),
+            other => panic!("pty_open answered {other:?}"),
+        }
+    }
+
+    /// The answer to call `id`, skipping whatever the phone's terminals stream
+    /// meanwhile; `None` when the link ends first.
+    async fn answer_to(ws: &mut Ws, id: u32) -> Option<DesktopFrame> {
+        loop {
+            match next(ws).await {
+                Answer::Frame(
+                    answer @ (DesktopFrame::OkJson { id: got, .. }
+                    | DesktopFrame::Error { id: got, .. }),
+                ) if got == id => return Some(answer),
+                Answer::Frame(_) => {}
+                _ => return None,
+            }
+        }
+    }
+
+    fn refused_with(answer: Option<&DesktopFrame>, needles: &[&str]) -> bool {
+        matches!(answer, Some(DesktopFrame::Error { message, .. })
+            if needles.iter().all(|n| message.contains(n)))
+    }
+
+    /// A terminal a phone opened is that phone's alone: a second paired phone
+    /// that names its id can neither type into it, size it, nor close it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_cannot_write_resize_or_close_another_phones_pty() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut mine = phone(&server).await;
+        let mut other = phone(&server).await;
+        let pty = open_pty(&mut mine, 1).await;
+        let attach = crate::modules::pty::remote_attach(pty).expect("the opened pty is shared");
+        let mut screen = attach.replay.bytes;
+        let mut sub = attach.subscriber;
+
+        send(&mut other, write_to(1, pty, "echo stranger\r")).await;
+        let write = answer_to(&mut other, 1).await;
+        send(
+            &mut other,
+            with_args(
+                2,
+                "pty_resize",
+                serde_json::json!({"id": pty, "cols": 10, "rows": 5}),
+            ),
+        )
+        .await;
+        let resize = answer_to(&mut other, 2).await;
+        send(
+            &mut other,
+            with_args(3, "pty_close", serde_json::json!({"id": pty})),
+        )
+        .await;
+        let close = answer_to(&mut other, 3).await;
+
+        send(&mut mine, write_to(2, pty, "echo owner\r")).await;
+        let own_write = answer_to(&mut mine, 2).await;
+        let owner_typed = fed(&mut sub, &mut screen, b"owner").await;
+        let size = crate::modules::pty::live_size(pty);
+
+        let foreign = |answer: &Option<DesktopFrame>, cmd: &str| {
+            refused_with(answer.as_ref(), &[cmd, "another phone"])
+        };
+        assert_eq!(
+            (
+                foreign(&write, "pty_write"),
+                foreign(&resize, "pty_resize"),
+                foreign(&close, "pty_close"),
+                own_write,
+                owner_typed,
+                occurrences(&screen, b"stranger"),
+                size,
+            ),
+            (
+                true,
+                true,
+                true,
+                Some(DesktopFrame::OkJson {
+                    id: 2,
+                    value: serde_json::Value::Null,
+                }),
+                true,
+                0,
+                Some((80, 24)),
+            ),
+            "write {write:?}\nresize {resize:?}\nclose {close:?}\nscreen {:?}",
+            String::from_utf8_lossy(&screen),
+        );
+        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
+    }
+
+    /// A phone tab still naming a terminal that is gone is told so, by name,
+    /// and the next terminal never takes that number over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_to_a_gone_phone_pty_fails_loudly_and_its_id_is_never_handed_out_again() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut ws = phone(&server).await;
+        let gone = open_pty(&mut ws, 1).await;
+        send(
+            &mut ws,
+            with_args(2, "pty_close", serde_json::json!({"id": gone})),
+        )
+        .await;
+        let closed = answer_to(&mut ws, 2).await;
+        let next = open_pty(&mut ws, 3).await;
+        send(&mut ws, write_to(4, gone, "touch strangerfile\r")).await;
+        let stale = answer_to(&mut ws, 4).await;
+
+        assert_eq!(
+            (
+                closed,
+                next != gone,
+                // The phone reads the lead to tell a gone terminal from a
+                // failed write; `PTY_GONE` in `src/lib/remote/ptyGone.ts`.
+                matches!(&stale, Some(DesktopFrame::Error { message, .. })
+                    if message.starts_with("pty-gone: ")),
+                refused_with(stale.as_ref(), &["pty_write", &gone.to_string(), "gone"]),
+            ),
+            (
+                Some(DesktopFrame::OkJson {
+                    id: 2,
+                    value: serde_json::Value::Null,
+                }),
+                true,
+                true,
+                true,
+            ),
+            "stale {stale:?}"
+        );
+        crate::modules::pty::pty_close(tauri::Manager::state(&app), next)
+            .expect("the owner closes");
     }
 
     fn with_args(id: u32, cmd: &str, args: serde_json::Value) -> PhoneFrame {
@@ -1928,6 +2224,55 @@ mod tests {
                 (true, true, Some((80, 24)), Some((43, 28))),
             ),
             "told {told:?}\nno cols {no_cols:?}\nno rows {no_rows:?}\nstray {:?}",
+            seen.stray,
+        );
+    }
+
+    /// A tap draws from the take's own answer, so a phone whose owner event
+    /// never arrives still stops blurring the terminal it just took.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_take_answers_with_the_owner_it_leaves() {
+        const PTY: u32 = 9208;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (_spawned, _desktop) = desktop_cat(PTY);
+        let server = testing::serve(
+            &declared_holding(
+                Some("remote_pty_attach,terminal_take,plugin:event|*"),
+                &BOUNDS,
+                "1",
+            ),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let took = ask(
+            &mut ip,
+            &mut seen,
+            with_args(2, "terminal_take", serde_json::json!({"id": PTY})),
+        )
+        .await;
+        // The holder lapses within the 1ms typing hold, so only who owns it is fixed.
+        let answered = match &took {
+            DesktopFrame::OkJson { id: 2, value } => {
+                Some((value.get("pty").cloned(), value.get("owner").cloned()))
+            }
+            _ => None,
+        };
+
+        assert_eq!(
+            answered,
+            Some((
+                Some(serde_json::json!(PTY)),
+                Some(serde_json::json!({"device": "iphone", "connection": 1})),
+            )),
+            "took {took:?}\nstray {:?}",
             seen.stray,
         );
     }

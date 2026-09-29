@@ -235,6 +235,10 @@ pub struct SpawnInputs {
 /// route, because a route that silently substituted a profile or an open ceiling would spawn an
 /// agent under authority its declaration never granted.
 ///
+/// **A `{hylla}` UPSTREAM STAYS UNRESOLVED HERE.** Only a run knows its host's binary, so the
+/// command is filled in by that run's [`crate::serve_binding::RunServe`] at probe and at spawn; a
+/// caller spawning this route directly must do the same, or the spawn fails naming `{hylla}`.
+///
 /// # Errors
 /// [`RuntimeError::UnknownHarnessKind`], [`RuntimeError::UnknownProfile`],
 /// [`RuntimeError::Settings`] from the profile read, whatever [`to_harness_profile`] refuses for
@@ -318,8 +322,8 @@ impl DeclaredRoute {
 ///
 /// # Errors
 /// As [`to_agent_route`], plus [`RuntimeError::BlankModel`],
-/// [`RuntimeError::ModelHasNoPlace`], [`RuntimeError::MalformedEffort`] and
-/// [`RuntimeError::UpstreamRunBinding`].
+/// [`RuntimeError::ModelHasNoPlace`], [`RuntimeError::MalformedEffort`],
+/// [`RuntimeError::UpstreamRunBinding`] and [`RuntimeError::HostUpstreamNotServe`].
 pub async fn lower_route(
     db: &SettingsDb,
     row: &AgentRouteRow,
@@ -346,6 +350,11 @@ pub async fn lower_route(
         })?;
     let deny_tools = resolve_deny_set(db, &row.agent_type, deny_ref).await?;
     crate::serve_binding::refuse_run_bindings(&row.agent_type, &row.upstream_args)?;
+    crate::serve_binding::refuse_host_upstream_not_serving(
+        &row.agent_type,
+        &row.upstream_command,
+        &row.upstream_args,
+    )?;
     if let Some(effort) = &row.effort
         && (effort.is_empty() || effort.chars().any(char::is_whitespace))
     {
@@ -483,6 +492,9 @@ pub struct RouteDriver {
     pub upstream: hylla_harness::UpstreamCommand,
     /// The ceiling on each call.
     pub ceiling: std::time::Duration,
+    /// Run-tree base the driven server's own RunDir is minted under; its workspace is the
+    /// server's working dir, as an agent's is.
+    pub run_root: String,
 }
 
 /// Resolves EVERY persisted `agent_routes` row into the spawn table a workflow run keys by
@@ -1514,6 +1526,25 @@ mod tests {
             .expect_err("a route may not bind the run's own flag");
         assert!(
             matches!(err, RuntimeError::UpstreamRunBinding { .. }),
+            "{err:?}"
+        );
+
+        let mut host = read.clone();
+        host.upstream_command = hylla_settings::HYLLA_PLACEHOLDER.to_owned();
+        host.upstream_args = vec!["serve".to_owned()];
+        to_agent_route(&db, &host, spawn_inputs())
+            .await
+            .expect("the host serving lowers");
+        host.upstream_args = vec![
+            "--config".to_owned(),
+            "/c.toml".to_owned(),
+            "serve".to_owned(),
+        ];
+        let err = to_agent_route(&db, &host, spawn_inputs())
+            .await
+            .expect_err("the host not serving must refuse");
+        assert!(
+            matches!(err, RuntimeError::HostUpstreamNotServe { ref first, .. } if first.as_deref() == Some("--config")),
             "{err:?}"
         );
     }

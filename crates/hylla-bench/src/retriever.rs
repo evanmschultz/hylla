@@ -2,10 +2,13 @@
 //! retriever is compared against: no index, no model, nothing to tune. `trec-run`
 //! scores a ranked list some other process produced, so the retriever under test and
 //! the scorer stay separate programs and the scorer is the same for every system.
+//! `hylla-fusion` runs Hylla's composable query under declared weights and hands its
+//! ranked lists to that same scorer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::fusion::Fusion;
 use crate::judgments::Query;
 use crate::{BenchError, RetrieverDecl, sha256_hex};
 
@@ -20,16 +23,34 @@ pub(crate) struct Hit {
 pub(crate) enum Retriever {
     Grep,
     Run(HashMap<String, Vec<Hit>>),
+    Fusion(Fusion),
 }
 
 pub(crate) const GREP: &str = "grep";
 pub(crate) const TREC_RUN: &str = "trec-run";
+pub(crate) const HYLLA_FUSION: &str = "hylla-fusion";
 
 impl Retriever {
     /// `run` is the declared run file already resolved against the declaration's
     /// directory; its bytes must hash to `run_sha256`, since scoring a different
-    /// run than the one declared measures something else.
-    pub(crate) fn from_decl(decl: &RetrieverDecl, run: Option<&Path>) -> Result<Self, BenchError> {
+    /// run than the one declared measures something else. `links` is the fusion
+    /// retriever's links file, resolved the same way.
+    pub(crate) fn from_decl(
+        decl: &RetrieverDecl,
+        run: Option<&Path>,
+        links: Option<&Path>,
+    ) -> Result<Self, BenchError> {
+        match (&decl.fusion, decl.kind.as_str()) {
+            (Some(fusion), HYLLA_FUSION) => {
+                if run.is_some() || decl.run_sha256.is_some() {
+                    return Err(BenchError::RunFileNotAllowed(decl.kind.clone()));
+                }
+                return Ok(Self::Fusion(Fusion::from_decl(fusion, links)?));
+            }
+            (None, HYLLA_FUSION) => return Err(BenchError::FusionRequired),
+            (Some(_), other) => return Err(BenchError::FusionNotAllowed(other.to_string())),
+            (None, _) => {}
+        }
         match (decl.kind.as_str(), run, decl.run_sha256.as_deref()) {
             (GREP, None, None) => Ok(Self::Grep),
             (GREP, _, _) => Err(BenchError::RunFileNotAllowed(decl.kind.clone())),
@@ -64,8 +85,10 @@ impl Retriever {
         queries: &[Query],
         docs: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), BenchError> {
-        let Self::Run(run) = self else {
-            return Ok(());
+        let run = match self {
+            Self::Grep => return Ok(()),
+            Self::Fusion(fusion) => return fusion.check(docs),
+            Self::Run(run) => run,
         };
         let qids: HashSet<&str> = queries.iter().map(|q| q.id.as_str()).collect();
         for (qid, hits) in run {
@@ -82,6 +105,20 @@ impl Retriever {
         Ok(())
     }
 
+    /// Runs a retriever that must see the whole query set at once, turning it into
+    /// the ranked lists the scorer reads. Every other retriever is already one.
+    pub(crate) fn prepare(
+        self,
+        queries: &[Query],
+        docs: &BTreeMap<String, Vec<u8>>,
+        depth: usize,
+    ) -> Result<Self, BenchError> {
+        match self {
+            Self::Fusion(fusion) => Ok(Self::Run(fusion.run(queries, docs, depth)?)),
+            other => Ok(other),
+        }
+    }
+
     pub(crate) fn retrieve(
         &self,
         query: &Query,
@@ -95,6 +132,7 @@ impl Retriever {
                 .get(&query.id)
                 .map(|hits| hits.iter().take(depth).cloned().collect())
                 .unwrap_or_default(),
+            Self::Fusion(_) => unreachable!("prepare turns a fusion retriever into a run"),
         }
     }
 }

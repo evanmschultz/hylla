@@ -299,6 +299,33 @@ describe("modelSettings client seam (offline)", () => {
     expect(rows).toEqual([wire]);
   });
 
+  // A null list is what an empty body or an unknown IPC command yields; the
+  // Embedding route panel `.find`s on both lists, so it must be a typed error.
+  it.each([
+    ["http", "model settings", "modelSettingsList"],
+    ["http", "provider settings", "providerSettingsList"],
+    ["tauri", "model settings", "modelSettingsList"],
+    ["tauri", "provider settings", "providerSettingsList"],
+  ] as const)("%s %s list refuses a null body as a typed decode error", async (arm, what, method) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 200 }),
+    );
+    invokeMock.mockResolvedValue(null);
+    const client = createHyllaClient({
+      transport:
+        arm === "http"
+          ? { kind: "http", baseUrl: "http://127.0.0.1:4952" }
+          : { kind: "tauri" },
+    });
+
+    const error = await client[method]().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HyllaClientError);
+    expect((error as HyllaClientError).kind).toBe("decode");
+    expect((error as HyllaClientError).message).toContain(
+      `${what} came back as null, not a list`,
+    );
+  });
+
   it("http upsert POSTs the wire body without create_only and resolves on 204", async () => {
     let captured: { url: URL; method: string; body: unknown } | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

@@ -1,3 +1,4 @@
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { create } from "zustand";
 import type { SettingsTab } from "./openSettingsWindow";
 
@@ -11,17 +12,20 @@ export const ALL_SETTINGS_TABS: readonly SettingsTab[] = [
   "harness",
   "prompts",
   "pairing",
+  "trust",
   "about",
 ];
 
 /**
- * Desktop-only on the phone: pairing pairs a phone to THIS machine, and the
- * AI tabs manage keys the link refuses to carry (`secrets_*` is not allowlisted).
+ * Desktop-only on the phone: pairing pairs a phone to THIS machine, the AI
+ * tabs manage keys the link refuses to carry (`secrets_*` is not allowlisted),
+ * and trust revoke is not on the link's allowlist.
  */
 const PHONE_HIDDEN_TABS: ReadonlySet<SettingsTab> = new Set([
   "pairing",
   "models",
   "agents",
+  "trust",
 ]);
 
 /**
@@ -33,8 +37,12 @@ export function isPhoneBuild(): boolean {
 }
 
 export function visibleSettingsTabs(): SettingsTab[] {
-  if (!isPhoneBuild()) return [...ALL_SETTINGS_TABS];
-  return ALL_SETTINGS_TABS.filter((t) => !PHONE_HIDDEN_TABS.has(t));
+  // Agents holds only the in-app chat's personas and snippets.
+  const tabs = AI_CHAT_ON_THIS_BUILD
+    ? ALL_SETTINGS_TABS
+    : ALL_SETTINGS_TABS.filter((t) => t !== "agents");
+  if (!isPhoneBuild()) return [...tabs];
+  return tabs.filter((t) => !PHONE_HIDDEN_TABS.has(t));
 }
 
 type SettingsSheetState = {

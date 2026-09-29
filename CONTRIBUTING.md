@@ -111,6 +111,14 @@ command, so a local green is the CI result without spending runner minutes. Run 
   STOPS and says so — it never skips. The hook uses a standalone `act` on PATH, else the GitHub CLI
   extension `gh act` with the same arguments. Install either: `brew install act` (other hosts: the
   act installation page) or `gh extension install nektos/gh-act`.
+- act runs share one Linux build cache (the `hylla-lin-target` Docker volume), so they run one
+  at a time on a host, under a lock file in the declared scratch root (`CASCADE_SCRATCH_ROOT`,
+  checked by `.claude/tools/reap.py root`). With no declared root, the act jobs fail and say so.
+  - `HYLLA_ACT_LOCK_WAIT_SECS` sets how long a run waits for another run to finish. Not set, a
+    run that finds the lock taken fails at once.
+  - A killed push leaves its job container running; act does not remove it. The next run finds
+    it, fails before touching the volume, and prints the exact `docker rm -f …` command. Run it
+    if no other push is running, then push again.
 - `cargo xtask ci-job release-check` — every per-push job locally, plus every Linux job in act.
   It fails before running anything if act or Docker is missing. Run it before a release.
 - Missing tools (cargo-nextest, pnpm dependencies, the language servers — including TypeScript 7,

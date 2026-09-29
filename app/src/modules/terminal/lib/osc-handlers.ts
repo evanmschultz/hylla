@@ -42,19 +42,33 @@ export type PromptTracker = {
   dispose: () => void;
 };
 
+/**
+ * What the shell said with a mark: the command line on C, the status on D.
+ * `nested`: a C arrived while a command was already running, so it is that
+ * command's output (a remote host, a `cat` of a file), not the local shell.
+ */
+export type CommandMark = {
+  command?: string;
+  exitCode?: number;
+  nested?: true;
+};
+
 export function registerPromptTracker(
   term: Terminal,
   state?: ShellIntegrationState,
   // Fires on C (process executing) and A/D (back at prompt). Distinct from
   // inCommand, which is already true from B while the user merely types.
-  onCommandState?: (running: boolean) => void,
+  onCommandState?: (running: boolean, mark: CommandMark) => void,
 ): PromptTracker {
   let marker: IMarker | null = null;
+  // Between C and the next D or A: output belongs to the running command.
+  let executing = false;
   const d = term.parser.registerOscHandler(133, (data) => {
     // OSC 133 A — start of new prompt (between commands).
     if (data.startsWith("A")) {
       if (state) state.inCommand = false;
-      onCommandState?.(false);
+      executing = false;
+      onCommandState?.(false, {});
       marker?.dispose();
       marker = term.registerMarker(0);
     } else if (data.startsWith("B")) {
@@ -64,11 +78,16 @@ export function registerPromptTracker(
     } else if (data.startsWith("C")) {
       // OSC 133 C — command pre-execution marker; still inside command.
       if (state) state.inCommand = true;
-      onCommandState?.(true);
+      const mark: CommandMark = executing
+        ? { nested: true }
+        : commandLine(data);
+      executing = true;
+      onCommandState?.(true, mark);
     } else if (data.startsWith("D")) {
       // OSC 133 D — command ends.
       if (state) state.inCommand = false;
-      onCommandState?.(false);
+      executing = false;
+      onCommandState?.(false, exitStatus(data));
     }
     return true;
   });
@@ -82,13 +101,28 @@ export function registerPromptTracker(
   };
 }
 
+/** `C;<command line>`: what our shell integration writes at preexec. */
+function commandLine(data: string): CommandMark {
+  const line = data.startsWith("C;") ? data.slice(2).trim() : "";
+  return line ? { command: line } : {};
+}
+
+/** `D;<status>`: the status is an integer or absent. */
+function exitStatus(data: string): CommandMark {
+  const raw = data.startsWith("D;") ? data.slice(2).split(";")[0] : "";
+  return /^-?\d+$/.test(raw) ? { exitCode: Number(raw) } : {};
+}
+
 export type ClipboardWriter = (text: string) => void | Promise<void>;
 
 export function registerOsc52ClipboardHandler(
   term: Terminal,
   writeClipboard: ClipboardWriter = writeSystemClipboard,
+  // True while the grid parses old output: a copy made then is not the user's.
+  skip: () => boolean = () => false,
 ): () => void {
   const d = term.parser.registerOscHandler(52, (data) => {
+    if (skip()) return true;
     const text = parseOsc52Clipboard(data);
     if (text === null) return true;
     queueMicrotask(() => {

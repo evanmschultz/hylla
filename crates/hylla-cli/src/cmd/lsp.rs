@@ -15,7 +15,7 @@
 
 use anyhow::Context;
 use camino::Utf8Path;
-use hylla_settings::{LspCandidate, LspDeclaration, SettingsDb};
+use hylla_settings::{LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, SettingsDb};
 use serde::Serialize;
 
 use crate::cmd::common;
@@ -68,9 +68,30 @@ pub enum LspAction {
         /// `--send-process-id false` or it exits at once.
         #[arg(long = "send-process-id")]
         send_process_id: Option<bool>,
+        /// The server's `capabilities.experimental`, as one JSON value handed
+        /// over VERBATIM. A server sends status notifications only when asked
+        /// here. Omit to send none.
+        #[arg(long = "experimental-capabilities")]
+        experimental_capabilities: Option<String>,
+        /// One status notification that means "done loading", as JSON
+        /// `{"method": …, "when": …}`; repeat for more. Readiness is not
+        /// probed until the latest of each matches `when`.
+        #[arg(long = "ready-signal")]
+        ready_signals: Vec<String>,
+        /// One status notification that means "failed", as JSON
+        /// `{"method": …, "when": …, "message_pointer": "/…"}`; repeat for
+        /// more. Readiness fails at once while the latest one matches.
+        #[arg(long = "ready-failure")]
+        ready_failures: Vec<String>,
     },
     /// Removes the registration for a language.
     Remove {
+        /// Language key (matched case-insensitively).
+        language: String,
+    },
+    /// Replaces a language's registration with the one Hylla ships, bringing
+    /// it back if it was removed.
+    Reset {
         /// Language key (matched case-insensitively).
         language: String,
     },
@@ -94,6 +115,12 @@ pub struct LspEntry {
     pub initialization_options: Option<serde_json::Value>,
     /// Whether `initialize` carries this process's id.
     pub send_process_id: bool,
+    /// Declared `capabilities.experimental`; `null` when omitted.
+    pub experimental_capabilities: Option<serde_json::Value>,
+    /// Declared "done loading" status notifications.
+    pub ready_signals: Vec<LspReadySignal>,
+    /// Declared "failed" status notifications.
+    pub ready_failures: Vec<LspReadyFailure>,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -108,7 +135,7 @@ pub enum LspReport {
         truncated: bool,
     },
     /// `lsp add` — the registration actually persisted.
-    Registered(LspEntry),
+    Registered(Box<LspEntry>),
     /// `lsp remove` — the language targeted and whether a row existed.
     Removed {
         /// Language key as given.
@@ -116,6 +143,8 @@ pub enum LspReport {
         /// True iff a registration was removed.
         removed: bool,
     },
+    /// `lsp reset` — the shipped registration now stored.
+    Reset(Box<LspEntry>),
 }
 
 /// Runs an `lsp` action against the `settings.db` resolved from `config_path`.
@@ -133,9 +162,13 @@ pub async fn run(config_path: Option<&Utf8Path>, args: LspArgs) -> anyhow::Resul
     }
     let db = common::open_settings_at(&common::build_cascade(config_path)?, &settings.path).await?;
     // A listing on a fresh data dir must show what ingest will use.
-    db.seed_default_ingest_declarations()
+    let seeded = db
+        .seed_default_ingest_declarations()
         .await
         .context("seed the shipped unit rules and language servers")?;
+    for id in &seeded.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(id));
+    }
     dispatch(&db, args.action).await
 }
 
@@ -160,19 +193,48 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             install_hint,
             initialization_options,
             send_process_id,
+            experimental_capabilities,
+            ready_signals,
+            ready_failures,
         } => {
-            // Parsed before any write, so a typo in the blob refuses the whole
+            // Parsed before any write, so a typo in a blob refuses the whole
             // registration instead of persisting half of it.
             let initialization_options = initialization_options
                 .map(|raw| serde_json::from_str(&raw))
                 .transpose()
                 .context("--initialization-options is not valid JSON")?;
+            let experimental_capabilities = experimental_capabilities
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .context("--experimental-capabilities is not valid JSON")?;
+            let ready_signals = ready_signals
+                .iter()
+                .map(|raw| {
+                    serde_json::from_str(raw).with_context(|| {
+                        format!("--ready-signal {raw}: expected {{\"method\", \"when\"}}")
+                    })
+                })
+                .collect::<anyhow::Result<Vec<LspReadySignal>>>()?;
+            let ready_failures = ready_failures
+                .iter()
+                .map(|raw| {
+                    serde_json::from_str(raw).with_context(|| {
+                        format!(
+                            "--ready-failure {raw}: expected {{\"method\", \"when\", \
+                             \"message_pointer\"?}}"
+                        )
+                    })
+                })
+                .collect::<anyhow::Result<Vec<LspReadyFailure>>>()?;
             let decl = LspDeclaration::new(
                 &language,
                 vec![LspCandidate {
                     install_hint,
                     initialization_options,
                     send_process_id: send_process_id.unwrap_or(true),
+                    experimental_capabilities,
+                    ready_signals,
+                    ready_failures,
                     ..LspCandidate::new(command, args)
                 }],
                 Some(root_markers),
@@ -180,11 +242,11 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             db.lsp_declare(&decl)
                 .await
                 .with_context(|| format!("lsp_declare {}", decl.language()))?;
-            Ok(LspReport::Registered(to_entry(
+            Ok(LspReport::Registered(Box::new(to_entry(
                 &db.lsp_declaration(decl.language())
                     .await
                     .with_context(|| format!("lsp_declaration {}", decl.language()))?,
-            )))
+            ))))
         }
         LspAction::Remove { language } => {
             let removed = db
@@ -192,6 +254,16 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                 .await
                 .with_context(|| format!("lsp_remove {language}"))?;
             Ok(LspReport::Removed { language, removed })
+        }
+        LspAction::Reset { language } => {
+            db.lsp_reset_to_shipped(&language)
+                .await
+                .map_err(|e| common::reset_refusal(e, &language))?;
+            Ok(LspReport::Reset(Box::new(to_entry(
+                &db.lsp_declaration(&language)
+                    .await
+                    .with_context(|| format!("lsp_declaration {language}"))?,
+            ))))
         }
     }
 }
@@ -212,6 +284,9 @@ fn to_entry(decl: &LspDeclaration) -> LspEntry {
         install_hint: primary.install_hint.clone(),
         initialization_options: primary.initialization_options.clone(),
         send_process_id: primary.send_process_id,
+        experimental_capabilities: primary.experimental_capabilities.clone(),
+        ready_signals: primary.ready_signals.clone(),
+        ready_failures: primary.ready_failures.clone(),
     }
 }
 
@@ -238,6 +313,9 @@ mod tests {
                 install_hint: Some("rustup component add rust-analyzer".into()),
                 initialization_options: None,
                 send_process_id: None,
+                experimental_capabilities: None,
+                ready_signals: vec![],
+                ready_failures: vec![],
             },
         )
         .await
@@ -292,6 +370,81 @@ mod tests {
         ));
     }
 
+    /// The developer's own state: a hand-added rust row the seed keeps as an edit. `lsp reset`
+    /// is the way back to the shipped row and its ready signals, including after a removal,
+    /// which on its own stays removed.
+    #[tokio::test]
+    async fn reset_restores_the_shipped_row_over_an_edit_and_after_a_removal() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_ingest_declarations().await.expect("seed");
+        let shipped = db.lsp_declaration("rust").await.expect("shipped");
+        let add = Cli::parse_from([
+            "hylla",
+            "lsp",
+            "add",
+            "rust",
+            "--command",
+            "rust-analyzer",
+            "--arg",
+            "--root-marker",
+            "Cargo.toml",
+            "--root-marker",
+            "Cargo.lock",
+        ]);
+        let Commands::Lsp(LspArgs { action }) = add.command else {
+            panic!("expected lsp");
+        };
+        dispatch(&db, action).await.expect("add");
+        let kept = db
+            .seed_default_ingest_declarations()
+            .await
+            .expect("re-seed");
+        assert_eq!(kept.edited_kept, ["lsp_servers/rust"]);
+
+        let reset = |language: &str| LspAction::Reset {
+            language: language.into(),
+        };
+        let LspReport::Reset(entry) = dispatch(&db, reset("Rust")).await.expect("reset") else {
+            panic!("expected Reset");
+        };
+        assert!(!entry.ready_signals.is_empty(), "{entry:?}");
+        assert_eq!(db.lsp_declaration("rust").await.expect("rust"), shipped);
+        let kept = db
+            .seed_default_ingest_declarations()
+            .await
+            .expect("re-seed");
+        assert!(kept.edited_kept.is_empty(), "{kept:?}");
+
+        dispatch(
+            &db,
+            LspAction::Remove {
+                language: "rust".into(),
+            },
+        )
+        .await
+        .expect("remove");
+        db.seed_default_ingest_declarations()
+            .await
+            .expect("re-seed");
+        assert!(
+            db.lsp_get("rust").await.is_err(),
+            "a removal survives a seed"
+        );
+        dispatch(&db, reset("rust")).await.expect("reset");
+        assert_eq!(db.lsp_declaration("rust").await.expect("rust"), shipped);
+
+        let err = dispatch(&db, reset("zig"))
+            .await
+            .expect_err("nothing shipped for zig");
+        assert!(
+            matches!(
+                err.downcast_ref::<SettingsError>(),
+                Some(SettingsError::NotShipped { id }) if id == "lsp_servers/zig"
+            ),
+            "{err:?}"
+        );
+    }
+
     /// The handshake members are declarable through the operator door and read
     /// back verbatim — the blob is the server's, so it round-trips unshaped.
     #[tokio::test]
@@ -308,6 +461,9 @@ mod tests {
                 install_hint: None,
                 initialization_options: Some(declared.to_string()),
                 send_process_id: Some(false),
+                experimental_capabilities: None,
+                ready_signals: vec![],
+                ready_failures: vec![],
             },
         )
         .await
@@ -326,6 +482,75 @@ mod tests {
         assert!(!primary.send_process_id);
     }
 
+    /// Status notifications are declarable for any server through the real
+    /// command tree and land in the store; a malformed one refuses the whole
+    /// registration before any write.
+    #[tokio::test]
+    async fn status_notifications_are_declared_through_the_operator_door() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec![
+                "hylla",
+                "lsp",
+                "add",
+                "zig",
+                "--command",
+                "zls",
+                "--arg",
+                "--root-marker",
+                "--experimental-capabilities",
+                r#"{"statusNotification":true}"#,
+                "--ready-signal",
+                r#"{"method":"zls/status","when":{"state":"idle"}}"#,
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::parse_from(argv).command {
+                Commands::Lsp(LspArgs { action }) => action,
+                other => panic!("expected Lsp, got {other:?}"),
+            }
+        };
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        dispatch(
+            &db,
+            parse(&[
+                "--ready-failure",
+                r#"{"method":"zls/status","when":{"state":"dead"},"message_pointer":"/why"}"#,
+            ]),
+        )
+        .await
+        .expect("add");
+        let decl = db.lsp_declaration("zig").await.expect("stored");
+        let primary = &decl.candidates()[0];
+        assert_eq!(
+            primary.experimental_capabilities,
+            Some(serde_json::json!({"statusNotification": true}))
+        );
+        assert_eq!(
+            primary.ready_signals,
+            [LspReadySignal {
+                method: "zls/status".into(),
+                when: serde_json::json!({"state": "idle"}),
+            }]
+        );
+        assert_eq!(
+            primary.ready_failures,
+            [LspReadyFailure {
+                method: "zls/status".into(),
+                when: serde_json::json!({"state": "dead"}),
+                message_pointer: Some("/why".into()),
+            }]
+        );
+
+        let fresh = SettingsDb::open_in_memory().await.expect("open");
+        let err = dispatch(&fresh, parse(&["--ready-failure", r#"{"method":"x"}"#]))
+            .await
+            .expect_err("a failure rule with no `when` refuses");
+        assert!(err.to_string().contains("--ready-failure"), "{err:?}");
+        assert!(matches!(
+            fresh.lsp_get("zig").await,
+            Err(SettingsError::LspNotRegistered { .. })
+        ));
+    }
+
     /// A malformed blob is refused BEFORE the write, so the registry never
     /// holds something no server could be handed.
     #[tokio::test]
@@ -341,6 +566,9 @@ mod tests {
                 install_hint: None,
                 initialization_options: Some("{not json".into()),
                 send_process_id: None,
+                experimental_capabilities: None,
+                ready_signals: vec![],
+                ready_failures: vec![],
             },
         )
         .await
@@ -370,6 +598,9 @@ mod tests {
                 install_hint: None,
                 initialization_options: None,
                 send_process_id: None,
+                experimental_capabilities: None,
+                ready_signals: vec![],
+                ready_failures: vec![],
             },
         )
         .await
@@ -395,6 +626,9 @@ mod tests {
                 install_hint: None,
                 initialization_options: None,
                 send_process_id: None,
+                experimental_capabilities: None,
+                ready_signals: vec![],
+                ready_failures: vec![],
             },
         )
         .await
@@ -430,9 +664,14 @@ mod tests {
                         install_hint,
                         initialization_options,
                         send_process_id,
+                        experimental_capabilities,
+                        ready_signals,
+                        ready_failures,
                     },
             }) => {
                 assert_eq!(install_hint, None);
+                assert_eq!(experimental_capabilities, None);
+                assert!(ready_signals.is_empty() && ready_failures.is_empty());
                 // Omitted, so the declaration says nothing and the previous
                 // wire stands.
                 assert_eq!(initialization_options, None);

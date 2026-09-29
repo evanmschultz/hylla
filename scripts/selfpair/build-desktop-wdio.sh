@@ -15,6 +15,6 @@ pnpm build
 CARGO_TARGET_DIR="$target" cargo build --manifest-path src-tauri/Cargo.toml \
   --features wdio,tauri/custom-protocol
 
-bin="$target/debug/terax"
+bin="$target/debug/hylla-app"
 [[ -x "$bin" ]] || { echo "build-desktop-wdio: no binary at $bin" >&2; exit 1; }
 echo "build-desktop-wdio: $bin"

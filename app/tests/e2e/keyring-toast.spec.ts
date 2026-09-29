@@ -1,24 +1,45 @@
 import { expect, test } from "@playwright/test";
 import { collectConsoleErrors } from "./console-collectors";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import {
+  installTauriShellBridge,
+  SHIPPED_DEFAULTS_ROUTES,
+} from "./tauri-shell-bridge";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
-/** Makes `secrets_get_all` fail the way a locked keychain does. */
+/**
+ * Makes every `secrets_*` call fail the way a locked keychain does, and records
+ * each one, so a spec can prove the app never asked.
+ */
 async function breakTheKeychain(
   page: import("@playwright/test").Page,
 ): Promise<void> {
   await page.addInitScript(() => {
     const w = window as unknown as {
       __TAURI_INTERNALS__: { invoke: (c: string, a: unknown) => unknown };
+      __e2eSecretCalls?: string[];
     };
+    const calls: string[] = [];
+    w.__e2eSecretCalls = calls;
     const inner = w.__TAURI_INTERNALS__.invoke;
     w.__TAURI_INTERNALS__.invoke = (cmd: string, args: unknown) => {
-      if (cmd === "secrets_get_all" || cmd === "secrets_get")
+      if (cmd.startsWith("secrets_")) {
+        calls.push(cmd);
         return Promise.reject(new Error("User interaction is not allowed."));
+      }
       return inner(cmd, args);
     };
   });
+}
+
+async function secretCalls(
+  page: import("@playwright/test").Page,
+): Promise<string[]> {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __e2eSecretCalls?: string[] }).__e2eSecretCalls ??
+      [],
+  );
 }
 
 /**
@@ -96,43 +117,63 @@ test.describe("the keychain speaks only when it fails", () => {
     await welcomeIsQuiet(page, testInfo, "welcome-clean", consoleErrors);
   });
 
-  test("a real keychain failure still surfaces, short and once", async ({
+  /**
+   * The keychain holds only the in-app AI chat's provider keys, and no build
+   * ships that chat. So even a keychain that would fail is never asked, and the
+   * failure has nothing to say. `keyring.test.ts` keeps the failure wording
+   * covered for the build that turns the chat back on.
+   */
+  test("a broken keychain is never asked, so the welcome stays quiet", async ({
     page,
   }, testInfo) => {
+    const consoleErrors = collectConsoleErrors(page);
     await installTauriShellBridge(page, BACKEND, {});
     await breakTheKeychain(page);
     await page.goto("/", { waitUntil: "load" });
+    await welcomeIsQuiet(
+      page,
+      testInfo,
+      "welcome-keychain-unasked",
+      consoleErrors,
+    );
+    expect(await secretCalls(page)).toEqual([]);
+  });
 
-    const toast = page.locator("[data-sonner-toast]");
-    await expect(toast).toHaveCount(1); // React double-mount collapses on the id
-    await expect(toast).toContainText("Saved API keys could not be read");
+  test("Settings Models shows Hylla's own models and no key rows", async ({
+    page,
+  }, testInfo) => {
+    await installTauriShellBridge(page, BACKEND, {
+      ...SHIPPED_DEFAULTS_ROUTES,
+      hylla_model_settings_list: "GET /model_settings",
+      hylla_provider_settings_list: "GET /provider_settings",
+    });
+    await breakTheKeychain(page);
+    await page.goto("/settings.html?tab=models", { waitUntil: "load" });
 
-    const file = testInfo.outputPath("welcome-keychain-failed.png");
-    await page.screenshot({ path: file });
-    await testInfo.attach("welcome-keychain-failed", {
+    await expect(
+      page.getByRole("heading", { name: "Models", exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(
+      page.getByText(
+        "The models Hylla uses for embeddings and its algorithms.",
+      ),
+    ).toBeVisible();
+    await expect(page.getByText("Providers", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(/saved api key/i)).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Agents" })).toHaveCount(0);
+    // Control: both of Hylla's own panels loaded from the real backend, so the
+    // page shown is the one a user sees, not two error cards.
+    await expect(page.getByText("Add algo", { exact: true })).toBeVisible();
+    await expect(page.locator('[data-tone="error"]')).toHaveCount(0);
+
+    const file = testInfo.outputPath(
+      `settings-models-no-chat-${testInfo.project.name}.png`,
+    );
+    await page.screenshot({ path: file, fullPage: true });
+    await testInfo.attach("settings-models-no-chat", {
       path: file,
       contentType: "image/png",
     });
-
-    const body = (await toast.innerText()).trim();
-    console.log(
-      `[keyring-failed ${testInfo.project.name}] ${JSON.stringify(body)}`,
-    );
-
-    // SHORT: the visible body says what and what to do, and nothing else.
-    expect(body.split("\n").filter((l) => l.trim()).length).toBeLessThanOrEqual(
-      3,
-    );
-    // The internals are not shouted at someone who cannot act on them.
-    expect(body).not.toContain("api-key");
-    expect(body).not.toContain("keychain service");
-
-    // DETAIL ON REQUEST, not detail by default.
-    await toast.getByRole("button", { name: "Details" }).click();
-    await expect(
-      page
-        .locator("[data-sonner-toast]")
-        .filter({ hasText: "User interaction is not allowed." }),
-    ).toHaveCount(1);
+    expect(await secretCalls(page)).toEqual([]);
   });
 });

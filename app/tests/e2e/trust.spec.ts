@@ -1,305 +1,145 @@
-import { rmSync } from "node:fs";
-
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_ADDR, backendRoute } from "./backend";
-import { collectBrowserErrors } from "./console-collectors";
-import { makeStandaloneRepo } from "./standalone-repo";
+import { installTauriShellBridge, TRUST_ROUTES } from "./tauri-shell-bridge";
 
 /**
- * T4c — DURABLE trust e2e suite. Locks the four ratified trust-boundary clauses
- * (DL-26 R3) at ALL THREE viewports (never skipped-to-one, unlike the T4b
- * mutation tests) against the LIVE devserver D2 routes (`/trust_check`,
- * `/trust_set`, `/trust_list`, `/ingest`) at 127.0.0.1:4952 — never a
- * binding-less build (HYLLA.md §9). Beyond T4b it adds the DURABILITY leg the
- * pre-gate promise rests on: a folder grant persists across a full page RELOAD
- * (new session load re-reads the backend → silent, no re-ask), and the deny
- * path ABORTS with zero `/ingest` network + a loud `[role="alert"]`/
- * `[data-tone="error"]` surface.
+ * The GDD trust prompt on the main window, at all three viewports, against the
+ * LIVE devserver's settings.db (`/trust_requests`, `/trust_set`, `/trust_list`).
  *
- * Clauses (each × 3 viewports):
- *   (1) unknown       → exactly one dialog carrying the verbatim path + kind.
- *   (2) deny          → dialog closes, ZERO `/ingest`, alert (role=alert AND
- *                       data-tone=error).
- *   (3) trust-folder  → persists via `/trust_set` AND stays silent across a page
- *                       RELOAD, and the guarded ingest then runs (durability).
- *   (4) trust-once    → NOT persisted (`/trust_list` absent) AND reload re-asks.
+ * A GDD leg an agent drives through MCP runs in another process; when it meets
+ * a path with no trust decision it is refused and records a request
+ * (`crates/hylla-mcp` tests prove that half). This spec records the same
+ * request over HTTP and proves what the owner sees and what each answer
+ * persists:
+ *   (1) a request raises exactly one dialog naming the path in plain words;
+ *   (2) Trust folder persists `trusted`, clears the request, and stays quiet
+ *       across a RELOAD;
+ *   (3) Don't trust persists `denied`;
+ *   (4) Not now persists nothing and clears the request.
  *
- * ISOLATION: every clause invents a UNIQUE never-pre-trusted path keyed by
- * viewport+timestamp+random, so `trust_check` is deterministically `unknown`
- * and the `fullyParallel` viewport runs never collide on the shared in-memory
- * settings.db (no cross-run assumptions). CORS: real backend bytes + added ACAO
- * (same passthrough as graph-data / trust-gate specs).
+ * ISOLATION: the request table is shared by every spec on the backend, so each
+ * test pins its page to its OWN request — the real `/trust_requests` answer,
+ * filtered to this test's unique path — and never sees a parallel run's.
  */
 
-const BACKEND = BACKEND_ADDR;
-const GRAPH_URL = "/graph.html";
+const BACKEND = `http://${BACKEND_ADDR}`;
 
-/** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
-async function allowCors(page: Page): Promise<void> {
-  await page.route(backendRoute(), async (route) => {
-    const cors = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET,POST,OPTIONS",
-      "access-control-allow-headers": "content-type",
-    };
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: cors });
-      return;
-    }
-    const res = await route.fetch();
-    await route.fulfill({
-      response: res,
-      headers: { ...res.headers(), ...cors },
-    });
-  });
-}
-
-/**
- * Unique, never-pre-trusted path so `trust_check` is deterministically
- * `unknown`. Keyed by viewport (`testInfo.project.name`) + time + random so the
- * three parallel viewport runs of one clause never target the same row.
- */
 function freshPath(info: TestInfo, tag: string): string {
-  return `/tmp/hylla-trust-t4c-${info.project.name}-${tag}-${Date.now()}-${Math.floor(
+  return `/tmp/hylla-gdd-trust-${info.project.name}-${tag}-${Date.now()}-${Math.floor(
     Math.random() * 1e6,
   )}`;
 }
 
-/**
- * DISPOSABLE walkable source tree (one `.rs` → walker parses ≥1 node) for the
- * durability clause, where the guarded ingest must actually RUN post-reload.
- * Never a load-bearing workspace path: teardown revokes the seeded trust to
- * `denied` (no `/trust_delete` route), and a disposable tmp dir can never be a
- * legitimate FUTURE ingest target, so its residual `denied` row is inert.
- *
- * Every dir is registered in `leakedRepoDirs` so `afterEach` unlinks the fs tree
- * — a mkdtemp per run otherwise leaks a tmp dir every suite pass.
- *
- * Standalone by requirement — see `standalone-repo.ts`.
- */
-function makeDisposableRepo(): string {
-  const { path } = makeStandaloneRepo("trust-t4c");
-  leakedRepoDirs.add(path);
-  return path;
-}
-
-/** Types `path`, chooses the type and prompt set, and clicks Ingest. */
-async function driveIngest(page: Page, path: string): Promise<void> {
-  await page.getByTestId("ingest-repo-input").fill(path);
-  await page.getByTestId("ingest-type").selectOption("code");
-  await page.getByTestId("ingest-prompt-set").selectOption("default");
-  await page.getByTestId("ingest-submit").click();
-}
-
-/** Opens the graph page and waits for the trust-gated launcher to mount. */
-async function openLauncher(page: Page): Promise<void> {
-  await page.goto(GRAPH_URL);
-  await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
-    timeout: 30_000,
+/** Records `path` as a refused GDD target, then opens the main window on it alone. */
+async function openWithRequest(page: Page, path: string): Promise<void> {
+  const res = await page.request.post(`${BACKEND}/trust_requests`, {
+    data: { path, kind: "repo" },
   });
+  expect(res.status(), await res.text()).toBe(204);
+  await page.route(backendRoute("/trust_requests"), async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const real = await route.fetch();
+    const rows = (await real.json()) as { path: string }[];
+    await route.fulfill({
+      response: real,
+      json: rows.filter((r) => r.path === path),
+    });
+  });
+  await installTauriShellBridge(page, BACKEND_ADDR, TRUST_ROUTES);
+  await page.goto("/");
 }
 
-/**
- * Paths this run PERSISTED into the shared in-memory settings.db (real
- * `/trust_set`). Tracked so the teardown revokes them (overwrite → `denied`) —
- * no lingering live authority. All are unique/disposable, so the revoke residue
- * is inert. Row-removal needs a backend `/trust_delete` route — CROSS-UNIT.
- */
-const dirtiedPaths = new Set<string>();
+async function pending(page: Page): Promise<string[]> {
+  const res = await page.request.get(`${BACKEND}/trust_requests`);
+  return ((await res.json()) as { path: string }[]).map((r) => r.path);
+}
 
-/**
- * Disposable mkdtemp repo trees this run created. Tracked so `afterEach` unlinks
- * them — the fs tree is orthogonal to the settings.db revoke and would otherwise
- * leak one tmp dir per suite pass.
- */
-const leakedRepoDirs = new Set<string>();
+async function decisionOf(page: Page, path: string): Promise<string | null> {
+  const res = await page.request.get(`${BACKEND}/trust_list`);
+  const rows = (await res.json()) as { path: string; decision: string }[];
+  return rows.find((r) => r.path === path)?.decision ?? null;
+}
 
-test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
+/** Paths this run persisted a decision for; removed after. */
+const decided = new Set<string>();
+
+test.describe("GDD trust prompt (live devserver, 3 viewports)", () => {
   test.afterEach(async ({ page }) => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
-    // Revoke every trust this test persisted so no real path is left trusted in
-    // the shared settings.db. Best-effort: a transport failure here must not
-    // fail the test (why-swallow).
-    for (const p of dirtiedPaths) {
+    for (const p of decided) {
+      // Best effort: a transport failure in teardown must not fail the test.
       await page.request
-        .post(`http://${BACKEND}/trust_set`, {
-          data: { path: p, kind: "repo", decision: "denied" },
-        })
+        .post(`${BACKEND}/trust_revoke`, { data: { path: p } })
         .catch(() => undefined);
     }
-    dirtiedPaths.clear();
-    // Unlink the disposable mkdtemp trees (fs leak, distinct from the db revoke
-    // above). force → tolerate an already-gone dir; recursive → drop lib.rs.
-    for (const dir of leakedRepoDirs) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-    leakedRepoDirs.clear();
+    decided.clear();
   });
 
-  // Clause (1): unknown → exactly one dialog carrying the verbatim path + kind.
-  test("unknown path raises exactly one dialog with the verbatim path", async ({
+  test("a refused path raises one dialog that names it in plain words", async ({
     page,
   }, testInfo) => {
-    await allowCors(page);
-    const consoleErrors = collectBrowserErrors(page);
+    const path = freshPath(testInfo, "ask");
+    await openWithRequest(page, path);
 
-    await openLauncher(page);
-    const path = freshPath(testInfo, "unknown");
-    await driveIngest(page, path);
-
-    const dialog = page.locator('[role="dialog"]');
-    await expect(dialog).toHaveCount(1, { timeout: 10_000 });
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toHaveCount(1, { timeout: 15_000 });
+    await expect(dialog).toContainText("Trust this folder?");
+    await expect(dialog).toContainText("An agent wants to edit files here.");
     await expect(page.getByTestId("trust-path")).toHaveText(path);
     await expect(page.getByTestId("trust-kind")).toHaveText("repo");
-
+    for (const id of ["trust-later", "trust-deny", "trust-folder"]) {
+      await expect(page.getByTestId(id)).toBeVisible();
+    }
     await page.screenshot({
-      path: `.playwright-mcp/t4c-dialog-${testInfo.project.name}.png`,
-      fullPage: true,
-    });
-    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
-  });
-
-  // Clause (2): deny → dialog closes, ZERO /ingest, alert (role=alert AND
-  // data-tone=error). Deny-abort is the load-bearing safety guarantee.
-  test("deny aborts: no /ingest network + role=alert AND data-tone=error", async ({
-    page,
-  }, testInfo) => {
-    await allowCors(page);
-    const consoleErrors = collectBrowserErrors(page);
-    let ingestCalls = 0;
-    page.on("request", (r) => {
-      if (r.method() === "POST" && r.url().includes("/ingest"))
-        ingestCalls += 1;
+      path: `.playwright-mcp/gdd-trust-dialog-${testInfo.project.name}.png`,
     });
 
-    await openLauncher(page);
-    const path = freshPath(testInfo, "deny");
-    await driveIngest(page, path);
-
-    const dialog = page.locator('[role="dialog"]');
-    await expect(dialog).toHaveCount(1, { timeout: 10_000 });
-    await page.getByTestId("trust-deny").click();
+    await page.getByTestId("trust-later").click();
     await expect(dialog).toHaveCount(0);
-
-    // Acceptance (2): the deny-CAUSED surface (`ingest-error`, GraphPage.tsx:105)
-    // carries BOTH role=alert AND data-tone=error. Scoped to the testid — an
-    // unscoped `[role=alert].first()` would false-PASS on a competing alert (e.g.
-    // GraphPage graph-load error, GraphPage.tsx:160), never proving deny raised it.
-    const denyAlert = page.getByTestId("ingest-error");
-    await expect(denyAlert).toBeVisible();
-    await expect(denyAlert).toHaveAttribute("role", "alert");
-    await expect(denyAlert).toHaveAttribute("data-tone", "error");
-    // Deny must never touch the ingest wire.
-    expect(ingestCalls, "deny must issue zero /ingest").toBe(0);
-
-    await page.screenshot({
-      path: `.playwright-mcp/t4c-deny-${testInfo.project.name}.png`,
-      fullPage: true,
-    });
-    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
-  // Clause (3): trust-folder persists AND survives a full page RELOAD (silent
-  // re-attempt + guarded ingest runs) — the durability leg T4b did not cover.
-  test("trust-folder persists across a page RELOAD and stays silent", async ({
+  test("Trust folder persists, clears the request, and stays quiet after a reload", async ({
     page,
   }, testInfo) => {
-    await allowCors(page);
-    const consoleErrors = collectBrowserErrors(page);
+    const path = freshPath(testInfo, "trust");
+    decided.add(path);
+    await openWithRequest(page, path);
 
-    const repo = makeDisposableRepo();
-    dirtiedPaths.add(repo);
-
-    await openLauncher(page);
-    await driveIngest(page, repo);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({
-      timeout: 10_000,
-    });
     await page.getByTestId("trust-folder").click();
-    await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => decisionOf(page, path)).toBe("trusted");
+    expect(await pending(page)).not.toContain(path);
 
-    // Persisted: /trust_list now carries the path as trusted (real /trust_set).
-    await expect
-      .poll(
-        async () => {
-          const rows = (await (
-            await page.request.get(`http://${BACKEND}/trust_list`)
-          ).json()) as {
-            path: string;
-            decision: string;
-          }[];
-          return rows.find((r) => r.path === repo)?.decision ?? null;
-        },
-        { timeout: 10_000 },
-      )
-      .toBe("trusted");
-
-    // DURABILITY: a full reload drops all session/once state → the ONLY thing
-    // that can keep the path silent is the persisted backend decision.
     await page.reload();
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
-      timeout: 30_000,
-    });
-    await driveIngest(page, repo);
-
-    // Silent (no dialog) AND the guarded ingest ran to completion post-reload.
-    await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
-    await expect(page.getByTestId("ingest-status")).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(page.getByTestId("ingest-status")).toContainText("Ingested");
-
-    await page.screenshot({
-      path: `.playwright-mcp/t4c-folder-reload-${testInfo.project.name}.png`,
-      fullPage: true,
-    });
-    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    await expect(page.locator("#root")).not.toBeEmpty();
+    // Two polls' worth: a request still pending would have reopened it.
+    await page.waitForTimeout(3500);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 
-  // Clause (4): trust-once is session-only → NOT persisted AND reload re-asks.
-  test("trust-once is not persisted and a reload re-asks", async ({
+  test("Don't trust persists denied", async ({ page }, testInfo) => {
+    const path = freshPath(testInfo, "deny");
+    decided.add(path);
+    await openWithRequest(page, path);
+
+    await page.getByTestId("trust-deny").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => decisionOf(page, path)).toBe("denied");
+    expect(await pending(page)).not.toContain(path);
+  });
+
+  test("Not now persists nothing and clears the request", async ({
     page,
   }, testInfo) => {
-    await allowCors(page);
-    const consoleErrors = collectBrowserErrors(page);
+    const path = freshPath(testInfo, "later");
+    await openWithRequest(page, path);
 
-    // A DISPOSABLE walkable repo (not a nonexistent /tmp path): the once-grant
-    // re-dispatches the guarded ingest, which must reach a real tree so the
-    // backend does not 500 (a 500 surfaces as a browser network console error,
-    // tripping acceptance (3)); the point under test is persistence, not the
-    // ingest result.
-    const repo = makeDisposableRepo();
-
-    await openLauncher(page);
-    await driveIngest(page, repo);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({
-      timeout: 10_000,
-    });
-    await page.getByTestId("trust-once").click();
-    await expect(page.getByTestId("trust-dialog")).toHaveCount(0);
-
-    // Not persisted: the live /trust_list must NOT carry the path.
-    const rows = (await (
-      await page.request.get(`http://${BACKEND}/trust_list`)
-    ).json()) as {
-      path: string;
-    }[];
-    expect(rows.some((r) => r.path === repo)).toBe(false);
-
-    // Reload clears the session once-map → the SAME path is asked again.
-    await page.reload();
-    await expect(page.getByTestId("ingest-repo-input")).toBeVisible({
-      timeout: 30_000,
-    });
-    await driveIngest(page, repo);
-    await expect(page.getByTestId("trust-dialog")).toBeVisible({
-      timeout: 10_000,
-    });
-
-    await page.screenshot({
-      path: `.playwright-mcp/t4c-once-reask-${testInfo.project.name}.png`,
-      fullPage: true,
-    });
-    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    await page.getByTestId("trust-later").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => pending(page)).not.toContain(path);
+    expect(await decisionOf(page, path)).toBeNull();
   });
 });

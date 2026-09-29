@@ -23,6 +23,7 @@ pub mod components;
 pub mod data_dir;
 pub mod git_identity;
 pub mod ingest;
+pub mod ingest_wait;
 pub mod layered;
 pub mod layers;
 pub mod log_directive;
@@ -32,6 +33,7 @@ pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod sessions_env;
 pub mod skip_list;
 pub mod split_size;
 pub mod storage_write;
@@ -49,8 +51,9 @@ pub use board_channel::{
 };
 pub use cascade::Cascade;
 pub use components::{
-    BoardChannelRow, COMPONENTS, Component, ComponentOwner, NOTIFY_ROW, NOTIFY_SHIPPED_JSON,
-    NotifyRow, ResolvedField, component, component_layer, merge_row, resolve_components,
+    BoardChannelRow, COMPONENTS, Component, ComponentOwner, INGEST_WAIT_SHIPPED_JSON,
+    IngestWaitRow, NOTIFY_ROW, NOTIFY_SHIPPED_JSON, NotifyRow, PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON,
+    PdfGateRow, ResolvedField, component, component_layer, merge_row, resolve_components,
     resolve_keys,
 };
 pub use data_dir::{
@@ -59,6 +62,10 @@ pub use data_dir::{
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
+pub use ingest_wait::{
+    INGEST_WAIT_DEFAULTS_TOML, INGEST_WAIT_MAX_MS, INGEST_WAIT_ROW, INGEST_WAIT_TIMEOUT_MS_KEY,
+    resolve_ingest_wait,
+};
 pub use layered::resolve_layered;
 pub use layers::{ENV_PREFIX, Layer, PinnedLeaf};
 pub use log_directive::{RUST_LOG, resolve_log_directive};
@@ -209,6 +216,18 @@ pub enum ConfigError {
         "config bound `{key}` was declared out of range with value {value} (refused, never coerced)"
     )]
     InvalidCap { key: String, value: i64 },
+
+    /// A wait the app's webview cannot hold: browsers fire a timer above
+    /// `ceiling` ms at once, so the app would stop waiting immediately.
+    #[error(
+        "`{key}` = {value} is above {ceiling} ms: browsers fire a longer timer at once, \
+         so the app would stop waiting immediately"
+    )]
+    AboveTimerCeiling {
+        key: String,
+        value: i64,
+        ceiling: i64,
+    },
 
     /// A declared inventory list resolved to an EMPTY array. An empty
     /// inventory matches nothing, so every consumer reads it as "no entries
@@ -759,7 +778,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 17] = [
+    const ENV_CALLS: [&str; 20] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -777,6 +796,9 @@ mod env_lock_scan_tests {
         "resolve_log_directive(",
         "resolve_secret_from_env(",
         "real_data_dir_trigger(",
+        "llvm_profile_file(",
+        "sessions_test_faults(",
+        "sessions_test_fault(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

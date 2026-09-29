@@ -63,7 +63,7 @@ cargo build --manifest-path app/src-tauri/Cargo.toml \
 Then:
 
 ```
-HYLLA_REALAPP_BIN=/path/to/target-wdio/debug/terax \
+HYLLA_REALAPP_BIN=/path/to/target-wdio/debug/hylla-app \
 HYLLA_REALAPP_DATA_DIR=/path/to/scratch/data \
 HYLLA_REALAPP_SHOT=/path/to/scratch/real-app.png \
 cargo nextest run --manifest-path app/src-tauri/Cargo.toml \

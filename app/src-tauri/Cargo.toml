@@ -31,7 +31,6 @@ log = "=0.4.33"
 ignore = "=0.4.28"
 grep-regex = "=0.1.14"
 grep-searcher = "=0.1.16"
-grep-matcher = "=0.1.8"
 globset = "=0.4.18"
 nucleo-matcher = "=0.3.1"
 shared_child = "=1.1.1"
@@ -45,10 +44,10 @@ reqwest = { version = "=0.12.28", default-features = false, features = [
 	"stream",
 ] }
 bytes = "=1.12.1"
-futures-util = "=0.3.32"
+futures-util = "=0.3.34"
 # rt-multi-thread + sync: `block_on` a real libsql-backed FeApi at startup
 # (see src/hylla.rs), on top of the terminal shell's own `rt` use.
-tokio = { version = "=1.52.3", default-features = false, features = [
+tokio = { version = "=1.53.1", default-features = false, features = [
 	"rt",
 	"rt-multi-thread",
 	"sync",
@@ -77,6 +76,12 @@ hylla-storage = { path = "../../crates/hylla-storage" }
 hylla-storage-libsql = { path = "../../crates/hylla-storage-libsql" }
 hylla-search = { path = "../../crates/hylla-search" }
 hylla-config = { path = "../../crates/hylla-config" }
+# `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP
+# server from this binary and a desktop-only install needs no `hylla` on PATH (DL-399).
+hylla-cli = { path = "../../crates/hylla-cli" }
+# The notices a desktop sends to the phone go out through the same declared sink and wire format
+# as board questions; already in this graph through hylla-cli.
+hylla-mcp = { path = "../../crates/hylla-mcp" }
 axum = { version = "=0.8.9", features = ["ws"] }
 getrandom = "=0.4.3"
 uuid = { version = "=1.26.1", features = ["v4"] }
@@ -99,6 +104,8 @@ wdio = ["dep:tauri-plugin-wdio-webdriver"]
 rqrr = { version = "=0.11.0", default-features = false }
 # The resolver proof drives the real fixture rather than a hand-rolled double.
 hylla-test-support = { path = "../../crates/hylla-test-support" }
+# The app-serve proof mints the capability a developer presents, as `hylla capability mint` does.
+hylla-runtime = { path = "../../crates/hylla-runtime" }
 # DEV-only: pulls fe-api's `test-doubles` re-export so the test helper can
 # attach a real in-process embedding runtime. Not in the shipped dep graph.
 hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["test-doubles"] }
@@ -112,13 +119,26 @@ libsql = { version = "=0.9.30", default-features = false, features = ["core"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.186"
+# The terminal-session daemon, served from this executable so one install
+# carries it; unix only, since it serves a unix socket.
+hylla-sessions = { path = "../../crates/hylla-sessions" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = [
 	"apple-native",
 ] }
 objc2 = "=0.6.4"
-objc2-foundation = { version = "=0.3.2", features = ["NSString", "NSUserDefaults"] }
+# NSUserNotification: a notice's click reaches our own delegate, which the notification plugin
+# drops (src/notices/macos.rs). NSProcessInfo: App Nap activity
+# (src/modules/remote/awake.rs).
+objc2-foundation = { version = "=0.3.2", features = [
+	"NSArray",
+	"NSBundle",
+	"NSProcessInfo",
+	"NSString",
+	"NSUserDefaults",
+	"NSUserNotification",
+] }
 
 # WebKitGTK can't read external clipboard copies; mac/win webviews can.
 [target.'cfg(target_os = "linux")'.dependencies]

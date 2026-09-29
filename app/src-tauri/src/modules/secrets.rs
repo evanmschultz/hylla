@@ -12,7 +12,8 @@
 //!   isolation the secret-service collection would have otherwise.
 //!
 //! The frontend talks to `secrets_get`, `secrets_set`, `secrets_delete`,
-//! and `secrets_get_all` — no platform branching in JS.
+//! and `secrets_get_all` — no platform branching in JS. None is registered
+//! while the in-app AI chat is off: it is the only reader of these keys.
 //!
 //! All commands take `&AppHandle` so we can resolve the data directory
 //! once via Tauri's path API.
@@ -126,6 +127,16 @@ fn stored_password(result: Result<String, keyring::Error>) -> Result<Option<Stri
 #[cfg(not(target_os = "linux"))]
 fn read_password(service: &str, account: &str) -> Result<Option<String>, String> {
     stored_password(entry(service, account)?.get_password())
+}
+
+/// One unreadable account fails the whole batch: a partial answer would show
+/// the unread slots as "no key saved".
+#[cfg(not(target_os = "linux"))]
+fn read_all(
+    accounts: &[String],
+    mut read: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<Vec<Option<String>>, String> {
+    accounts.iter().map(|a| read(a)).collect()
 }
 
 #[tauri::command]
@@ -309,10 +320,7 @@ pub async fn secrets_get_all(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (app, state);
-        accounts
-            .iter()
-            .map(|a| read_password(&service, a))
-            .collect()
+        read_all(&accounts, |a| read_password(&service, a))
     }
 }
 
@@ -330,6 +338,34 @@ mod keychain_tests {
     fn stored_password_surfaces_every_other_failure() {
         let failure = keyring::Error::NoStorageAccess("keychain locked".into());
         let err = stored_password(Err(failure)).expect_err("a failure is not absence");
+        assert!(err.contains("keychain locked"), "{err}");
+    }
+
+    fn accounts(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn read_all_keeps_one_slot_per_account_in_order() {
+        let got = read_all(&accounts(&["a", "missing", "c"]), |a| match a {
+            "missing" => stored_password(Err(keyring::Error::NoEntry)),
+            other => Ok(Some(format!("key-{other}"))),
+        });
+        assert_eq!(
+            got,
+            Ok(vec![Some("key-a".into()), None, Some("key-c".into())])
+        );
+    }
+
+    #[test]
+    fn read_all_fails_the_batch_on_one_unreadable_account() {
+        let got = read_all(&accounts(&["a", "locked", "c"]), |a| match a {
+            "locked" => stored_password(Err(keyring::Error::NoStorageAccess(
+                "keychain locked".into(),
+            ))),
+            other => Ok(Some(format!("key-{other}"))),
+        });
+        let err = got.expect_err("an unreadable account is not a missing key");
         assert!(err.contains("keychain locked"), "{err}");
     }
 }

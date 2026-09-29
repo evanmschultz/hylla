@@ -177,6 +177,25 @@ pub enum SettingsError {
         source: Box<hylla_llm::prompts::PromptError>,
     },
 
+    /// A body that would give a stored profile two bodies for one kind and
+    /// action (DL-383 item 2): another component that profile names already
+    /// holds one. Refused before the write, naming each profile and the
+    /// components that would both answer.
+    #[error(
+        "{}",
+        crate::prompt_profile::clash_message(prompt_group, node_type, action, clashes)
+    )]
+    PromptBodyOverlap {
+        /// The component the write targeted.
+        prompt_group: String,
+        /// Node type half of the key.
+        node_type: String,
+        /// Action half of the key.
+        action: String,
+        /// Every profile the write would break, ordered by name.
+        clashes: Vec<crate::prompt_profile::ProfileClash>,
+    },
+
     /// A trust API call was handed a RELATIVE path. Trust decisions gate
     /// filesystem access and MUST be anchored to an unambiguous absolute
     /// location — a relative path would silently resolve against whatever `cwd`
@@ -264,6 +283,17 @@ pub enum SettingsError {
     LspNotRegistered {
         /// The language key that had no `lsp_servers` row.
         language: String,
+    },
+
+    /// A reset named a row this release ships no default for, so there is
+    /// nothing to reset it to.
+    #[error(
+        "`{id}` has no shipped default to reset to; `hylla settings review` lists settings you \
+         can reset"
+    )]
+    NotShipped {
+        /// The `<set>/<key>` the caller named.
+        id: String,
     },
 
     /// A caller tried to persist a [`crate::HarnessProfile`] carrying a
@@ -577,6 +607,7 @@ impl SettingsError {
             | Self::BlankNodeTypeDeclaration { .. }
             | Self::BlankPromptTemplate { .. }
             | Self::UnservablePromptTemplate { .. }
+            | Self::PromptBodyOverlap { .. }
             | Self::RelativeTrustPath { .. }
             | Self::RelativeArtifactRoot { .. }
             | Self::UnknownTrustDecision { .. }
@@ -596,6 +627,7 @@ impl SettingsError {
             | Self::TrustReserveLost { .. }
             | Self::TrustReleaseNotHeld { .. }
             | Self::LspNotRegistered { .. }
+            | Self::NotShipped { .. }
             | Self::StoredApiKeyEnvVarInvalid { .. }
             | Self::SecureDeleteUnavailable { .. }
             | Self::ForeignKeysUnavailable { .. }

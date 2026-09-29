@@ -2,12 +2,12 @@ export { DesktopSessions } from "./DesktopSessions";
 export { FeatureLaunchPanel } from "./FeatureLaunchPanel";
 export {
   LEGACY_LAYOUT_KEYS,
+  LEGACY_SIDEBAR_LAYOUT_KEY,
   movePanel,
   otherSide,
   readSidebarLayout,
   resolveSidebarLayout,
   SIDEBAR_GROUP_LABEL,
-  SIDEBAR_LAYOUT_STORAGE_KEY,
 } from "./layout";
 export { PhoneDrawerSection } from "./PhoneDrawerSection";
 export {

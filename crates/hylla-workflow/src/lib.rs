@@ -55,7 +55,6 @@ pub mod def;
 pub mod defaults;
 pub mod engine;
 pub mod event;
-pub mod fusion;
 pub mod hooks;
 pub mod lineage;
 pub mod selector;
@@ -76,21 +75,18 @@ pub use def::{
     definition_json_schema, executable_node_kinds, input_hash,
 };
 pub use defaults::{
-    SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt, seed_shipped_defaults,
-    shipped_default_definitions, shipped_delivered_prompts, shipped_prompt_seeds, shipped_prompts,
+    ResetError, SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt,
+    reset_to_shipped, seed_shipped_defaults, shipped_default_definitions,
+    shipped_delivered_prompts, shipped_differences, shipped_prompt_seeds, shipped_prompts,
     shipped_rendered_prompts,
 };
 pub use engine::{
-    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,
-    EngineError, RetryPolicy, RunReport, RunSpec, RunStatus, SpawnAuthority, StepCache, StepResult,
-    SuspendedGate,
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Driven, Engine,
+    EngineError, RetryPolicy, RunReport, RunSpec, RunStart, RunStatus, SpawnAuthority, StepCache,
+    StepResult, SuspendedGate,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,
-};
-pub use fusion::{
-    BlindEval, Contribution, EvalRecord, FusionConfig, FusionCtx, FusionError, FusionOutcome,
-    JudgeVerdict, PanelResponse, Segment, attribute, ensure_eval_gate, fuse, fuse_naive,
 };
 pub use hooks::{
     HookError, HookKind, HookKindDecl, HookKindError, HookKindRegistry, HookLimits, HookRuntime,

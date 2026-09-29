@@ -356,6 +356,8 @@ pub async fn link_pair(
             AccessPolicy::DeviceUnlocked,
         )
         .map_err(LinkCommandError::Identity)?;
+    // The key just enrolled becomes the cached one, so the next resume needs no second prompt.
+    lock.recache(Some(device));
     describe(&pin)
 }
 
@@ -445,9 +447,13 @@ pub async fn link_close(session: State<'_, LinkSession>) -> Result<(), LinkComma
 #[tauri::command]
 pub async fn link_forget(
     secrets: State<'_, Secrets>,
+    lock: State<'_, PhoneLock>,
     session: State<'_, LinkSession>,
 ) -> Result<(), LinkCommandError> {
     session.end().await;
+    // Dropped before the Keychain delete, so no failure below can leave a key cached that the
+    // Keychain no longer holds.
+    lock.recache(None);
     let store = secrets.0.as_ref();
     store
         .delete(PIN_ACCOUNT)
@@ -589,6 +595,7 @@ mod tests {
                 link_open,
                 link_send,
                 link_close,
+                link_forget,
                 phone_lock::phone_unlock
             ])
             .build(mock_context(noop_assets()))
@@ -597,6 +604,114 @@ mod tests {
             .build()
             .expect("webview");
         (app, webview, from_link)
+    }
+
+    /// Forgetting and pairing again inside one unlocked launch mints a new device key, and the
+    /// desktop enrols only that one. A resume presenting the forgotten key is refused, so the
+    /// phone would stay cut off until the app restarts. The new key is cached at pairing, so that
+    /// resume needs no second Face ID prompt either.
+    #[test]
+    fn a_repair_after_forget_resumes_with_the_new_key_not_the_forgotten_one() {
+        use tauri::Manager;
+        let store = Arc::new(MemoryStore::default());
+        let (app, webview, _frames) = link_app(store.clone(), shipped_lock());
+        let cached = || {
+            app.state::<PhoneLock>()
+                .unlocked_key()
+                .expect("unlocked")
+                .map(|k| *k.public())
+        };
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&webview, &desktop);
+        let first = block_on(desktop.next_admitted()).phone;
+        invoke(&webview, "phone_unlock", InvokeBody::default()).expect("unlock");
+
+        assert_eq!(cached(), Some(first));
+
+        invoke(&webview, "link_forget", InvokeBody::default()).expect("link_forget");
+        assert_eq!(cached(), None, "the forgotten key is still cached");
+        // The desktop no longer admits the forgotten key, as when its owner removes the phone.
+        desktop.state().enrolled.clear();
+        desktop.state().offer = Some(PSK);
+        pair(&webview, &desktop);
+        let second = block_on(desktop.next_admitted()).phone;
+        assert_ne!(first, second, "the second pair reused the forgotten key");
+
+        let reads = store.ops().len();
+        invoke(&webview, "link_open", open_body()).expect("link_open after the second pair");
+        let live = block_on(desktop.next_admitted());
+        assert_eq!((live.mode, live.phone), (Mode::Resume, second));
+        assert!(
+            !store.ops()[reads..].iter().any(|op| matches!(
+                op,
+                StoreOp::Read(a) | StoreOp::ReadUnprotected(a) if a == link_identity::ACCOUNT
+            )),
+            "the resume went back to the Keychain, which prompts again"
+        );
+    }
+
+    /// Forget and a fresh pair on a locked phone never open the gate: the new key is not cached,
+    /// and the link still waits for Face ID.
+    #[test]
+    fn forget_then_pair_while_locked_stays_locked() {
+        use tauri::Manager;
+        let store = Arc::new(MemoryStore::default());
+        let (app, webview, _frames) = link_app(store.clone(), shipped_lock());
+        let mut desktop = owner_allows(block_on(InProcessDesktop::start(
+            PATH,
+            declared_bounds(),
+            Some(PSK),
+        )));
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        invoke(&webview, "link_forget", InvokeBody::default()).expect("link_forget");
+        let after_forget = app.state::<PhoneLock>().is_locked();
+        desktop.state().enrolled.clear();
+        desktop.state().offer = Some(PSK);
+        pair(&webview, &desktop);
+        block_on(desktop.next_admitted());
+        let locked = json!({"kind": "locked", "message": LinkCommandError::Locked.to_string()});
+        assert_eq!(
+            (
+                after_forget,
+                app.state::<PhoneLock>().is_locked(),
+                refusal(invoke(&webview, "link_open", open_body())),
+            ),
+            (true, true, locked)
+        );
+    }
+
+    /// The link screens show a refusal's message as it is, so an undeclared lock must reach them
+    /// in the declaration's own plain words: never a bare "locked", never a raw store key, and
+    /// before any key is read or written.
+    #[test]
+    fn an_undeclared_lock_refuses_open_and_pair_in_the_declarations_plain_words() {
+        let shipped: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped default");
+        let missing = phone_lock::KEY_KEYCHAIN_POLICY;
+        let lock = PhoneLock::new(LockDeclaration::parse(|k| {
+            (k != missing).then(|| shipped.get(k).cloned()).flatten()
+        }));
+        let expected = json!({
+            "kind": "identity",
+            "message": phone_lock::LockDeclarationError::Missing { key: missing }.to_string(),
+        });
+        let store = Arc::new(MemoryStore::default());
+        let (_app, webview, _frames) = link_app(store.clone(), lock);
+        let desktop = block_on(InProcessDesktop::start(PATH, declared_bounds(), Some(PSK)));
+        let link = desktop.link(*desktop.public(), PSK).to_link_string();
+
+        let opened = refusal(invoke(&webview, "link_open", open_body()));
+        let paired = refusal(invoke(&webview, "link_pair", pair_body(&link)));
+        assert_eq!((&opened, &paired), (&expected, &expected));
+        let message = expected["message"].as_str().expect("message");
+        for key in phone_lock::KEYS {
+            assert!(!message.contains(key), "{message} shows the raw key {key}");
+        }
+        assert_eq!(store.ops().len(), 0, "an undeclared lock touched the store");
     }
 
     fn open_body() -> InvokeBody {

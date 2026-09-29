@@ -5,6 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as shim from "./core";
 import {
+  forgetDesktopListeners,
   type Invoker,
   isPhoneLocal,
   PhoneRefused,
@@ -14,6 +15,7 @@ import {
 
 afterEach(() => {
   setRemoteInvoker(null);
+  forgetDesktopListeners();
   clearMocks();
 });
 
@@ -47,7 +49,7 @@ describe("mobile invoke routing", () => {
     expect((err as Error).message).toContain("pty_open");
   });
 
-  it("refuses pty_close_all, secrets_* and ai_http_* before either invoker sees them", async () => {
+  it("refuses the desktop's reload lifecycle, secrets_* and ai_http_* before either invoker sees them", async () => {
     const local: string[] = [];
     mockIPC((cmd) => {
       local.push(cmd);
@@ -57,7 +59,9 @@ describe("mobile invoke routing", () => {
     setRemoteInvoker(remote as unknown as Invoker);
 
     for (const cmd of [
-      "pty_close_all",
+      "pty_detach_all",
+      "pty_reap_unclaimed",
+      "pty_reattach",
       "secrets_get",
       "secrets_get_all",
       "ai_http_stream",
@@ -111,7 +115,7 @@ describe("mobile invoke routing", () => {
       "plugin:biometricx|status",
       "link_other",
       "pty_open",
-      "pty_close_all",
+      "pty_reap_unclaimed",
       "plugin:event|listen",
       "plugin:event|unlisten",
       "plugin:opener|open_path",
@@ -161,7 +165,7 @@ describe("mobile invoke routing", () => {
     const remote = vi.fn(async () => 2);
     setRemoteInvoker(remote as unknown as Invoker);
 
-    for (const event of ["store://change", "terax://prefs-changed"]) {
+    for (const event of ["store://change", "hylla://prefs-changed"]) {
       await shim.invoke("plugin:event|listen", { event, handler: 0 });
       await shim.invoke("plugin:event|unlisten", { event, eventId: 1 });
     }
@@ -170,15 +174,14 @@ describe("mobile invoke routing", () => {
     expect(local).toEqual([
       "plugin:event|listen:store://change",
       "plugin:event|unlisten:store://change",
-      "plugin:event|listen:terax://prefs-changed",
-      "plugin:event|unlisten:terax://prefs-changed",
+      "plugin:event|listen:hylla://prefs-changed",
+      "plugin:event|unlisten:hylla://prefs-changed",
     ]);
     expect(remote).toHaveBeenCalledTimes(1);
-    expect(remote).toHaveBeenCalledWith(
-      "plugin:event|listen",
-      { event: "pty://x", handler: 0 },
-      undefined,
-    );
+    expect(remote).toHaveBeenCalledWith("plugin:event|listen", {
+      event: "pty://x",
+      handler: 0,
+    });
   });
 
   it("re-exports every runtime export of the real core", () => {

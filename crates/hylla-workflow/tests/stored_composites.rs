@@ -94,7 +94,7 @@ fn review_agent_types(def: &WorkflowDefinition) -> Vec<String> {
 async fn shipped_composites_arrive_as_seeded_rows() {
     let db = SettingsDb::open_in_memory().await.expect("settings db");
     let report = seed_shipped_defaults(&db).await.expect("seed");
-    assert_eq!(report.composites_inserted, 2, "{report:?}");
+    assert_eq!(report.composites_inserted, 3, "{report:?}");
 
     let shipped = CompositeLibrary::shipped().expect("shipped");
     for def in shipped.defs() {
@@ -106,7 +106,7 @@ async fn shipped_composites_arrive_as_seeded_rows() {
         assert_eq!(row.body, serde_json::to_value(def).expect("json"));
     }
     let stored = CompositeLibrary::from_settings(&db).await.expect("load");
-    assert_eq!(stored.declared(), vec!["fusion", "judge"]);
+    assert_eq!(stored.declared(), vec!["bage-fusion", "fusion", "judge"]);
 
     let again = seed_shipped_defaults(&db).await.expect("re-seed");
     assert_eq!(
@@ -157,7 +157,10 @@ async fn deleting_the_seeded_row_refuses_rather_than_falling_back() {
         panic!("expected UnknownComposite, got {err:?}");
     };
     assert_eq!(composite, "judge");
-    assert_eq!(declared, vec!["fusion".to_string()]);
+    assert_eq!(
+        declared,
+        vec!["bage-fusion".to_string(), "fusion".to_string()]
+    );
 }
 
 /// A DELETION SURVIVES THE NEXT RUN. Every host seeds on the way in, so an
@@ -244,7 +247,11 @@ async fn a_format_bump_repairs_the_unedited_seeded_rows() {
     let report = seed_shipped_defaults(&db).await.expect("this build's seed");
     assert_eq!(
         report.composites_updated,
-        vec!["fusion".to_string(), "judge".to_string()],
+        vec![
+            "bage-fusion".to_string(),
+            "fusion".to_string(),
+            "judge".to_string()
+        ],
         "{report:?}"
     );
     assert!(report.composites_newer_shipped.is_empty(), "{report:?}");
@@ -315,7 +322,7 @@ async fn an_unknown_composite_names_every_stored_row() {
     else {
         panic!("expected UnknownComposite, got {err:?}");
     };
-    assert_eq!(declared, vec!["broken", "fusion", "judge"]);
+    assert_eq!(declared, vec!["bage-fusion", "broken", "fusion", "judge"]);
 }
 
 #[tokio::test]
@@ -618,4 +625,61 @@ async fn an_unusable_kept_edit_says_what_to_do() {
     );
     let source = std::error::Error::source(&err).expect("the decoder's detail is kept");
     assert!(source.to_string().contains("invalid type"), "{source}");
+}
+
+/// An edited composite is reviewed with both sides alongside the settings-owned sets, and a
+/// reset puts the shipped body back so the next seed reads it as unedited.
+#[tokio::test]
+async fn an_edited_composite_is_reviewed_and_reset_to_the_shipped_body() {
+    let db = seeded().await;
+    hylla_workflow::seed_shipped_defaults(&db)
+        .await
+        .expect("re-seed");
+    assert!(
+        hylla_workflow::shipped_differences(&db)
+            .await
+            .expect("review")
+            .is_empty()
+    );
+
+    db.composite_upsert("judge", &composite_row("judge", "strict-judge"))
+        .await
+        .expect("edit");
+    let review = hylla_workflow::shipped_differences(&db)
+        .await
+        .expect("review");
+    let [diff] = review.as_slice() else {
+        panic!("one difference: {review:?}");
+    };
+    assert_eq!(diff.id, "workflow_composites/judge");
+    assert_eq!(diff.yours, composite_row("judge", "strict-judge"));
+
+    hylla_workflow::reset_to_shipped(&db, "workflow_composites/judge")
+        .await
+        .expect("reset");
+    assert_eq!(
+        review_agent_types(&resolve(&db, "judge").await.expect("resolves")),
+        ["judge"]
+    );
+    let again = seed_shipped_defaults(&db).await.expect("re-seed");
+    assert!(again.composites_newer_shipped.is_empty(), "{again:?}");
+
+    let err = hylla_workflow::reset_to_shipped(&db, "workflow_composites/mine")
+        .await
+        .expect_err("nothing shipped under that name");
+    assert!(
+        matches!(
+            &err,
+            hylla_workflow::ResetError::Settings(hylla_settings::SettingsError::NotShipped { id })
+                if id == "workflow_composites/mine"
+        ),
+        "{err:?}"
+    );
+    // One sentence, said once: no wrapper, no source repeating it.
+    assert_eq!(
+        err.to_string(),
+        "`workflow_composites/mine` has no shipped default to reset to; \
+         `hylla settings review` lists settings you can reset"
+    );
+    assert!(std::error::Error::source(&err).is_none(), "{err:?}");
 }

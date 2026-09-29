@@ -1,8 +1,19 @@
 import { native } from "@/modules/ai/lib/native";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { Tab } from "@/modules/tabs";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
+import {
+  claimLiveShells,
+  liveAtBoot,
+  restoredLaunches,
+} from "@/modules/terminal/lib/reattach";
+import {
+  claimGoneShell,
+  claimRestoredPty,
+  claimRestoreLaunch,
+} from "@/modules/terminal/lib/useTerminalSession";
 import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import { useEffect, useRef } from "react";
 import { activeSpaceEnv, freshTabCwd } from "./activeSpace";
@@ -25,6 +36,34 @@ type Params = {
   adoptWorkspaceEnv: (env: WorkspaceEnv) => Promise<string | null>;
   reattachDesktopSession?: ReattachDesktopSession;
 };
+
+/**
+ * A tab for each live shell no restored leaf took, so a shell is never lost:
+ * one opened moments before a crash has no saved tab yet. Each leaf takes
+ * its shell over when first shown.
+ */
+function recoveredTabs(
+  spaceId: string,
+  claimed: Iterable<number>,
+  allocId: () => number,
+): Tab[] {
+  // The phone holds no desktop shells.
+  if (isPhoneBuild()) return [];
+  const taken = new Set(claimed);
+  const out: Tab[] = [];
+  for (const pty of [...liveAtBoot()].sort((a, b) => a - b)) {
+    if (taken.has(pty)) continue;
+    const tab = freshTerminalTab(spaceId, null, allocId);
+    const leafId = tab.activeLeafId;
+    claimRestoredPty(leafId, pty);
+    out.push({
+      ...tab,
+      title: "Recovered shell",
+      paneTree: { kind: "leaf", id: leafId, pty },
+    });
+  }
+  return out;
+}
 
 function uniqueCwds(tabs: Tab[]): string[] {
   const set = new Set<string>();
@@ -81,16 +120,28 @@ export function useSpacesBoot({
           await saveActiveId(DEFAULT_SPACE_ID);
           setActiveSpaceForNewTabs(DEFAULT_SPACE_ID);
           useSpaces.getState().hydrate([meta], DEFAULT_SPACE_ID);
+          const recovered = recoveredTabs(DEFAULT_SPACE_ID, [], allocId);
+          if (recovered.length > 0) replaceTabs(recovered, recovered[0].id);
           return;
         }
 
-        const restored: Tab[] = [];
+        const hydrated: Tab[] = [];
         for (const space of spaces) {
           const st = states.get(space.id);
           if (!st) continue;
-          restored.push(
+          hydrated.push(
             ...hydrateTabs(st.tabs, space.id, allocId, reattachDesktopSession),
           );
+        }
+        const {
+          tabs: restored,
+          claims,
+          gone,
+        } = claimLiveShells(hydrated, liveAtBoot());
+        for (const [leafId, ptyId] of claims) claimRestoredPty(leafId, ptyId);
+        for (const leafId of gone) claimGoneShell(leafId);
+        for (const [leafId, cmd] of restoredLaunches(restored)) {
+          claimRestoreLaunch(leafId, cmd);
         }
 
         const active =
@@ -98,6 +149,7 @@ export function useSpacesBoot({
             ? activeId
             : spaces[0].id;
         setActiveSpaceForNewTabs(active);
+        restored.push(...recoveredTabs(active, claims.values(), allocId));
 
         // Apply the space's env+home before the fresh-tab fallback and spawns
         // below; env is set synchronously so cwd resolution picks WSL vs local.

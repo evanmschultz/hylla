@@ -604,6 +604,19 @@ fn own_gate() -> Result<hylla_fe_api::GateProgram, BoxError> {
     Ok(hylla_fe_api::GateProgram::new(exe)?)
 }
 
+/// Seeds the shipped defaults this host serves from. Conffile rule: an unedited shipped row
+/// moves to a newer shipped declaration, an edited one is kept and named at WARN, so the
+/// operator learns a fix exists that their edit is holding back.
+async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
+    hylla_workflow::seed_shipped_defaults(settings).await?;
+    let routes = settings.seed_default_agent_routes().await?;
+    let ingest = settings.seed_default_ingest_declarations().await?;
+    for row in routes.edited_kept.iter().chain(&ingest.edited_kept) {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     // First, before logging: a spawned agent's MCP entry launched this binary as its gate, and
@@ -619,6 +632,15 @@ async fn main() -> Result<(), BoxError> {
             std::process::exit(1);
         }
         return Ok(());
+    }
+    // A `{hylla}` route names this binary as its agents' server, which it cannot be; starting the
+    // HTTP server under an MCP client instead would hold the port until the probe gave up.
+    if argv.get(1).is_some_and(|a| a == "serve") {
+        eprintln!(
+            "hylla devserver: this binary does not serve MCP; declare the route's upstream_command \
+             as a `hylla` binary's absolute path"
+        );
+        std::process::exit(1);
     }
 
     // Not `?`: `Termination` renders a returned `Err` with `Debug`, which prints
@@ -660,21 +682,14 @@ async fn main() -> Result<(), BoxError> {
     // Default harness profiles are seeded so the FE harness list is never empty
     // and the router state has its `updated_at` donor.
     let settings = open_settings(dirs.as_ref(), &cascade).await?;
-    hylla_workflow::seed_shipped_defaults(&settings).await?;
-    // Conffile rule: an unedited shipped row moves to a newer shipped
-    // declaration, an edited one is kept and named, so the operator learns a
-    // fix exists that their edit is holding back.
-    let seeded = settings.seed_default_agent_routes().await?;
-    for key in &seeded.edited_kept {
-        tracing::warn!(
-            row = %key,
-            "stored row differs from the shipped default and was kept as edited; \
-             a newer shipped declaration is available"
-        );
-    }
-    settings.seed_default_ingest_declarations().await?;
+    seed_shipped(&settings).await?;
 
-    let api = live_api(&cascade, storage, &settings)?.with_content_embedding(Ok(content_embedding));
+    // ONE lock over the ONE settings connection, shared by the router's settings
+    // writes and the rows an ingest records.
+    let settings_write = Arc::new(tokio::sync::Mutex::new(()));
+    let api = live_api(&cascade, storage, &settings)?
+        .with_content_embedding(Ok(content_embedding))
+        .with_settings_write_lock(Arc::clone(&settings_write));
     // Servers are rooted at a copy under this host's resolved data dir, never
     // at the repository: a server writes into the tree it is rooted at, and
     // ingest must leave the checkout exactly as it found it. Undeclared dirs
@@ -711,7 +726,9 @@ async fn main() -> Result<(), BoxError> {
         board_seed::seed_board(&work, &settings, &path).await?;
     }
 
-    let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work).await?;
+    let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work)
+        .await?
+        .with_settings_write_lock(settings_write);
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {
@@ -769,6 +786,77 @@ mod tests {
     use super::*;
     use hylla_fe_api::SearchRequest;
     use hylla_model::{Page, Scope, SearchHit};
+
+    /// Formatted subscriber output, readable after the subscriber is done with it.
+    #[derive(Clone, Default)]
+    struct CaptureWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("capture buffer")
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for CaptureWriter {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// A restart over a kept language-server edit and a kept route edit names both at WARN,
+    /// with the command that takes the default.
+    #[tokio::test]
+    async fn the_startup_seed_warns_on_every_kept_edit() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        seed_shipped(&settings).await.expect("first start");
+        settings
+            .lsp_set(&hylla_settings::LspServer {
+                language: "rust".into(),
+                command: "rust-analyzer".into(),
+                args: vec![],
+                root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+                install_hint: None,
+            })
+            .await
+            .expect("edit rust");
+        let mut route = settings
+            .routes_get("enrichment")
+            .await
+            .expect("read")
+            .expect("the enrichment route ships");
+        route.model = "my-own-model".into();
+        settings.routes_set(&route).await.expect("edit route");
+
+        let capture = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        // Thread-scoped: `#[tokio::test]` polls on this thread, and no parallel test sees it.
+        let _default = tracing::subscriber::set_default(subscriber);
+        seed_shipped(&settings).await.expect("restart");
+
+        let text = String::from_utf8(capture.0.lock().expect("capture").clone()).expect("utf8");
+        for id in ["lsp_servers/rust", "agent_routes/enrichment"] {
+            let line = hylla_settings::kept_edit_warning(id);
+            assert!(
+                text.lines()
+                    .any(|l| l.contains("WARN") && l.contains(&line)),
+                "{id} not warned: {text}"
+            );
+        }
+    }
 
     /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
     /// `hylla_fe_api::api`; what no test could see is whether THIS host hands
@@ -1016,6 +1104,8 @@ mod tests {
                         veracity: Some(0.0),
                         embedding_rejected: false,
                         external_calls: Vec::new(),
+                        split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::new(1)),
                     enrichment: None,

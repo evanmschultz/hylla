@@ -20,7 +20,10 @@ use crate::{
     artifact_mutation::{
         bump_mutation_epoch, reject_unpublished_committed_state, require_mutation_epoch,
     },
-    mapping::{record_snapshot_version_in_transaction, require_snapshot_version_in_transaction},
+    mapping::{
+        duplicate_git_hash_snapshot, record_snapshot_version_in_transaction,
+        require_snapshot_version_in_transaction,
+    },
 };
 
 const SELECT_CHECKPOINT: &str = "
@@ -183,6 +186,20 @@ impl LibsqlStorage {
             return Err(LibsqlError::IngestWorkingStateDrift {
                 artifact: request.artifact,
                 rows: working_rows,
+            });
+        }
+
+        // Finalize would refuse this hash after the candidate rows had landed;
+        // refusing here rolls the whole candidate back instead.
+        if let Some(mapping) = request.publication_mapping.as_ref()
+            && let Some(hash) = mapping.git_hash.as_deref()
+            && let Some(existing_snapshot) =
+                duplicate_git_hash_snapshot(&tx, &request.artifact, hash, request.candidate).await?
+        {
+            return Err(LibsqlError::DuplicateGitHash {
+                artifact: request.artifact,
+                git_hash: hash.to_owned(),
+                existing_snapshot,
             });
         }
 
@@ -360,17 +377,24 @@ impl LibsqlStorage {
         bump_mutation_epoch(&tx, &request.artifact).await?;
 
         // HEAD PUBLICATION: deliberately the final SQL statement before
-        // commit, strict against the recorded absent/present base.
+        // commit, strict against the recorded absent/present base. Both labels
+        // ride the same statement, so the head and the labels describing it
+        // land or fail together.
+        let split_label = crate::reads::split_label_json(request.split_label.as_ref())?;
+        let structural_only = i64::from(request.structural_only);
         let head_changed = match checkpoint.base_snapshot {
             Some(base) => {
                 tx.execute(
-                    "UPDATE artifacts SET latest_version = ?4
+                    "UPDATE artifacts
+                     SET latest_version = ?4, split_label_json = ?5, structural_only = ?6
                      WHERE artifact_id = ?1 AND branch = ?2 AND latest_version = ?3",
                     (
                         request.artifact.artifact_id.as_str(),
                         request.artifact.branch.as_str(),
                         base.value(),
                         request.candidate.value(),
+                        split_label,
+                        structural_only,
                     ),
                 )
                 .await?
@@ -378,14 +402,17 @@ impl LibsqlStorage {
             None => {
                 tx.execute(
                     "INSERT INTO artifacts
-                        (artifact_id, branch, display_name, latest_version)
-                     VALUES (?1, ?2, ?3, ?4)
+                        (artifact_id, branch, display_name, latest_version, split_label_json,
+                         structural_only)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(artifact_id, branch) DO NOTHING",
                     (
                         request.artifact.artifact_id.as_str(),
                         request.artifact.branch.as_str(),
                         request.artifact.artifact_id.as_str(),
                         request.candidate.value(),
+                        split_label,
+                        structural_only,
                     ),
                 )
                 .await?
@@ -1412,6 +1439,8 @@ mod tests {
             request_digest,
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             result_receipt: receipt,
+            split_label: None,
+            structural_only: false,
         }
     }
 
@@ -1742,6 +1771,81 @@ mod tests {
         );
     }
 
+    /// A candidate whose commit hash an earlier snapshot already holds rolls
+    /// back whole: no node, no checkpoint change, no epoch advance. Left to
+    /// finalize, the rows would land first and the checkpoint stick `Applied`.
+    #[tokio::test]
+    async fn candidate_reusing_a_published_commit_hash_writes_nothing() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let mapping = |snapshot, hash: &str| SnapshotVersion {
+            snapshot,
+            version: Some(ReleaseStamp::git_ordinal(1)),
+            label: None,
+            git_hash: Some(hash.into()),
+        };
+        let mut first = candidate_request(
+            None,
+            c1,
+            vec![eligible_node("first", c1)],
+            Vec::new(),
+            digest('1'),
+            digest('2'),
+        );
+        first.publication_mapping = Some(mapping(c1, "deadbeef"));
+        storage
+            .apply_ingest_candidate(first)
+            .await
+            .expect("apply c1");
+        let mut finalize = finalize_request(c1, digest('1'), vec![9]);
+        finalize.publication_mapping = Some(mapping(c1, "deadbeef"));
+        storage
+            .finalize_ingest_candidate(finalize)
+            .await
+            .expect("finalize c1");
+        let nodes_before = row_count(&storage, "nodes").await;
+        let checkpoint_before = storage.ingest_checkpoint(&artifact()).await.unwrap();
+
+        let mut second = at_epoch(
+            candidate_request(
+                Some(c1),
+                c2,
+                vec![eligible_node("second", c2)],
+                Vec::new(),
+                digest('3'),
+                digest('4'),
+            ),
+            2,
+        );
+        second.publication_mapping = Some(mapping(c2, "deadbeef"));
+        assert!(matches!(
+            Storage::apply_ingest_candidate(&storage, second.clone()).await,
+            Err(StorageError::DuplicateGitHash {
+                ref git_hash,
+                existing_snapshot,
+                ..
+            }) if git_hash == "deadbeef" && existing_snapshot == c1.value()
+        ));
+        assert_eq!(row_count(&storage, "nodes").await, nodes_before);
+        assert_eq!(
+            storage.ingest_checkpoint(&artifact()).await.unwrap(),
+            checkpoint_before
+        );
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            2
+        );
+
+        // Control: a hash no snapshot holds applies.
+        second.publication_mapping = Some(mapping(c2, "cafef00d"));
+        storage
+            .apply_ingest_candidate(second)
+            .await
+            .expect("a new commit applies");
+    }
+
     #[tokio::test]
     async fn differing_mapping_conflict_leaves_applied_checkpoint_epoch_and_head_unchanged() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
@@ -1823,6 +1927,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "checkpoint".into(),
                     latest_version: base,
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -2621,6 +2727,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "Checkpoint".into(),
                     latest_version: c1,
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -3283,6 +3391,8 @@ mod tests {
             request_digest,
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             result_receipt: receipt,
+            split_label: None,
+            structural_only: false,
         }
     }
 
@@ -3582,6 +3692,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "must not land".to_owned(),
                     latest_version: c1,
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await,
@@ -3646,6 +3758,8 @@ mod tests {
             &ArtifactMeta {
                 display_name: "recovered".to_owned(),
                 latest_version: c1,
+                split_label: None,
+                structural_only: false,
             },
         )
         .await

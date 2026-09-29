@@ -29,73 +29,76 @@
  * possible cost: raw file size (no parse at all) → parse → object count →
  * page count → structural nesting → decompression bombs (actual inflate).
  *
- * Default caps follow the norms used by hardened PDF tooling — Didier
- * Stevens' `pdfid.py` / `pdf-parser.py` treat these same object names as the
- * triage surface, and `pdfcpu`'s validator bounds object/page counts and
- * stream expansion similarly; the concrete numbers here are conservative
- * ceilings well above any legitimate document.
+ * The caps are DECLARED (`doc.pdf_gate.*`, `hylla-config`), never compiled
+ * here. The shipped definition follows hardened PDF tooling — Didier Stevens'
+ * `pdfid.py` / `pdf-parser.py` treat these same object names as the triage
+ * surface, and `pdfcpu`'s validator bounds object/page counts and stream
+ * expansion similarly.
  */
 
 use lopdf::{DecompressError, Document, LoadOptions, Object};
 
-/// Maximum raw file size accepted, in bytes (256 MiB). Above this a file is
-/// rejected without any parse — the cheapest possible reject. 256 MiB is far
-/// above a legitimate paper/report yet bounds the worst-case input handed to
-/// the (bounded) decompression walk below.
-pub const MAX_FILE_BYTES: usize = 268_435_456;
-
-/// Maximum number of indirect objects. A legitimate document has thousands;
-/// millions signal an object-count blow-up crafted to exhaust the parser.
-pub const MAX_OBJECT_COUNT: usize = 1_000_000;
-
-/// Maximum structural nesting depth (arrays/dictionaries within one object).
-/// Deeply nested containers are a classic parser stack-exhaustion vector; 32
-/// is already well beyond any real PDF's structural nesting.
-pub const MAX_NESTING_DEPTH: usize = 32;
-
-/// Maximum per-stream decompression expansion ratio (decompressed ÷ raw). A
-/// FlateDecode "zip bomb" inflates a few KiB into gigabytes; 100× is generous
-/// for real content while flagging pathological expansion.
-pub const MAX_DECOMPRESSION_RATIO: u64 = 100;
-
-/// Absolute per-stream decompressed-byte ceiling (1 GiB), enforced as a running
-/// budget across all streams. Bounds total inflate work regardless of ratio and
-/// backstops the per-stream limit passed into `lopdf`'s bomb-safe decoder.
-pub const MAX_TOTAL_DECOMPRESSED: usize = 1_073_741_824;
-
-/// Maximum page count. 10 000 pages exceeds any realistic ingested document and
-/// caps page-tree traversal cost downstream in pdfium.
-pub const MAX_PAGES: usize = 10_000;
-
-/// The tunable caps the gate enforces. [`PdfGateCaps::default`] uses the
-/// module's `MAX_*` constants; tests construct tighter caps to drive a specific
+/// The caps the gate enforces, as the gate's own widths.
+///
+/// No `Default`: every value comes from the operator's declaration
+/// ([`PdfGateCaps::from_declared`]), so a call site cannot quietly run the gate
+/// under numbers nobody declared. Tests build tighter caps to drive one
 /// violation from a small fixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PdfGateCaps {
-    /// See [`MAX_FILE_BYTES`].
+    /// Raw file size, in bytes, above which a file is rejected before any parse.
     pub max_file_bytes: usize,
-    /// See [`MAX_OBJECT_COUNT`].
+    /// Indirect-object count; millions signal a blow-up aimed at the parser.
     pub max_object_count: usize,
-    /// See [`MAX_NESTING_DEPTH`].
+    /// Array/dictionary nesting depth: deep nesting exhausts parser stacks.
     pub max_nesting_depth: usize,
-    /// See [`MAX_DECOMPRESSION_RATIO`].
+    /// Per-stream expansion ratio (decompressed ÷ raw): the zip-bomb signal.
     pub max_decompression_ratio: u64,
-    /// See [`MAX_TOTAL_DECOMPRESSED`].
+    /// Running decompressed-byte budget across every stream.
     pub max_total_decompressed: usize,
-    /// See [`MAX_PAGES`].
+    /// Page count; bounds page-tree work in pdfium.
     pub max_pages: usize,
 }
 
-impl Default for PdfGateCaps {
-    fn default() -> Self {
-        Self {
-            max_file_bytes: MAX_FILE_BYTES,
-            max_object_count: MAX_OBJECT_COUNT,
-            max_nesting_depth: MAX_NESTING_DEPTH,
-            max_decompression_ratio: MAX_DECOMPRESSION_RATIO,
-            max_total_decompressed: MAX_TOTAL_DECOMPRESSED,
-            max_pages: MAX_PAGES,
-        }
+/// A declared cap this platform cannot hold as a `usize`.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("{key} = {value} does not fit this platform's address width")]
+pub struct PdfGateCapsError {
+    /// The dotted key that declared it.
+    pub key: &'static str,
+    /// The declared value.
+    pub value: u64,
+}
+
+impl PdfGateCaps {
+    /// The operator's declared caps (`doc.pdf_gate.*`), resolved through the
+    /// config cascade — shipped definition, settings.db row, env.
+    ///
+    /// # Errors
+    /// [`PdfGateCapsError`] when a declared value exceeds `usize` here: refused
+    /// rather than clamped, so the gate never runs under a smaller number than
+    /// the one declared.
+    pub fn from_declared(declared: &hylla_config::PdfGateCaps) -> Result<Self, PdfGateCapsError> {
+        let width = |key: &'static str, value: u64| {
+            usize::try_from(value).map_err(|_| PdfGateCapsError { key, value })
+        };
+        Ok(Self {
+            max_file_bytes: width("doc.pdf_gate.max_file_bytes", declared.max_file_bytes.value)?,
+            max_object_count: width(
+                "doc.pdf_gate.max_object_count",
+                declared.max_object_count.value,
+            )?,
+            max_nesting_depth: width(
+                "doc.pdf_gate.max_nesting_depth",
+                declared.max_nesting_depth.value,
+            )?,
+            max_decompression_ratio: declared.max_decompression_ratio.value,
+            max_total_decompressed: width(
+                "doc.pdf_gate.max_total_decompressed",
+                declared.max_total_decompressed.value,
+            )?,
+            max_pages: width("doc.pdf_gate.max_pages", declared.max_pages.value)?,
+        })
     }
 }
 
@@ -428,6 +431,20 @@ fn check_decompression(document: &Document, caps: &PdfGateCaps) -> Result<(), Pd
     Ok(())
 }
 
+/// The shipped `doc.pdf_gate` definition, read through the resolver operators
+/// read it through — not a literal restating it.
+#[cfg(test)]
+pub(crate) fn shipped_caps() -> PdfGateCaps {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::PDF_GATE_DEFAULTS_TOML)
+            .expect("shipped pdf gate definition is valid toml"),
+    );
+    let declared =
+        hylla_config::resolve_pdf_gate_caps(&cascade).expect("shipped pdf gate caps resolve");
+    PdfGateCaps::from_declared(&declared).expect("shipped caps fit usize")
+}
+
 #[cfg(test)]
 mod tests {
     use lopdf::{Document, Object, Stream, StringFormat, dictionary};
@@ -472,7 +489,7 @@ mod tests {
     #[test]
     fn valid_pdf_passes_with_no_warnings() {
         let bytes = build_pdf(|_, _| {});
-        let report = gate(&bytes, &PdfGateCaps::default()).expect("valid pdf passes gate");
+        let report = gate(&bytes, &shipped_caps()).expect("valid pdf passes gate");
         assert_eq!(report.warnings, vec![]);
     }
 
@@ -482,7 +499,7 @@ mod tests {
         let bytes = vec![0u8; 1024];
         let caps = PdfGateCaps {
             max_file_bytes: 512,
-            ..Default::default()
+            ..shipped_caps()
         };
         match gate(&bytes, &caps) {
             Err(PdfGateError::TooLarge { bytes: b, cap }) => {
@@ -498,7 +515,7 @@ mod tests {
         let bytes = build_pdf(|_, _| {});
         let caps = PdfGateCaps {
             max_object_count: 1,
-            ..Default::default()
+            ..shipped_caps()
         };
         match gate(&bytes, &caps) {
             Err(PdfGateError::ObjectCountExceeded { count, cap }) => {
@@ -514,7 +531,7 @@ mod tests {
         let bytes = build_pdf(|_, _| {});
         let caps = PdfGateCaps {
             max_pages: 0,
-            ..Default::default()
+            ..shipped_caps()
         };
         match gate(&bytes, &caps) {
             Err(PdfGateError::PageCountExceeded { pages, cap }) => {
@@ -542,7 +559,7 @@ mod tests {
         });
         let caps = PdfGateCaps {
             max_nesting_depth: 8,
-            ..Default::default()
+            ..shipped_caps()
         };
         match gate(&bytes, &caps) {
             Err(PdfGateError::NestingTooDeep { depth, cap }) => {
@@ -567,10 +584,10 @@ mod tests {
             );
             doc.add_object(bomb);
         });
-        match gate(&bytes, &PdfGateCaps::default()) {
+        match gate(&bytes, &shipped_caps()) {
             Err(PdfGateError::DecompressionBomb { ratio, cap }) => {
                 assert!(ratio > cap, "observed ratio {ratio} exceeds cap {cap}");
-                assert_eq!(cap, MAX_DECOMPRESSION_RATIO);
+                assert_eq!(cap, shipped_caps().max_decompression_ratio);
             }
             other => panic!("expected DecompressionBomb, got {other:?}"),
         }
@@ -579,7 +596,7 @@ mod tests {
     #[test]
     fn malformed_bytes_are_structure_invalid_not_panic() {
         let bytes = b"%PDF-1.4\nthis is not a real pdf body and has no xref".to_vec();
-        match gate(&bytes, &PdfGateCaps::default()) {
+        match gate(&bytes, &shipped_caps()) {
             Err(PdfGateError::StructureInvalid(_)) => {}
             other => panic!("expected StructureInvalid, got {other:?}"),
         }
@@ -598,8 +615,8 @@ mod tests {
                 .expect("catalog dictionary");
             catalog.set("OpenAction", action_id);
         });
-        let report = gate(&bytes, &PdfGateCaps::default())
-            .expect("phishing signals are non-fatal — still passes");
+        let report =
+            gate(&bytes, &shipped_caps()).expect("phishing signals are non-fatal — still passes");
         assert_eq!(
             report.warnings,
             vec![PdfGateWarning::JavaScript, PdfGateWarning::AutoAction],
@@ -620,7 +637,7 @@ mod tests {
     #[test]
     fn clean_pdf_report_has_no_encrypted_warning() {
         let bytes = build_pdf(|_, _| {});
-        let report = gate(&bytes, &PdfGateCaps::default()).expect("clean pdf passes");
+        let report = gate(&bytes, &shipped_caps()).expect("clean pdf passes");
         assert!(!report.warnings.contains(&PdfGateWarning::Encrypted));
     }
 

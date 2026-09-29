@@ -1,4 +1,0 @@
-{"t": 1789430813.243107, "dir": "meta", "raw": "child_pid=89321 argv=[\"/private/tmp/hylla-gate/release/hylla\", \"serve\"]"}
-{"t": 1789430813.256068, "dir": "client->server", "raw": "{\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"roots\":{\"listChanged\":true},\"elicitation\":{}},\"clientInfo\":{\"name\":\"claude-code\",\"title\":\"Claude Code\",\"version\":\"2.1.270\",\"description\":\"Anthropic's agentic coding tool\",\"websiteUrl\":\"https://claude.com/claude-code\"}},\"jsonrpc\":\"2.0\",\"id\":0}\n"}
-{"t": 1789430813.267454, "dir": "meta", "raw": "server stdout EOF"}
-{"t": 1789430813.267597, "dir": "meta", "raw": "child exit=1"}

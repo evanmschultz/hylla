@@ -100,7 +100,7 @@ pub async fn vector_search_weighted(
 /// ask the index for fewer rows than the caller named, and `Page` has no field
 /// that can report being served less than was asked for — `truncated` says the
 /// pipeline saw MORE than it served.
-fn retrieval_depth(k: NonZeroU32, weights: &BlendWeights) -> NonZeroU32 {
+pub(crate) fn retrieval_depth(k: NonZeroU32, weights: &BlendWeights) -> NonZeroU32 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let widened =
         (f64::from(k.get()) * weights.retrieve_depth.get()).min(f64::from(u32::MAX)) as u32;
@@ -114,8 +114,8 @@ fn retrieval_depth(k: NonZeroU32, weights: &BlendWeights) -> NonZeroU32 {
 /// `[-1, 1]`, and a multiplicative gate applied to a negative base makes it
 /// LESS negative, so veracity would promote a poor hit.
 ///
-/// Fusion is this leg's own normalised score — one leg serves a page today —
-/// and no cross-leg arithmetic happens before it.
+/// Fusion is this leg's own normalised score and no cross-leg arithmetic happens
+/// before it; [`crate::query`] is where legs fuse.
 fn rank_vector_hits(
     hits: Vec<SearchHit>,
     k: usize,

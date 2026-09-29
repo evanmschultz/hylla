@@ -19,17 +19,17 @@ authors = ["Evan Schultz <evan@hylla.io>"]
 # orchestrator-only action — builders surface the need, never edit this table.
 [workspace.dependencies]
 # async runtime
-# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. An `=` pin here cannot co-exist with
-# mobile/src-tauri's lock, which resolves these higher through the same path crate.
-tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
-futures = "0.3"
+# Both Tauri shells inherit these through path crates, so their own locks must resolve the same
+# version or the shell stops resolving.
+tokio = { version = "=1.53.1", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
+futures = "=0.3.34"
 async-trait = "=0.1.89"
 # serde / data
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 # schemars 1.x is the line rmcp 2.x derives tool schemas with (bumped from 0.8 at wave-4 pre-step)
 schemars = "=1.2.1"
-toml = "=1.1.2"
+toml = "=1.1.6"
 # errors / logging
 thiserror = "=2.0.20"
 anyhow = "=1.0.103"
@@ -45,14 +45,11 @@ smol_str = { version = "=0.3.6", features = ["serde"] }
 # storage (embedded, in-process, no Docker) — libsql is the sole backend (dev ruling 2026-07-12)
 libsql = { version = "=0.9.30", default-features = false, features = ["core"] }
 # parsing + region-anchored edit (library-first Rust crate) — see docs/dep-digests/bage.md
-bage = { git = "https://github.com/hylla-io/bage", tag = "v0.10.0" }
-# parallel parse
-rayon = "=1.12.0"
+bage = { git = "https://github.com/hylla-io/bage", tag = "v0.11.0" }
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
 petgraph = "=0.8.3"
 # ids
-# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. Both tauri locks resolve 1.26.1.
-uuid = { version = "1.23", features = ["v4", "serde"] }
+uuid = { version = "=1.26.1", features = ["v4", "serde"] }
 # doc ingestion (pdfium runtime binding + page raster encode)
 # WHY not below 0.9.3: earlier releases cast a face-name buffer to `*const i8`,
 # which only type-checks where `c_char` is signed — the aarch64-linux CI tier
@@ -64,8 +61,7 @@ serde-sarif = "=0.8.0"
 # fe dev server (Playwright target over the real core)
 axum = "=0.8.9"
 # fs walk (gitignore-aware)
-# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. app/src-tauri's lock resolves 0.4.28.
-ignore = "0.4.27"
+ignore = "=0.4.28"
 # pure-Rust git (isolated, no subprocess): ingest reader + GDD commit leg
 # default-features off: the legs here need only commit_as (headless), write_blob, edit_tree and
 # index_from_tree, so the default feature set is surface we would carry without calling.
@@ -88,13 +84,12 @@ url = { version = "=2.5.8", features = ["serde"] }
 # MCP gatekeeper (own org; git-pin = allowed class, not on crates.io)
 # ONE tag for both: lagom-proxy reaches lagom-core through lagom's own workspace, so two tags
 # would build two `lagom_core` crates whose `Policy` types do not unify.
-lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.0" }
+lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.1" }
 # The gate: Hylla runs lagom's stdio proxy inside its own binary, so lagom is never a separate install.
-lagom-proxy = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.0" }
+lagom-proxy = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.1" }
 # sandboxed workflow-hook JS runtime (vendors quickjs-ng; QJS1 must fail-loud reject the proven
 # memory_bytes host-crash band until an audited upstream fix removes it)
-# NOT EXACT — see EXEMPT in xtask/src/exact_pins.rs. app/src-tauri's lock resolves 0.12.2.
-rquickjs = "0.12.1"
+rquickjs = "=0.12.2"
 # dev / test
 insta = "=1.48.0"
 tempfile = "=3.27.0"

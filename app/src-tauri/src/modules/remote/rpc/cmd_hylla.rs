@@ -191,6 +191,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_workflow_get("id"),
         settings_cmds::hylla_routes_set("route"),
         settings_cmds::hylla_routes_list(),
+        settings_cmds::hylla_shipped_differences(),
+        settings_cmds::hylla_shipped_reset("id"),
     );
 }
 
@@ -251,7 +253,7 @@ mod tests {
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
-        let (out, _queued) = super::super::Outbound::new(1);
+        let (out, _queued) = super::super::Outbound::new(1, crate::modules::pty::PhoneKey([0; 32]));
         let got = arm(super::super::Args::Json(serde_json::Map::new()), out).await;
         assert!(
             matches!(&got, Err(m) if m.contains("graph backend is not running")),
@@ -602,6 +604,29 @@ mod tests {
         let r = p.call("hylla_routes_list", json!({})).await;
         let d = seen(settings_cmds::hylla_routes_list(st()).await);
         pairs.push(("hylla_routes_list", r, d));
+
+        // Shipped defaults: the review, a reset, and a reset nothing ships for.
+        let r = p.call("hylla_shipped_differences", json!({})).await;
+        let d = seen(settings_cmds::hylla_shipped_differences(st()).await);
+        pairs.push(("hylla_shipped_differences", r, d));
+        let r = p
+            .call("hylla_shipped_reset", json!({"id": "lsp_servers/rust"}))
+            .await;
+        let d = seen(settings_cmds::hylla_shipped_reset(st(), "lsp_servers/rust".into()).await);
+        assert_eq!(r, Ok(Value::Null), "the phone's reset landed");
+        pairs.push(("hylla_shipped_reset", r, d));
+        let r = p
+            .call("hylla_shipped_reset", json!({"id": "lsp_servers/zig"}))
+            .await;
+        let d = seen(settings_cmds::hylla_shipped_reset(st(), "lsp_servers/zig".into()).await);
+        assert_eq!(
+            r,
+            Err("`lsp_servers/zig` has no shipped default to reset to; \
+                 `hylla settings review` lists settings you can reset"
+                .to_owned()),
+            "the phone reads the one plain sentence"
+        );
+        pairs.push(("hylla_shipped_reset(refused)", r, d));
 
         let r = p
             .call("hylla_harness_delete", json!({"name": "desk-h"}))

@@ -40,7 +40,6 @@ hylla-search = { path = "../hylla-search" }
 # route, so `Embedder` and its typed `LlmError` must be nameable here. Already a
 # transitive edge via hylla-ingest; named directly so the trait is in scope.
 hylla-llm = { path = "../hylla-llm" }
-hylla-enrich = { path = "../hylla-enrich" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-config = { path = "../hylla-config" }
 hylla-log = { path = "../hylla-log" }

@@ -544,7 +544,7 @@ export function PromptTemplatesSection() {
 }
 
 /**
- * Minimal CodeMirror 6 editor for a template body — reuses terax's already-bundled
+ * Minimal CodeMirror 6 editor for a template body — reuses the already-bundled
  * `@codemirror/*` stack (state/view/commands) rather than a new dep. Byte-exact:
  * the doc IS the value, so whitespace/fences/newlines round-trip verbatim
  * (acceptance-1 edit round-trip).

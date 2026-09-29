@@ -53,7 +53,7 @@ say "building the desktop"
 (cd "$repo/app" && pnpm build)
 (cd "$repo/app" && CARGO_TARGET_DIR="$target" cargo build --manifest-path src-tauri/Cargo.toml \
   --features wdio,tauri/custom-protocol)
-bin="$target/debug/terax"
+bin="$target/debug/hylla-app"
 [[ -x "$bin" ]] || { echo "self-pair: no desktop binary at $bin" >&2; exit 1; }
 
 # 2. The phone, SIGNED. An unsigned build cannot reach the Keychain

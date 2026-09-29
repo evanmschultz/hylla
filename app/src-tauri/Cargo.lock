@@ -160,7 +160,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -171,7 +171,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -432,7 +432,7 @@ dependencies = [
  "log",
  "num-rational",
  "num-traits",
- "pastey",
+ "pastey 0.1.1",
  "rayon",
  "thiserror 2.0.20",
  "v_frame",
@@ -542,8 +542,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.10.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.10.0#2e6bb9390c635754e03099f0d1032b87113108fc"
+version = "0.11.0"
+source = "git+https://github.com/hylla-io/bage?tag=v0.11.0#af1d44b11d219a30dc3a64e020e5d3d24dc62c38"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1599,12 +1599,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "diff"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56254986775e3233ffa9c4d7d3faaf6d36a2c09d30b20687e9f88bc8bafc16c8"
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1664,7 +1658,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1809,7 +1803,7 @@ dependencies = [
  "cc",
  "memchr",
  "rustc_version",
- "toml 1.1.2+spec-1.1.0",
+ "toml 1.1.6+spec-1.1.0",
  "vswhom",
  "winreg 0.55.0",
 ]
@@ -1919,7 +1913,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2179,9 +2173,9 @@ checksum = "e6d5a32815ae3f33302d95fdcb2ce17862f8c65363dcfd29360480ba1001fc9c"
 
 [[package]]
 name = "futures"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b147ee9d1f6d097cef9ce628cd2ee62288d963e16fb287bd9286455b241382d"
+checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -2194,9 +2188,9 @@ dependencies = [
 
 [[package]]
 name = "futures-channel"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d"
+checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -2204,15 +2198,15 @@ dependencies = [
 
 [[package]]
 name = "futures-core"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e3450815272ef58cec6d564423f6e755e25379b217b0bc688e295ba24df6b1d"
+checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
 
 [[package]]
 name = "futures-executor"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baf29c38818342a3b26b5b923639e7b1f4a61fc5e76102d4b1981c6dc7a7579d"
+checksum = "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
 dependencies = [
  "futures-core",
  "futures-task",
@@ -2221,9 +2215,9 @@ dependencies = [
 
 [[package]]
 name = "futures-io"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cecba35d7ad927e23624b22ad55235f2239cfa44fd10428eecbeba6d6a717718"
+checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
 
 [[package]]
 name = "futures-lite"
@@ -2240,32 +2234,32 @@ dependencies = [
 
 [[package]]
 name = "futures-macro"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e835b70203e41293343137df5c0664546da5745f82ec9b84d40be8336958447b"
+checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.118",
+ "syn 3.0.5",
 ]
 
 [[package]]
 name = "futures-sink"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c39754e157331b013978ec91992bde1ac089843443c49cbc7f46150b0fad0893"
+checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
 
 [[package]]
 name = "futures-task"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "037711b3d59c33004d3856fbdc83b99d4ff37a24768fa1be9ce3538a1cde4393"
+checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
 
 [[package]]
 name = "futures-util"
-version = "0.3.32"
+version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "389ca41296e6190b48053de0321d02a77f32f8a5d2461dd38762c0593805c6d6"
+checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -2516,7 +2510,7 @@ dependencies = [
  "gobject-sys 0.21.5",
  "libc",
  "system-deps 7.0.8",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2864,7 +2858,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b305d85504de270ad3525d726a6b69cc59ee7b2269b014387651107ab9f0755b"
 dependencies = [
  "bstr",
- "hashbrown 0.15.5",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -3723,14 +3717,17 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "globset",
- "grep-matcher",
  "grep-regex",
  "grep-searcher",
+ "hylla-cli",
  "hylla-config",
  "hylla-fe-api",
+ "hylla-mcp",
  "hylla-model",
  "hylla-remote-link",
+ "hylla-runtime",
  "hylla-search",
+ "hylla-sessions",
  "hylla-settings",
  "hylla-storage",
  "hylla-storage-libsql",
@@ -3799,6 +3796,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-chat-client"
+version = "0.0.1"
+dependencies = [
+ "hylla-config",
+ "hylla-llm",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "hylla-checks"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "futures",
+ "hylla-findings",
+ "hylla-model",
+ "hylla-storage",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "hylla-cli"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "camino",
+ "clap",
+ "hylla-audit",
+ "hylla-blob-fs",
+ "hylla-checks",
+ "hylla-config",
+ "hylla-doc",
+ "hylla-enrich",
+ "hylla-harness",
+ "hylla-ingest",
+ "hylla-log",
+ "hylla-mcp",
+ "hylla-model",
+ "hylla-prompt",
+ "hylla-runtime",
+ "hylla-search",
+ "hylla-settings",
+ "hylla-skill",
+ "hylla-storage",
+ "hylla-storage-libsql",
+ "hylla-work",
+ "hylla-workflow",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hylla-concept"
 version = "0.0.1"
 dependencies = [
@@ -3814,7 +3866,6 @@ dependencies = [
  "smol_str",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -3828,8 +3879,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "toml 1.1.2+spec-1.1.0",
- "tracing",
+ "toml 1.1.6+spec-1.1.0",
  "url",
 ]
 
@@ -3837,7 +3887,6 @@ dependencies = [
 name = "hylla-deps"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "camino",
  "futures",
  "hylla-findings",
@@ -3846,16 +3895,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
- "toml 1.1.2+spec-1.1.0",
- "tracing",
+ "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]
 name = "hylla-doc"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "camino",
  "hylla-blob-fs",
  "hylla-config",
@@ -3864,10 +3910,8 @@ dependencies = [
  "image",
  "lopdf",
  "pdfium-render",
- "serde",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -3875,18 +3919,14 @@ name = "hylla-enrich"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "camino",
  "futures",
  "hylla-llm",
  "hylla-model",
  "hylla-storage",
  "petgraph",
- "serde",
- "serde_json",
  "smol_str",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -3900,7 +3940,6 @@ dependencies = [
  "hylla-audit",
  "hylla-concept",
  "hylla-config",
- "hylla-enrich",
  "hylla-ingest",
  "hylla-llm",
  "hylla-log",
@@ -3925,10 +3964,20 @@ name = "hylla-findings"
 version = "0.0.1"
 dependencies = [
  "camino",
- "hylla-model",
  "serde",
  "serde-sarif",
  "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "hylla-gdd"
+version = "0.0.1"
+dependencies = [
+ "bage",
+ "camino",
+ "hylla-model",
+ "hylla-storage",
  "thiserror 2.0.20",
 ]
 
@@ -3981,9 +4030,8 @@ dependencies = [
  "smol_str",
  "thiserror 2.0.20",
  "tokio",
- "toml 1.1.2+spec-1.1.0",
  "tracing",
- "xxhash-rust",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4008,6 +4056,48 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "hylla-mcp"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "camino",
+ "futures",
+ "gix",
+ "hylla-agent-skill",
+ "hylla-audit",
+ "hylla-blob-fs",
+ "hylla-chat-client",
+ "hylla-checks",
+ "hylla-concept",
+ "hylla-config",
+ "hylla-deps",
+ "hylla-doc",
+ "hylla-enrich",
+ "hylla-findings",
+ "hylla-gdd",
+ "hylla-ingest",
+ "hylla-llm",
+ "hylla-model",
+ "hylla-prompt",
+ "hylla-search",
+ "hylla-settings",
+ "hylla-skill",
+ "hylla-storage",
+ "hylla-work",
+ "reqwest 0.13.4",
+ "rmcp",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4079,11 +4169,24 @@ dependencies = [
  "futures",
  "hylla-model",
  "hylla-storage",
+ "mapeq",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
+]
+
+[[package]]
+name = "hylla-sessions"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hylla-config",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -4103,6 +4206,19 @@ dependencies = [
  "time",
  "tokio",
  "unicode-normalization",
+]
+
+[[package]]
+name = "hylla-skill"
+version = "0.0.1"
+dependencies = [
+ "futures",
+ "hylla-model",
+ "hylla-storage",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]
@@ -4128,7 +4244,6 @@ dependencies = [
  "hylla-model",
  "hylla-storage",
  "libsql",
- "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
@@ -4138,16 +4253,12 @@ dependencies = [
 name = "hylla-test-support"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "futures",
  "hylla-model",
  "hylla-storage",
- "pretty_assertions",
- "serde",
  "serde_json",
  "smol_str",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -4816,8 +4927,8 @@ dependencies = [
 
 [[package]]
 name = "lagom-audit"
-version = "0.2.0"
-source = "git+https://github.com/hylla-io/lagom?tag=v0.2.0#970b59e2fba10633cdeee66f40b41aef868f2d68"
+version = "0.2.1"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.2.1#2d3ad5335a97ec85e59b8229df2f82aa8812e132"
 dependencies = [
  "lagom-core",
  "serde",
@@ -4827,20 +4938,20 @@ dependencies = [
 
 [[package]]
 name = "lagom-config"
-version = "0.2.0"
-source = "git+https://github.com/hylla-io/lagom?tag=v0.2.0#970b59e2fba10633cdeee66f40b41aef868f2d68"
+version = "0.2.1"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.2.1#2d3ad5335a97ec85e59b8229df2f82aa8812e132"
 dependencies = [
  "lagom-core",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "toml 1.1.2+spec-1.1.0",
+ "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]
 name = "lagom-core"
-version = "0.2.0"
-source = "git+https://github.com/hylla-io/lagom?tag=v0.2.0#970b59e2fba10633cdeee66f40b41aef868f2d68"
+version = "0.2.1"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.2.1#2d3ad5335a97ec85e59b8229df2f82aa8812e132"
 dependencies = [
  "regex",
  "serde",
@@ -4849,8 +4960,8 @@ dependencies = [
 
 [[package]]
 name = "lagom-proxy"
-version = "0.2.0"
-source = "git+https://github.com/hylla-io/lagom?tag=v0.2.0#970b59e2fba10633cdeee66f40b41aef868f2d68"
+version = "0.2.1"
+source = "git+https://github.com/hylla-io/lagom?tag=v0.2.1#2d3ad5335a97ec85e59b8229df2f82aa8812e132"
 dependencies = [
  "lagom-audit",
  "lagom-config",
@@ -5132,6 +5243,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mapeq"
+version = "0.0.1"
+
+[[package]]
 name = "markup5ever"
 version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5280,7 +5395,7 @@ dependencies = [
  "png 0.18.1",
  "serde",
  "thiserror 2.0.20",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5424,7 +5539,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5849,7 +5964,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5917,6 +6032,12 @@ name = "pastey"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
+
+[[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pdfium-render"
@@ -6179,16 +6300,6 @@ name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
-
-[[package]]
-name = "pretty_assertions"
-version = "1.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ae130e2f271fbc2ac3a40fb1d07180839cdbbe443c7a27e1e3c13c5cac0116d"
-dependencies = [
- "diff",
- "yansi",
-]
 
 [[package]]
 name = "prettyplease"
@@ -6457,7 +6568,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6731,9 +6842,9 @@ dependencies = [
 
 [[package]]
 name = "regex"
-version = "1.13.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a0e75113e14dc5acb068cd0786884f214f1312650a3d36d269f5c4f3cdee8a2"
+checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -6743,9 +6854,9 @@ dependencies = [
 
 [[package]]
 name = "regex-automata"
-version = "0.4.15"
+version = "0.4.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f388202e4b80542a0921078cc23b6333bcf1409c1e3f86404cae4766a6131db"
+checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -6932,6 +7043,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "rmcp"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f00a32c3b81b7b254076a65abd5ab2551209146713ba38f73818657e865e9433"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "pastey 0.2.3",
+ "pin-project-lite",
+ "rmcp-macros",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "rmcp-macros"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee70afb7956da9f30d5348a2539b5eb90d9038f834463657ab717076ac3b1ad"
+dependencies = [
+ "darling",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.118",
+]
+
+[[package]]
 name = "rqrr"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7031,7 +7177,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7089,7 +7235,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7212,6 +7358,7 @@ version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2b42f36aa1cd011945615b92222f6bf73c599a102a300334cd7f8dbeec726cc"
 dependencies = [
+ "chrono",
  "dyn-clone",
  "ref-cast",
  "schemars_derive 1.2.1",
@@ -7735,7 +7882,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52d1cfed4120b4d927bf7c0f86d2087a4a7d6027c906d9f9d525a80573b9be51"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7964,7 +8111,7 @@ dependencies = [
  "cfg-expr 0.20.9",
  "heck 0.5.0",
  "pkg-config",
- "toml 1.1.2+spec-1.1.0",
+ "toml 1.1.6+spec-1.1.0",
  "version-compare",
 ]
 
@@ -8234,7 +8381,7 @@ dependencies = [
  "tauri-plugin",
  "tauri-utils",
  "thiserror 2.0.20",
- "toml 1.1.2+spec-1.1.0",
+ "toml 1.1.6+spec-1.1.0",
  "url",
 ]
 
@@ -8475,7 +8622,7 @@ dependencies = [
  "serde_with",
  "swift-rs",
  "thiserror 2.0.20",
- "toml 1.1.2+spec-1.1.0",
+ "toml 1.1.6+spec-1.1.0",
  "url",
  "urlpattern",
  "uuid",
@@ -8490,7 +8637,7 @@ checksum = "cc65d45c68858bfe420dd29e834b5d15dbecf8a07a8a16cf4d532c7b1f69d4b6"
 dependencies = [
  "dunce",
  "embed-resource",
- "toml 1.1.2+spec-1.1.0",
+ "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]
@@ -8514,7 +8661,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8663,9 +8810,9 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "tokio"
-version = "1.52.3"
+version = "1.53.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fc7f01b389ac15039e4dc9531aa973a135d7a4135281b12d7c1bc79fd57fffe"
+checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
 dependencies = [
  "bytes",
  "libc",
@@ -8753,9 +8900,9 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "1.1.2+spec-1.1.0"
+version = "1.1.6+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81f3d15e84cbcd896376e6730314d59fb5a87f31e4b038454184435cd57defee"
+checksum = "920602543f0911ab71da12c50d59701da54c196d1a2bf5cb4b75667f137a406a"
 dependencies = [
  "indexmap 2.14.0",
  "serde_core",
@@ -8831,18 +8978,18 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.2+spec-1.1.0"
+version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2abe9b86193656635d2411dc43050282ca48aa31c2451210f4202550afb7526"
+checksum = "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56"
 dependencies = [
  "winnow 1.0.4",
 ]
 
 [[package]]
 name = "toml_writer"
-version = "1.1.1+spec-1.1.0"
+version = "1.1.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "756daf9b1013ebe47a8776667b466417e2d4c5679d441c26230efd9ef78692db"
+checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 
 [[package]]
 name = "tower"
@@ -8971,7 +9118,7 @@ dependencies = [
  "png 0.18.1",
  "serde",
  "thiserror 2.0.20",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9256,7 +9403,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9878,7 +10025,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10465,12 +10612,6 @@ name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
-
-[[package]]
-name = "yansi"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfe53a6657fd280eaa890a3bc59152892ffa3e30101319d168b781ed6529b049"
 
 [[package]]
 name = "yoke"

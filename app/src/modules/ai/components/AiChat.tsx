@@ -38,7 +38,7 @@ import type {
   UIMessagePart,
 } from "ai";
 import { memo, useCallback, useMemo } from "react";
-import { SLASH_COMMANDS, TERAX_CMD_RE } from "../lib/slashCommands";
+import { SLASH_COMMANDS, COMMAND_MARKER_RE } from "../lib/slashCommands";
 import { sendMessage } from "../store/chatRuntime";
 import { useChatStore } from "../store/chatStore";
 import { AiToolApproval } from "./AiToolApproval";
@@ -304,7 +304,7 @@ function RenderedUserMessage({ message }: { message: UIMessage }) {
     .map((p) => p.text)
     .join("\n");
 
-  const cmdMatch = rawText.match(TERAX_CMD_RE);
+  const cmdMatch = rawText.match(COMMAND_MARKER_RE);
   const commandName = cmdMatch?.[1] ?? null;
   const withoutCmd = cmdMatch ? rawText.slice(cmdMatch[0].length) : rawText;
   const stripped = stripUserContextBlocks(withoutCmd);
@@ -503,7 +503,7 @@ const ReadGroup = memo(function ReadGroup({ parts }: { parts: AnyPart[] }) {
           </span>
         ) : null}
       </CollapsibleTrigger>
-      <CollapsibleContent className="terax-collapsible-content border-t border-border/30">
+      <CollapsibleContent className="hylla-collapsible-content border-t border-border/30">
         <ul className="flex flex-col gap-0.5 px-2 py-1.5">
           {paths.map((path) => (
             <li

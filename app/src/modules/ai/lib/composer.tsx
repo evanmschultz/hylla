@@ -12,7 +12,11 @@ import { useWhisperRecording } from "../hooks/useWhisperRecording";
 import { expandSnippetTokens, type Snippet } from "../lib/snippets";
 import { getChat, useChatStore } from "../store/chatStore";
 import { useSnippetsStore } from "../store/snippetsStore";
-import { type SlashCommandMeta, tryRunSlashCommand } from "./slashCommands";
+import {
+  commandMarkerFor,
+  type SlashCommandMeta,
+  tryRunSlashCommand,
+} from "./slashCommands";
 
 export type FileAttachment = {
   id: string;
@@ -160,8 +164,8 @@ export function AiComposerProvider({ children }: ProviderProps) {
         void attachFileByPath(path);
       }
     };
-    window.addEventListener("terax:ai-attach-file", onAttach);
-    return () => window.removeEventListener("terax:ai-attach-file", onAttach);
+    window.addEventListener("hylla:ai-attach-file", onAttach);
+    return () => window.removeEventListener("hylla:ai-attach-file", onAttach);
   }, [attachFileByPath]);
 
   useEffect(() => {
@@ -257,7 +261,7 @@ export function AiComposerProvider({ children }: ProviderProps) {
       if (outcome.kind === "send-prompt") {
         effectiveText = outcome.prompt;
         if (outcome.commandName) {
-          commandMarker = `<terax-command name="${outcome.commandName}" />`;
+          commandMarker = commandMarkerFor(outcome.commandName);
         }
       }
     }

@@ -13,14 +13,11 @@ hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 hylla-config = { path = "../hylla-config" }
-async-trait = { workspace = true }
 pdfium-render = { workspace = true }
 image = { workspace = true }
 tokio = { workspace = true }
-serde = { workspace = true }
 thiserror = { workspace = true }
 camino = { workspace = true }
-tracing = { workspace = true }
 lopdf = "=0.44.0"
 
 [dev-dependencies]

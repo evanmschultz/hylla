@@ -35,17 +35,14 @@ vi.mock("@/modules/settings/store", async (importOriginal) => ({
 vi.mock("@/settings/components/LspServersGroup", () => ({
   LspServersGroup: () => null,
 }));
-vi.mock("@tauri-apps/plugin-store", () => ({
-  LazyStore: class {
-    async set() {}
-    async save() {}
+vi.mock("@/lib/appStore", () => ({
+  appStore: () => ({
+    async set() {},
+    async save() {},
     async entries() {
       return [];
-    }
-    async onChange() {
-      return () => {};
-    }
-  },
+    },
+  }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   emit: async () => {},

@@ -1,3 +1,4 @@
+import { appStore } from "@/lib/appStore";
 import {
   type AutocompleteProviderId,
   type CustomEndpoint,
@@ -20,10 +21,23 @@ import {
   isAutoSaveMode,
   resolveAutoSaveMode,
 } from "@/modules/settings/autoSaveMode";
+import {
+  checkReplayRing,
+  REPLAY_RING_DEFAULT,
+  REPLAY_RING_KEY,
+  readReplayRing,
+} from "@/modules/settings/replayRing";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import {
+  checkUpdateValue,
+  readUpdatePrefs,
+  UPDATE_DEFAULTS,
+  UPDATE_KEYS,
+  type UpdateFaults,
+  type UpdatePrefs,
+} from "@/modules/settings/updates";
 import type { KeyBinding, ShortcutId } from "@/modules/shortcuts/shortcuts";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { LazyStore } from "@tauri-apps/plugin-store";
 
 export type ThemePref = "system" | "light" | "dark";
 
@@ -169,6 +183,10 @@ export type Preferences = {
    */
   phoneTerminalFontSize: number;
   terminalScrollback: number;
+  /** Bytes each terminal keeps for a reload to bring back. */
+  terminalReplayRingBytes: number;
+  /** A stored ring size no terminal can open with; never written, only shown. */
+  terminalReplayRingFault: string | null;
   lastWslDistro: string | null;
   zoomLevel: number;
   agentNotifications: boolean;
@@ -184,7 +202,10 @@ export type Preferences = {
   editorCustomFormatCommand: string;
   lspActivation: Record<string, LspActivation>;
   lspCustomServers: LspCustomServer[];
-};
+} & UpdatePrefs & {
+    /** Stored update values no code knows; never written, only shown. */
+    updateFaults: UpdateFaults;
+  };
 
 export type EditorFormatter =
   | "lsp"
@@ -210,7 +231,6 @@ export type LspCustomServer = {
   rootMarkers: string[];
 };
 
-const STORE_PATH = "terax-settings.json";
 const KEY_THEME = "theme";
 const KEY_THEME_ID = "themeId";
 const KEY_BG_KIND = "backgroundKind";
@@ -348,6 +368,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
   phoneTerminalFontSize: PHONE_TERMINAL_FONT_SIZE_DEFAULT,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
+  terminalReplayRingBytes: REPLAY_RING_DEFAULT,
+  terminalReplayRingFault: null,
   lastWslDistro: null,
   zoomLevel: 1.0,
   agentNotifications: true,
@@ -361,15 +383,15 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorCustomFormatCommand: "",
   lspActivation: {},
   lspCustomServers: [],
+  ...UPDATE_DEFAULTS,
+  updateFaults: {},
 };
 
-const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 200 });
+const store = appStore("settings");
 
-// LazyStore.onChange only fires within the writing process. The settings
-// page lives in a separate webview, so writes there never reach the main
-// window's subscribers. Mirror every setter through a Tauri event so any
-// window can listen.
-const PREFS_CHANGED_EVENT = "terax://prefs-changed";
+// The settings page lives in a separate webview. Every setter emits a Tauri
+// event, which reaches every window's listener, the writer's own included.
+const PREFS_CHANGED_EVENT = "hylla://prefs-changed";
 
 async function writePref<T>(key: string, value: T): Promise<void> {
   await store.set(key, value);
@@ -383,7 +405,17 @@ export async function loadPreferences(): Promise<Preferences> {
   const entries = await store.entries();
   const map = new Map<string, unknown>(entries);
   const get = <T>(k: string): T | undefined => map.get(k) as T | undefined;
+  const updates = readUpdatePrefs((k) => map.get(k));
+  for (const fault of Object.values(updates.faults)) {
+    console.error(`[hylla] ${fault}`);
+  }
+  const ring = readReplayRing(map.get(REPLAY_RING_KEY));
+  if (ring.fault) console.error(`[hylla] ${ring.fault}`);
   return {
+    ...updates.prefs,
+    updateFaults: updates.faults,
+    terminalReplayRingBytes: ring.bytes,
+    terminalReplayRingFault: ring.fault,
     theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
     themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
     backgroundKind:
@@ -847,6 +879,11 @@ export async function setTerminalScrollback(value: number): Promise<void> {
   await writePref(KEY_TERMINAL_SCROLLBACK, clampScrollback(value));
 }
 
+/** Refuses, and stores nothing, for a size no terminal can open with. */
+export async function setTerminalReplayRingBytes(value: number): Promise<void> {
+  await writePref(REPLAY_RING_KEY, checkReplayRing(value));
+}
+
 export async function setLastWslDistro(value: string | null): Promise<void> {
   await writePref(KEY_LAST_WSL_DISTRO, value);
 }
@@ -920,6 +957,14 @@ export async function resetShortcuts(): Promise<void> {
   await writePref(KEY_SHORTCUTS, DEFAULT_PREFERENCES.shortcuts);
 }
 
+/** Refuses, and stores nothing, for a value outside the declared list. */
+export async function setUpdatePref<K extends keyof UpdatePrefs>(
+  pref: K,
+  value: UpdatePrefs[K],
+): Promise<void> {
+  await writePref(UPDATE_KEYS[pref], checkUpdateValue(pref, value));
+}
+
 export type PrefKey = keyof Preferences;
 
 /** Subscribe to changes from any window (settings → main). */
@@ -972,6 +1017,7 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
     [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
     [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
+    [REPLAY_RING_KEY]: "terminalReplayRingBytes",
     [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
     [KEY_ZOOM_LEVEL]: "zoomLevel",
     [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
@@ -985,29 +1031,19 @@ export async function onPreferencesChange(
     [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
     [KEY_LSP_ACTIVATION]: "lspActivation",
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
+    [UPDATE_KEYS.updateMode]: "updateMode",
+    [UPDATE_KEYS.updateChannel]: "updateChannel",
+    [UPDATE_KEYS.updateApply]: "updateApply",
   };
-  // Same-process writes still fire onChange immediately; cross-window writes
-  // arrive via the Tauri event emitted by writePref().
-  const unsubLocal = await store.onChange<unknown>((key, value) => {
-    const mapped = map[key];
-    if (mapped) cb(mapped, value);
+  return listen<{ key: string; value: unknown }>(PREFS_CHANGED_EVENT, (e) => {
+    const mapped = map[e.payload.key];
+    if (mapped) cb(mapped, e.payload.value);
   });
-  const unsubEvent = await listen<{ key: string; value: unknown }>(
-    PREFS_CHANGED_EVENT,
-    (e) => {
-      const mapped = map[e.payload.key];
-      if (mapped) cb(mapped, e.payload.value);
-    },
-  );
-  return () => {
-    unsubLocal();
-    unsubEvent();
-  };
 }
 
 // API key changes are stored in OS keychain (not the prefs store),
 // so we broadcast via a Tauri event for cross-window listeners.
-const KEYS_CHANGED_EVENT = "terax://ai-keys-changed";
+const KEYS_CHANGED_EVENT = "hylla://ai-keys-changed";
 
 export async function emitKeysChanged(): Promise<void> {
   await emit(KEYS_CHANGED_EVENT);

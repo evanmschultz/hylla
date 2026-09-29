@@ -8,37 +8,59 @@
 //! bare `1` and an empty requirement all admit more than one and all fail —
 //! a spelling-keyed check passes most of them.
 //!
-//! WHAT IS NOT A VERSION IS HANDLED, NOT LET THROUGH. A git, path or registry
-//! dependency carrying no `version`, and a `workspace = true` inheritance, name
-//! no requirement to be exact about: the first two are pinned by their own
-//! mechanism (a tag, a directory) and the third is pinned where the workspace
-//! table states it, which this gate reads. Each is decided by an explicit arm,
-//! so neither can pass by falling off the end of a match.
+//! EVERY PLACE THAT CHOOSES A VERSION IS READ. On the Cargo side: every
+//! dependency table, in both the hyphen and the underscore spelling, under
+//! `target`, under `workspace`, and in `[patch.*]` and `[replace]`, which
+//! substitute what gets built — and the `[patch]` and `paths` of every
+//! `.cargo/config.toml` beside a directory the walk enters, since a config
+//! patch wins over a manifest's. On the npm side: the four dependency fields,
+//! `overrides`, `pnpm.overrides` and `resolutions`, and every
+//! `pnpm-workspace.yaml` the walk reaches — its `overrides`, `catalog` and
+//! `catalogs`, which a `catalog:` specifier resolves through.
+//!
+//! WHAT IS NOT A VERSION IS HANDLED, NOT LET THROUGH. A path dependency, a git
+//! dependency on a tag or a full commit id, and a `workspace = true` inheritance
+//! name no requirement to be exact about: the first two are pinned by their own
+//! mechanism and the third is pinned where the workspace table states it, which
+//! this gate reads. A git `branch`, and a `rev` that is not a full commit id,
+//! name a ref that moves, whatever `version` sits beside them. Each case is an
+//! explicit arm, so none can pass by falling off the end of a match.
 //!
 //! THE UNDECIDABLE CASE FAILS. A manifest the reader refuses, a requirement
 //! standing where Cargo requires a string, a `package.json` that is not an
-//! object of string maps — none of those tell this gate what would be built, and
-//! an unknown edge is not a pinned one (`reports_an_unparsable_manifest`,
-//! `reports_an_unparsable_package_json`, `reports_a_non_string_requirement`).
+//! object of string maps, a field written twice, a `catalog:` that names no
+//! readable entry, a YAML shape outside what this reader parses — none of those
+//! tell this gate what would be built, and an unknown edge is not a pinned one
+//! (`reports_an_unparsable_manifest`, `reports_an_unparsable_package_json`,
+//! `reports_a_non_string_requirement`, `refuses_a_workspace_yaml_it_cannot_read`).
 //!
 //! The Cargo grammar is Cargo's own: manifests are read with [`DeTable::parse`]
 //! from the `toml` release cargo parses manifests with, so a spelling Cargo
 //! BUILDS is a spelling this reads.
 //!
-//! [`EXEMPT`] names the entries that CANNOT be exact today, each with the
-//! measured reason. It is a RATCHET: an exemption whose entry has become exact,
-//! or whose entry no longer exists, FAILS — so the list can only shrink, and it
-//! cannot quietly outlive the condition that justified it
+//! [`EXEMPT`] names the entries that CANNOT be exact, each with the measured
+//! reason. It is a RATCHET: an exemption whose entry has become exact, or whose
+//! entry no longer exists, FAILS — so the list can only shrink, and it cannot
+//! quietly outlive the condition that justified it
 //! (`reports_an_exemption_whose_entry_is_now_exact`,
 //! `reports_an_exemption_naming_no_entry`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use toml::de::{DeTable, DeValue};
 
-/// The Cargo tables whose entries name a dependency requirement.
-const CARGO_KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+/// The Cargo tables whose entries name a dependency requirement. The
+/// underscore spellings are aliases Cargo still BUILDS below edition 2024, and
+/// both Tauri shells are edition 2021.
+const CARGO_KINDS: [&str; 5] = [
+    "dependencies",
+    "dev-dependencies",
+    "build-dependencies",
+    "dev_dependencies",
+    "build_dependencies",
+];
 
 /// The `package.json` fields whose entries name a dependency requirement.
 const NPM_FIELDS: [&str; 4] = [
@@ -48,54 +70,49 @@ const NPM_FIELDS: [&str; 4] = [
     "peerDependencies",
 ];
 
+/// The workspace file pnpm reads overrides and catalogs from.
+const PNPM_WORKSPACE: &str = "pnpm-workspace.yaml";
+
 /// Directories holding manifests nobody builds from: vendored JS, build output,
 /// retained probe evidence, and test inputs whose bytes are asserted on. A pin
 /// inside one of those governs nothing this repo ships, and rewriting it would
 /// corrupt the evidence or the fixture it belongs to.
 const SKIPPED_DIRS: [&str; 4] = ["node_modules", "evidence", "fixtures", "target"];
 
-/// Entries that cannot be exact today, each with the measured reason.
+/// Entries that cannot be exact, each with the measured reason. Empty: every
+/// entry in this repository names one version.
 ///
-/// Every one is a root `[workspace.dependencies]` pin that a Tauri shell
-/// inherits through a path crate, where that shell's OWN lockfile resolves a
-/// different version. An `=` pin there makes the two irreconcilable and the
-/// shell stops resolving. Closing one means making the three lockfiles agree,
-/// which MOVES a version and is a decision, not a transcription.
-const EXEMPT: &[Exemption] = &[
-    Exemption {
-        file: "Cargo.toml",
-        dep: "tokio",
-        why: "mobile/src-tauri's lock resolves 1.53.1 through hylla-remote-link",
-    },
-    Exemption {
-        file: "Cargo.toml",
-        dep: "futures",
-        why: "mobile/src-tauri's lock resolves 0.3.34 through hylla-remote-link",
-    },
-    Exemption {
-        file: "Cargo.toml",
-        dep: "uuid",
-        why: "both Tauri locks resolve 1.26.1 through hylla-concept/harness/runtime/work",
-    },
-    Exemption {
-        file: "Cargo.toml",
-        dep: "ignore",
-        why: "app/src-tauri's lock resolves 0.4.28 through hylla-ingest",
-    },
-    Exemption {
-        file: "Cargo.toml",
-        dep: "rquickjs",
-        why: "app/src-tauri's lock resolves 0.12.2 through hylla-workflow",
-    },
-];
+/// A row belongs here only when an `=` pin would stop something resolving —
+/// for example a root pin a Tauri shell inherits through a path crate while
+/// that shell's own lock resolves another version. Closing such a row means
+/// making the lockfiles agree, which moves a version and is a decision.
+const EXEMPT: &[Exemption] = &[];
 
-/// One exempted entry: the manifest it lives in, the dependency it names, and
-/// why it cannot be exact.
+/// One exempted entry: the manifest it lives in, the table and dependency it
+/// names, the exact requirement string it tolerates, and why it cannot be exact.
+///
+/// `table` and `req` are part of the key because a row keyed on less excuses
+/// more than was measured: the same name in another table is a different edge,
+/// and `"1.52"` loosened to `"*"` would pass under a reason measured against
+/// `"1.52"`.
 #[derive(Debug, Clone, Copy)]
 pub struct Exemption {
     pub file: &'static str,
+    pub table: &'static str,
     pub dep: &'static str,
+    pub req: &'static str,
     pub why: &'static str,
+}
+
+impl Exemption {
+    /// Does this row excuse `v`? Only a range on the same entry of the same
+    /// table, spelled exactly as the row recorded it.
+    fn excuses(&self, v: &Violation) -> bool {
+        v.file == Path::new(self.file)
+            && v.table == self.table
+            && v.dep == self.dep
+            && matches!(&v.reason, Reason::NotExact(req) if req == self.req)
+    }
 }
 
 /// Why one entry failed.
@@ -151,6 +168,8 @@ pub fn check(workspace_root: &Path) -> Result<()> {
 fn check_with(workspace_root: &Path, exempt: &[Exemption]) -> Result<()> {
     let cargo = manifests(workspace_root, "Cargo.toml")?;
     let npm = manifests(workspace_root, "package.json")?;
+    let pnpm = manifests(workspace_root, PNPM_WORKSPACE)?;
+    let configs = cargo_configs(workspace_root)?;
     anyhow::ensure!(
         !cargo.is_empty(),
         "exact-pins found no Cargo.toml under {}",
@@ -162,13 +181,21 @@ fn check_with(workspace_root: &Path, exempt: &[Exemption]) -> Result<()> {
         workspace_root.display()
     );
 
-    let violations = apply_exemptions(scan(workspace_root, &cargo, &npm, exempt)?, exempt);
+    let sets = Manifests {
+        cargo: &cargo,
+        configs: &configs,
+        npm: &npm,
+        pnpm: &pnpm,
+    };
+    let violations = apply_exemptions(scan(workspace_root, sets, exempt)?, exempt);
     if violations.is_empty() {
         println!(
-            "exact-pins: every dependency names one version ({} Cargo.toml, {} package.json swept; \
-             {} declared exemption(s))",
+            "exact-pins: every dependency names one version ({} Cargo.toml, {} .cargo config, \
+             {} package.json, {} {PNPM_WORKSPACE} swept; {} declared exemption(s))",
             cargo.len(),
+            configs.len(),
             npm.len(),
+            pnpm.len(),
             exempt.len()
         );
         return Ok(());
@@ -186,21 +213,46 @@ fn check_with(workspace_root: &Path, exempt: &[Exemption]) -> Result<()> {
     );
 }
 
-/// Sweeps both manifest sets and returns every violation (empty = clean).
-pub fn scan(
-    root: &Path,
-    cargo: &[PathBuf],
-    npm: &[PathBuf],
-    exempt: &[Exemption],
-) -> Result<Vec<Violation>> {
+/// Every file the sweep reads, by kind.
+#[derive(Debug, Clone, Copy)]
+pub struct Manifests<'a> {
+    pub cargo: &'a [PathBuf],
+    /// `.cargo/config.toml` and legacy `.cargo/config` files.
+    pub configs: &'a [PathBuf],
+    pub npm: &'a [PathBuf],
+    pub pnpm: &'a [PathBuf],
+}
+
+/// Sweeps every manifest set and returns every violation (empty = clean).
+pub fn scan(root: &Path, sets: Manifests<'_>, exempt: &[Exemption]) -> Result<Vec<Violation>> {
+    let mut workspaces = Workspaces::new();
+    for m in sets.pnpm {
+        let src = std::fs::read_to_string(m).with_context(|| format!("read {}", m.display()))?;
+        workspaces.insert(relative(root, m), pnpm_ws::parse(&src));
+    }
+
     let mut out = Vec::new();
-    for m in cargo {
+    for m in sets.cargo {
         out.extend(scan_cargo(root, m)?);
     }
-    for m in npm {
-        out.extend(scan_npm(root, m)?);
+    for m in sets.configs {
+        out.extend(scan_cargo_config(root, m)?);
     }
-    out.extend(stale_exemptions(&out, root, cargo, npm, exempt)?);
+    for m in sets.npm {
+        out.extend(scan_npm(root, m, &workspaces)?);
+    }
+    for (file, parsed) in &workspaces {
+        out.extend(scan_pnpm_workspace(file, parsed));
+    }
+    let present: Vec<PathBuf> = sets
+        .cargo
+        .iter()
+        .chain(sets.configs)
+        .chain(sets.npm)
+        .chain(sets.pnpm)
+        .map(|p| relative(root, p))
+        .collect();
+    out.extend(stale_exemptions(&out, &present, exempt));
     Ok(out)
 }
 
@@ -231,35 +283,124 @@ fn is_exact_npm(req: &str) -> bool {
     is_full_semver(req.trim())
 }
 
-/// A complete `major.minor.patch`, with optional `-prerelease` and `+build`.
-/// All three numeric components must be present and numeric: that is what makes
-/// the requirement name one version rather than a family.
+/// One SemVer 2.0.0 version: `major.minor.patch`, then an optional
+/// `-prerelease` and an optional `+build`, each a dot-separated list of
+/// non-empty `[0-9A-Za-z-]` identifiers.
+///
+/// The labels are held to that grammar, not merely required to be non-empty:
+/// a label accepted as "anything after the `-`" lets a whole range ride behind
+/// it — node-semver reads `1.0.0-rc.1 || >=0.0.0` as `*`. A leading zero on a
+/// numeric component or a numeric pre-release identifier is outside the
+/// grammar in both Cargo's `semver` and node-semver, so it is refused rather
+/// than guessed at.
 fn is_full_semver(v: &str) -> bool {
-    if v.is_empty() {
-        return false;
-    }
-    let core = v.split(['-', '+']).next().unwrap_or("");
-    // A `-`/`+` must introduce a NON-EMPTY label; `1.2.3-` names nothing.
-    if v.len() > core.len() && v.len() == core.len() + 1 {
-        return false;
-    }
+    let (rest, build) = match v.split_once('+') {
+        Some((rest, build)) => (rest, Some(build)),
+        None => (v, None),
+    };
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
     let parts: Vec<&str> = core.split('.').collect();
     parts.len() == 3
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && parts.iter().all(|p| is_numeric_identifier(p))
+        && pre.is_none_or(|p| {
+            p.split('.').all(|id| {
+                is_label_identifier(id)
+                    && (!id.bytes().all(|b| b.is_ascii_digit()) || is_numeric_identifier(id))
+            })
+        })
+        && build.is_none_or(|b| b.split('.').all(is_label_identifier))
 }
 
-/// A `package.json` spec that names no version at all, decided EXPLICITLY so it
-/// cannot pass by accident. `workspace:`, `link:`, `file:` and `catalog:` are
-/// pinned by their own mechanism — a sibling package, a directory, or the
-/// workspace catalog, which is itself a manifest this gate can read. A `git:`,
-/// `http:` or bare-URL spec is NOT here: those carry a version only if the
-/// remote chooses to, which is the freedom this gate exists to remove.
-fn npm_non_version(spec: &str) -> bool {
-    ["workspace:", "link:", "file:", "catalog:"]
-        .iter()
-        .any(|p| spec.starts_with(p))
+/// `0`, or digits with no leading zero.
+fn is_numeric_identifier(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))
+}
+
+/// A non-empty run of `[0-9A-Za-z-]`: no space, operator or `|` can sit in one.
+fn is_label_identifier(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Where an npm-side spec stands, which decides the forms it may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// An entry of a dependency field.
+    Dependency,
+    /// A value that forces a version onto a package anywhere in the tree:
+    /// `overrides`, `pnpm.overrides`, `resolutions`, or a workspace override.
+    Override,
+    /// An entry of a `pnpm-workspace.yaml` catalog, which `catalog:` specs
+    /// resolve to.
+    Catalog,
+}
+
+/// Classifies one npm-side spec; `None` = acceptably pinned.
+///
+/// `link:` and `file:` are pinned by their own mechanism — a directory — and
+/// are decided by this explicit arm. `workspace:` links a sibling package, but
+/// pnpm rewrites it on publish into whatever it names: `workspace:*` (and the
+/// bare `workspace:`, which pnpm reads as `*`) becomes the sibling's exact
+/// version, and so does an exact `workspace:1.2.3`; `workspace:^` and
+/// `workspace:~` become a caret or tilde RANGE, so they fail like one. A
+/// `git:`, `http:` or bare-URL spec is NOT pinned: those carry a version only
+/// if the remote chooses to, which is the freedom this gate exists to remove.
+/// A catalog entry takes none of `link:`, `file:` or `workspace:`: a catalog
+/// is where a version is named once for every `catalog:` spec that points at
+/// it, so an entry must BE a version.
+///
+/// `catalog:` is pinned only by the catalog entry it names, so it passes only
+/// when `catalog` holds that entry; the entry's own exactness is ruled where
+/// the workspace file is swept. `-` removes a package in a pnpm override and so
+/// admits no version. A `$` reference and a `catalog:` override are resolved by
+/// pnpm against state this gate does not model, so they are refused loudly
+/// rather than guessed at.
+fn classify_npm(spec: &str, dep: &str, role: Role, catalog: Catalog<'_>) -> Option<Reason> {
+    if is_exact_npm(spec) {
+        return None;
+    }
+    if role != Role::Catalog {
+        if ["link:", "file:"].iter().any(|p| spec.starts_with(p)) {
+            return None;
+        }
+        if let Some(target) = spec.strip_prefix("workspace:") {
+            return (!(target.is_empty() || target == "*" || is_exact_npm(target)))
+                .then(|| Reason::NotExact(spec.to_string()));
+        }
+    }
+    if role == Role::Override && spec == "-" {
+        return None;
+    }
+    if spec.starts_with('$') {
+        return Some(Reason::Unreadable(format!(
+            "`{spec}` is a reference this gate does not resolve: write the exact version it names"
+        )));
+    }
+    if let Some(name) = spec.strip_prefix("catalog:") {
+        if role != Role::Dependency {
+            return Some(Reason::Unreadable(format!(
+                "`{spec}` outside a dependency field is not resolved by this gate: write the \
+                 exact version"
+            )));
+        }
+        let name = if name.is_empty() { "default" } else { name };
+        return match catalog {
+            None => Some(Reason::Unreadable(format!(
+                "`{spec}` with no {PNPM_WORKSPACE} at or above this manifest"
+            ))),
+            Some(Err(err)) => Some(Reason::Unreadable(format!(
+                "`{spec}` resolves through a {PNPM_WORKSPACE} this gate cannot read ({})",
+                err.why
+            ))),
+            Some(Ok(ws)) if ws.has_catalog_entry(name, dep) => None,
+            Some(Ok(_)) => Some(Reason::Unreadable(format!(
+                "catalog `{name}` has no `{dep}` entry"
+            ))),
+        };
+    }
+    Some(Reason::NotExact(spec.to_string()))
 }
 
 // ------------------------------------------------------------------ the cargo side
@@ -290,6 +431,64 @@ fn scan_cargo(root: &Path, path: &Path) -> Result<Vec<Violation>> {
     Ok(out)
 }
 
+/// Scans one Cargo configuration file for the two keys that substitute what
+/// gets built: `[patch]`, which Cargo applies from config with the manifest's
+/// format and lets WIN over the manifest's own patch, and `paths`, which swaps
+/// a registry crate for a local directory. Every other config key chooses no
+/// version, and reading it as a manifest would take a key that merely shares a
+/// dependency table's name for one.
+fn scan_cargo_config(root: &Path, path: &Path) -> Result<Vec<Violation>> {
+    let src = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let file = relative(root, path);
+    let doc = match DeTable::parse(&src) {
+        Ok(doc) => doc,
+        Err(err) => {
+            return Ok(vec![Violation {
+                file,
+                line: line_at(&src, err.span().map_or(0, |s| s.start)),
+                table: "<unparsed>".into(),
+                dep: "<manifest>".into(),
+                reason: Reason::Unreadable(err.message().to_string()),
+            }]);
+        }
+    };
+
+    let mut out = Vec::new();
+    let unreadable = |value: &toml::Spanned<DeValue<'_>>, table: &str, why: String| Violation {
+        file: file.clone(),
+        line: line_at(&src, value.span().start),
+        table: table.into(),
+        dep: "<table>".into(),
+        reason: Reason::Unreadable(why),
+    };
+    for (key, value) in doc.get_ref().iter() {
+        match (&**key.get_ref(), value.get_ref()) {
+            ("patch", DeValue::Table(sources)) => {
+                visit_cargo(sources, &src, &file, &mut vec!["patch".into()], &mut out);
+            }
+            ("patch", other) => out.push(unreadable(
+                value,
+                "patch",
+                format!("`patch` is {}, not a table", shape(other)),
+            )),
+            // A path override names a directory, pinned by its own bytes as a
+            // `path` dependency is; only a shape Cargo would not read fails.
+            ("paths", DeValue::Array(dirs))
+                if dirs
+                    .iter()
+                    .all(|d| matches!(d.get_ref(), DeValue::String(_))) => {}
+            ("paths", other) => out.push(unreadable(
+                value,
+                "paths",
+                format!("`paths` is {}, not an array of strings", shape(other)),
+            )),
+            _ => {}
+        }
+    }
+    out.sort_by_key(|v| v.line);
+    Ok(out)
+}
+
 /// Walks the document carrying the key path, so a dependency table written
 /// inside a VALUE is reached by the same rule as one a header named.
 fn visit_cargo(
@@ -310,36 +509,69 @@ fn visit_cargo(
             stack.pop();
             continue;
         }
-        match kind_index(stack) {
-            // Exactly one component below a kind: this value IS a dependency entry.
-            Some(at) if at + 2 == stack.len() => {
-                let dep = stack[at + 1].clone();
-                let table_name = stack[..=at].join(".");
-                if let Some(reason) = classify_cargo(value.get_ref()) {
+        let entry = entry_index(stack);
+        match (entry, value.get_ref()) {
+            // The path ends on an entry's name: this value IS a dependency entry.
+            (Some(at), v) if at + 1 == stack.len() => {
+                if let Some(reason) = classify_cargo(v) {
                     out.push(Violation {
                         file: file.to_path_buf(),
                         line: line_at(src, value.span().start),
-                        table: table_name,
-                        dep,
+                        table: stack[..at].join("."),
+                        dep: stack[at].clone(),
                         reason,
                     });
                 }
             }
-            _ => {
-                if let DeValue::Table(nested) = value.get_ref() {
-                    visit_cargo(nested, src, file, stack, out);
-                }
-            }
+            (_, DeValue::Table(nested)) => visit_cargo(nested, src, file, stack, out),
+            // A dependency table, or a `[patch]` source, that is not a table:
+            // Cargo refuses it, and this gate cannot say what it would build.
+            (Some(_), other) if names_a_dependency_table(stack) => out.push(Violation {
+                file: file.to_path_buf(),
+                line: line_at(src, value.span().start),
+                table: stack.join("."),
+                dep: "<table>".into(),
+                reason: Reason::Unreadable(format!(
+                    "a dependency table is {}, not a table",
+                    shape(other)
+                )),
+            }),
+            _ => {}
         }
         stack.pop();
     }
 }
 
-/// The index of the OUTERMOST component naming a dependency table. Everything
-/// below a kind position is a dependency NAME — Cargo lets a crate be called
-/// `dependencies`, with `package` supplying the real name.
-fn kind_index(parts: &[String]) -> Option<usize> {
-    parts.iter().position(|p| CARGO_KINDS.contains(&p.as_str()))
+/// Is this key path exactly where Cargo expects a table of dependency entries?
+/// Only there does a non-table value mean an unreadable dependency table; a
+/// feature that happens to be named `dev_dependencies` is not one.
+fn names_a_dependency_table(parts: &[String]) -> bool {
+    let p: Vec<&str> = parts.iter().map(String::as_str).collect();
+    match p.as_slice() {
+        ["patch"] | ["patch", _] | ["replace"] | ["workspace", "dependencies"] => true,
+        [kind] | ["target", _, kind] => CARGO_KINDS.contains(kind),
+        _ => false,
+    }
+}
+
+/// The index at which a key path names ONE dependency entry, when the path
+/// runs through a table of entries.
+///
+/// `[patch.<source>]` holds entries one level below its source, and
+/// `[replace]` keys each entry by a package id; both are top-level only and
+/// both substitute what gets built, so a moving source there is as unpinned as
+/// one in `[dependencies]`. Everywhere else the OUTERMOST kind component
+/// decides, and everything below it is a dependency NAME — Cargo lets a crate
+/// be called `dependencies`, with `package` supplying the real name.
+fn entry_index(parts: &[String]) -> Option<usize> {
+    match parts.first().map(String::as_str) {
+        Some("patch") => Some(2),
+        Some("replace") => Some(1),
+        _ => parts
+            .iter()
+            .position(|p| CARGO_KINDS.contains(&p.as_str()))
+            .map(|at| at + 1),
+    }
 }
 
 /// Classifies one dependency entry's value; `None` = acceptably pinned.
@@ -356,6 +588,15 @@ fn classify_cargo(value: &DeValue<'_>) -> Option<Reason> {
             ) {
                 return None;
             }
+            // A git source is decided by its ref BEFORE any `version`: an exact
+            // version beside a moving branch still builds whichever commit the
+            // branch names next, because the crate's version string need not
+            // change when its commit does.
+            if t.contains_key("git")
+                && let Some(reason) = classify_git_ref(t)
+            {
+                return Some(reason);
+            }
             match t.get("version").map(|v| v.get_ref()) {
                 Some(DeValue::String(req)) => {
                     (!is_exact_cargo(req)).then(|| Reason::NotExact(req.to_string()))
@@ -366,25 +607,10 @@ fn classify_cargo(value: &DeValue<'_>) -> Option<Reason> {
                     shape(other)
                 ))),
                 // No `version`: pinned by its own mechanism, or by nothing.
-                None => {
-                    let by_git = t.contains_key("git");
-                    let by_path = t.contains_key("path");
-                    if by_git {
-                        // A git dep is pinned only by an immutable ref.
-                        let pinned = ["tag", "rev"].iter().any(|k| t.contains_key(*k));
-                        return (!pinned).then(|| {
-                            Reason::NotExact(
-                                "git dependency with no `tag` or `rev` — a branch moves".into(),
-                            )
-                        });
-                    }
-                    if by_path {
-                        return None;
-                    }
-                    Some(Reason::Unreadable(
-                        "entry names neither a version, a git ref, nor a path".into(),
-                    ))
-                }
+                None if t.contains_key("git") || t.contains_key("path") => None,
+                None => Some(Reason::Unreadable(
+                    "entry names neither a version, a git ref, nor a path".into(),
+                )),
             }
         }
         other => Some(Reason::Unreadable(format!(
@@ -392,6 +618,46 @@ fn classify_cargo(value: &DeValue<'_>) -> Option<Reason> {
             shape(other)
         ))),
     }
+}
+
+/// Classifies a git dependency's ref; `None` = pinned to one commit.
+///
+/// A `tag` is accepted as the release pin this repository declares its owned
+/// packages by. A `rev` is pinned only when it IS a commit id, spelled in full:
+/// Cargo hands `rev` to git as any revision, so `rev = "main"` follows a branch
+/// exactly as `branch = "main"` does, and a short hex string can name a branch
+/// of the same spelling.
+fn classify_git_ref(t: &DeTable<'_>) -> Option<Reason> {
+    if t.contains_key("branch") {
+        return Some(Reason::NotExact(
+            "git dependency on a `branch`, which moves".into(),
+        ));
+    }
+    match (
+        t.get("tag").map(|v| v.get_ref()),
+        t.get("rev").map(|v| v.get_ref()),
+    ) {
+        (Some(_), Some(_)) => Some(Reason::Unreadable(
+            "git dependency names both `tag` and `rev`".into(),
+        )),
+        (Some(DeValue::String(_)), None) => None,
+        (None, Some(DeValue::String(rev))) if is_commit_id(rev) => None,
+        (None, Some(DeValue::String(rev))) => Some(Reason::NotExact(format!(
+            "git `rev = \"{rev}\"` is not a full commit id, so it can name a ref that moves"
+        ))),
+        (Some(other), None) | (None, Some(other)) => Some(Reason::Unreadable(format!(
+            "git ref is {}, not a string",
+            shape(other)
+        ))),
+        (None, None) => Some(Reason::NotExact(
+            "git dependency with no `tag` or `rev` follows the default branch, which moves".into(),
+        )),
+    }
+}
+
+/// A full git object id: 40 hex digits (SHA-1) or 64 (SHA-256).
+fn is_commit_id(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn shape(v: &DeValue<'_>) -> &'static str {
@@ -408,11 +674,30 @@ fn shape(v: &DeValue<'_>) -> &'static str {
 
 // -------------------------------------------------------------------- the npm side
 
+/// Every `pnpm-workspace.yaml` the walk reached, keyed by its path relative to
+/// the swept root, with what its reader made of it.
+type Workspaces = BTreeMap<PathBuf, Parsed>;
+type Parsed = std::result::Result<pnpm_ws::Workspace, pnpm_ws::Error>;
+
+/// The workspace file a `catalog:` spec resolves through, if any governs.
+type Catalog<'a> = Option<&'a Parsed>;
+
+/// The `pnpm-workspace.yaml` governing a `package.json`: the nearest one at or
+/// above its directory, which is where pnpm finds the workspace a package
+/// belongs to. Only files inside the swept root count.
+fn governing_workspace<'w>(file: &Path, workspaces: &'w Workspaces) -> Catalog<'w> {
+    file.ancestors()
+        .skip(1)
+        .find_map(|dir| workspaces.get(&dir.join(PNPM_WORKSPACE)))
+}
+
 /// Scans one `package.json`. Anything that is not an object of string maps at
-/// the dependency fields is reported: the gate cannot say what it would install.
-fn scan_npm(root: &Path, path: &Path) -> Result<Vec<Violation>> {
+/// a field that chooses a version is reported: the gate cannot say what it
+/// would install.
+fn scan_npm(root: &Path, path: &Path, workspaces: &Workspaces) -> Result<Vec<Violation>> {
     let src = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let file = relative(root, path);
+    let catalog = governing_workspace(&file, workspaces);
 
     let doc = match json::parse(&src) {
         Ok(doc) => doc,
@@ -437,46 +722,178 @@ fn scan_npm(root: &Path, path: &Path) -> Result<Vec<Violation>> {
         }]);
     };
 
-    let mut out = Vec::new();
+    let mut sink = NpmSink {
+        file: &file,
+        src: &src,
+        catalog,
+        out: Vec::new(),
+    };
     for field in NPM_FIELDS {
-        let Some(value) = root_obj.iter().find(|(k, _)| k == field).map(|(_, v)| v) else {
-            continue;
-        };
-        let json::Value::Object(entries, _) = value else {
-            out.push(Violation {
-                file: file.clone(),
-                line: line_at(&src, value.at()),
-                table: field.into(),
-                dep: "<field>".into(),
-                reason: Reason::Unreadable("dependency field is not an object".into()),
-            });
-            continue;
-        };
-        for (dep, spec) in entries {
-            let json::Value::String(req, at) = spec else {
-                out.push(Violation {
-                    file: file.clone(),
-                    line: line_at(&src, spec.at()),
-                    table: field.into(),
-                    dep: dep.clone(),
-                    reason: Reason::Unreadable("requirement is not a string".into()),
-                });
-                continue;
-            };
-            if npm_non_version(req) || is_exact_npm(req) {
-                continue;
-            }
-            out.push(Violation {
-                file: file.clone(),
-                line: line_at(&src, *at),
-                table: field.into(),
-                dep: dep.clone(),
-                reason: Reason::NotExact(req.clone()),
-            });
+        if let Some(value) = sink.field(root_obj, field, field) {
+            sink.entries(value, field, Role::Dependency, false);
         }
     }
+    // npm's `overrides` nests: an object value scopes overrides below a package.
+    if let Some(value) = sink.field(root_obj, "overrides", "overrides") {
+        sink.entries(value, "overrides", Role::Override, true);
+    }
+    if let Some(value) = sink.field(root_obj, "resolutions", "resolutions") {
+        sink.entries(value, "resolutions", Role::Override, false);
+    }
+    if let Some(pnpm) = sink.field(root_obj, "pnpm", "pnpm") {
+        match pnpm {
+            json::Value::Object(fields, _) => {
+                if let Some(value) = sink.field(fields, "overrides", "pnpm.overrides") {
+                    sink.entries(value, "pnpm.overrides", Role::Override, false);
+                }
+                if let Some(value) =
+                    sink.field(fields, "packageExtensions", "pnpm.packageExtensions")
+                {
+                    sink.push(
+                        value.at(),
+                        "pnpm.packageExtensions",
+                        "<field>",
+                        Reason::Unreadable(
+                            "adds dependency ranges to other packages, which this gate does not \
+                             rule on"
+                                .into(),
+                        ),
+                    );
+                }
+            }
+            other => sink.push(
+                other.at(),
+                "pnpm",
+                "<field>",
+                Reason::Unreadable("`pnpm` is not an object".into()),
+            ),
+        }
+    }
+    let mut out = sink.out;
     out.sort_by_key(|v| v.line);
     Ok(out)
+}
+
+/// Collects one `package.json`'s violations.
+struct NpmSink<'a> {
+    file: &'a Path,
+    src: &'a str,
+    catalog: Catalog<'a>,
+    out: Vec<Violation>,
+}
+
+impl NpmSink<'_> {
+    fn push(&mut self, at: usize, table: &str, dep: &str, reason: Reason) {
+        self.out.push(Violation {
+            file: self.file.to_path_buf(),
+            line: line_at(self.src, at),
+            table: table.into(),
+            dep: dep.into(),
+            reason,
+        });
+    }
+
+    /// The ONE value of `key` in `obj`. A key written twice is reported and
+    /// read as absent: npm and pnpm (`JSON.parse`) keep the LAST copy, so a
+    /// reader that picks either copy can rule on bytes that are not installed.
+    fn field<'v>(
+        &mut self,
+        obj: &'v [(String, json::Value)],
+        key: &str,
+        table: &str,
+    ) -> Option<&'v json::Value> {
+        let mut copies = obj.iter().filter(|(k, _)| k == key).map(|(_, v)| v);
+        let first = copies.next()?;
+        match copies.next_back() {
+            None => Some(first),
+            Some(last) => {
+                self.push(
+                    last.at(),
+                    table,
+                    "<field>",
+                    Reason::Unreadable(format!("`{key}` is written more than once")),
+                );
+                None
+            }
+        }
+    }
+
+    /// Rules on every entry of a field that maps package names to specs.
+    /// `nested` admits npm's object-valued overrides, walked to every leaf.
+    fn entries(&mut self, value: &json::Value, table: &str, role: Role, nested: bool) {
+        let json::Value::Object(entries, _) = value else {
+            self.push(
+                value.at(),
+                table,
+                "<field>",
+                Reason::Unreadable("dependency field is not an object".into()),
+            );
+            return;
+        };
+        for (i, (dep, spec)) in entries.iter().enumerate() {
+            if entries[..i].iter().any(|(k, _)| k == dep) {
+                self.push(
+                    spec.at(),
+                    table,
+                    dep,
+                    Reason::Unreadable("named more than once in this field".into()),
+                );
+                continue;
+            }
+            match spec {
+                json::Value::String(req, at) => {
+                    if let Some(reason) = classify_npm(req, dep, role, self.catalog) {
+                        self.push(*at, table, dep, reason);
+                    }
+                }
+                json::Value::Object(..) if nested => {
+                    self.entries(spec, &format!("{table}.{dep}"), role, true);
+                }
+                _ => self.push(
+                    spec.at(),
+                    table,
+                    dep,
+                    Reason::Unreadable("requirement is not a string".into()),
+                ),
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ the pnpm workspace
+
+/// Rules on one `pnpm-workspace.yaml`: an unreadable file is ONE violation, and
+/// every override and catalog entry of a readable one is classified.
+fn scan_pnpm_workspace(file: &Path, parsed: &Parsed) -> Vec<Violation> {
+    let ws = match parsed {
+        Ok(ws) => ws,
+        Err(err) => {
+            return vec![Violation {
+                file: file.to_path_buf(),
+                line: err.line,
+                table: "<unparsed>".into(),
+                dep: "<manifest>".into(),
+                reason: Reason::Unreadable(err.why.clone()),
+            }];
+        }
+    };
+    ws.entries
+        .iter()
+        .filter_map(|e| {
+            let role = if e.catalog.is_some() {
+                Role::Catalog
+            } else {
+                Role::Override
+            };
+            classify_npm(&e.value, &e.name, role, None).map(|reason| Violation {
+                file: file.to_path_buf(),
+                line: e.line,
+                table: e.table.clone(),
+                dep: e.name.clone(),
+                reason,
+            })
+        })
+        .collect()
 }
 
 // ----------------------------------------------------------------- the ratchet
@@ -486,19 +903,13 @@ fn scan_npm(root: &Path, path: &Path) -> Result<Vec<Violation>> {
 /// so the list can only ever shrink.
 fn stale_exemptions(
     found: &[Violation],
-    root: &Path,
-    cargo: &[PathBuf],
-    npm: &[PathBuf],
+    present: &[PathBuf],
     exempt: &[Exemption],
-) -> Result<Vec<Violation>> {
-    let present: Vec<PathBuf> = cargo.iter().chain(npm).map(|p| relative(root, p)).collect();
+) -> Vec<Violation> {
     let mut out = Vec::new();
     for ex in exempt {
         let file = PathBuf::from(ex.file);
-        let excuses = found
-            .iter()
-            .any(|v| v.file == file && v.dep == ex.dep && matches!(v.reason, Reason::NotExact(_)));
-        if excuses {
+        if found.iter().any(|v| ex.excuses(v)) {
             continue;
         }
         out.push(Violation {
@@ -513,19 +924,14 @@ fn stale_exemptions(
             reason: Reason::StaleExemption(ex.why),
         });
     }
-    Ok(out)
+    out
 }
 
 /// Drops the entries `exempt` excuses, leaving what the gate must report.
 fn apply_exemptions(violations: Vec<Violation>, exempt: &[Exemption]) -> Vec<Violation> {
     violations
         .into_iter()
-        .filter(|v| {
-            !matches!(v.reason, Reason::NotExact(_))
-                || !exempt
-                    .iter()
-                    .any(|ex| v.file == Path::new(ex.file) && v.dep == ex.dep)
-        })
+        .filter(|v| !exempt.iter().any(|ex| ex.excuses(v)))
         .collect()
 }
 
@@ -536,10 +942,36 @@ fn apply_exemptions(violations: Vec<Violation>, exempt: &[Exemption]) -> Vec<Vio
 /// `members`, so a member declared outside the root is not reached. An entry's
 /// OWN `file_type` decides, so a symlinked directory is not descended and a link
 /// back up cannot loop the walk.
-fn manifests(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
+pub(crate) fn manifests(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    Ok(walk(root, name)?.1)
+}
+
+/// The Cargo configuration files a build in any directory the walk reaches
+/// would load: `.cargo/config.toml`, and the legacy `.cargo/config` Cargo
+/// still reads. The walk never enters a dot directory, so these are looked up
+/// by name beside every directory it does enter.
+fn cargo_configs(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for dir in walk(root, "Cargo.toml")?.0 {
+        for name in ["config.toml", "config"] {
+            let path = dir.join(".cargo").join(name);
+            if path.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The walk behind [`manifests`]: every directory it enters, and every file
+/// named `name` in one.
+fn walk(root: &Path, name: &str) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut dirs = Vec::new();
     let mut out = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
+        dirs.push(dir.clone());
         let entries =
             std::fs::read_dir(&dir).with_context(|| format!("read_dir {}", dir.display()))?;
         for entry in entries {
@@ -562,12 +994,14 @@ fn manifests(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
         }
     }
     out.sort();
-    Ok(out)
+    Ok((dirs, out))
 }
 
 /// A directory the walk does not enter.
 ///
-/// A DOT directory is tool state, never a build input of this repository: `.git`
+/// A DOT directory is tool state, not a manifest location of this repository
+/// — the one build input inside one, Cargo's `.cargo/config.toml`, is looked
+/// up by name by [`cargo_configs`] instead of by descending: `.git`
 /// is an object store and `.codex`/`.claude` are caches that hold third-party
 /// plugin manifests with ranges nobody here may rewrite. Measured — a walk
 /// without this rule swept nine `.codex` plugin manifests and reported their
@@ -590,6 +1024,354 @@ fn line_at(src: &str, at: usize) -> usize {
         .filter(|&b| b == b'\n')
         .count()
         + 1
+}
+
+/// A reader for the part of `pnpm-workspace.yaml` that chooses versions:
+/// `overrides`, `catalog` and `catalogs`.
+///
+/// It is NOT a YAML parser, and it does not pretend to be one. It reads the
+/// block-mapping shape those three keys take — `name: version` lines at one
+/// indent, plain or simply quoted — and REFUSES everything else it meets: a
+/// flow collection, an anchor, an alias, a merge key (as a key or through an
+/// alias), a tag, an escape, a
+/// multi-line scalar, a document marker, a duplicate key, a tab in the
+/// indentation. A refusal names the line. That is the trade: a subset reader
+/// that fails loud on the rest is sound, where a subset reader that skips what
+/// it does not understand reports the rest as clean.
+///
+/// Other top-level keys are stepped over, but only by shapes this reader can
+/// bound — so no bytes that belong to a ruled key can hide inside one.
+mod pnpm_ws {
+    /// One `name: version` entry of a ruled key.
+    pub struct Entry {
+        /// The key path it sits under, as a violation names it.
+        pub table: String,
+        /// The catalog it belongs to (`default` for `catalog`), or `None` for
+        /// an override.
+        pub catalog: Option<String>,
+        pub name: String,
+        pub value: String,
+        pub line: usize,
+    }
+
+    pub struct Workspace {
+        pub entries: Vec<Entry>,
+    }
+
+    impl Workspace {
+        pub fn has_catalog_entry(&self, catalog: &str, name: &str) -> bool {
+            self.entries
+                .iter()
+                .any(|e| e.catalog.as_deref() == Some(catalog) && e.name == name)
+        }
+    }
+
+    /// Where a read was refused, and why.
+    pub struct Error {
+        pub line: usize,
+        pub why: String,
+    }
+
+    /// The top-level keys whose entries choose a version.
+    const RULED: [&str; 3] = ["overrides", "catalog", "catalogs"];
+
+    /// A top-level key that injects dependency ranges into other packages,
+    /// which this gate does not rule on — refused rather than stepped over.
+    const REFUSED: [&str; 1] = ["packageExtensions"];
+
+    /// Characters that open a YAML construct other than a plain scalar.
+    const INDICATORS: [char; 19] = [
+        '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@',
+        '`',
+    ];
+
+    pub fn parse(src: &str) -> Result<Workspace, Error> {
+        let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut top_keys: Vec<String> = Vec::new();
+        let mut catalogs: Vec<String> = Vec::new();
+        let mut section: Option<String> = None;
+        let mut outer: Option<usize> = None;
+        let mut inner: Option<usize> = None;
+        let mut current_catalog: Option<String> = None;
+
+        for (i, raw) in lines(src).enumerate() {
+            let line = i + 1;
+            let fail = |why: String| Error { line, why };
+            let body = raw.trim_start_matches(' ');
+            let indent = raw.len() - body.len();
+            if body.is_empty() || body.starts_with('#') {
+                continue;
+            }
+            if body.starts_with('\t') {
+                return Err(fail("a tab in the indentation".into()));
+            }
+            let is_item = body == "-" || body.starts_with("- ");
+
+            if indent == 0 {
+                if is_item {
+                    // A sequence written at the key's own column belongs to it.
+                    match section.as_deref() {
+                        Some(key) if !RULED.contains(&key) => continue,
+                        _ => {
+                            return Err(fail(
+                                "a sequence item where no stepped-over key owns it".into(),
+                            ));
+                        }
+                    }
+                }
+                let (key, rest) = key_line(body)
+                    .ok_or_else(|| fail("a top-level line that is not `key: value`".into()))?;
+                if top_keys.contains(&key) {
+                    return Err(fail(format!("`{key}` is written more than once")));
+                }
+                top_keys.push(key.clone());
+                // pnpm merges a `<<` block into the document, so a ruled key
+                // written beneath one is live; stepping over it would read
+                // that key's entries as absent.
+                if key == "<<" {
+                    return Err(fail(
+                        "a `<<` merge key, which can carry a ruled key in from its block".into(),
+                    ));
+                }
+                if REFUSED.contains(&key.as_str()) {
+                    return Err(fail(format!(
+                        "`{key}` adds dependency ranges to other packages, which this gate does \
+                         not rule on"
+                    )));
+                }
+                if RULED.contains(&key.as_str()) {
+                    if scalar(rest).map_err(fail)?.is_some() {
+                        return Err(fail(format!(
+                            "`{key}` must be a block mapping of `name: version` lines"
+                        )));
+                    }
+                    if key == "catalog" {
+                        claim_catalog(&mut catalogs, "default").map_err(fail)?;
+                    }
+                } else {
+                    stepped_over_value(rest).map_err(fail)?;
+                }
+                section = Some(key);
+                outer = None;
+                inner = None;
+                current_catalog = None;
+                continue;
+            }
+
+            let Some(key) = section.as_deref() else {
+                return Err(fail("an indented line before any key".into()));
+            };
+            if !RULED.contains(&key) {
+                continue;
+            }
+            if is_item {
+                return Err(fail(
+                    "a sequence where a mapping of versions belongs".into(),
+                ));
+            }
+            let (name, rest) = key_line(body)
+                .ok_or_else(|| fail("an entry that is not `name: version`".into()))?;
+            let value = scalar(rest).map_err(fail)?;
+            let outer_indent = *outer.get_or_insert(indent);
+
+            let (table, catalog) = if key == "catalogs" {
+                if indent == outer_indent {
+                    if value.is_some() {
+                        return Err(fail(format!(
+                            "catalog `{name}` must be a block mapping of `name: version` lines"
+                        )));
+                    }
+                    claim_catalog(&mut catalogs, &name).map_err(fail)?;
+                    current_catalog = Some(name);
+                    inner = None;
+                    continue;
+                }
+                let Some(cat) = current_catalog.clone() else {
+                    return Err(fail("a catalog entry before any catalog name".into()));
+                };
+                if indent < outer_indent || indent != *inner.get_or_insert(indent) {
+                    return Err(fail("indentation this reader cannot place".into()));
+                }
+                (format!("catalogs.{cat}"), Some(cat))
+            } else {
+                if indent != outer_indent {
+                    return Err(fail("a line nested below a `name: version` entry".into()));
+                }
+                let catalog = (key == "catalog").then(|| "default".to_string());
+                (key.to_string(), catalog)
+            };
+
+            let Some(value) = value else {
+                return Err(fail(format!("`{name}` names no version")));
+            };
+            if entries.iter().any(|e| e.table == table && e.name == name) {
+                return Err(fail(format!(
+                    "`{name}` is written more than once in `{table}`"
+                )));
+            }
+            entries.push(Entry {
+                table,
+                catalog,
+                name,
+                value,
+                line,
+            });
+        }
+        Ok(Workspace { entries })
+    }
+
+    /// The document's lines, split on every YAML line break: CRLF, LF and a
+    /// lone CR. `str::lines` knows only the first two, so a lone CR would join
+    /// lines pnpm reads apart, and a ruled key could ride inside another
+    /// key's value unseen.
+    fn lines(src: &str) -> impl Iterator<Item = &str> {
+        let mut rest = Some(src).filter(|s| !s.is_empty());
+        std::iter::from_fn(move || {
+            let s = rest?;
+            let Some(at) = s.find(['\r', '\n']) else {
+                rest = None;
+                return Some(s);
+            };
+            let width = if s[at..].starts_with("\r\n") { 2 } else { 1 };
+            rest = Some(&s[at + width..]).filter(|r| !r.is_empty());
+            Some(&s[..at])
+        })
+    }
+
+    /// pnpm refuses a catalog named twice — `catalog` IS `catalogs.default` —
+    /// and so does this reader.
+    fn claim_catalog(seen: &mut Vec<String>, name: &str) -> Result<(), String> {
+        if seen.iter().any(|s| s == name) {
+            return Err(format!("catalog `{name}` is declared more than once"));
+        }
+        seen.push(name.to_string());
+        Ok(())
+    }
+
+    /// Splits `key: rest`, where the key is plain or simply quoted. `None` for
+    /// any other shape.
+    fn key_line(s: &str) -> Option<(String, &str)> {
+        let (key, after) = if let Some(q) = s.strip_prefix('"') {
+            let end = q.find('"')?;
+            if q[..end].contains('\\') {
+                return None;
+            }
+            (q[..end].to_string(), &q[end + 1..])
+        } else if let Some(q) = s.strip_prefix('\'') {
+            let end = q.find('\'')?;
+            if q[end + 1..].starts_with('\'') {
+                return None;
+            }
+            (q[..end].to_string(), &q[end + 1..])
+        } else {
+            if s.starts_with(INDICATORS) {
+                return None;
+            }
+            let end = s
+                .find(": ")
+                .or_else(|| s.ends_with(':').then(|| s.len() - 1))?;
+            let key = s[..end].trim_end();
+            if key.is_empty() || key.contains(" #") {
+                return None;
+            }
+            (key.to_string(), &s[end..])
+        };
+        let rest = after.trim_start_matches(' ').strip_prefix(':')?;
+        (rest.is_empty() || rest.starts_with(' ')).then_some((key, rest))
+    }
+
+    /// The scalar after a key's colon: `None` when the line opens a block, the
+    /// value when it is plain or simply quoted, a refusal for anything else.
+    fn scalar(rest: &str) -> Result<Option<String>, String> {
+        let s = rest.trim_start_matches(' ');
+        if s.is_empty() || s.starts_with('#') {
+            return Ok(None);
+        }
+        let (value, tail) = if let Some(q) = s.strip_prefix('"') {
+            let end = q
+                .find('"')
+                .ok_or("a double-quoted value that does not close on its line")?;
+            if q[..end].contains('\\') {
+                return Err("an escape in a double-quoted value".into());
+            }
+            (q[..end].to_string(), &q[end + 1..])
+        } else if let Some(q) = s.strip_prefix('\'') {
+            let end = q
+                .find('\'')
+                .ok_or("a single-quoted value that does not close on its line")?;
+            if q[end + 1..].starts_with('\'') {
+                return Err("a `''` escape in a single-quoted value".into());
+            }
+            (q[..end].to_string(), &q[end + 1..])
+        } else {
+            if s.starts_with(INDICATORS) {
+                return Err(format!(
+                    "a value opening with `{}`, which this reader does not read",
+                    s.chars().next().unwrap_or(' ')
+                ));
+            }
+            let v = s.find(" #").map_or(s, |at| &s[..at]).trim_end();
+            if v.contains(": ") || v.ends_with(':') {
+                return Err("a plain value holding `: `".into());
+            }
+            (v.to_string(), "")
+        };
+        let tail = tail.trim_start_matches(' ');
+        if !(tail.is_empty() || tail.starts_with('#')) {
+            return Err("bytes after a quoted value".into());
+        }
+        Ok(Some(value))
+    }
+
+    /// A stepped-over key's value is accepted only in a shape whose extent this
+    /// reader knows: a scalar on its own line, a block (its lines are indented,
+    /// so the next column-0 line ends it), or a flow collection that closes on
+    /// the same line. An anchor, alias, tag or merge could carry a ruled key's
+    /// content in from elsewhere, so each is refused.
+    fn stepped_over_value(rest: &str) -> Result<(), String> {
+        let s = rest.trim_start_matches(' ');
+        let s = s.find(" #").map_or(s, |at| &s[..at]).trim_end();
+        if s.starts_with(['[', '{']) {
+            return flow_closes(s)
+                .then_some(())
+                .ok_or_else(|| "a flow collection that does not close on its line".into());
+        }
+        let block_header =
+            s.starts_with(['|', '>']) && s[1..].chars().all(|c| matches!(c, '+' | '-' | '1'..='9'));
+        if block_header {
+            return Ok(());
+        }
+        scalar(rest).map(|_| ())
+    }
+
+    /// Does a flow collection close on this line, outside quotes, with nothing
+    /// after it?
+    fn flow_closes(s: &str) -> bool {
+        let mut depth = 0usize;
+        let mut quote: Option<char> = None;
+        for (i, c) in s.char_indices() {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), '\\') => return false,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '&' | '*' | '!') => return false,
+                (None, '[' | '{') => depth += 1,
+                (None, ']' | '}') => {
+                    depth = match depth.checked_sub(1) {
+                        Some(d) => d,
+                        None => return false,
+                    };
+                    if depth == 0 {
+                        return s[i + 1..].trim().is_empty();
+                    }
+                }
+                (None, _) => {}
+            }
+        }
+        false
+    }
 }
 
 /// A complete JSON reader, written here because `xtask` carries `anyhow` and
@@ -1000,6 +1782,26 @@ mod tests {
         assert_eq!(sweep(dir.path()), vec![]);
     }
 
+    /// The root manifest's own tokio spelling — an inline table in
+    /// `[workspace.dependencies]` whose `version` is a two-component caret —
+    /// is a range the grammar reports.
+    #[test]
+    fn flags_an_inline_table_workspace_range() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[workspace.dependencies]\ntokio = { version = \"1.52\", features = [\"rt-multi-thread\", \"macros\"] }\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].line, 2);
+        assert_eq!(v[0].table, "workspace.dependencies");
+        assert_eq!(v[0].dep, "tokio");
+        assert_eq!(v[0].reason, Reason::NotExact("1.52".into()));
+    }
+
     /// Dev and build tables are dependency tables too — a test-only range still
     /// lets a resolver pick what the suite runs against.
     #[test]
@@ -1069,7 +1871,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             &dir.path().join("Cargo.toml"),
-            "[dependencies]\na = { path = \"../a\" }\nb = { git = \"https://x.test/b\", tag = \"v1\" }\nc = { git = \"https://x.test/c\", rev = \"abc123\" }\n",
+            "[dependencies]\na = { path = \"../a\" }\nb = { git = \"https://x.test/b\", tag = \"v1\" }\nc = { git = \"https://x.test/c\", rev = \"0123456789abcdef0123456789abcdef01234567\" }\n",
         );
         write_npm(dir.path());
 
@@ -1172,6 +1974,248 @@ mod tests {
         assert_eq!(v[0].dep, "dev-dependencies");
     }
 
+    /// Every inexact spelling is caught in EVERY table Cargo reads a
+    /// requirement from, in both the short and the table form: a spelling
+    /// proved in one table says nothing about the others.
+    #[test]
+    fn every_inexact_spelling_is_caught_in_every_dependency_table() {
+        let tables = [
+            "dependencies",
+            "dev-dependencies",
+            "build-dependencies",
+            "target.'cfg(unix)'.dependencies",
+            "target.'cfg(unix)'.dev-dependencies",
+            "target.x86_64-unknown-linux-gnu.build-dependencies",
+            "workspace.dependencies",
+        ];
+        let spellings = [
+            "~1.2.3",
+            "~1",
+            ">=1.0.0",
+            ">=1.0, <2.0",
+            "*",
+            "1",
+            "1.2.3",
+            "^1.2.3",
+            "=1.2",
+        ];
+        for table in tables {
+            for req in spellings {
+                let dir = tempfile::tempdir().unwrap();
+                write(
+                    &dir.path().join("Cargo.toml"),
+                    &format!(
+                        "[{table}]\na = \"{req}\"\nb = {{ version = \"{req}\", default-features = false }}\n"
+                    ),
+                );
+                write_npm(dir.path());
+
+                let v = sweep(dir.path());
+                assert_eq!(v.len(), 2, "[{table}] {req:?}: {v:?}");
+                assert!(
+                    v.iter().all(|x| x.reason == Reason::NotExact(req.into())),
+                    "[{table}] {req:?}: {v:?}"
+                );
+            }
+        }
+    }
+
+    /// The same entry written through each TOML spelling of a key path is the
+    /// same entry: a dotted key, a sub-table header and a top-level dotted
+    /// table all reach the requirement.
+    #[test]
+    fn every_toml_spelling_of_an_entry_is_read() {
+        for src in [
+            "[dependencies]\na.version = \"~1\"\n",
+            "[dependencies.a]\nversion = \"~1\"\n",
+            "dependencies.a = \"~1\"\n",
+            "dependencies = { a = \"~1\" }\n",
+            "[target.'cfg(unix)'.dev-dependencies.a]\nversion = \"~1\"\n",
+            "target.'cfg(unix)'.build-dependencies.a = \"~1\"\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            write(&dir.path().join("Cargo.toml"), src);
+            write_npm(dir.path());
+
+            let v = sweep(dir.path());
+            assert_eq!(v.len(), 1, "{src:?}: {v:?}");
+            assert_eq!(v[0].dep, "a", "{src:?}");
+            assert_eq!(v[0].reason, Reason::NotExact("~1".into()), "{src:?}");
+        }
+    }
+
+    /// Inheritance moves the requirement to the root; it does not hide it. A
+    /// member inheriting in every table kind stays silent while the root range
+    /// is still reported, and a `workspace` key that is not the boolean `true`
+    /// is not inheritance at all.
+    #[test]
+    fn workspace_inheritance_does_not_hide_the_root_range() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m\"]\n\n[workspace.dependencies]\na = \"1\"\n",
+        );
+        write(
+            &dir.path().join("m/Cargo.toml"),
+            "[dependencies]\na = { workspace = true }\n\n[dev-dependencies]\na.workspace = true\n\n[target.'cfg(unix)'.build-dependencies]\na = { workspace = true, optional = true }\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].file, PathBuf::from("Cargo.toml"));
+        assert_eq!(v[0].table, "workspace.dependencies");
+        assert_eq!(v[0].reason, Reason::NotExact("1".into()));
+
+        let not_bool = tempfile::tempdir().unwrap();
+        write(
+            &not_bool.path().join("Cargo.toml"),
+            "[dependencies]\na = { workspace = \"true\" }\n",
+        );
+        write_npm(not_bool.path());
+        let v = sweep(not_bool.path());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(matches!(v[0].reason, Reason::Unreadable(_)), "{v:?}");
+    }
+
+    /// Cargo still BUILDS the pre-hyphen `dev_dependencies` and
+    /// `build_dependencies` spellings below edition 2024, and both Tauri shells
+    /// are edition 2021. Measured with `cargo metadata --no-deps` on an edition
+    /// 2021 probe: each entry below is reported as a `dev`/`build` dependency
+    /// with its range intact (`^1`, `*`, `^0.2`).
+    #[test]
+    fn flags_the_underscore_dependency_table_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dev_dependencies]\nserde = \"1\"\n\n[build_dependencies]\ncc = \"*\"\n\n[target.'cfg(unix)'.dev_dependencies]\nlibc = \"0.2\"\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(v.iter().all(|x| matches!(x.reason, Reason::NotExact(_))));
+    }
+
+    /// `rev` takes any git revision, not only a commit id: Cargo records
+    /// `rev = "main"` as `?rev=main` and resolves whatever that branch points
+    /// at, so it moves exactly as `branch = "main"` does.
+    #[test]
+    fn flags_a_git_rev_that_names_a_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[dependencies]\na = { git = \"https://x.test/a\", rev = \"main\" }\nb = { git = \"https://x.test/b\", rev = \"refs/heads/main\" }\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    /// An exact `version` beside a git `branch` does not stop the branch
+    /// moving: the commit changes while the crate's version string does not.
+    /// Cargo accepts the pair (probe: `req "=1.0.0"`, source `?branch=main`).
+    #[test]
+    fn flags_a_branch_tracking_git_dependency_with_an_exact_version() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[dependencies]\na = { git = \"https://x.test/a\", branch = \"main\", version = \"=1.0.0\" }\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 1, "{v:?}");
+    }
+
+    /// A row's reason was measured for ONE entry. The same name and spelling in
+    /// another table of the same manifest is a different edge, and the row
+    /// must not excuse it.
+    #[test]
+    fn an_exemption_does_not_excuse_the_same_name_in_another_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[workspace.dependencies]\nloose = \"0.9.3\"\n\n[dev-dependencies]\nloose = \"0.9.3\"\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep_with(dir.path(), &[LOOSE]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].table, "dev-dependencies");
+    }
+
+    /// A `rev` pins only when it is a whole commit id; a short hex string can
+    /// be a branch of the same name, and naming both refs is refused as Cargo
+    /// refuses it.
+    #[test]
+    fn a_git_rev_pins_only_as_a_full_commit_id() {
+        let full40 = "0123456789abcdef0123456789ABCDEF01234567";
+        let full64 = "0123456789abcdef".repeat(4);
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            &format!(
+                "[dependencies]\na = {{ git = \"https://x.test/a\", rev = \"{full40}\" }}\nb = {{ git = \"https://x.test/b\", rev = \"{full64}\" }}\nc = {{ git = \"https://x.test/c\", rev = \"0123abc\" }}\nd = {{ git = \"https://x.test/d\", rev = \"{full40}0\" }}\ne = {{ git = \"https://x.test/e\", tag = \"v1\", rev = \"{full40}\" }}\n"
+            ),
+        );
+        write_npm(dir.path());
+
+        let v = sweep(dir.path());
+        let deps: Vec<&str> = v.iter().map(|x| x.dep.as_str()).collect();
+        assert_eq!(deps, ["c", "d", "e"], "{v:?}");
+        assert!(matches!(v[0].reason, Reason::NotExact(_)));
+        assert!(matches!(v[1].reason, Reason::NotExact(_)));
+        assert!(matches!(v[2].reason, Reason::Unreadable(_)));
+    }
+
+    /// `[patch.*]` and `[replace]` substitute what gets built, so a moving
+    /// source there is read by the same rule as one in `[dependencies]`, and
+    /// a pinned one stays silent.
+    #[test]
+    fn flags_a_moving_source_in_patch_and_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[patch.crates-io]\na = { git = \"https://x.test/a\", branch = \"main\" }\nok1 = { path = \"../ok1\" }\n\n[patch.\"https://x.test/src\"]\nb = { version = \"1\" }\nok2 = { git = \"https://x.test/ok2\", tag = \"v2\" }\n\n[replace]\n\"c:0.1.0\" = { git = \"https://x.test/c\", branch = \"dev\" }\n\"ok3:0.1.0\" = { path = \"../ok3\" }\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep(dir.path());
+        let got: Vec<(&str, &str)> = v
+            .iter()
+            .map(|x| (x.table.as_str(), x.dep.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("patch.crates-io", "a"),
+                ("patch.https://x.test/src", "b"),
+                ("replace", "c:0.1.0"),
+            ],
+            "{v:?}"
+        );
+        assert!(v.iter().all(|x| matches!(x.reason, Reason::NotExact(_))));
+    }
+
+    /// A dependency table that is not a table cannot say what it builds, so it
+    /// is reported — but a FEATURE that happens to share a table's name is a
+    /// feature, and stays silent.
+    #[test]
+    fn reports_a_dependency_table_that_is_not_a_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "dev_dependencies = \"x\"\npatch = [1]\n\n[features]\ndev_dependencies = []\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v.iter().all(|x| matches!(x.reason, Reason::Unreadable(_))));
+    }
+
     // ---------------------------------------------------------------- the npm side
 
     /// The oracle on the other tree — a Rust-only guard leaves this one open.
@@ -1212,6 +2256,7 @@ mod tests {
     fn does_not_flag_exact_or_non_version_npm_specs() {
         let dir = tempfile::tempdir().unwrap();
         write_cargo(dir.path());
+        write(&dir.path().join(PNPM_WORKSPACE), "catalog:\n  e: 1.0.0\n");
         write(
             &dir.path().join("package.json"),
             "{\n \"dependencies\": {\n  \"a\": \"1.2.3\",\n  \"b\": \"workspace:*\",\n  \"c\": \"link:../c\",\n  \"d\": \"file:./d.tgz\",\n  \"e\": \"catalog:\"\n }\n}\n",
@@ -1285,6 +2330,22 @@ mod tests {
         assert!(matches!(v[0].reason, Reason::NotExact(_)));
     }
 
+    /// A field named twice is read by npm and pnpm through `JSON.parse`, where
+    /// the LAST occurrence wins; a reader that takes the first sees the exact
+    /// copy and misses the range that is actually installed.
+    #[test]
+    fn a_repeated_dependency_field_is_not_read_from_its_first_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write(
+            &dir.path().join("package.json"),
+            "{\n \"dependencies\": {\"a\": \"1.0.0\"},\n \"dependencies\": {\"a\": \"^1.0.0\"}\n}\n",
+        );
+
+        let v = sweep(dir.path());
+        assert!(!v.is_empty(), "the range in the last copy went unread");
+    }
+
     /// A `}` inside a STRING must not close the object — a reader that scans
     /// for braces outside the grammar ends the object early and every later
     /// dependency goes silent.
@@ -1300,6 +2361,567 @@ mod tests {
         let v = sweep(dir.path());
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].dep, "late");
+    }
+
+    /// A package named twice inside one field is refused for the same reason
+    /// a field named twice is: only one copy installs.
+    #[test]
+    fn a_package_named_twice_in_one_field_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write(
+            &dir.path().join("package.json"),
+            "{\"dependencies\": {\"a\": \"1.0.0\", \"a\": \"1.0.0\"}}\n",
+        );
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(matches!(v[0].reason, Reason::Unreadable(_)));
+    }
+
+    /// Every field that forces a version onto a package anywhere in the tree
+    /// is swept, npm's nested `overrides` down to each leaf; exact values and
+    /// pnpm's `-` removal stay silent.
+    #[test]
+    fn flags_a_range_in_every_override_field() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write(
+            &dir.path().join("package.json"),
+            "{\n \"overrides\": {\"a\": \"^1.0.0\", \"b\": {\".\": \"~1.0.0\", \"c\": \"1.x\"}, \"ok1\": \"1.0.0\"},\n \"resolutions\": {\"d\": \"*\", \"ok2\": \"2.0.0\"},\n \"pnpm\": {\"overrides\": {\"e\": \">=1.0.0\", \"ok3\": \"-\"}}\n}\n",
+        );
+
+        let v = sweep(dir.path());
+        let got: Vec<(&str, &str)> = v
+            .iter()
+            .map(|x| (x.table.as_str(), x.dep.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("overrides", "a"),
+                ("overrides.b", "."),
+                ("overrides.b", "c"),
+                ("resolutions", "d"),
+                ("pnpm.overrides", "e"),
+            ],
+            "{v:?}"
+        );
+        assert!(v.iter().all(|x| matches!(x.reason, Reason::NotExact(_))));
+    }
+
+    /// Forms pnpm resolves against state this gate does not model are refused
+    /// loudly, never guessed at: a `$` reference, a `catalog:` override, and
+    /// `packageExtensions`, which adds ranges to other packages.
+    #[test]
+    fn refuses_override_forms_it_does_not_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write(&dir.path().join(PNPM_WORKSPACE), "catalog:\n  b: 1.0.0\n");
+        write(
+            &dir.path().join("package.json"),
+            "{\n \"overrides\": {\"a\": \"$a\"},\n \"pnpm\": {\"overrides\": {\"b\": \"catalog:\"},\n \"packageExtensions\": {\"x\": {\"dependencies\": {\"y\": \"^1\"}}}}\n}\n",
+        );
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(v.iter().all(|x| matches!(x.reason, Reason::Unreadable(_))));
+    }
+
+    /// Workspace overrides and every catalog are swept by the same rule as a
+    /// dependency field, whatever quoting or comments sit around an entry.
+    #[test]
+    fn flags_a_range_in_a_workspace_override_or_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write_npm(dir.path());
+        write(
+            &dir.path().join("sub").join(PNPM_WORKSPACE),
+            "minimumReleaseAge: 4320\noverrides:\n  # a comment\n  a: ^1.0.0\n  \"@s/ok1\": 1.0.0 # trailing\n  'ok2': '2.0.0'\ncatalog:\n  b: ~1.0.0\n  ok3: \"3.0.0\"\ncatalogs:\n  next:\n    c: 1.x\n    ok4: 4.0.0\n  old:\n    d: latest\n",
+        );
+
+        let v = sweep(dir.path());
+        let got: Vec<(&str, &str, usize)> = v
+            .iter()
+            .map(|x| (x.table.as_str(), x.dep.as_str(), x.line))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("overrides", "a", 4),
+                ("catalog", "b", 8),
+                ("catalogs.next", "c", 12),
+                ("catalogs.old", "d", 15),
+            ],
+            "{v:?}"
+        );
+        assert!(
+            v.iter()
+                .all(|x| x.file == Path::new("sub").join(PNPM_WORKSPACE))
+        );
+        assert!(v.iter().all(|x| matches!(x.reason, Reason::NotExact(_))));
+    }
+
+    /// A catalog entry must be a version: `workspace:` in every form, `link:`
+    /// and `file:` are refused there, in both `catalog` and `catalogs`, while
+    /// an exact version beside them passes.
+    #[test]
+    fn a_catalog_entry_refuses_workspace_link_and_file() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write_npm(dir.path());
+        write(
+            &dir.path().join(PNPM_WORKSPACE),
+            "catalog:\n  a: 'workspace:*'\n  b: \"workspace:\"\n  c: workspace:1.2.3\n  d: link:../d\n  ok1: 1.0.0\ncatalogs:\n  next:\n    e: file:./e.tgz\n    f: workspace:*\n    ok2: 2.0.0\n",
+        );
+
+        let v = sweep(dir.path());
+        let got: Vec<(&str, &str)> = v
+            .iter()
+            .map(|x| (x.table.as_str(), x.dep.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("catalog", "a"),
+                ("catalog", "b"),
+                ("catalog", "c"),
+                ("catalog", "d"),
+                ("catalogs.next", "e"),
+                ("catalogs.next", "f"),
+            ],
+            "{v:?}"
+        );
+        assert!(v.iter().all(|x| matches!(x.reason, Reason::NotExact(_))));
+    }
+
+    /// `catalog:` is pinned only by the entry it resolves to: in the nearest
+    /// workspace file at or above the manifest, in the named catalog. No file,
+    /// no catalog, no entry and an unreadable file are each reported.
+    #[test]
+    fn a_catalog_spec_passes_only_through_a_catalog_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write(
+            &dir.path().join("ws").join(PNPM_WORKSPACE),
+            "catalog:\n  a: 1.0.0\ncatalogs:\n  next:\n    b: 2.0.0\n",
+        );
+        write(
+            &dir.path().join("ws").join("pkg").join("package.json"),
+            "{\"dependencies\": {\"a\": \"catalog:\", \"b\": \"catalog:next\", \"missing\": \"catalog:\", \"b2\": \"catalog:absent\"},\n \"devDependencies\": {\"a\": \"catalog:default\"}}\n",
+        );
+        write(
+            &dir.path().join("package.json"),
+            "{\"dependencies\": {\"a\": \"catalog:\"}}\n",
+        );
+        write(
+            &dir.path().join("bad").join(PNPM_WORKSPACE),
+            "catalog: {a: 1.0.0}\n",
+        );
+        write(
+            &dir.path().join("bad").join("package.json"),
+            "{\"dependencies\": {\"a\": \"catalog:\"}}\n",
+        );
+
+        let v = sweep(dir.path());
+        let got: Vec<(String, &str)> = v
+            .iter()
+            .map(|x| (x.file.display().to_string(), x.dep.as_str()))
+            .collect();
+        assert_eq!(v.len(), 5, "{got:?}");
+        assert!(v.iter().all(|x| matches!(x.reason, Reason::Unreadable(_))));
+        for want in [
+            ("package.json", "a"),
+            ("bad/package.json", "a"),
+            ("bad/pnpm-workspace.yaml", "<manifest>"),
+            ("ws/pkg/package.json", "missing"),
+            ("ws/pkg/package.json", "b2"),
+        ] {
+            assert!(
+                got.iter().any(|(f, d)| f == want.0 && *d == want.1),
+                "{want:?} missing from {got:?}"
+            );
+        }
+    }
+
+    /// The workspace reader is a SUBSET reader, so everything outside the
+    /// subset is refused with a line, never skipped: a flow mapping, an
+    /// anchor, an alias or merge, a nested value, a tab, a duplicate, an
+    /// escape, a multi-line flow, a document marker, `packageExtensions`, a
+    /// sequence of versions, a catalog declared twice, a ragged indent, an
+    /// unclosed quote, and an entry with no version.
+    #[test]
+    fn refuses_a_workspace_yaml_it_cannot_read() {
+        for src in [
+            "overrides: {a: ^1.0.0}\n",
+            "overrides: &x\n  a: 1.0.0\n",
+            "base: &x\n  a: 1.0.0\n",
+            "<<: *x\n",
+            "overrides:\n  a:\n    b: 1.0.0\n",
+            "overrides:\n\ta: 1.0.0\n",
+            "overrides:\n  a: 1.0.0\noverrides:\n  a: ^1.0.0\n",
+            "overrides:\n  a: 1.0.0\n  a: ^1.0.0\n",
+            "overrides:\n  a: \"1.0.0\\u0020\"\n",
+            "packages: [\n  a]\n",
+            "---\noverrides:\n  a: 1.0.0\n",
+            "packageExtensions:\n  x:\n    dependencies:\n      y: ^1\n",
+            "overrides:\n  - a\n",
+            "catalog:\n  a: 1.0.0\ncatalogs:\n  default:\n    b: 1.0.0\n",
+            "catalogs:\n  next:\n    a: 1.0.0\n     b: 1.0.0\n",
+            "overrides:\n  a: \"1.0.0\n",
+            "overrides:\n  a:\n",
+            "catalogs:\n    a: 1.0.0\n  b: 1.0.0\n",
+            "overrides: !!map\n  a: 1.0.0\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            write_cargo(dir.path());
+            write_npm(dir.path());
+            write(&dir.path().join(PNPM_WORKSPACE), src);
+
+            let v = sweep(dir.path());
+            assert_eq!(v.len(), 1, "{src:?}: {v:?}");
+            assert!(
+                matches!(v[0].reason, Reason::Unreadable(_)),
+                "{src:?}: {v:?}"
+            );
+            assert_eq!(v[0].table, "<unparsed>", "{src:?}: {v:?}");
+        }
+    }
+
+    /// The shapes a real workspace file uses for keys this gate does not rule
+    /// on are stepped over — a block sequence, a closed flow sequence, a block
+    /// scalar whose text LOOKS like a ruled key, a nested mapping — so the
+    /// subset reader is not a refusal machine.
+    #[test]
+    fn steps_over_the_keys_it_does_not_rule_on() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write_npm(dir.path());
+        write(
+            &dir.path().join(PNPM_WORKSPACE),
+            "packages:\n- app\n- 'mobile'\nonlyBuiltDependencies: [esbuild, \"msw\"]\nnote: |\n  overrides: ^1\nallowBuilds:\n  esbuild: true\nminimumReleaseAgeStrict: true\noverrides:\n  a: 1.0.0\n",
+        );
+
+        assert_eq!(sweep(dir.path()), vec![]);
+    }
+
+    // ------------------------------------- ranges behind a label, config, merge
+
+    /// Cargo ACCEPTS `=1.2.3-rc, >=0.0.0` (probe: `cargo metadata` records the
+    /// req verbatim), and it admits every version. The pre-release label
+    /// swallows the whole comparator set, so the comma count is the only thing
+    /// that refuses it.
+    #[test]
+    fn a_comparator_set_behind_a_prerelease_label_is_not_exact() {
+        assert!(!is_exact_cargo("=1.2.3-rc, >=0.0.0"));
+    }
+
+    /// A pre-release or build label must not carry a range behind it.
+    /// node-semver 7.8.5 reads `1.0.0-rc.1 || >=0.0.0` as the range `*`
+    /// (probe: `validRange` returns "*"), so a label accepted as "anything
+    /// after the `-`" reads a range as one version, in a dependency field and
+    /// in a catalog alike.
+    #[test]
+    fn a_prerelease_label_does_not_smuggle_an_npm_range() {
+        for req in [
+            "1.0.0-rc.1 || >=0.0.0",
+            "1.2.3-a - 9.9.9",
+            "1.2.3+b || 2.0.0",
+        ] {
+            assert!(!is_exact_npm(req), "{req:?} must not read as exact");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write(
+            &dir.path().join(PNPM_WORKSPACE),
+            "catalog:\n  b: 1.0.0-rc.1 || >=0.0.0\n",
+        );
+        write(
+            &dir.path().join("package.json"),
+            "{\"dependencies\": {\"a\": \"1.0.0-rc.1 || >=0.0.0\"}}\n",
+        );
+
+        let v = sweep(dir.path());
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    /// Cargo applies `[patch]` from `.cargo/config.toml` as well, and a config
+    /// patch WINS over the manifest's (Cargo reference, config.md `[patch]`),
+    /// so a branch-tracking patch there is as unpinned as one in a manifest.
+    /// This repository tracks two such config files.
+    #[test]
+    fn a_cargo_config_patch_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write_npm(dir.path());
+        write(
+            &dir.path().join(".cargo").join("config.toml"),
+            "[patch.crates-io]\na = { git = \"https://x.test/a\", branch = \"main\" }\n",
+        );
+
+        let v = sweep(dir.path());
+        assert!(
+            !v.is_empty(),
+            "a moving [patch] in .cargo/config.toml went unread"
+        );
+    }
+
+    /// pnpm merges a top-level `<<` block into the document, so an override
+    /// beneath one is live. Probe, pnpm 12.6.0, `install --lockfile-only`:
+    /// this exact file wrote `overrides: foo: ^1.0.0` into the lockfile.
+    #[test]
+    fn a_merge_key_block_carrying_an_override_is_not_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write_npm(dir.path());
+        write(
+            &dir.path().join(PNPM_WORKSPACE),
+            "packages:\n  - .\n<<:\n  overrides:\n    foo: ^1.0.0\n",
+        );
+
+        let v = sweep(dir.path());
+        assert!(
+            !v.is_empty(),
+            "an override merged in through `<<` went unread"
+        );
+    }
+
+    /// The merge key is refused whatever its value or quoting, and the
+    /// refusal is the loud one, never a clean read of the file.
+    #[test]
+    fn every_top_level_merge_key_is_refused() {
+        for src in [
+            "packages:\n  - .\n<<:\n  overrides:\n    foo: 1.0.0\n",
+            "\"<<\":\n  overrides:\n    foo: 1.0.0\n",
+            "'<<': {}\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            write_cargo(dir.path());
+            write_npm(dir.path());
+            write(&dir.path().join(PNPM_WORKSPACE), src);
+
+            let v = sweep(dir.path());
+            assert_eq!(v.len(), 1, "{src:?}: {v:?}");
+            assert_eq!(v[0].table, "<unparsed>", "{src:?}: {v:?}");
+            assert!(
+                matches!(&v[0].reason, Reason::Unreadable(why) if why.contains("merge")),
+                "{src:?}: {v:?}"
+            );
+        }
+    }
+
+    /// YAML, and pnpm with it, reads a lone CR as a line break, so pnpm takes
+    /// the override in both files below. The first is one CR-only document; in
+    /// the second a tab after the colon keeps `: ` out of the stepped-over
+    /// value that would otherwise swallow the override.
+    #[test]
+    fn a_lone_cr_line_break_does_not_hide_an_override() {
+        let unread: Vec<&str> = [
+            "packages:\r  - .\roverrides:\r  lodash: ^4.0.0\r",
+            "packages:\n  - .\nfoo: bar\roverrides:\r  lodash:\t^4.0.0\n",
+        ]
+        .into_iter()
+        .filter(|src| {
+            let dir = tempfile::tempdir().unwrap();
+            write_cargo(dir.path());
+            write_npm(dir.path());
+            write(&dir.path().join(PNPM_WORKSPACE), src);
+            sweep(dir.path()).is_empty()
+        })
+        .collect();
+        assert!(
+            unread.is_empty(),
+            "an override behind a lone CR went unread in: {unread:?}"
+        );
+    }
+
+    /// Every line-break spelling reads the same entries on the same lines, so
+    /// a file saved on Windows or classic Mac is ruled exactly as a Unix one.
+    #[test]
+    fn every_yaml_line_break_reads_the_same_entries() {
+        let lf = "packages:\n  - .\n\noverrides:\n  a: 1.0.0\n  b: ^2.0.0\ncatalog:\n  c: 3.0.0";
+        for (label, sep) in [("LF", "\n"), ("CRLF", "\r\n"), ("CR", "\r")] {
+            for trailing in ["", sep] {
+                let src = format!("{}{trailing}", lf.replace('\n', sep));
+                let Ok(ws) = pnpm_ws::parse(&src) else {
+                    panic!("{label}: refused {src:?}");
+                };
+                let got: Vec<(&str, &str, usize)> = ws
+                    .entries
+                    .iter()
+                    .map(|e| (e.name.as_str(), e.value.as_str(), e.line))
+                    .collect();
+                assert_eq!(
+                    got,
+                    [("a", "1.0.0", 5), ("b", "^2.0.0", 6), ("c", "3.0.0", 8)],
+                    "{label}, trailing break {:?}",
+                    !trailing.is_empty()
+                );
+            }
+        }
+    }
+
+    /// A refusal names the line a reader of the file sees, whatever break the
+    /// file was saved with; a CRLF counts once, not twice.
+    #[test]
+    fn a_refusal_names_the_line_under_every_line_break() {
+        for (label, sep) in [("LF", "\n"), ("CRLF", "\r\n"), ("CR", "\r")] {
+            let src = ["packages:", "  - .", "overrides:", "  a: [1.0.0]"].join(sep);
+            match pnpm_ws::parse(&src) {
+                Ok(_) => panic!("{label}: a flow value was read, not refused"),
+                Err(e) => assert_eq!(e.line, 4, "{label}: {}", e.why),
+            }
+        }
+    }
+
+    /// The label grammar is SemVer's, on both sides: an identifier is
+    /// `[0-9A-Za-z-]`, never empty, and a numeric one has no leading zero.
+    #[test]
+    fn a_version_label_is_held_to_the_semver_grammar() {
+        for req in [
+            "1.2.3-",
+            "1.2.3+",
+            "1.2.3-a..b",
+            "1.2.3-.a",
+            "1.2.3-a.",
+            "1.2.3-01",
+            "1.2.3+a+b",
+            "1.2.3-a b",
+            "1.2.3-a|b",
+            "1.2.3-a>b",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "1.2.3-rc.1 || 2.0.0",
+        ] {
+            assert!(!is_exact_npm(req), "{req:?} must not read as exact");
+            assert!(
+                !is_exact_cargo(&format!("={req}")),
+                "={req:?} must not read as exact"
+            );
+        }
+        for req in [
+            "0.0.0",
+            "10.20.30",
+            "1.2.3-0",
+            "1.2.3-0a",
+            "1.2.3-x-y-z.--",
+            "1.2.3-alpha.1.beta",
+            "1.2.3+001",
+            "1.2.3-rc.1+build.01-x",
+        ] {
+            assert!(is_exact_npm(req), "{req:?} must read as exact");
+            assert!(
+                is_exact_cargo(&format!("={req}")),
+                "={req:?} must read as exact"
+            );
+        }
+    }
+
+    /// Every Cargo config beside a walked directory is read — the legacy
+    /// `config` name, and one below the root — and its `[patch]` is ruled by
+    /// the manifest's rules: an exact or tagged patch passes, a moving one
+    /// fails, and a patch source that is not a table is unreadable.
+    #[test]
+    fn every_cargo_config_patch_is_ruled_like_a_manifest_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write_npm(dir.path());
+        write(
+            &dir.path().join(".cargo").join("config"),
+            "[patch.crates-io]\na = \"1.0\"\nok = { git = \"https://x.test/ok\", tag = \"v1.0.0\" }\n",
+        );
+        write(
+            &dir.path().join("sub").join(".cargo").join("config.toml"),
+            "[build]\nincremental = false\n[alias]\ndependencies = \"tree\"\n[patch]\nbroken = 1\n[patch.crates-io]\nb = { git = \"https://x.test/b\", rev = \"main\" }\nc = \"=1.0.0\"\n",
+        );
+
+        let v = sweep(dir.path());
+        let got: Vec<(String, &str, &str)> = v
+            .iter()
+            .map(|x| {
+                (
+                    x.file.display().to_string(),
+                    x.table.as_str(),
+                    x.dep.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (".cargo/config".into(), "patch.crates-io", "a"),
+                ("sub/.cargo/config.toml".into(), "patch.broken", "<table>"),
+                ("sub/.cargo/config.toml".into(), "patch.crates-io", "b"),
+            ],
+            "{v:?}"
+        );
+        assert!(matches!(v[0].reason, Reason::NotExact(_)));
+        assert!(matches!(v[1].reason, Reason::Unreadable(_)));
+        assert!(matches!(v[2].reason, Reason::NotExact(_)));
+    }
+
+    /// A config `paths` override names directories, pinned by their bytes as
+    /// a `path` dependency is; a `paths` or `patch` Cargo could not read is
+    /// reported, and an unparsable config is refused like a manifest.
+    #[test]
+    fn a_cargo_config_paths_override_and_bad_shapes() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write_npm(dir.path());
+        write(
+            &dir.path().join(".cargo").join("config.toml"),
+            "paths = [\"../uuid\"]\n",
+        );
+        assert_eq!(sweep(dir.path()), vec![]);
+
+        for src in [
+            "paths = \"../uuid\"\n",
+            "paths = [1]\n",
+            "patch = 1\n",
+            "[patch\n",
+        ] {
+            write(&dir.path().join(".cargo").join("config.toml"), src);
+            let v = sweep(dir.path());
+            assert_eq!(v.len(), 1, "{src:?}: {v:?}");
+            assert!(
+                matches!(v[0].reason, Reason::Unreadable(_)),
+                "{src:?}: {v:?}"
+            );
+        }
+    }
+
+    /// DL-407 item 4: `workspace:^` and `workspace:~` become a caret or tilde
+    /// RANGE on publish, so they fail like one; `workspace:*`, the bare
+    /// `workspace:` pnpm reads as `*`, and an exact `workspace:X.Y.Z` all
+    /// publish as one version and pass.
+    #[test]
+    fn a_workspace_range_is_refused_and_workspace_star_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo(dir.path());
+        write(
+            &dir.path().join("package.json"),
+            "{\"dependencies\": {\"a\": \"workspace:*\", \"b\": \"workspace:\", \"c\": \"workspace:1.2.3\", \"d\": \"workspace:^\", \"e\": \"workspace:~\", \"f\": \"workspace:^1.2.3\", \"g\": \"workspace:>=1.0.0\"},\n \"pnpm\": {\"overrides\": {\"h\": \"workspace:^\", \"i\": \"workspace:*\"}}}\n",
+        );
+
+        let v = sweep(dir.path());
+        let got: Vec<(&str, &str)> = v
+            .iter()
+            .map(|x| (x.dep.as_str(), x.table.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("d", "dependencies"),
+                ("e", "dependencies"),
+                ("f", "dependencies"),
+                ("g", "dependencies"),
+                ("h", "pnpm.overrides"),
+            ],
+            "{v:?}"
+        );
+        assert_eq!(v[0].reason, Reason::NotExact("workspace:^".into()));
+        assert_eq!(v[1].reason, Reason::NotExact("workspace:~".into()));
     }
 
     // ---------------------------------------------------------------- the walk
@@ -1383,9 +3005,29 @@ mod tests {
     /// depending on which rows this repository happens to carry.
     const LOOSE: Exemption = Exemption {
         file: "Cargo.toml",
+        table: "workspace.dependencies",
         dep: "loose",
+        req: "0.9.3",
         why: "synthetic",
     };
+
+    /// A row excuses the requirement it recorded and no looser one: an entry
+    /// widened after the row was written is reported, and the row goes stale.
+    #[test]
+    fn an_exemption_does_not_excuse_a_loosened_requirement() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[workspace.dependencies]\nloose = \"*\"\n",
+        );
+        write_npm(dir.path());
+
+        let v = sweep_with(dir.path(), &[LOOSE]);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(v[0].reason, Reason::NotExact("*".into()));
+        assert_eq!(v[1].reason, Reason::StaleExemption("synthetic"));
+        assert!(check_with(dir.path(), &[LOOSE]).is_err());
+    }
 
     /// An exemption excuses its own entry and nothing else.
     #[test]
@@ -1461,28 +3103,39 @@ mod tests {
     #[test]
     fn every_exemption_names_a_live_entry_in_this_repository() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let cargo = manifests(root, "Cargo.toml").unwrap();
-        let npm = manifests(root, "package.json").unwrap();
-        let raw = {
-            let mut out = Vec::new();
-            for m in &cargo {
-                out.extend(scan_cargo(root, m).unwrap());
-            }
-            for m in &npm {
-                out.extend(scan_npm(root, m).unwrap());
-            }
-            out
-        };
+        let raw = sweep(root);
         for ex in EXEMPT {
             assert!(
-                raw.iter().any(|v| v.file == Path::new(ex.file)
-                    && v.dep == ex.dep
-                    && matches!(v.reason, Reason::NotExact(_))),
-                "EXEMPT names {}:{} which is not a live range — delete the row",
+                raw.iter().any(|v| ex.excuses(v)),
+                "EXEMPT names {}:[{}] {} = {:?}, which is not a live range — delete the row",
                 ex.file,
-                ex.dep
+                ex.table,
+                ex.dep,
+                ex.req
             );
         }
+    }
+
+    /// The positive control on the workspace reader: this repository's own
+    /// `pnpm-workspace.yaml` is READ, not merely parsed without error — a reader
+    /// that saw no entries would also report it clean.
+    #[test]
+    fn reads_this_repositorys_workspace_overrides() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let src = std::fs::read_to_string(root.join("app").join(PNPM_WORKSPACE)).unwrap();
+        let Ok(ws) = pnpm_ws::parse(&src) else {
+            panic!("app/{PNPM_WORKSPACE} must be readable");
+        };
+        let names: Vec<(&str, &str)> = ws
+            .entries
+            .iter()
+            .map(|e| (e.table.as_str(), e.name.as_str()))
+            .collect();
+        assert!(
+            names.contains(&("overrides", "@ai-sdk/provider-utils")),
+            "{names:?}"
+        );
+        assert!(ws.entries.iter().all(|e| is_exact_npm(&e.value)));
     }
 
     /// The gate is GREEN on this repository. The load-bearing assertion: it is
@@ -1499,7 +3152,15 @@ mod tests {
     fn sweep_with(root: &Path, exempt: &[Exemption]) -> Vec<Violation> {
         let cargo = manifests(root, "Cargo.toml").unwrap();
         let npm = manifests(root, "package.json").unwrap();
-        apply_exemptions(scan(root, &cargo, &npm, exempt).unwrap(), exempt)
+        let pnpm = manifests(root, PNPM_WORKSPACE).unwrap();
+        let configs = cargo_configs(root).unwrap();
+        let sets = Manifests {
+            cargo: &cargo,
+            configs: &configs,
+            npm: &npm,
+            pnpm: &pnpm,
+        };
+        apply_exemptions(scan(root, sets, exempt).unwrap(), exempt)
     }
 
     /// The sweep with NO exemptions. [`EXEMPT`] names entries of THIS

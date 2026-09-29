@@ -14,8 +14,6 @@ import {
   type WireErrorBody,
 } from "@/lib/hylla";
 import * as React from "react";
-import { guardTrust } from "../trust/gate";
-import { TrustDialog } from "../trust/TrustDialog";
 
 /** Trailing path segment → artifact id (basename); trailing slashes stripped. */
 function basename(p: string): string {
@@ -67,7 +65,10 @@ export function splitRefusal(message: string): {
   return { headline, sections, lineCount };
 }
 
-/** Each section's heading as a line of its own, its items as a list. */
+/**
+ * Each section's heading as a line of its own, its items as a list. A line
+ * with no items under it heads nothing, so it reads as a plain sentence.
+ */
 function RefusalSections({
   sections,
 }: {
@@ -78,7 +79,10 @@ function RefusalSections({
       {sections.map((s, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: sections are positional and never reordered.
         <div key={i} className="mt-2">
-          {s.heading && (
+          {s.heading && s.items.length === 0 && (
+            <div data-testid="ingest-error-line">{withCode(s.heading)}</div>
+          )}
+          {s.heading && s.items.length > 0 && (
             // A div: the alert's `p` spacing would part a heading from its items.
             <div className="font-semibold" data-testid="ingest-error-heading">
               {withCode(s.heading)}
@@ -196,18 +200,45 @@ function LeftOut({
   );
 }
 
+/** `45 s`, `12 min`, `1 h 30 min` — whole units, largest first. */
+export function spokenDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const parts = [
+    h > 0 ? `${h} h` : "",
+    m > 0 ? `${m} min` : "",
+    s > 0 && h === 0 ? `${s} s` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" ") : "0 s";
+}
+
+/** Longest wait a browser timer holds; the backend refuses above it. */
+export const MAX_WAIT_MS = 2_147_483_647;
+
+/** The CLI line that raises the wait, never past the ceiling; null at it. */
+export function raiseWaitCommand(waitMs: number): string | null {
+  if (waitMs >= MAX_WAIT_MS) return null;
+  const next = Math.min(waitMs * 2, MAX_WAIT_MS);
+  return `hylla settings set ingest.wait '{"timeout_ms": ${next}}'`;
+}
+
 /** The typed refusals the ignore list can fix. */
 function ignoreFixes(body: WireErrorBody | undefined): boolean {
   return Boolean(body?.unparseable || body?.type_does_not_cover);
 }
 
 /**
- * Trust-gated ingest affordance (DL-26 R3; DL-383 item 3). A path, the
- * artifact TYPE and the PROMPT SET — both required, both start empty, the set
- * filled only from the user's saved choice for the chosen type — and an
- * optional ignore list for this call. The trust check runs BEFORE any ingest
- * call. A refusal renders as a short alert: its first line, then the detail
- * lines, folded when long.
+ * The ingest form (DL-383 item 3). A path, the artifact TYPE and the PROMPT
+ * SET — both required, both start empty, the set filled only from the user's
+ * saved choice for the chosen type — and an optional ignore list for this
+ * call.
+ *
+ * No trust gate: ingest assumes its input is trusted, and the form SAYS so,
+ * because the warning is the only control at the point of use (DL-250). A
+ * refusal renders as a short alert: its first line, then the detail lines,
+ * folded when long.
  */
 export function IngestLauncher({
   client: injected,
@@ -229,6 +260,16 @@ export function IngestLauncher({
   const [status, setStatus] = React.useState<string | null>(null);
   const [notRead, setNotRead] = React.useState<NotRead | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [startedAt, setStartedAt] = React.useState(0);
+  const [now, setNow] = React.useState(0);
+  const [gaveUpAfter, setGaveUpAfter] = React.useState<number | null>(null);
+
+  // The backend reports no phases, so elapsed time is the honest progress.
+  React.useEffect(() => {
+    if (!busy) return;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [busy]);
   const ignoreId = React.useId();
   const ignoreHintId = React.useId();
 
@@ -276,53 +317,53 @@ export function IngestLauncher({
     async (e: React.FormEvent) => {
       e.preventDefault();
       const path = repo.trim();
-      if (!path || !type || !promptSet) return;
+      if (!path || !type || !promptSet || !choices) return;
       setError(null);
       setStatus(null);
       setNotRead(null);
+      setGaveUpAfter(null);
       const patterns = ignore
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean);
-      await guardTrust({
-        client,
-        path,
-        kind: "repo",
-        warnings: [],
-        run: async () => {
-          setBusy(true);
-          try {
-            const summary = await client.ingestStart({
-              repo: path,
-              artifact: { artifact_id: basename(path), branch: "main" },
-              version: "0.0.0",
-              artifact_type: type,
-              prompt_profile: promptSet,
-              ignore: patterns,
-            });
-            setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
-            setNotRead(summary.not_read);
-          } catch (err) {
-            const body = err instanceof HyllaClientError ? err.body : undefined;
-            if (ignoreFixes(body)) setIgnoreOpen(true);
-            setError(
-              body?.error ?? (err instanceof Error ? err.message : String(err)),
-            );
-          } finally {
-            setBusy(false);
-          }
-        },
-        onDeny: () =>
-          setError(`Ingest denied — ${path} is not a trusted location.`),
-        onError: (message) => setError(message),
-      });
+      const start = Date.now();
+      setStartedAt(start);
+      setNow(start);
+      setBusy(true);
+      try {
+        const summary = await client.ingestStart(
+          {
+            repo: path,
+            artifact: { artifact_id: basename(path), branch: "main" },
+            version: "0.0.0",
+            artifact_type: type,
+            prompt_profile: promptSet,
+            ignore: patterns,
+          },
+          choices.wait_timeout_ms,
+        );
+        setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
+        setNotRead(summary.not_read);
+      } catch (err) {
+        if (err instanceof HyllaClientError && err.timeoutMs !== undefined) {
+          setGaveUpAfter(err.timeoutMs);
+          return;
+        }
+        const body = err instanceof HyllaClientError ? err.body : undefined;
+        if (ignoreFixes(body)) setIgnoreOpen(true);
+        setError(
+          body?.error ?? (err instanceof Error ? err.message : String(err)),
+        );
+      } finally {
+        setBusy(false);
+      }
     },
-    [client, repo, type, promptSet, ignore],
+    [client, repo, type, promptSet, ignore, choices],
   );
 
   const refusal = error ? splitRefusal(error) : null;
   const selectClass =
-    "h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <div className="fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 rounded-lg border bg-card p-2 shadow-sm">
@@ -348,9 +389,22 @@ export function IngestLauncher({
             Ingest
           </Button>
         </div>
-        <div className="flex gap-2">
-          <label className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium">
-            Type
+        <details
+          className="text-xs text-amber-700 dark:text-amber-400"
+          data-testid="ingest-untrusted-warning"
+        >
+          <summary className="cursor-pointer select-none font-medium">
+            Do not ingest untrusted code.
+          </summary>
+          <p className="mt-1">
+            Ingest starts language servers, and they run code from the repo.
+          </p>
+        </details>
+        {/* Name above select, and the pair wraps: in a docked pane a name
+            beside its select left the select too narrow to show its value. */}
+        <div className="flex flex-wrap gap-2">
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium">
+            <span>Type</span>
             <select
               value={type}
               onChange={(e) => {
@@ -373,8 +427,8 @@ export function IngestLauncher({
               ))}
             </select>
           </label>
-          <label className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium">
-            <span className="shrink-0">Prompt set</span>
+          <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium">
+            <span>Prompt set</span>
             <select
               value={promptSet}
               onChange={(e) => {
@@ -439,6 +493,52 @@ export function IngestLauncher({
           </label>
         </details>
       </form>
+      {busy && choices && (
+        <div
+          className="rounded-md bg-muted px-2 py-1 text-xs"
+          data-testid="ingest-progress"
+        >
+          <p role="status">Ingesting…</p>
+          {/* Outside the live region: a per-second count would be read aloud every second. */}
+          <p data-testid="ingest-elapsed">
+            {spokenDuration(now - startedAt)} so far
+          </p>
+          <p className="text-muted-foreground">
+            Waits up to {spokenDuration(choices.wait_timeout_ms)}.
+          </p>
+        </div>
+      )}
+      {gaveUpAfter !== null && (
+        <Alert data-tone="warning" data-testid="ingest-timeout">
+          <AlertTitle>Stopped waiting</AlertTitle>
+          <AlertDescription>
+            <p data-testid="ingest-timeout-headline">
+              No answer after {spokenDuration(gaveUpAfter)}.
+            </p>
+            <ul className="list-disc pl-4">
+              <li>The ingest may still be running.</li>
+              <li>Check the artifact list before you ingest again.</li>
+            </ul>
+            <details className="mt-1">
+              <summary className="cursor-pointer">How to wait longer</summary>
+              {raiseWaitCommand(gaveUpAfter) === null ? (
+                <p className="mt-1">This is already the longest wait.</p>
+              ) : (
+                <>
+                  <p className="mt-1">
+                    The wait is the{" "}
+                    <code className="font-mono">ingest.wait</code> setting. To
+                    raise it:
+                  </p>
+                  <code className="block break-words font-mono">
+                    {raiseWaitCommand(gaveUpAfter)}
+                  </code>
+                </>
+              )}
+            </details>
+          </AlertDescription>
+        </Alert>
+      )}
       {status && (
         <div
           className="rounded-md bg-muted px-2 py-1 text-xs"
@@ -492,7 +592,6 @@ export function IngestLauncher({
           </AlertDescription>
         </Alert>
       )}
-      <TrustDialog client={client} onError={setError} />
     </div>
   );
 }

@@ -42,7 +42,7 @@ function stubbedRoot(): { root: string; bin: string } {
   );
   stub(
     "cargo",
-    'mkdir -p "$CARGO_TARGET_DIR/debug" && : > "$CARGO_TARGET_DIR/debug/terax" && chmod +x "$CARGO_TARGET_DIR/debug/terax"',
+    'mkdir -p "$CARGO_TARGET_DIR/debug" && : > "$CARGO_TARGET_DIR/debug/hylla-app" && chmod +x "$CARGO_TARGET_DIR/debug/hylla-app"',
   );
   return { root, bin };
 }

@@ -23,6 +23,8 @@ export type AgentSession = {
   startedAt: number;
   lastActivityAt: number;
   attentionSince: number | null;
+  /** This wait for the person was already a notice; set until the state changes. */
+  attentionNoticed?: boolean;
 };
 
 export type AgentNotification = {
@@ -34,9 +36,19 @@ export type AgentNotification = {
   kind: NotificationKind;
   at: number;
   read: boolean;
+  /** What the row says, for a notice that is not about one agent. */
+  title?: string;
+  /** The board question a `question` row opens. */
+  questionId?: string;
 };
 
-export type NotificationKind = "attention" | "finished" | "error";
+/** `command`: a long command ended. `question`: a board question waits. */
+export type NotificationKind =
+  | "attention"
+  | "finished"
+  | "error"
+  | "command"
+  | "question";
 
 export type LocalAgentState = {
   agent: string;

@@ -66,7 +66,7 @@ export function SidebarDock({
         edge,
       )}
     >
-      <div key={active?.id ?? "none"} className="min-h-0 flex-1 terax-panel-in">
+      <div key={active?.id ?? "none"} className="min-h-0 flex-1 hylla-panel-in">
         {active ? active.render(ctx) : null}
       </div>
       {footer}

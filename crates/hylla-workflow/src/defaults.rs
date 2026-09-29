@@ -14,10 +14,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_settings::{
-    BodySeed, ComponentSeed, Description, DescriptionError, ProfileName, ProfileNameError,
-    ProfileSeed, SettingsDb, SettingsError, SkippedBody, SkippedProfile,
+    BodySeed, COMPOSITE_SEED_SET, ComponentSeed, Description, DescriptionError, ProfileName,
+    ProfileNameError, ProfileSeed, SettingsDb, SettingsError, ShippedDifference, SkippedBody,
+    SkippedProfile, kept_edit_warning, shipped_row_id,
 };
 use serde::Deserialize;
+use serde_json::Value as Json;
 use thiserror::Error;
 
 use crate::DEFINITION_SCHEMA_VERSION;
@@ -402,22 +404,84 @@ pub async fn seed_shipped_defaults(db: &SettingsDb) -> Result<SeedReport, SeedEr
             report.definitions_inserted += 1;
         }
     }
-    let rows = composites
-        .defs()
-        .map(|c| Ok((c.name.clone(), serde_json::to_value(c)?)))
-        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    let rows = composite_rows(&composites)?;
     let seeded = db.composite_seed_shipped(&rows).await?;
     for name in &seeded.edited_kept {
         tracing::warn!(
-            composite = %name,
-            "stored composite differs from the shipped one and was kept as edited; \
-             a newer shipped body is available"
+            "{}",
+            kept_edit_warning(&shipped_row_id(COMPOSITE_SEED_SET, name))
         );
     }
     report.composites_inserted = seeded.inserted;
     report.composites_updated = seeded.updated;
     report.composites_newer_shipped = seeded.edited_kept;
     Ok(report)
+}
+
+/// The shipped composites as the `(name, body)` rows the store holds.
+fn composite_rows(library: &CompositeLibrary) -> Result<Vec<(String, Json)>, SeedError> {
+    Ok(library
+        .defs()
+        .map(|c| Ok((c.name.clone(), serde_json::to_value(c)?)))
+        .collect::<Result<Vec<_>, serde_json::Error>>()?)
+}
+
+/// Why [`reset_to_shipped`] refused. Transparent, so a refusal reads as its cause's own sentence
+/// once: a reset writes one row, and "a seed write" would name the wrong act.
+#[derive(Debug, Error)]
+pub enum ResetError {
+    /// The store refused, [`SettingsError::NotShipped`] included.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// A shipped asset this build carries is malformed.
+    #[error(transparent)]
+    Shipped(SeedError),
+}
+
+impl From<SeedError> for ResetError {
+    fn from(e: SeedError) -> Self {
+        match e {
+            SeedError::Settings(e) => Self::Settings(e),
+            other => Self::Shipped(other),
+        }
+    }
+}
+
+/// Every seeded row — language server, harness profile, agent route, composite — whose stored
+/// body is not what this release ships, each with both sides. A row the user removed is not
+/// listed.
+///
+/// # Errors
+/// A malformed shipped asset, or [`SeedError::Settings`].
+pub async fn shipped_differences(db: &SettingsDb) -> Result<Vec<ShippedDifference>, SeedError> {
+    let mut out = db.shipped_differences().await?;
+    let rows = composite_rows(&CompositeLibrary::shipped()?)?;
+    out.extend(db.composite_shipped_differences(&rows).await?);
+    Ok(out)
+}
+
+/// Resets the seeded row `id` (`<set>/<key>`, as [`shipped_differences`] names it) to what this
+/// release ships, bringing it back if the user removed it. The shipped hash is recorded with it,
+/// so the row follows the next release instead of reading as an edit.
+///
+/// # Errors
+/// [`ResetError::Settings`] carrying [`SettingsError::NotShipped`] for a row this release ships
+/// no default for, or the write's own failure; [`ResetError::Shipped`] for a malformed shipped
+/// asset.
+pub async fn reset_to_shipped(db: &SettingsDb, id: &str) -> Result<(), ResetError> {
+    match id.split_once('/') {
+        Some((COMPOSITE_SEED_SET, name)) => {
+            let rows = composite_rows(&CompositeLibrary::shipped().map_err(SeedError::from)?)?;
+            let (_, body) = rows
+                .iter()
+                .find(|(n, _)| n == name)
+                .ok_or_else(|| SettingsError::NotShipped { id: id.to_owned() })?;
+            db.composite_reset_to_shipped(name, body).await?;
+        }
+        _ => db.reset_to_shipped(id).await?,
+    }
+    tracing::info!(row = %id, "reset to the shipped default");
+    Ok(())
 }
 
 /// Every agent step's prompt key in `graph`, at any depth.

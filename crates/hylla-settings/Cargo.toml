@@ -34,4 +34,3 @@ focaccia = "=2.0.0"
 # The unit-rule oracle parses real samples with the grammar ingest uses.
 bage = { workspace = true }
 tempfile = { workspace = true }
-pretty_assertions = { workspace = true }

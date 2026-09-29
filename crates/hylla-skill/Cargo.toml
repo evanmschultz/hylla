@@ -14,15 +14,12 @@ hylla-storage = { path = "../hylla-storage" }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 hylla-test-support = { path = "../hylla-test-support" }
-tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 
 [lints]

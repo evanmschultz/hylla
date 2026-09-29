@@ -15,7 +15,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IngestLauncher } from "./GraphPage";
-import { splitRefusal } from "./IngestLauncher";
+import {
+  MAX_WAIT_MS,
+  raiseWaitCommand,
+  splitRefusal,
+  spokenDuration,
+} from "./IngestLauncher";
 
 afterEach(cleanup);
 
@@ -48,12 +53,18 @@ const CHOICES: IngestChoices = {
     { name: "default", description: null, serves: ["code", "ebook"] },
     { name: "rust-project", description: null, serves: ["code"] },
   ],
+  wait_timeout_ms: 1_800_000,
 };
 
 function clientWith(ingestStart: HyllaClient["ingestStart"]) {
   const ingestTypeDefaultSet = vi.fn(async () => undefined);
   const client = {
-    trustCheck: vi.fn(async () => "trusted" as const),
+    trustCheck: vi.fn(async () => {
+      throw new Error("ingest has no trust gate");
+    }),
+    trustSet: vi.fn(async () => {
+      throw new Error("ingest has no trust gate");
+    }),
     ingestChoices: vi.fn(async () => CHOICES),
     ingestTypeDefaultSet,
     ingestStart,
@@ -87,6 +98,35 @@ async function choose(testId: string, value: string) {
 }
 
 describe("IngestLauncher", () => {
+  it("says not to ingest untrusted code, with the reason one click away", async () => {
+    const { client } = clientWith(vi.fn() as never);
+    await renderLauncher(client);
+    const warning = screen.getByTestId("ingest-untrusted-warning");
+    expect(warning.querySelector("summary")?.textContent).toBe(
+      "Do not ingest untrusted code.",
+    );
+    expect(warning.hasAttribute("open")).toBe(false);
+    expect(warning.textContent).toContain("run code from the repo");
+  });
+
+  it("ingests with no trust check and no trust dialog", async () => {
+    const ingestStart = vi.fn(async () => ({
+      nodes_written: 3,
+      not_read: { groups: [] },
+    }));
+    const { client } = clientWith(ingestStart as never);
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/never-trusted");
+    expect(ingestStart).toHaveBeenCalledTimes(1);
+    expect(client.trustCheck).not.toHaveBeenCalled();
+    expect(client.trustSet).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("ingest-status").textContent).toContain(
+      "Ingested 3 nodes from /work/never-trusted.",
+    );
+  });
+
   it("starts with nothing chosen and cannot ingest until both are", async () => {
     const ingestStart = vi.fn(async () => ({ nodes_written: 3 }));
     const { client } = clientWith(ingestStart as never);
@@ -125,6 +165,7 @@ describe("IngestLauncher", () => {
         prompt_profile: "rust-project",
         ignore: [],
       }),
+      CHOICES.wait_timeout_ms,
     );
 
     // Nothing saved for ebook: the field stays empty rather than picking one.
@@ -186,6 +227,7 @@ describe("IngestLauncher", () => {
     await ingest("/work/julia");
     expect(ingestStart).toHaveBeenCalledWith(
       expect.objectContaining({ ignore: ["*.jl", "LICENSE"] }),
+      CHOICES.wait_timeout_ms,
     );
   });
 
@@ -332,6 +374,86 @@ describe("IngestLauncher", () => {
     ).toBe(true);
   });
 
+  it("waits the declared time and counts up while the ingest runs", async () => {
+    vi.useFakeTimers();
+    try {
+      let land: (v: unknown) => void = () => {};
+      const ingestStart = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            land = resolve;
+          }),
+      );
+      const { client } = clientWith(ingestStart as never);
+      await renderLauncher(client);
+      await choose("ingest-type", "code");
+      await ingest("/work/slow");
+
+      expect(ingestStart).toHaveBeenCalledWith(
+        expect.objectContaining({ repo: "/work/slow" }),
+        1_800_000,
+      );
+      const progress = screen.getByTestId("ingest-progress");
+      expect(within(progress).getByRole("status").textContent).toBe(
+        "Ingesting…",
+      );
+      expect(progress.textContent).toContain("Waits up to 30 min.");
+      expect(screen.getByTestId("ingest-elapsed").textContent).toBe(
+        "0 s so far",
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(screen.getByTestId("ingest-elapsed").textContent).toBe(
+        "12 s so far",
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      await act(async () => {
+        land({ nodes_written: 5, not_read: { groups: [] } });
+      });
+      expect(screen.queryByTestId("ingest-progress")).toBeNull();
+      expect(screen.getByTestId("ingest-status").textContent).toContain(
+        "Ingested 5 nodes from /work/slow.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a wait that runs out says the ingest may still be running, not that it was blocked", async () => {
+    const { client } = clientWith(
+      vi.fn(async () => {
+        throw new HyllaClientError(
+          "network",
+          "request to /ingest timed out after 2000ms",
+          { timeoutMs: 2000 },
+        );
+      }) as never,
+    );
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/slow");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-testid")).toBe("ingest-timeout");
+    expect(alert.getAttribute("data-tone")).toBe("warning");
+    expect(alert.textContent).toContain("Stopped waiting");
+    expect(
+      within(alert).getByTestId("ingest-timeout-headline").textContent,
+    ).toBe("No answer after 2 s.");
+    expect(alert.textContent).toContain("The ingest may still be running.");
+    expect(alert.textContent).not.toContain("Ingest blocked");
+    expect(alert.textContent).not.toContain("timed out after");
+    const how = alert.querySelector("details") as HTMLDetailsElement;
+    expect(how.open).toBe(false);
+    expect(how.textContent).toContain(
+      `hylla settings set ingest.wait '{"timeout_ms": 4000}'`,
+    );
+    expect(screen.queryByTestId("ingest-progress")).toBeNull();
+  });
+
   it("shows a missing language server as an alert naming the language and install hint", async () => {
     const { client } = clientWith(
       vi.fn(async () => {
@@ -347,6 +469,30 @@ describe("IngestLauncher", () => {
     expect(alert.textContent).toContain("rust code needs a language server");
     expect(alert.textContent).toContain(INSTALL_HINT);
     expect(within(alert).getByText(INSTALL_HINT).tagName).toBe("CODE");
+  });
+});
+
+describe("spokenDuration", () => {
+  it("says whole units, largest first", () => {
+    expect(spokenDuration(0)).toBe("0 s");
+    expect(spokenDuration(2_000)).toBe("2 s");
+    expect(spokenDuration(65_000)).toBe("1 min 5 s");
+    expect(spokenDuration(1_800_000)).toBe("30 min");
+    expect(spokenDuration(5_400_000)).toBe("1 h 30 min");
+    expect(spokenDuration(3_600_000)).toBe("1 h");
+  });
+});
+
+describe("raiseWaitCommand", () => {
+  it("doubles, caps at the timer ceiling, and offers nothing at it", () => {
+    expect(raiseWaitCommand(2_000)).toBe(
+      `hylla settings set ingest.wait '{"timeout_ms": 4000}'`,
+    );
+    expect(raiseWaitCommand(MAX_WAIT_MS - 1)).toBe(
+      `hylla settings set ingest.wait '{"timeout_ms": ${MAX_WAIT_MS}}'`,
+    );
+    expect(raiseWaitCommand(MAX_WAIT_MS)).toBeNull();
+    expect(MAX_WAIT_MS).toBe(2_147_483_647);
   });
 });
 
@@ -405,5 +551,29 @@ describe("refusal headings", () => {
     const items = [...alert.querySelectorAll("li")].map((li) => li.textContent);
     expect(items).not.toContain("Not read: 1 file.");
     expect(items).toContain("As dependency data: 1 file: Cargo.lock.");
+  });
+
+  it("renders a line that heads no items as a plain line", async () => {
+    const message =
+      "Hylla cannot parse 1 file. Nothing was ingested.\n- .jl: 1 file\nOr split them as plain text: declare `plain_text` on this call.\nNot read: 1 file.\n- Dot paths: 1 file: `.config/tool.jl`.";
+    const { client } = clientWith(
+      vi.fn(async () => {
+        throw new HyllaClientError("tauri", message);
+      }) as never,
+    );
+    await renderLauncher(client);
+    await choose("ingest-type", "code");
+    await ingest("/work/julia");
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert)
+        .getAllByTestId("ingest-error-heading")
+        .map((h) => h.textContent),
+    ).toEqual(["Not read: 1 file."]);
+    const lines = within(alert).getAllByTestId("ingest-error-line");
+    expect(lines.map((l) => l.textContent)).toEqual([
+      "Or split them as plain text: declare plain_text on this call.",
+    ]);
+    expect(lines[0].className).not.toContain("font-semibold");
   });
 });

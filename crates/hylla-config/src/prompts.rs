@@ -67,6 +67,11 @@ use crate::provenance::Resolved;
 /// `doc.File`/`doc.Section` are the markdown spine — the runner builds them for
 /// `Lang::Markdown` alone — so they take markdown's own kinds. The paged spine
 /// (`doc.Doc`/`doc.Page`/`doc.Chunk`) is what a paper ingests as.
+///
+/// The text routes a declared file rule picks (DL-386) — the opt-in
+/// plain-text split, `.jsonl` and an env template — each take a file kind
+/// and a piece kind of their own, since a size-cut chunk, a JSON record and a
+/// documented variable ask different things of a summary.
 pub const PROMPT_TAXONOMY_DEFAULTS_TOML: &str = r#"
 [prompts]
 node_types = [
@@ -146,6 +151,13 @@ node_types = [
   { raw = "doc.Chunk", semantic = "paper_chunk", required = [{ action = "summarize", key = "paper.chunk" }] },
   { raw = "doc.Page", semantic = "paper_page", required = [{ action = "summarize", key = "paper.page" }] },
   { raw = "doc.Doc", semantic = "paper", required = [{ action = "summarize", key = "paper.paper" }] },
+
+  { raw = "plain-text.File", semantic = "plain_text_file", required = [{ action = "summarize", key = "plain-text.file" }] },
+  { raw = "plain-text.Chunk", semantic = "plain_text_chunk", required = [{ action = "summarize", key = "plain-text.chunk" }] },
+  { raw = "jsonl.File", semantic = "jsonl_file", required = [{ action = "summarize", key = "jsonl.file" }] },
+  { raw = "jsonl.Record", semantic = "jsonl_record", required = [{ action = "summarize", key = "jsonl.record" }] },
+  { raw = "dotenv.File", semantic = "env_template", required = [{ action = "summarize", key = "dotenv.file" }] },
+  { raw = "dotenv.Variable", semantic = "env_variable", required = [{ action = "summarize", key = "dotenv.variable" }] },
 ]
 "#;
 

@@ -86,6 +86,12 @@ pub(crate) enum IngestToolError {
     /// via `Cascade::resolve_optional` and is not an error at all).
     #[error(transparent)]
     Config(#[from] hylla_config::ConfigError),
+    /// A declared `doc.pdf_gate` cap does not fit this platform's widths.
+    #[error(transparent)]
+    PdfGateCaps(#[from] hylla_doc::PdfGateCapsError),
+    /// The settings.db rows declaring the `doc.pdf_gate` caps could not be read.
+    #[error("read the declared doc.pdf_gate caps from settings.db: {0}")]
+    PdfGateDeclaration(#[source] hylla_settings::SettingsError),
     /// A storage read (`get_artifact`, for the auto ingest-count snapshot) or
     /// the write-once snapshot↔version mapping record failed.
     #[error(transparent)]
@@ -184,6 +190,14 @@ pub(crate) enum IngestToolError {
     /// Raised before any snapshot is derived, so the corpus is untouched.
     #[error(transparent)]
     SplitSizeAboveModelCap(#[from] hylla_ingest::SplitSizeError),
+    /// Neither the call nor the host named where blobs go. Refused rather than
+    /// falling back to a path under the process's working directory, which is
+    /// whatever checkout the server happens to run from.
+    #[error(
+        "hylla_ingest has nowhere to store blobs: pass `blob_root`, or run a server whose host \
+         resolved its data dir. Nothing was ingested."
+    )]
+    BlobRootUndeclared,
 }
 
 /// Why the per-language unit declaration could not be handed to ingest.
@@ -246,17 +260,7 @@ pub async fn declared_language_servers(
         .filter_map(|decl| Some((decl.language().to_owned(), decl.root_markers()?.to_vec())))
         .collect();
     let servers = LanguageServers::new(declarations.items.into_iter().map(|decl| {
-        let candidates = decl
-            .candidates()
-            .iter()
-            .map(|c| ServerCandidate {
-                command: c.command.clone(),
-                args: c.args.clone(),
-                install_hint: c.install_hint.clone(),
-                initialization_options: c.initialization_options.clone(),
-                send_process_id: c.send_process_id,
-            })
-            .collect();
+        let candidates = decl.candidates().iter().map(server_candidate).collect();
         (decl.language().to_owned(), candidates)
     }))
     .with_language_requirements(requirements)
@@ -275,6 +279,44 @@ pub async fn declared_language_servers(
         Some(policy) => servers.with_session_pool_policy(session_pool_policy(&policy)),
         None => servers,
     })
+}
+
+/// One declared candidate as the one ingest launches. Every field is named on
+/// both sides, so a member either side adds fails to compile here.
+fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate {
+    let hylla_settings::LspCandidate {
+        command,
+        args,
+        install_hint,
+        initialization_options,
+        send_process_id,
+        experimental_capabilities,
+        ready_signals,
+        ready_failures,
+    } = declared;
+    ServerCandidate {
+        command: command.clone(),
+        args: args.clone(),
+        install_hint: install_hint.clone(),
+        initialization_options: initialization_options.clone(),
+        send_process_id: *send_process_id,
+        experimental_capabilities: experimental_capabilities.clone(),
+        ready_signals: ready_signals
+            .iter()
+            .map(|s| hylla_ingest::ReadySignal {
+                method: s.method.clone(),
+                when: s.when.clone(),
+            })
+            .collect(),
+        ready_failures: ready_failures
+            .iter()
+            .map(|f| hylla_ingest::ReadyFailure {
+                method: f.method.clone(),
+                when: f.when.clone(),
+                message_pointer: f.message_pointer.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// The declared pool policy as the one ingest observes.
@@ -322,15 +364,15 @@ pub fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_inge
         shutdown_timeout: ms(shutdown_timeout_ms),
         exit_deadline: ms(exit_deadline_ms),
         exit_poll: ms(exit_poll_ms),
-        // Placeholders. The handshake members belong to the SERVER and are
-        // declared per candidate, so `ServerCandidate::handshake` overwrites
-        // both before any session is configured; nothing reads what is set here.
+        // Placeholders. The handshake members and status notifications belong
+        // to the SERVER and are declared per candidate, so
+        // `ServerCandidate::handshake` overwrites all five before any session
+        // is configured; nothing reads what is set here.
         process_id: None,
         initialization_options: None,
-        // Server status extensions have no declaration surface yet, so none is
-        // sent and readiness is decided by probing alone.
         experimental_capabilities: None,
         ready_failures: Vec::new(),
+        ready_signals: Vec::new(),
         // No declared bound yet: bage's own default tail.
         stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }
@@ -394,7 +436,9 @@ impl From<IngestToolError> for rmcp::ErrorData {
             IngestToolError::PromptProfile(inner) if inner.is_declaration_refusal() => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
-            IngestToolError::PromptProfileUnresolvable { .. } | IngestToolError::CallIgnore(_) => {
+            IngestToolError::PromptProfileUnresolvable { .. }
+            | IngestToolError::CallIgnore(_)
+            | IngestToolError::BlobRootUndeclared => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             // A malformed stored row is fixed by rewriting it, and the message
@@ -435,6 +479,21 @@ impl From<IngestToolError> for rmcp::ErrorData {
                         message,
                         Some(typed_data("type_does_not_cover", refusal)),
                     );
+                }
+                IngestError::PlainTextNeedsSplitSize(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("plain_text_needs_split_size", refusal)),
+                    );
+                }
+                // The file, the ignore list or the declared size fixes each of
+                // these, and every message names the file and the fix.
+                IngestError::TextRoute(_)
+                | IngestError::Split(_)
+                | IngestError::Build(hylla_ingest::RunFileError::DocLoad(
+                    hylla_ingest::builder::docload::DocLoadBuildError::Chunk { .. },
+                )) => {
+                    return rmcp::ErrorData::invalid_params(message, None);
                 }
                 _ => {}
             }
@@ -770,9 +829,10 @@ pub enum IngestMode {
     Full,
     /// Structural + embeddings, no summaries.
     Embeddings,
-    /// Structural only — no vector rows. Content that is embedding-ELIGIBLE
-    /// still fails loud in the pipeline rather than publishing vector-less, so
-    /// this tier serves artifacts whose nodes carry no embeddable content.
+    /// Structural only: nodes and edges, NO embeddings and NO summaries.
+    /// Vector search cannot find the result by meaning, so every node and the
+    /// artifact carry `structural_only: true` and the output warns. Refused
+    /// over a graph that already holds embeddings or summaries.
     Structural,
 }
 
@@ -797,9 +857,9 @@ pub struct IngestParams {
     /// `snapshot_versions.version` column). A re-ingest lands a fresh committed
     /// band, so its mapping key never collides.
     pub version: String,
-    /// Root directory content-addressed doc blobs are stored under.
-    /// Defaults to `.hylla/blobs` (the same convention `hylla-cli`'s
-    /// `ingest` command uses) when omitted.
+    /// Root directory content-addressed doc blobs are stored under. Omitted =
+    /// the `blobs` dir under the data dir this server's host resolved, the
+    /// same root `hylla ingest` writes; never a path under the working dir.
     #[serde(default)]
     pub blob_root: Option<String>,
     /// Which ingest tiers to run. OMITTED means [`IngestMode::Full`] — a
@@ -866,7 +926,7 @@ const NOT_READ_FILES_NAMED: usize = 20;
 /// mirrors [`hylla_ingest::NotReadGroup`], with the file list folded.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NotReadGroupDto {
-    /// `never_ingested` (`.env`), `skip_list`, `hidden`, `build_surface` or
+    /// `never_ingested` (an env file), `skip_list`, `hidden`, `build_surface` or
     /// `dependency_data` (a lockfile).
     pub reason: &'static str,
     /// `true` when another reader ingests these files (`build_surface`,
@@ -1394,6 +1454,11 @@ pub struct IngestOutput {
     /// registry compares on. `None` means neither exists; never a profile this
     /// surface picked.
     pub prompt_profile: Option<String>,
+    /// Set only by a `structural` ingest: the warning that this graph has NO
+    /// embeddings and NO summaries, so vector search cannot find its nodes by
+    /// meaning. Every node it wrote, and the artifact, carry
+    /// `structural_only: true`. `None` on every embedding ingest.
+    pub structural_only: Option<String>,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -1464,6 +1529,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
+            structural_only: r.structural_only.map(|s| s.warning),
         }
     }
 }
@@ -1485,9 +1551,12 @@ impl HyllaServer {
                        ingested source. Ingest only trusted code. \
                        Every call names artifact_type and prompt_profile. A file Hylla cannot \
                        parse refuses the whole ingest before any write; leave it out with ignore. \
-                       Hylla does not check language project-config files such as tsconfig.json: \
-                       a malformed one neither fails this call nor appears in its result, and the \
-                       language server's own complaint about it is not relayed."
+                       Mode structural writes NO embeddings and NO summaries: vector search \
+                       cannot find its nodes, and every node and the artifact say \
+                       structural_only: true. Hylla does not check language project-config \
+                       files such as tsconfig.json: a malformed one neither fails this call nor \
+                       appears in its result, and the language server's own complaint about it \
+                       is not relayed."
     )]
     async fn hylla_ingest_tool(
         &self,
@@ -1543,6 +1612,7 @@ impl HyllaServer {
         // rejectable parse); a well-formed one records byte-identically to a CLI
         // ingest, so the `snapshot_versions.version` column stays one encoding.
         let version = Version::parse_semver(&params.version)?;
+        let blob_root = blob_root_for(params.blob_root, self.blob_root.as_ref())?;
 
         // Read BEFORE the first corpus read; the gate itself runs inside the
         // pipeline, after the walk and before the first write, on the kinds
@@ -1583,11 +1653,10 @@ impl HyllaServer {
         let snapshot = next_committed_snapshot(storage.as_ref(), &artifact).await?;
 
         let repo = Utf8PathBuf::from(params.repo);
-        let blob_root = params.blob_root.unwrap_or_else(|| ".hylla/blobs".into());
-        let blobs = FsBlobStore::new(Utf8PathBuf::from(blob_root));
+        let blobs = FsBlobStore::new(blob_root);
 
         let adapter = StorageAdapter(storage.clone());
-        let doc_loader = resolve_doc_loader()?;
+        let doc_loader = resolve_doc_loader(self.settings.as_ref()).await?;
         // Read per call, so a server declared after `serve` started is honoured.
         // A server built without settings.db holds no declarations to enforce.
         let language_servers = match &self.settings {
@@ -1623,14 +1692,27 @@ impl HyllaServer {
                 .with_call_ignore(call_ignore)
                 .with_skip_list(skip_list),
         );
-        // Withholding the embedder is what makes `structural` structural; the
-        // pipeline still fail-louds on eligible content rather than publishing
-        // it vector-less.
-        if let Some(runtime) = content_embedding {
-            pipeline = pipeline.with_content_embedding(runtime);
+        // Withholding the embedder AND declaring structural-only is what makes
+        // `structural` structural: eligible content publishes vector-less under
+        // a label on every node and the artifact, never unlabelled.
+        match content_embedding {
+            Some(runtime) => pipeline = pipeline.with_content_embedding(runtime),
+            None if params.mode == IngestMode::Structural => {
+                pipeline = pipeline.with_structural_only();
+            }
+            None => {}
         }
+        // The caller's release identity publishes in the SAME transaction as
+        // the graph head, so a refused mapping leaves no graph behind. Explicit
+        // semver only (DL-25 Q1: this surface has no auto-git path).
+        let mapping = SnapshotVersion {
+            snapshot,
+            version: Some(ReleaseStamp::semver(version)),
+            label: None,
+            git_hash: None,
+        };
         let report = pipeline
-            .ingest(&repo, artifact.clone(), snapshot)
+            .ingest_with_publication(&repo, artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(|err| match err {
                 IngestError::PlanRefused(refusal) => {
@@ -1641,23 +1723,6 @@ impl HyllaServer {
                 }
                 other => IngestToolError::from(other),
             })?;
-
-        // Record the caller's release identity write-once at the auto snapshot
-        // (mirrors the CLI's snapshot↔version mapping). A re-ingest lands a fresh
-        // committed band, so this key never collides on a repeat ingest.
-        storage
-            .record_snapshot_version(
-                &artifact,
-                &SnapshotVersion {
-                    snapshot,
-                    // Explicit-semver MCP ingest ⇒ SemverBitpack stamp (DL-25 Q1:
-                    // no auto-git path exists on this surface, so no GitOrdinal).
-                    version: Some(ReleaseStamp::semver(version)),
-                    label: None,
-                    git_hash: None,
-                },
-            )
-            .await?;
 
         // The checkout these path ids are relative to (DL-348 item 4). CANONICAL,
         // so it is the same string the GDD trust gate resolves a target to.
@@ -1730,21 +1795,81 @@ async fn next_committed_snapshot(
     Snapshot::committed(next_band).map_err(IngestToolError::SnapshotDerive)
 }
 
+/// The cascade the PDF loader is built from: shipped definition < the
+/// `doc.pdf_gate` settings.db row < `env`, the order every host composes, so
+/// the row reaches the gate here exactly as it does on the CLI. Only that row
+/// is read: an unrelated malformed row must not refuse a PDF ingest.
+async fn doc_loader_cascade(
+    settings: Option<&hylla_settings::SettingsDb>,
+    env: hylla_config::Layer,
+) -> Result<hylla_config::Cascade, IngestToolError> {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::defaults(
+        hylla_config::PDF_GATE_DEFAULTS_TOML,
+    )?);
+    if let Some(settings) = settings {
+        let row = settings
+            .setting_get(hylla_config::PDF_GATE_ROW)
+            .await
+            .map_err(IngestToolError::PdfGateDeclaration)?;
+        cascade.push(hylla_config::component_layer(
+            row.into_iter().map(|e| (e.key, e.value)),
+        )?);
+    }
+    cascade.push(env);
+    Ok(cascade)
+}
+
+/// Where one ingest stores its blobs: the root the call names, else the one
+/// the host resolved from its data dir.
+///
+/// The call's own root wins: a caller who named a store meant that store. With
+/// neither, the ingest is refused rather than served from a path under the
+/// working dir, which is whatever checkout the server runs from.
+fn blob_root_for(
+    declared: Option<String>,
+    host: Option<&Utf8PathBuf>,
+) -> Result<Utf8PathBuf, IngestToolError> {
+    match (declared, host) {
+        (Some(declared), _) => Ok(Utf8PathBuf::from(declared)),
+        (None, Some(host)) => Ok(host.clone()),
+        (None, None) => Err(IngestToolError::BlobRootUndeclared),
+    }
+}
+
 /// Resolves `doc.pdfium_lib_path` from an env-only cascade (see module doc
 /// for why this tool has no config-file layer of its own) and, when set,
-/// binds [`PdfiumDocLoader`] at that path.
+/// binds [`PdfiumDocLoader`] at that path under the declared gate caps.
 ///
 /// A binding failure surfaces as [`IngestToolError::DocLoaderBind`] — never
 /// a silent fall-back to "no doc loader" — because the caller explicitly
 /// asked for PDF support via the env var and got a broken path instead.
-fn resolve_doc_loader() -> Result<Option<PdfiumDocLoader>, IngestToolError> {
-    let cascade = hylla_config::Cascade::standard("", None)?;
+async fn resolve_doc_loader(
+    settings: Option<&hylla_settings::SettingsDb>,
+) -> Result<Option<PdfiumDocLoader>, IngestToolError> {
+    resolve_doc_loader_in(settings, hylla_config::Layer::from_env()).await
+}
+
+/// [`resolve_doc_loader`] over a given `env` layer, so a test declares the
+/// library path without mutating the process environment.
+///
+/// The library path is env-only, so it is resolved before settings.db is
+/// read: an ingest with no PDF support reads no row it would not use.
+async fn resolve_doc_loader_in(
+    settings: Option<&hylla_settings::SettingsDb>,
+    env: hylla_config::Layer,
+) -> Result<Option<PdfiumDocLoader>, IngestToolError> {
+    let mut env_only = hylla_config::Cascade::new();
+    env_only.push(env.clone());
     let lib_path: Option<hylla_config::Resolved<String>> =
-        cascade.resolve_optional("doc.pdfium_lib_path")?;
+        env_only.resolve_optional("doc.pdfium_lib_path")?;
     let Some(lib_path) = lib_path else {
         return Ok(None);
     };
-    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value))?;
+    let cascade = doc_loader_cascade(settings, env).await?;
+    let caps =
+        hylla_doc::PdfGateCaps::from_declared(&hylla_config::resolve_pdf_gate_caps(&cascade)?)?;
+    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value), caps)?;
     Ok(Some(loader))
 }
 
@@ -1778,6 +1903,134 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// A `doc.pdf_gate` settings.db row reaches the caps the MCP ingest binds
+    /// its loader under; with no row, the shipped definition answers.
+    #[tokio::test]
+    async fn a_pdf_gate_settings_row_reaches_the_mcp_loader_caps() {
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        let caps = |cascade: &hylla_config::Cascade| {
+            hylla_config::resolve_pdf_gate_caps(cascade).expect("caps resolve")
+        };
+        let empty = || hylla_config::Layer::from_pairs(std::iter::empty());
+
+        let shipped = doc_loader_cascade(Some(&db), empty()).await.unwrap();
+        assert_eq!(caps(&shipped).max_pages.value, 10_000);
+
+        db.setting_set(
+            hylla_config::PDF_GATE_ROW,
+            &serde_json::json!({"max_pages": 2}),
+        )
+        .await
+        .expect("store the row");
+        let declared = doc_loader_cascade(Some(&db), empty()).await.unwrap();
+        let declared = caps(&declared);
+        assert_eq!(declared.max_pages.value, 2);
+        assert_eq!(
+            declared.max_pages.provenance,
+            hylla_config::Provenance::Settings(hylla_config::PDF_GATE_ROW.into())
+        );
+        let gate = hylla_doc::PdfGateCaps::from_declared(&declared).expect("fits usize");
+        assert_eq!(gate.max_pages, 2);
+
+        // An unrelated malformed row is not this cascade's to read.
+        db.setting_set(
+            hylla_config::NOTIFY_ROW,
+            &serde_json::json!({"no_such_field": 1}),
+        )
+        .await
+        .expect("store the row");
+        let still = doc_loader_cascade(Some(&db), empty()).await.unwrap();
+        assert_eq!(caps(&still).max_pages.value, 2);
+    }
+
+    /// The pdfium library directory for a test that binds the real loader:
+    /// `HYLLA_PDFIUM_LIB_DIR`, else the vendored copy. `None` means skip,
+    /// unless `HYLLA_REQUIRE_PDFIUM` says this tier provisions pdfium.
+    fn pdfium_lib_dir_for_test() -> Option<Utf8PathBuf> {
+        let holds = |dir: &camino::Utf8Path| {
+            ["libpdfium.dylib", "libpdfium.so", "pdfium.dll"]
+                .iter()
+                .any(|name| dir.join(name).is_file())
+        };
+        if let Ok(declared) = std::env::var("HYLLA_PDFIUM_LIB_DIR") {
+            let dir = Utf8PathBuf::from(declared);
+            assert!(
+                holds(&dir),
+                "HYLLA_PDFIUM_LIB_DIR={dir} holds no pdfium library"
+            );
+            return Some(dir);
+        }
+        let vendored =
+            Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/lib");
+        if holds(&vendored) {
+            return Some(vendored);
+        }
+        assert!(
+            std::env::var_os("HYLLA_REQUIRE_PDFIUM").is_none(),
+            "HYLLA_REQUIRE_PDFIUM is set but no pdfium library was found"
+        );
+        None
+    }
+
+    /// The loader the MCP ingest binds carries the caps the settings.db row
+    /// declares — the real resolve path, not just the cascade under it.
+    #[tokio::test]
+    async fn the_mcp_loader_binds_under_the_declared_pdf_gate_row() {
+        let Some(dir) = pdfium_lib_dir_for_test() else {
+            eprintln!(
+                "SKIP the_mcp_loader_binds_under_the_declared_pdf_gate_row: no pdfium library"
+            );
+            return;
+        };
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        db.setting_set(
+            hylla_config::PDF_GATE_ROW,
+            &serde_json::json!({"max_pages": 2, "max_file_bytes": 4096}),
+        )
+        .await
+        .expect("store the row");
+        let env = hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_DOC__PDFIUM_LIB_PATH".to_owned(),
+            dir.to_string(),
+        )));
+        let loader = resolve_doc_loader_in(Some(&db), env)
+            .await
+            .expect("resolve")
+            .expect("a declared library path binds a loader");
+        assert_eq!(loader.caps().max_pages, 2);
+        assert_eq!(loader.caps().max_file_bytes, 4096);
+    }
+
+    /// With no library path the ingest has no PDF support, so it reads no
+    /// settings row: a malformed `doc.pdf_gate` row cannot refuse it.
+    #[tokio::test]
+    async fn no_pdfium_path_reads_no_settings_row() {
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        db.setting_set(
+            hylla_config::PDF_GATE_ROW,
+            &serde_json::json!({"max_page": 3}),
+        )
+        .await
+        .expect("store the row");
+        let empty = || hylla_config::Layer::from_pairs(std::iter::empty());
+        assert!(
+            doc_loader_cascade(Some(&db), empty()).await.is_err(),
+            "control: the row is malformed and refuses when read"
+        );
+        assert!(
+            resolve_doc_loader_in(Some(&db), empty())
+                .await
+                .expect("no path, no read")
+                .is_none()
+        );
+    }
 
     /// A large left-out group names its first files and counts the rest, so
     /// the tool result stays small and still says how many were left out.
@@ -2118,6 +2371,201 @@ mod tests {
         assert!(
             ids.contains(&format!("{artifact}/lib.rs/wide")),
             "without a declared size nothing splits; ids = {ids:?}"
+        );
+    }
+
+    /// An ingest naming no blob root on a server whose host resolved none is
+    /// refused before any write, never served from a path under the working
+    /// dir, which would put a blob tree inside whatever checkout the server ran from.
+    #[tokio::test]
+    async fn mcp_ingest_with_no_blob_root_anywhere_is_refused_unwritten() {
+        let (server, storage, blob_dir) = splitting_server(4_096).await;
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+
+        let err = server
+            .run_ingest(IngestParams {
+                blob_root: None,
+                ..split_params(&repo, &blob_dir)
+            })
+            .await
+            .expect_err("no blob root was declared by the call or the host");
+        assert!(
+            matches!(err, IngestToolError::BlobRootUndeclared),
+            "expected the blob-root refusal, got {err:?}"
+        );
+        assert_eq!(
+            rmcp::ErrorData::from(err).code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "the caller fixes this by passing blob_root"
+        );
+        assert!(
+            open_node_ids(&storage, &artifact).await.is_empty(),
+            "a refused ingest wrote graph rows"
+        );
+    }
+
+    /// The call's own root beats the host's; the host's serves a call naming
+    /// none; with neither the call is refused.
+    ///
+    /// This sees `blob_root_for` only. Whether `run_ingest` feeds it the right
+    /// arguments is seen only by the PDF tests below, which SKIP without pdfium,
+    /// as they do in hosted CI.
+    #[test]
+    fn a_declared_blob_root_wins_over_the_host_root() {
+        let host = Utf8PathBuf::from("/data/blobs");
+        assert_eq!(
+            blob_root_for(Some("/declared".into()), Some(&host)).unwrap(),
+            Utf8PathBuf::from("/declared")
+        );
+        assert_eq!(blob_root_for(None, Some(&host)).unwrap(), host);
+        assert!(matches!(
+            blob_root_for(None, None),
+            Err(IngestToolError::BlobRootUndeclared)
+        ));
+    }
+
+    /// Ingests one real PDF with pdfium wired, naming `blob_root` only when
+    /// given. Only a PDF writes blobs, so this is what shows where they land.
+    /// `None` = no pdfium library here, and the caller skips.
+    async fn ingest_one_pdf(
+        server: &HyllaServer,
+        blob_root: Option<String>,
+    ) -> Option<IngestOutput> {
+        const LIB_KEY: &str = "HYLLA_DOC__PDFIUM_LIB_PATH";
+        let declared = std::env::var_os(LIB_KEY).is_some();
+        if !declared {
+            let dir = pdfium_lib_dir_for_test()?;
+            // SAFETY: nextest runs each test in its own process, so no sibling
+            // reads the environment while it is set.
+            unsafe { std::env::set_var(LIB_KEY, dir.as_str()) };
+        }
+        let repo = tempfile::tempdir().expect("repo tempdir");
+        std::fs::write(
+            repo.path().join("paper.pdf"),
+            hylla_test_support::pdf::minimal_pdf_bytes("where do blobs go"),
+        )
+        .expect("write the pdf");
+        let out = server
+            .run_ingest(IngestParams {
+                repo: Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+                    .expect("utf8 tempdir")
+                    .to_string(),
+                artifact_id: "github.com/hylla-io/mcp-blob-root".into(),
+                branch: "main".into(),
+                version: "0.0.1".into(),
+                blob_root,
+                mode: IngestMode::Embeddings,
+                artifact_type: "paper".into(),
+                prompt_profile: "default".into(),
+                ignore: Vec::new(),
+                split_max_chars: None,
+            })
+            .await;
+        if !declared {
+            // SAFETY: see above.
+            unsafe { std::env::remove_var(LIB_KEY) };
+        }
+        let out = out.expect("ingest one real PDF with pdfium wired");
+        assert_eq!(out.files_ingested, 1, "the PDF was not loaded: {out:?}");
+        Some(out)
+    }
+
+    /// Every file under `dir`, relative to it.
+    fn files_under(dir: &std::path::Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(at) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&at) else {
+                continue;
+            };
+            for entry in entries {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    out.push(path.strip_prefix(dir).unwrap().display().to_string());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// An ingest naming no blob root stores its blobs under the root the host
+    /// resolved, in the `blobs/` layout, and nowhere else.
+    #[tokio::test]
+    async fn a_pdf_ingest_naming_no_blob_root_stores_its_blobs_under_the_host_root() {
+        let (server, _storage, host_root) = server_with_storage().await;
+        let server = server.with_blob_root(
+            Utf8PathBuf::from_path_buf(host_root.path().to_path_buf()).expect("utf8 tempdir"),
+        );
+        if ingest_one_pdf(&server, None).await.is_none() {
+            eprintln!(
+                "SKIP a_pdf_ingest_naming_no_blob_root_stores_its_blobs_under_the_host_root: no pdfium library"
+            );
+            return;
+        }
+        let stored = files_under(host_root.path());
+        assert!(!stored.is_empty(), "no blob reached the host root");
+        assert!(stored.iter().all(|f| f.starts_with("blobs/")), "{stored:?}");
+    }
+
+    /// A caller's own blob root wins over the host's: every blob lands there,
+    /// and the host root stays empty.
+    #[tokio::test]
+    async fn a_pdf_ingest_naming_a_blob_root_writes_there_not_to_the_host_root() {
+        let (server, _storage, host_root) = server_with_storage().await;
+        let server = server.with_blob_root(
+            Utf8PathBuf::from_path_buf(host_root.path().to_path_buf()).expect("utf8 tempdir"),
+        );
+        let declared = tempfile::tempdir().expect("declared tempdir");
+        let named = Utf8PathBuf::from_path_buf(declared.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        if ingest_one_pdf(&server, Some(named)).await.is_none() {
+            eprintln!(
+                "SKIP a_pdf_ingest_naming_a_blob_root_writes_there_not_to_the_host_root: no pdfium library"
+            );
+            return;
+        }
+        assert!(
+            !files_under(declared.path()).is_empty(),
+            "no blob reached the declared root"
+        );
+        assert_eq!(
+            files_under(host_root.path()),
+            Vec::<String>::new(),
+            "the host root overrode the caller's"
+        );
+    }
+
+    /// The positive control for
+    /// `mcp_ingest_with_no_blob_root_anywhere_is_refused_unwritten`: the same
+    /// call on a server whose host resolved a blob root publishes, so that
+    /// refusal is about the missing root. A code-only fixture writes no blob,
+    /// so where blobs land is the PDF tests' job.
+    #[tokio::test]
+    async fn mcp_ingest_with_no_blob_root_uses_the_host_resolved_root() {
+        let (server, storage, blob_dir) = splitting_server(4_096).await;
+        let server = server.with_blob_root(
+            Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 tempdir"),
+        );
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+
+        server
+            .run_ingest(IngestParams {
+                blob_root: None,
+                ..split_params(&repo, &blob_dir)
+            })
+            .await
+            .expect("the host-resolved blob root must serve an ingest naming none");
+        assert!(
+            !open_node_ids(&storage, &artifact).await.is_empty(),
+            "the ingest published no rows"
         );
     }
 
@@ -2739,6 +3187,59 @@ mod tests {
             rmcp::ErrorData::from(err).code,
             rmcp::model::ErrorCode::INVALID_PARAMS
         );
+    }
+
+    /// Every split refusal is fixed by the caller — a declared size, the
+    /// ignore list, or the file — so each renders as their input, and the
+    /// missing-size refusal carries its file list as typed data.
+    #[test]
+    fn split_refusals_are_invalid_params() {
+        let over = || hylla_ingest::ClusterOverSize {
+            at_byte: 3,
+            chars: 5,
+            limit: 4,
+        };
+        let missing = IngestToolError::from(IngestError::<DocLoadError>::PlainTextNeedsSplitSize(
+            hylla_ingest::PlainTextNeedsSplitSize {
+                files: vec![Utf8PathBuf::from("notes.txt")],
+            },
+        ));
+        let wire = rmcp::ErrorData::from(missing);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = wire.data.expect("typed data");
+        assert_eq!(data["type"], "plain_text_needs_split_size", "{data}");
+        assert_eq!(data["files"], serde_json::json!(["notes.txt"]), "{data}");
+
+        let unit =
+            NodeIdBuilder::new(&ArtifactRef::new("github.com/me/split", "main").expect("artifact"))
+                .segment("a.rs")
+                .build();
+        let cases = [
+            (
+                "a unit over the size",
+                IngestError::<DocLoadError>::Split(hylla_ingest::SplitError::ClusterOverSize {
+                    unit,
+                    source: over(),
+                }),
+            ),
+            (
+                "a PDF page over the size",
+                IngestError::<DocLoadError>::Build(hylla_ingest::RunFileError::DocLoad(
+                    hylla_ingest::builder::docload::DocLoadBuildError::Chunk {
+                        path: Utf8PathBuf::from("paper.pdf"),
+                        page: 2,
+                        source: over(),
+                    },
+                )),
+            ),
+        ];
+        for (case, err) in cases {
+            assert_eq!(
+                rmcp::ErrorData::from(IngestToolError::from(err)).code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "{case}"
+            );
+        }
     }
 
     /// A refusal the caller cannot act on is as bad as a silent one: it must
@@ -3708,11 +4209,11 @@ mod tests {
     /// legitimately do less still run.
     ///
     /// Both narrow tiers are driven, because each fails differently under a
-    /// refusal widened to every mode. `embeddings` is the arm that COMPLETES
-    /// and lands rows over real content. `structural` withholds the embedder,
-    /// so over the same eligible content it reaches the pipeline's own
-    /// EMBEDDINGS REQUIRED fail-loud — a DIFFERENT error, which is exactly what
-    /// shows the mode gate passed it through rather than refusing it.
+    /// refusal widened to every mode. `embeddings` COMPLETES and lands rows
+    /// over real content. `structural` withholds the embedder and declares the
+    /// ingest structural-only (DL-320 item 4), so over the same eligible content
+    /// it also completes: every node it published and the artifact carry the
+    /// label, and the output carries the warning.
     #[tokio::test]
     async fn an_explicit_narrow_mode_is_not_refused_and_still_publishes_nodes() {
         let (server, storage, blob_dir) = server_with_storage().await;
@@ -3749,10 +4250,13 @@ mod tests {
             "the report's count must be backed by real rows"
         );
 
+        assert_eq!(out.structural_only, None, "{out:?}");
+
+        let structural_id = "github.com/hylla-io/mcp-structural-mode-fixture";
         let structural = server
             .run_ingest(IngestParams {
                 repo: repo_path,
-                artifact_id: "github.com/hylla-io/mcp-structural-mode-fixture".into(),
+                artifact_id: structural_id.into(),
                 branch: "main".into(),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
@@ -3763,14 +4267,25 @@ mod tests {
                 split_max_chars: None,
             })
             .await
-            .expect_err("eligible content with no declared embedder fails loud");
+            .expect("structural publishes eligible content under a label");
+        assert_eq!(
+            structural.structural_only.as_deref(),
+            Some(hylla_ingest::STRUCTURAL_ONLY_WARNING),
+            "{structural:?}"
+        );
+        assert_eq!(structural.content_embedded, None, "{structural:?}");
+        let structural_artifact = ArtifactRef::new(structural_id, "main").expect("artifact ref");
+        let nodes = published_nodes(&storage, &structural_artifact).await;
+        assert!(!nodes.is_empty(), "structural published nothing");
         assert!(
-            matches!(
-                structural,
-                IngestToolError::Ingest(ref inner)
-                    if matches!(**inner, IngestError::MissingEmbeddingDeclaration { .. })
-            ),
-            "structural must reach the pipeline, not the mode refusal: {structural:?}"
+            nodes.iter().all(|n| n.core.structural_only),
+            "an unlabelled structural node"
+        );
+        assert!(
+            Storage::get_artifact(storage.as_ref(), &structural_artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only
         );
     }
 

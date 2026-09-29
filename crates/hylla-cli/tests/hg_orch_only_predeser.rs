@@ -550,16 +550,17 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 
 /// Refused by the HANDLER while VALIDATING a declaration whose shape deserialized but whose
 /// CONTENT no registry admits — a schema-synthesized string is a valid `String` and is not a
-/// declared mode token, group name, variable name or workflow identity — nor a phone link a
+/// declared mode token, group name, variable name, query key or workflow identity — nor a phone link a
 /// synthesized `enabled: true` with no address could declare. Reaching any of these proves the
 /// parameters deserialized. The board tools' card, column and question refusals come from the
 /// same stage: a synthesized string names no declared column and no stored card or question.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 12] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 13] = [
     ("artifact-type-not-found", "name"),
     ("invalid-covers", "name"),
+    ("invalid-query-setting", "key"),
     ("prompt-set-not-found", "name"),
     ("card-not-found", "card_id"),
     ("column-undeclared", "column"),
@@ -754,7 +755,7 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
     // A board-state write names the board, not settings, in its refusal.
     let tag = if matches!(
         wire_name,
-        "hylla_card_move" | "hylla_card_archive" | "hylla_card_unarchive"
+        "hylla_card_move" | "hylla_card_archive" | "hylla_card_unarchive" | "hylla_board_batch"
     ) {
         "board-write-forbidden"
     } else {

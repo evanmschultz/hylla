@@ -1,4 +1,71 @@
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
+
+/** One entry of `pty_list_shells`, as the desktop serialises it. */
+interface ShellInfo {
+  readonly name: string;
+  readonly path: string;
+  readonly integrated: boolean;
+}
+
+/**
+ * This host's shells, read from the file the desktop's own `pty_list_shells`
+ * reads and filtered the same way: login shell first, then `/etc/shells`, only
+ * paths that exist, zsh, bash and fish marked integrated. A host with no
+ * `/etc/shells` gets `null`, and the bridge then refuses the command loudly
+ * rather than inventing a list.
+ */
+function hostShells(): ShellInfo[] | null {
+  let listed: string;
+  try {
+    listed = readFileSync("/etc/shells", "utf8");
+  } catch {
+    return null;
+  }
+  const candidates = [
+    process.env.SHELL ?? "",
+    ...listed
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "" && !l.startsWith("#")),
+  ];
+  const seen = new Set<string>();
+  const shells: ShellInfo[] = [];
+  for (const path of candidates) {
+    if (path === "" || seen.has(path)) continue;
+    seen.add(path);
+    try {
+      if (!statSync(path).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    shells.push({
+      name,
+      path,
+      integrated: name === "zsh" || name === "bash" || name === "fish",
+    });
+  }
+  return shells;
+}
+
+/**
+ * What the desktop's `hylla_notices_get` answers when no Notices row is
+ * declared: no choices, and the shipped ones read from the seed file the
+ * desktop compiles in. With no row the main window schedules no board poll.
+ *
+ * WHY NO ROW: the Notices choices are a desktop-only command with no devserver
+ * route, and a declared cadence would have every page poll the shared board
+ * and post notices no bridge carries.
+ */
+export function noticesUndeclared(): { notices: null; shipped: unknown } {
+  const seed = join(
+    import.meta.dirname,
+    "../../../crates/hylla-settings/seed/notices.json",
+  );
+  return { notices: null, shipped: JSON.parse(readFileSync(seed, "utf8")) };
+}
 
 /** A native window the app asked the shell to open. */
 export interface WindowRequest {
@@ -29,6 +96,15 @@ export const GRAPH_ROUTES: Record<string, string> = {
 };
 
 /**
+ * What every settings view issues on mount: the rows that differ from the
+ * shipped defaults, and the reset its notice offers.
+ */
+export const SHIPPED_DEFAULTS_ROUTES: Record<string, string> = {
+  hylla_shipped_differences: "GET /shipped_differences",
+  hylla_shipped_reset: "POST /shipped_reset",
+};
+
+/**
  * The desktop layout row on the devserver's real settings.db. Opt-in: the row
  * is ONE per backend, shared by every spec, so a spec that maps these owns the
  * row for its run and resets it. Unmapped, the bridge keeps the row per test
@@ -38,6 +114,18 @@ export const UI_LAYOUT_ROUTES: Record<string, string> = {
   hylla_ui_layout_get: "GET /ui_layout",
   hylla_ui_layout_set: "POST /ui_layout layout",
   hylla_ui_layout_reset: "DELETE /ui_layout",
+};
+
+/**
+ * The GDD trust prompt's commands on the devserver's real settings.db. Opt-in:
+ * the main window polls for requests on every screen, and the request table is
+ * ONE per backend — unmapped, the bridge answers "none pending", so a request
+ * one spec records never opens a dialog over another spec's page.
+ */
+export const TRUST_ROUTES: Record<string, string> = {
+  hylla_trust_requests: "GET /trust_requests",
+  hylla_trust_request_clear: "DELETE /trust_requests",
+  hylla_trust_set: "POST /trust_set",
 };
 
 /** Where the bridge keeps the layout row when the spec did not map it to the backend. */
@@ -51,9 +139,9 @@ export async function savedLayout(page: Page): Promise<unknown> {
   }, PAGE_LAYOUT_KEY);
 }
 
-/** A store file the page reads at launch, as the store plugin would hold it. */
+/** An app store (`src/lib/appStore.ts`) the page reads at launch, as settings.db would hold it. */
 export interface SeededStore {
-  readonly path: string;
+  readonly store: string;
   readonly entries: ReadonlyArray<readonly [string, unknown]>;
 }
 
@@ -102,11 +190,13 @@ export async function installTauriShellBridge(
   store: SeededStore | null = null,
 ): Promise<void> {
   await page.addInitScript(
-    ([base, table, layoutKey, seeded]: [
+    ([base, table, layoutKey, seeded, shells, notices]: [
       string,
       Record<string, string>,
       string,
       SeededStore | null,
+      ShellInfo[] | null,
+      ReturnType<typeof noticesUndeclared>,
     ]) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__?: Record<string, unknown>;
@@ -120,14 +210,26 @@ export async function installTauriShellBridge(
         currentWebview: { windowLabel: "main", label: "main" },
       };
 
-      // `GET <path>?<scalar args>` for a read, `POST <path>` with the whole arg
-      // object for a write — which one a route takes is the leading verb. A
-      // third word names the ONE arg the HTTP leg carries instead: the POST
-      // body, or, for a GET, a scope or artifact ref spread into its query the
-      // way the client's own HTTP leg spreads it.
+      // `GET <path>?<scalar args>` for a read, `DELETE <path>?<scalar args>`
+      // for a removal, `POST <path>` with the whole arg object for a write —
+      // which one a route takes is the leading verb. A third word names the ONE
+      // arg the HTTP leg carries instead: the POST body, or, for a GET, a scope
+      // or artifact ref spread into its query the way the client's own HTTP leg
+      // spreads it.
+      const toQuery = (url: URL, query: Record<string, unknown>) => {
+        // The invoke bridge snake_cases arg names on the way to Rust; the HTTP
+        // routes take the same snake_case, so the shim must do it too.
+        for (const [k, v] of Object.entries(query))
+          if (v !== undefined && v !== null && typeof v !== "object")
+            url.searchParams.set(
+              k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`),
+              String(v),
+            );
+      };
       const call = async (spec: string, args: Record<string, unknown>) => {
         const [verb, path, only] = spec.split(" ");
         const url = new URL(path, `http://${base}`);
+        if (verb === "DELETE") toQuery(url, args);
         if (verb === "POST" || verb === "DELETE") {
           const body =
             verb === "DELETE"
@@ -159,14 +261,7 @@ export async function installTauriShellBridge(
               : ((ref as { Artifact?: Record<string, unknown> }).Artifact ??
                 ref);
         }
-        // The invoke bridge snake_cases arg names on the way to Rust; the HTTP
-        // routes take the same snake_case, so the shim must do it too.
-        for (const [k, v] of Object.entries(query))
-          if (v !== undefined && v !== null && typeof v !== "object")
-            url.searchParams.set(
-              k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`),
-              String(v),
-            );
+        toQuery(url, query);
         const res = await fetch(url);
         if (!res.ok) throw new Error(`${res.status} ${path}`);
         return res.json();
@@ -178,41 +273,32 @@ export async function installTauriShellBridge(
       (w as unknown as Record<string, unknown>).__hyllaWindowRequests =
         windowRequests;
 
-      // The seeded store answers under its own resource id; the rest keep the
-      // null id every other store gets, and stay empty.
-      const SEEDED_RID = 7_700_001;
-      const seededValues = new Map<string, unknown>(seeded?.entries ?? []);
+      // Every app store the page opens starts empty, except the seeded one.
+      // Writes to the seeded store are recorded so a spec can read them back.
+      const appStores = new Map<string, Map<string, unknown>>();
+      if (seeded !== null) appStores.set(seeded.store, new Map(seeded.entries));
       const storeWrites: Array<{ key: string; value: unknown }> = [];
       (w as unknown as Record<string, unknown>).__e2eStoreWrites = storeWrites;
-      const seededStore = (cmd: string, args: Record<string, unknown>) => {
-        if (seeded === null) return undefined;
-        if (cmd === "plugin:store|load" || cmd === "plugin:store|get_store")
-          return args.path === seeded.path ? SEEDED_RID : undefined;
-        if (args.rid !== SEEDED_RID) return undefined;
+      const appStore = (cmd: string, args: Record<string, unknown>) => {
+        if (!cmd.startsWith("hylla_app_store_")) return undefined;
+        const name = args.store as string;
+        const values = appStores.get(name) ?? new Map<string, unknown>();
+        appStores.set(name, values);
+        const key = args.key as string;
         switch (cmd) {
-          case "plugin:store|entries":
-            return [...seededValues.entries()];
-          case "plugin:store|keys":
-            return [...seededValues.keys()];
-          case "plugin:store|values":
-            return [...seededValues.values()];
-          case "plugin:store|get":
-            return [
-              seededValues.get(args.key as string) ?? null,
-              seededValues.has(args.key as string),
-            ];
-          case "plugin:store|has":
-            return seededValues.has(args.key as string);
-          case "plugin:store|length":
-            return seededValues.size;
-          case "plugin:store|set":
-            seededValues.set(args.key as string, args.value);
-            storeWrites.push({ key: args.key as string, value: args.value });
+          case "hylla_app_store_entries":
+            return [...values.entries()];
+          case "hylla_app_store_get":
+            return values.get(key) ?? null;
+          case "hylla_app_store_set":
+            values.set(key, args.value);
+            if (name === seeded?.store)
+              storeWrites.push({ key, value: args.value });
             return null;
-          case "plugin:store|delete":
-            return seededValues.delete(args.key as string);
+          case "hylla_app_store_delete":
+            return values.delete(key);
           default:
-            return null;
+            return undefined;
         }
       };
 
@@ -223,26 +309,24 @@ export async function installTauriShellBridge(
       ) => {
         const spec = table[cmd];
         if (spec !== undefined) return call(spec, args ?? {});
-        const fromSeeded = seededStore(cmd, args ?? {});
-        if (fromSeeded !== undefined) return fromSeeded;
+        const fromStore = appStore(cmd, args ?? {});
+        if (fromStore !== undefined) return fromStore;
+        // The desktop serves none of the in-app AI chat's commands, so the
+        // bridge refuses them in the desktop's own words.
+        if (
+          cmd.startsWith("secrets_") ||
+          cmd.startsWith("ai_http_") ||
+          cmd === "lm_ping"
+        )
+          throw new Error(`Command ${cmd} not found`);
         switch (cmd) {
-          case "plugin:store|entries":
-          case "plugin:store|keys":
-          case "plugin:store|values":
+          case "pty_list_shells":
+            if (shells === null)
+              throw new Error("e2e bridge: this host has no /etc/shells");
+            return shells;
+          // What the desktop answers everywhere but Windows.
+          case "wsl_list_distros":
             return [];
-          case "plugin:store|get":
-            return [null, false];
-          case "plugin:store|length":
-            return 0;
-          case "plugin:store|has":
-            return false;
-          // A browser has no keychain, so every slot is genuinely absent. The
-          // bare `null` the default arm returns is a DIFFERENT answer — not
-          // "no key" but "no answer" — and the frontend rightly rejects it.
-          case "secrets_get":
-            return null;
-          case "secrets_get_all":
-            return ((args?.accounts as string[]) ?? []).map(() => null);
           case "plugin:window|get_all_windows":
             return ["main", ...windowRequests.map((r) => r.label)];
           case "plugin:webview|create_webview_window": {
@@ -265,6 +349,12 @@ export async function installTauriShellBridge(
             window.localStorage.removeItem(layoutKey);
             return had;
           }
+          // Unmapped: none pending for this context (see TRUST_ROUTES).
+          case "hylla_trust_requests":
+            return [];
+          // No Notices row for this context (see noticesUndeclared).
+          case "hylla_notices_get":
+            return notices;
           default:
             if (cmd.startsWith("hylla_"))
               throw new Error(`e2e bridge has no route for ${cmd}`);
@@ -289,11 +379,20 @@ export async function installTauriShellBridge(
       w.__TAURI_INTERNALS__.callbacks = callbacks;
       w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
     },
-    [backend, routes, PAGE_LAYOUT_KEY, store] as [
+    [
+      backend,
+      routes,
+      PAGE_LAYOUT_KEY,
+      store,
+      hostShells(),
+      noticesUndeclared(),
+    ] as [
       string,
       Record<string, string>,
       string,
       SeededStore | null,
+      ShellInfo[] | null,
+      ReturnType<typeof noticesUndeclared>,
     ],
   );
 }

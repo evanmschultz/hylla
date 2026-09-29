@@ -824,8 +824,8 @@ pub struct SkillListOutput {
 
 /// Wire params for `hylla_skill_run`.
 ///
-/// Carries the SAME mandatory authority triple every other read tool does
-/// (`artifact_id` + `branch` + `version_pin`, optional `version_range`): the
+/// Carries the SAME authority every other read tool does (`artifact_id` +
+/// `branch`, optional `version_pin` and `version_range`): the
 /// traversal is artifact/branch/snapshot-pinned through the shared
 /// [`HyllaServer::resolve_authority`] funnel BEFORE any storage touch, so a
 /// bound spawn structurally cannot walk another branch or a later snapshot
@@ -845,8 +845,10 @@ pub struct SkillRunParams {
     /// The snapshot pin this traversal is fixed at, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`) —
     /// resolved to a concrete committed snapshot BEFORE storage, then threaded
-    /// into every edge read so the walk cannot cross it.
-    pub version_pin: String,
+    /// into every edge read so the walk cannot cross it. Omit it to walk the
+    /// latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>` in `version_pin`
     /// spellings); its resolved upper may never exceed the pin.
     #[serde(default)]
@@ -994,7 +996,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -1112,6 +1114,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
@@ -1216,7 +1220,7 @@ mod tests {
                 skill_name: "trace-imports".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
                 seeds: vec![a.core.id.to_string()],
             })
@@ -1250,7 +1254,7 @@ mod tests {
                 skill_name: "does-not-exist".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
                 seeds: Vec::new(),
             })
@@ -1287,7 +1291,7 @@ mod tests {
             skill_name: "trace-imports".into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
             seeds,
         }
@@ -1336,6 +1340,18 @@ mod tests {
             .await
             .expect("skill at HEAD");
         assert_eq!(head.group.nodes.len(), 3, "@LATEST (band 2) reaches c too");
+
+        let unpinned = server
+            .run_skill_run(SkillRunParams {
+                version_pin: None,
+                ..run_params(&artifact, &pin, vec![a.core.id.to_string()])
+            })
+            .await
+            .expect("skill unpinned");
+        assert_eq!(
+            unpinned.group.nodes, head.group.nodes,
+            "no pin walks the latest (DL-257)"
+        );
     }
 
     /// AC: a main-bound skill never traverses a dev-branch edge/endpoint.
@@ -1742,6 +1758,8 @@ mod tests {
                 let meta = ArtifactMeta {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
+                    split_label: None,
+                    structural_only: false,
                 };
                 let digest = hylla_storage::IngestDigest::new("ab".repeat(32))
                     .expect("a canonical lower-hex sha256");
@@ -1791,6 +1809,8 @@ mod tests {
                                 request_digest: digest,
                                 payload_version: 1,
                                 result_receipt: Vec::new(),
+                                split_label: None,
+                                structural_only: false,
                             })
                             .await,
                     ),
@@ -1975,6 +1995,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -3231,7 +3253,7 @@ mod tests {
                 skill_name: "trace-imports".into(),
                 artifact_id: String::new(),
                 branch: "main".into(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
                 seeds: Vec::new(),
             })
@@ -3363,6 +3385,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -3473,7 +3497,7 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin,
+                version_pin: Some(pin),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -3532,7 +3556,10 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: format!("snapshot:{}", Snapshot::committed(1).unwrap().value()),
+                version_pin: Some(format!(
+                    "snapshot:{}",
+                    Snapshot::committed(1).unwrap().value()
+                )),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -3622,10 +3649,10 @@ mod tests {
                         skill_name: "audit-resource-pairing".into(),
                         artifact_id: artifact.artifact_id.to_string(),
                         branch: artifact.branch.to_string(),
-                        version_pin: format!(
+                        version_pin: Some(format!(
                             "snapshot:{}",
                             Snapshot::committed(band).unwrap().value()
-                        ),
+                        )),
                         version_range: None,
                         seeds: vec![seed],
                     })
@@ -3756,7 +3783,7 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin.to_string(),
+                version_pin: Some(pin.to_string()),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -3777,7 +3804,7 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin.to_string(),
+                version_pin: Some(pin.to_string()),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -3884,7 +3911,10 @@ mod tests {
                 skill_name: "audit-resource-pairing".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: format!("snapshot:{}", Snapshot::committed(1).unwrap().value()),
+                version_pin: Some(format!(
+                    "snapshot:{}",
+                    Snapshot::committed(1).unwrap().value()
+                )),
                 version_range: None,
                 seeds: vec![func.core.id.to_string()],
             })
@@ -4041,6 +4071,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4056,6 +4088,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4095,7 +4129,7 @@ mod tests {
                 skill_name: "trace-dependencies".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin,
+                version_pin: Some(pin),
                 version_range: None,
                 seeds: vec![seed.to_string()],
             })
@@ -4317,7 +4351,7 @@ version = "1.0.0"
                 skill_name: "trace-dependencies".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: pin,
+                version_pin: Some(pin),
                 version_range: None,
                 seeds: vec![seed.to_string()],
             })
@@ -4357,7 +4391,7 @@ version = "1.0.0"
                 skill_name: "trace-dependencies".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
                 seeds: vec![dep_package_id(&artifact, "cargo", "root", "1.0.0").to_string()],
             })

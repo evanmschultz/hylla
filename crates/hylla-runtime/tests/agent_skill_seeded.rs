@@ -275,7 +275,11 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
-            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            serve: hylla_runtime::serve_binding::RunServe::new(
+                format!("{base}/data"),
+                None,
+                hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+            ),
             gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )

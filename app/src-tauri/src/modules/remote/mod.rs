@@ -4,6 +4,7 @@
 //! answers it; everything after travels sealed.
 
 mod auth;
+mod awake;
 mod link;
 mod link_store;
 mod pairing;

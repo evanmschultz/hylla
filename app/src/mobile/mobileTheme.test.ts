@@ -2,12 +2,13 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { LEGACY_LOCAL_KEYS, LOCAL_KEYS } from "@/lib/storageNames";
 import { FIRST_RUN_MODE } from "@/modules/theme/fastPath";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMobileTheme, resolveMobileMode } from "./mobileTheme";
 
-const MODE_KEY = "terax-ui-theme-shadow";
-const THEME_ID_KEY = "terax-ui-theme-id-shadow";
+const MODE_KEY = LOCAL_KEYS.themeMode;
+const THEME_ID_KEY = LOCAL_KEYS.themeId;
 
 function fakeStorage() {
   const map = new Map<string, string>();
@@ -90,6 +91,18 @@ describe("applyMobileTheme", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(false);
   });
 
+  it("paints, and moves, a mode and theme an older build stored", () => {
+    window.localStorage.setItem(LEGACY_LOCAL_KEYS[MODE_KEY], "light");
+    window.localStorage.setItem(LEGACY_LOCAL_KEYS[THEME_ID_KEY], "kanagawa");
+    applyMobileTheme(document.documentElement);
+    expect(document.documentElement.classList.contains("light")).toBe(true);
+    expect(
+      document.documentElement.style.getPropertyValue("--background"),
+    ).not.toBe("");
+    expect(window.localStorage.getItem(MODE_KEY)).toBe("light");
+    expect(window.localStorage.getItem(THEME_ID_KEY)).toBe("kanagawa");
+  });
+
   it("paints Catppuccin Mocha when nothing was ever picked", () => {
     systemPrefers(true);
     applyMobileTheme(document.documentElement);
@@ -157,7 +170,7 @@ describe("the mobile.html boot paint", () => {
 
   it("is there at all, so a silent removal cannot pass", () => {
     expect(boot).toBeTruthy();
-    expect(boot).toContain("terax-ui-theme-shadow");
+    expect(boot).toContain(`"${MODE_KEY}"`);
   });
 
   // iOS paints scrollbars, form controls and the rubber-band gutter from this

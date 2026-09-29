@@ -1,4 +1,4 @@
-//! `hylla settings {set,get,list,reset}`: the operator door onto `settings.db`
+//! `hylla settings {set,get,list,reset,review}`: the operator door onto `settings.db`
 //! rows, so no host needs a config file (DL-390).
 //!
 //! Every write validates BEFORE it lands, through the resolver that later reads
@@ -18,8 +18,8 @@ use hylla_config::{
 };
 use hylla_settings::{
     AssetOrigin, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LagomAsset,
-    MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX, SettingsDb, model_setting_key,
-    provider_setting_key,
+    MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX, SettingsDb, ShippedDifference,
+    model_setting_key, provider_setting_key,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -37,12 +37,14 @@ pub struct SettingsArgs {
 /// `hylla settings` actions.
 #[derive(Debug, clap::Subcommand)]
 pub enum SettingsAction {
-    /// Stores a row. `notify` and `board.channel` merge the given fields over
-    /// the stored row; `models.<algo>`, `providers.<id>`, `lagom.policy.<name>`
-    /// and `deny_set.<name>` replace it whole.
+    /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate` and
+    /// `ingest.wait` merge the given fields over the stored row;
+    /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` and
+    /// `deny_set.<name>` replace it whole.
     Set {
-        /// `notify`, `board.channel`, `models.<algo>`, `providers.<id>`,
-        /// `lagom.policy.<name>` or `deny_set.<name>`.
+        /// `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
+        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
+        /// `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         value: String,
@@ -56,13 +58,16 @@ pub enum SettingsAction {
     /// and deny set by name, resolved.
     List,
     /// Deletes a row, or one field of it. A lagom policy or deny set returns to
-    /// its shipped definition.
+    /// its shipped definition, and so does a `<set>/<key>` row `review` lists.
     Reset {
         /// The row key.
         key: String,
         /// One field to remove; omit to delete the whole row.
         field: Option<String>,
     },
+    /// Lists every row Hylla ships a default for that holds something else:
+    /// your edit, then the new default.
+    Review,
 }
 
 /// One resolved field for `--json`.
@@ -113,6 +118,16 @@ pub enum SettingsReport {
         /// Whether anything was there to remove.
         removed: bool,
     },
+    /// `reset <set>/<key>`: the row now holds the shipped default.
+    ResetToShipped {
+        /// `<set>/<key>`.
+        id: String,
+    },
+    /// `review`.
+    Review {
+        /// Every row that differs from its shipped default.
+        rows: Vec<ShippedDifference>,
+    },
 }
 
 impl SettingsReport {
@@ -148,8 +163,44 @@ impl SettingsReport {
                     format!("{what} was not set")
                 }
             }
+            Self::ResetToShipped { id } => format!("{id} now holds the shipped default"),
+            Self::Review { rows } if rows.is_empty() => {
+                "every setting matches the shipped defaults".to_owned()
+            }
+            Self::Review { rows } => {
+                let mut out = format!("{} setting(s) differ from the new defaults.", rows.len());
+                for d in rows {
+                    out.push_str(&format!("\n\n{}", d.id));
+                    for (field, yours, shipped) in changed_fields(&d.yours, &d.shipped) {
+                        out.push_str(&format!(
+                            "\n  {field}\n    yours:       {yours}\n    new default: {shipped}"
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "\n  take the default: hylla settings reset {}",
+                        d.id
+                    ));
+                }
+                out
+            }
         }
     }
+}
+
+/// The top-level fields that differ, each with both values; `--json` carries the whole rows.
+/// A value that is not an object is compared whole under `value`.
+fn changed_fields(yours: &Json, shipped: &Json) -> Vec<(String, String, String)> {
+    let show = |v: Option<&Json>| v.map_or_else(|| "not set".to_owned(), Json::to_string);
+    let (Json::Object(a), Json::Object(b)) = (yours, shipped) else {
+        return vec![("value".to_owned(), show(Some(yours)), show(Some(shipped)))];
+    };
+    a.keys()
+        .chain(b.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|k| a.get(*k) != b.get(*k))
+        .map(|k| (k.clone(), show(a.get(k)), show(b.get(k))))
+        .collect()
 }
 
 /// Which kind of cascade-backed row a key names.
@@ -226,7 +277,30 @@ pub async fn run(
             rows.extend(list_assets(&db).await?);
             Ok(SettingsReport::List { rows })
         }
+        SettingsAction::Review => {
+            let db = common::settings_for_read(config_path).await?;
+            let rows = hylla_workflow::shipped_differences(&db)
+                .await
+                .context("compare settings.db with the shipped defaults")?;
+            Ok(SettingsReport::Review { rows })
+        }
         SettingsAction::Reset { key, field } => {
+            // No cascade row, lagom document or model/provider key holds a `/`; every seeded
+            // row's id does.
+            if key.contains('/') {
+                if let Some(field) = field {
+                    bail!("`{key}` is reset whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(config_path).await?;
+                hylla_workflow::reset_to_shipped(&db, &key)
+                    .await
+                    .map_err(|e| match e {
+                        hylla_workflow::ResetError::Settings(e) => common::reset_refusal(e, &key),
+                        e => anyhow::Error::new(e)
+                            .context(format!("refused to reset `{key}`; nothing was written")),
+                    })?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 if let Some(field) = field {
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
@@ -527,4 +601,33 @@ async fn list_assets(db: &SettingsDb) -> anyhow::Result<Vec<RowEntry>> {
     }
     rows.extend(deny_sets.corrupt.into_iter().map(corrupt_row));
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The review names only what changed, one field per line, so the reader never scans an
+    /// unchanged declaration for the difference.
+    #[test]
+    fn review_shows_only_the_changed_fields() {
+        let report = SettingsReport::Review {
+            rows: vec![ShippedDifference {
+                id: "agent_routes/enrichment".into(),
+                set: "agent_routes".into(),
+                key: "enrichment".into(),
+                yours: json!({"model": "sonnet", "upstream_command": "hylla"}),
+                shipped: json!({"model": "sonnet", "upstream_command": "{hylla}", "effort": "low"}),
+            }],
+        };
+        assert_eq!(
+            report.human(),
+            "1 setting(s) differ from the new defaults.\n\n\
+             agent_routes/enrichment\n  \
+             effort\n    yours:       not set\n    new default: \"low\"\n  \
+             upstream_command\n    yours:       \"hylla\"\n    new default: \"{hylla}\"\n  \
+             take the default: hylla settings reset agent_routes/enrichment"
+        );
+    }
 }

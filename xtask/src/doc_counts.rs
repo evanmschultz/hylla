@@ -1,4 +1,5 @@
-//! Gate: HYLLA.md §10's crate table must match the real workspace.
+//! Gate: the constitution's §10 crate table, held in [`TABLE_DOC`], must match
+//! the real workspace.
 //!
 //! WHY: hand-written counts decay silently while the table still reads as
 //! authoritative. Both the declared `N` and the row keys are checked against
@@ -12,6 +13,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
+/// The §10 detail file: HYLLA.md §10 points here instead of carrying the table.
+const TABLE_DOC: &str = "docs/constitution/crates.md";
+
 /// §10's toon header, split around the declared row count: the full line is
 /// `crates[N]{crate,role,invariants}:`. Matching both ends anchors the parse to
 /// the real table instead of any prose mentioning "crates", and a changed
@@ -23,11 +27,11 @@ const HEADER_SUFFIX: &str = "]{crate,role,invariants}:";
 /// the fork `app/` (workspace-EXCLUDED, keyed with its slash in the table).
 const EXTRA_KEYS: [&str; 2] = ["xtask", "app/"];
 
-/// `cargo xtask doc-counts`: assert HYLLA.md §10's declared `N`, its row count,
+/// `cargo xtask doc-counts`: assert the §10 table's declared `N`, its row count,
 /// and its row-key set all agree with `crates/` + [`EXTRA_KEYS`]. Reports EVERY
 /// mismatch, not just the first.
 pub fn check(workspace_root: &Path) -> Result<()> {
-    let path = workspace_root.join("HYLLA.md");
+    let path = workspace_root.join(TABLE_DOC);
     let doc = std::fs::read_to_string(&path)
         .with_context(|| format!("read {} (the §10 crate table lives here)", path.display()))?;
     let (declared, mut rows) = parse_table(&doc)?;
@@ -37,17 +41,17 @@ pub fn check(workspace_root: &Path) -> Result<()> {
 
     let problems = problems(declared, &rows, &expected);
     if problems.is_empty() {
-        println!("doc-counts: HYLLA.md §10 crates[{declared}] matches the workspace");
+        println!("doc-counts: {TABLE_DOC} crates[{declared}] matches the workspace");
         return Ok(());
     }
     eprintln!(
-        "\x1b[31mdoc-counts: HYLLA.md §10 crate table has drifted ({} problem(s)):\x1b[0m",
+        "\x1b[31mdoc-counts: {TABLE_DOC} crate table has drifted ({} problem(s)):\x1b[0m",
         problems.len()
     );
     for p in &problems {
         eprintln!("  {p}");
     }
-    bail!("HYLLA.md §10's crate table disagrees with the real workspace — edit §10 to match")
+    bail!("{TABLE_DOC}'s crate table disagrees with the real workspace — edit it to match")
 }
 
 /// Compare declared count, row count, and the two key sets. Inputs MUST be
@@ -88,11 +92,13 @@ fn parse_table(doc: &str) -> Result<(usize, Vec<String>)> {
     let mut lines = doc.lines().enumerate();
     let (idx, header) = lines
         .find(|(_, l)| l.starts_with(HEADER_PREFIX) && l.ends_with(HEADER_SUFFIX))
-        .context("no `crates[N]{crate,role,invariants}:` header found in HYLLA.md §10")?;
+        .with_context(|| {
+            format!("no `crates[N]{{crate,role,invariants}}:` header found in {TABLE_DOC}")
+        })?;
     let n = &header[HEADER_PREFIX.len()..header.len() - HEADER_SUFFIX.len()];
     let declared: usize = n
         .parse()
-        .with_context(|| format!("HYLLA.md:{}: `crates[{n}]` is not a count", idx + 1))?;
+        .with_context(|| format!("{TABLE_DOC}:{}: `crates[{n}]` is not a count", idx + 1))?;
 
     let mut keys = Vec::new();
     for (n, line) in lines {
@@ -103,11 +109,14 @@ fn parse_table(doc: &str) -> Result<(usize, Vec<String>)> {
             continue;
         }
         keys.push(row_key(line).with_context(|| {
-            format!("HYLLA.md:{}: not a `  <key>,\"…\"` §10 row: {line}", n + 1)
+            format!(
+                "{TABLE_DOC}:{}: not a `  <key>,\"…\"` §10 row: {line}",
+                n + 1
+            )
         })?);
     }
     bail!(
-        "HYLLA.md:{}: §10's toon block is never closed by ```",
+        "{TABLE_DOC}:{}: §10's toon block is never closed by ```",
         idx + 1
     )
 }
@@ -219,18 +228,30 @@ mod tests {
         assert!(err.to_string().contains("no `crates[N]"), "{err}");
     }
 
-    /// The real HYLLA.md carries the header this parser anchors on.
+    /// The real §10 detail file carries the header this parser anchors on.
     #[test]
-    fn real_hylla_md_header_parses() {
+    fn real_table_doc_header_parses() {
         let doc =
+            std::fs::read_to_string(workspace_root().join(TABLE_DOC)).expect("read TABLE_DOC");
+        parse_table(&doc).expect("§10 table header parses");
+    }
+
+    /// HYLLA.md §10 points at the table's file, so the table cannot move again
+    /// without the pointer going stale in a way this test names.
+    #[test]
+    fn hylla_md_points_at_the_table_doc() {
+        let hylla =
             std::fs::read_to_string(workspace_root().join("HYLLA.md")).expect("read HYLLA.md");
-        parse_table(&doc).expect("HYLLA.md §10 header parses");
+        assert!(
+            hylla.contains(TABLE_DOC),
+            "HYLLA.md §10 must name {TABLE_DOC}"
+        );
     }
 
     /// The real §10 table matches the real workspace.
     #[test]
     fn real_table_matches_workspace() {
-        check(&workspace_root()).expect("HYLLA.md §10 matches the workspace");
+        check(&workspace_root()).expect("§10 table matches the workspace");
     }
 
     /// Non-numeric N ERRORS.

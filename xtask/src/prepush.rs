@@ -103,8 +103,9 @@ pub fn base_for(repo: &Path, p: &Pushed) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// The declared scratch root when `reap.py` resolves one, else the system temp dir.
-pub fn scratch_parent(root: &Path) -> PathBuf {
+/// The declared scratch root as `reap.py root` resolves it, or `None` when it refuses. `reap.py`
+/// is the one reader of the declaration and its marker, so nothing here re-derives the path.
+pub fn declared_scratch_root(root: &Path) -> Option<PathBuf> {
     let script = root.join(".claude/tools/reap.py");
     if script.is_file()
         && let Ok(out) = Command::new("python3")
@@ -117,10 +118,15 @@ pub fn scratch_parent(root: &Path) -> PathBuf {
     {
         let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
         if dir.is_absolute() && dir.is_dir() {
-            return dir;
+            return Some(dir);
         }
     }
-    std::env::temp_dir()
+    None
+}
+
+/// The declared scratch root when `reap.py` resolves one, else the system temp dir.
+pub fn scratch_parent(root: &Path) -> PathBuf {
+    declared_scratch_root(root).unwrap_or_else(std::env::temp_dir)
 }
 
 /// A detached worktree of one commit, removed on drop — on success, on error and on panic.

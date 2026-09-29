@@ -11,6 +11,7 @@ export type SettingsTab =
   | "harness"
   | "prompts"
   | "pairing"
+  | "trust"
   | "about";
 
 /**

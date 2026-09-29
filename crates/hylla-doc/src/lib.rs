@@ -13,7 +13,7 @@ mod screened;
 pub mod split;
 pub mod text;
 
-pub use gate::{GateReport, PdfGateCaps, PdfGateError, PdfGateWarning, gate};
+pub use gate::{GateReport, PdfGateCaps, PdfGateCapsError, PdfGateError, PdfGateWarning, gate};
 pub use loader::{
     DocLoadError, DocLoader, LoadedDoc, LoadedPage, PDFIUM_MAC_ARM64_DOWNLOAD_URL, PdfiumDocLoader,
 };

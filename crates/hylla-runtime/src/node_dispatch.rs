@@ -26,7 +26,7 @@ use hylla_workflow::{
 use serde_json::{Value, json};
 
 use crate::routes::RouteDriver;
-use crate::upstream::{UpstreamCallFault, UpstreamSession};
+use crate::upstream::{UpstreamCallFault, UpstreamSession, upstream_run_dir};
 
 /// What the drive needs beyond the per-instance route.
 pub(crate) struct Drive {
@@ -104,7 +104,16 @@ async fn drive_to_end(
     let max_attempts = max_attempts(*retry)?;
     let bound = materialize_authority_upstream(&scope, &drive.driver.upstream, None)
         .map_err(|e| AgentSpawnError::Spawn(format!("bind the drive's upstream: {e}")))?;
-    let mut session = open(bound, drive.driver.ceiling).await?;
+    // Declared before the session, so on every path the server is gone before its tree is.
+    let server_dir = upstream_run_dir(&drive.driver.run_root)
+        .await
+        .map_err(|e| AgentSpawnError::Spawn(format!("open the drive's upstream: {e}")))?;
+    let mut session = open(
+        bound,
+        server_dir.workspace().into_std_path_buf(),
+        drive.driver.ceiling,
+    )
+    .await?;
     let on_exhausted = retry.map_or(ItemExhausted::FailStep, |r| r.on_exhausted);
     let authority = json!({
         "artifact_id": scope.artifact_id,
@@ -344,9 +353,10 @@ fn fault(err: UpstreamCallFault) -> AgentSpawnError {
 
 async fn open(
     upstream: UpstreamCommand,
+    cwd: std::path::PathBuf,
     ceiling: std::time::Duration,
 ) -> Result<UpstreamSession, AgentSpawnError> {
-    tokio::task::spawn_blocking(move || UpstreamSession::open(&upstream, ceiling))
+    tokio::task::spawn_blocking(move || UpstreamSession::open(&upstream, &cwd, ceiling))
         .await
         .map_err(|e| AgentSpawnError::Spawn(format!("open the drive's upstream: {e}")))?
         .map_err(|e| AgentSpawnError::Spawn(format!("open the drive's upstream: {e}")))
@@ -440,13 +450,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let base = dir.path().to_str().expect("utf8").to_owned();
         let argv_file = format!("{base}/argv");
+        let cwd_file = format!("{base}/cwd");
         let upstream = format!("{base}/upstream.sh");
         let answer =
             r#"{"jsonrpc":"2.0","id":0,"result":{"structuredContent":{"units":[]},"content":[]}}"#;
         std::fs::write(
             &upstream,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{argv_file}'\n\
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{argv_file}'\npwd -P > '{cwd_file}'\n\
                  while IFS= read -r line; do case \"$line\" in *'\"id\"'*) printf '%s\\n' '{answer}';; esac; done\n\
                  exec /bin/sleep 30\n"
             ),
@@ -491,6 +502,7 @@ mod tests {
                     env: Vec::new(),
                 },
                 ceiling: std::time::Duration::from_secs(5),
+                run_root: format!("{base}/runs"),
             },
             for_each: ForEach {
                 feed_tool: "feed".to_owned(),
@@ -533,6 +545,28 @@ mod tests {
         assert!(closed.ended_ms.is_some());
         let other = audit.run("other-serve").await.expect("read").expect("row");
         assert_eq!(other.outcome, "running", "{other:?}");
+
+        // The drive's server ran in its own RunDir under the run root, never in this process's
+        // working dir, and that tree is gone once the drive ends.
+        let cwd = std::fs::read_to_string(&cwd_file).expect("the upstream recorded its cwd");
+        let cwd = std::path::PathBuf::from(cwd.trim_end());
+        let runs = std::path::Path::new(&base)
+            .canonicalize()
+            .expect("canonical base")
+            .join("runs")
+            .join("runs");
+        assert!(
+            cwd.starts_with(&runs),
+            "{} is not under {}",
+            cwd.display(),
+            runs.display()
+        );
+        assert!(cwd.ends_with("workspace"), "{}", cwd.display());
+        assert!(
+            !cwd.exists(),
+            "the drive's run dir outlived the drive: {}",
+            cwd.display()
+        );
     }
 
     /// The node every retry test drives.
@@ -699,6 +733,7 @@ mod tests {
                     env: Vec::new(),
                 },
                 ceiling: std::time::Duration::from_secs(10),
+                run_root: format!("{base}/runs"),
             },
             for_each: ForEach {
                 feed_tool: "feed".to_owned(),

@@ -36,6 +36,7 @@ use super::pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing,
 use super::share::{positive, SessionLimits};
 use super::{pairing, rpc, terminal};
 use crate::modules::pty::fanout::{self, FanoutConfigError, FanoutLimits};
+use crate::modules::pty::PhoneKey;
 
 /// Absent = the server is OFF and no socket is bound.
 pub const BIND_KEY: &str = "remote_terminal.bind";
@@ -294,6 +295,16 @@ impl RemoteServer {
     }
 }
 
+impl RemoteServer {
+    /// Stops this server for a new one that follows at once, over the same
+    /// key and phones: a phone on the link is told to dial again, where a
+    /// plain drop (the link turned off) refuses it.
+    pub fn stop_to_restart(self) {
+        self.shared.restarting.store(true, Ordering::SeqCst);
+        drop(self);
+    }
+}
+
 impl Drop for RemoteServer {
     fn drop(&mut self) {
         self.task.abort();
@@ -330,6 +341,9 @@ pub(super) struct Shared {
     epoch: watch::Sender<u64>,
     /// Set when the owning server is dropped: every connection it admitted ends.
     stopped: AtomicBool,
+    /// Set before a stop that a new listener follows at once, so a phone on
+    /// the link is told to dial again rather than that it was refused.
+    restarting: AtomicBool,
     /// The user holding the link from the desktop: enrolment stands, nothing
     /// is admitted and nothing admitted survives, until it is cleared.
     paused: AtomicBool,
@@ -382,6 +396,7 @@ impl Shared {
             link: Mutex::new(link),
             epoch: watch::Sender::new(0),
             stopped: AtomicBool::new(false),
+            restarting: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             origins,
             limits,
@@ -582,6 +597,12 @@ impl Shared {
     fn resume(&self, public: &[u8; KEY_LEN], now: SystemTime) -> Option<watch::Receiver<u64>> {
         let store = self.store();
         if !Self::device_live(&store, public, now) {
+            // A phone holding a key this desktop never enrolled can only be fixed by pairing
+            // again, so it is named in the default log. The fingerprint prefix is a hash of the
+            // public key: enough to match the phone, nothing that stands in for it.
+            let print = fingerprint(public).unwrap_or_default();
+            let short = print.get(..9).unwrap_or(&print);
+            log::warn!("remote: phone key {short} is not paired here, or expired; pair it again");
             return None;
         }
         let epoch = self.admit_epoch(&store);
@@ -716,6 +737,12 @@ pub(super) struct Revocation {
 }
 
 impl Revocation {
+    /// The key this connection's handshake proved: the phone, as nothing it
+    /// says about itself can change.
+    pub(super) fn phone(&self) -> PhoneKey {
+        PhoneKey(self.device)
+    }
+
     /// The enrolled row this connection authenticated as: its id and label.
     /// Absent only for a device unenrolled between admission and this read.
     pub(super) fn device(&self) -> Option<(String, String)> {
@@ -731,12 +758,16 @@ impl Revocation {
     /// server is gone. Cancel-safe: `changed` is, and the check is synchronous.
     pub(super) async fn revoked(&mut self) -> Ended {
         loop {
-            if self.epoch.changed().await.is_err() {
-                return Ended::Revoked;
+            if self.epoch.changed().await.is_err() || self.shared.stopped.load(Ordering::SeqCst) {
+                // A restart leaves every phone enrolled and a listener coming
+                // back: the phone on it dials again rather than being refused.
+                return if self.shared.restarting.load(Ordering::SeqCst) {
+                    Ended::Restarting
+                } else {
+                    Ended::Revoked
+                };
             }
-            if self.shared.stopped.load(Ordering::SeqCst)
-                || !Shared::device_live(&self.shared.store(), &self.device, SystemTime::now())
-            {
+            if !Shared::device_live(&self.shared.store(), &self.device, SystemTime::now()) {
                 return Ended::Revoked;
             }
             // After the two above, so a device revoked during a pause is told
@@ -758,11 +789,16 @@ impl Revocation {
 pub(super) enum Ended {
     Paused,
     Revoked,
+    /// The listener is restarting with the phone still enrolled, as saving
+    /// the phone settings does; the phone dials again by itself.
+    Restarting,
 }
 
 // Post-admission closes travel sealed to a proven phone, so each may say what
-// it is. `CLOSE.PAUSED` in `src/lib/remote/frames.ts` is 4006's twin.
+// it is. `CLOSE.PAUSED` and `CLOSE.RESTARTING` in `src/lib/remote/frames.ts`
+// are 4006's and 4010's twins.
 pub(super) const CLOSE_PAUSED: (u16, &str) = (4006, "desktop_paused");
+pub(super) const CLOSE_RESTARTING: (u16, &str) = (4010, "desktop_restarting");
 pub(super) const CLOSE_REVOKED: (u16, &str) = (CLOSE_REJECTED, REJECTED_REASON);
 
 impl Ended {
@@ -770,6 +806,7 @@ impl Ended {
         match self {
             Self::Paused => CLOSE_PAUSED,
             Self::Revoked => CLOSE_REVOKED,
+            Self::Restarting => CLOSE_RESTARTING,
         }
     }
 }
@@ -1907,6 +1944,51 @@ mod tests {
         );
     }
 
+    /// Saving the phone settings restarts the listener. A phone on the link is
+    /// still enrolled, so a close that says "rejected" sends its user to pair
+    /// again for nothing; it is told the desktop is restarting, and dials
+    /// again. Turning the link off is still a refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_closes_a_phone_on_the_link_as_restarting_never_as_rejected() {
+        async fn until_closed(phone: &mut testing::Phone) -> testing::Ended {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Err(ended) = phone.recv().await {
+                        return ended;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| (0, "the stop never closed it".to_owned()))
+        }
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut ws = testing::Phone::pair(&server, WS_PATH).await;
+        let mut rpc = testing::Phone::pair(&server, super::rpc::PATH).await;
+        let _dir = server.stop_to_restart();
+        let ws_closed = until_closed(&mut ws).await;
+        let rpc_closed = until_closed(&mut rpc).await;
+
+        let off = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut phone = testing::Phone::pair(&off, super::rpc::PATH).await;
+        let _off_dir = off.stop();
+        let turned_off = until_closed(&mut phone).await;
+
+        assert_eq!(
+            (ws_closed, rpc_closed, turned_off),
+            (
+                (4010, "desktop_restarting".to_owned()),
+                (4010, "desktop_restarting".to_owned()),
+                (4000, "rejected".to_owned()),
+            )
+        );
+    }
+
     /// A phone that has a recorded reason and is still enrolled, plus its id.
     async fn faulted_phone() -> (testing::Served, String) {
         let server = whole()
@@ -2425,6 +2507,60 @@ mod tests {
         .map(drop);
 
         assert_eq!((on_ws, on_rpc, paired), (rejected(), rejected(), Ok(())));
+    }
+
+    /// The wire refusal is uniform, so the desktop's default log is the only place the owner can
+    /// learn a phone is presenting a key it never enrolled — and it names that key by a short
+    /// fingerprint, never the key itself.
+    #[tokio::test]
+    async fn a_resume_with_an_unenrolled_key_is_named_in_the_default_log() {
+        super::super::log_capture::install();
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let addr = server.addr();
+        let link = testing::pairing_link(&server);
+        let desktop = *link.desktop_key();
+        let key = || StaticKeypair::generate().expect("a phone key");
+        let unenrolled_warns = || {
+            super::super::log_capture::take()
+                .into_iter()
+                .filter(|l| l.starts_with("WARN") && l.contains("not paired here"))
+                .collect::<Vec<_>>()
+        };
+        let enrolled = testing::Phone::try_pair(&link, key(), WS_PATH)
+            .await
+            .expect("the genuine pairing admits")
+            .key
+            .clone();
+        let _ = super::super::log_capture::take();
+
+        let stranger = key();
+        let print = fingerprint(stranger.public()).expect("a fingerprint");
+        let secret = hex(stranger.public());
+        let refused = testing::Phone::try_resume(addr, &desktop, stranger, WS_PATH)
+            .await
+            .map(drop);
+        let warned = unenrolled_warns();
+        // Control: the enrolled key resumes and is not named.
+        let resumed = testing::Phone::try_resume(addr, &desktop, enrolled, WS_PATH)
+            .await
+            .map(drop);
+        let control = unenrolled_warns();
+
+        assert_eq!(
+            (
+                refused,
+                warned.len(),
+                warned.iter().all(|l| l.contains(&print[..9])),
+                warned.iter().any(|l| l.contains(&secret)),
+                resumed,
+                control.len(),
+            ),
+            (rejected(), 1, true, false, Ok(()), 0),
+            "{warned:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

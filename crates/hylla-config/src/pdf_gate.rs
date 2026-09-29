@@ -6,10 +6,9 @@
 //! that rejected bytes are never parsed — pdfium's parser is the attack surface
 //! these caps keep hostile input away from, while the native library itself is
 //! bound and its process-global initialised earlier, when the loader is
-//! constructed. P1a shipped the caps as in-code `MAX_*`
-//! constants; P2 lifts them into the cascade so an operator can tune them
-//! per corpus (defaults < TOML < env), each value carrying [`Provenance`]
-//! for `hylla config show`-style diagnostics.
+//! constructed. The caps are a declaration, not code: the shipped definition
+//! below, overridden by a `doc.pdf_gate` settings.db row or env, each value
+//! carrying its [`Provenance`](crate::Provenance).
 //!
 //! Caps are ALWAYS ON. There is deliberately NO `0 = unlimited` escape:
 //! a zero, negative, or non-integer value is a loud, typed
@@ -19,25 +18,21 @@
 //!
 //! `hylla-config` owns the *config-side* struct; it does NOT depend on
 //! `hylla-doc` (that would be a crate cycle — `hylla-doc` reads config, not
-//! the reverse). The field names here mirror `hylla_doc::gate::PdfGateCaps`
-//! one-for-one so a follow-up can map each `.value` into that plain struct
-//! (`usize::try_from` for the byte/count caps, `u64` for the ratio) and pass
-//! it to the gate ctor. Widths are `u64` here so the config layer never
-//! carries a platform-dependent `usize`.
+//! the reverse). `hylla_doc::PdfGateCaps::from_declared` maps these fields
+//! one-for-one into the gate's own widths. Widths are `u64` here so the config
+//! layer never carries a platform-dependent `usize`.
 
 use crate::ConfigError;
 use crate::cascade::Cascade;
 use crate::provenance::Resolved;
 
-/// Built-in default layer for the six PDF-gate caps, mirroring the P1a
-/// `hylla_doc::gate` `MAX_*` constants (256 MiB / 1e6 objects / depth 32 /
-/// 100× ratio / 1 GiB total inflate / 10 000 pages).
+/// The shipped definition of the six PDF-gate caps (256 MiB / 1e6 objects /
+/// depth 32 / 100× ratio / 1 GiB total inflate / 10 000 pages) — the ONLY
+/// place these numbers live.
 ///
-/// Binaries fold this into their defaults layer so a fresh checkout has the
+/// Binaries fold this into their defaults layer so a fresh install has the
 /// caps present (a missing cap is a fail-loud [`ConfigError::MissingKey`] —
-/// the gate cannot run without a ceiling). Until `hylla-doc` consumes this
-/// cascade, these numbers are the config-side source of truth and MUST stay
-/// in lockstep with `hylla_doc::gate::MAX_*` (divergence = QA finding).
+/// the gate cannot run without a ceiling).
 pub const PDF_GATE_DEFAULTS_TOML: &str = "\
 [doc.pdf_gate]
 max_file_bytes = 268435456
@@ -145,26 +140,6 @@ mod tests {
         // Every cap carries its originating layer.
         assert_eq!(caps.max_file_bytes.provenance, Provenance::Default);
         assert_eq!(caps.max_pages.provenance, Provenance::Default);
-    }
-
-    #[test]
-    fn config_defaults_mirror_hylla_doc_gate_constants() {
-        // Lockstep guard (P1a `hylla_doc::gate::MAX_*`): divergence here means
-        // the config-side source of truth drifted from the gate's in-code
-        // fallback — a QA finding until hylla-doc consumes this cascade.
-        let caps = resolve_pdf_gate_caps(&defaults_cascade()).unwrap();
-        assert_eq!(caps.max_file_bytes.value, 268_435_456, "MAX_FILE_BYTES");
-        assert_eq!(caps.max_object_count.value, 1_000_000, "MAX_OBJECT_COUNT");
-        assert_eq!(caps.max_nesting_depth.value, 32, "MAX_NESTING_DEPTH");
-        assert_eq!(
-            caps.max_decompression_ratio.value, 100,
-            "MAX_DECOMPRESSION_RATIO"
-        );
-        assert_eq!(
-            caps.max_total_decompressed.value, 1_073_741_824,
-            "MAX_TOTAL_DECOMPRESSED"
-        );
-        assert_eq!(caps.max_pages.value, 10_000, "MAX_PAGES");
     }
 
     #[test]

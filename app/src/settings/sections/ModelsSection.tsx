@@ -1,3 +1,4 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +37,7 @@ import {
   type SttProvider,
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import {
   type CustomEndpointKeys,
   clearCustomEndpointKey,
@@ -150,6 +152,28 @@ const LOCAL_META: Partial<Record<ProviderId, LocalMeta>> = {
 };
 
 export function ModelsSection() {
+  return AI_CHAT_ON_THIS_BUILD ? <ChatModelsSection /> : <HyllaModelsSection />;
+}
+
+/**
+ * Only the models Hylla itself runs. Provider keys, the default chat model,
+ * autocomplete and voice all feed the in-app chat, which is off, so none of
+ * them render and nothing here reads the keychain.
+ */
+function HyllaModelsSection() {
+  return (
+    <div className="flex flex-col gap-7">
+      <SectionHeader
+        title="Models"
+        description="The models Hylla uses for embeddings and its algorithms."
+      />
+      <EmbeddingRoutePanel />
+      <AlgoModelsPanel />
+    </div>
+  );
+}
+
+function ChatModelsSection() {
   const [keys, setKeys] = useState<KeysMap | null>(null);
   const [epKeys, setEpKeys] = useState<CustomEndpointKeys>({});
   const [adding, setAdding] = useState<Set<ProviderId>>(new Set());
@@ -169,16 +193,29 @@ export function ModelsSection() {
   const openrouterModelId = usePreferencesStore((s) => s.openrouterModelId);
   const customEndpoints = usePreferencesStore((s) => s.customEndpoints);
 
-  useEffect(() => {
-    void getAllKeys().then(setKeys, reportKeyringError);
-  }, []);
+  // A failed read must not look like "no key saved", so it replaces the key
+  // rows until a retry succeeds.
+  const [keysUnreadable, setKeysUnreadable] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
+  const readFailed = (error: unknown) => {
+    setKeysUnreadable(true);
+    reportKeyringError(error);
+  };
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: readAttempt is the retry trigger, not a value the read uses.
   useEffect(() => {
-    void getAllCustomEndpointKeys(customEndpoints).then(
-      setEpKeys,
-      reportKeyringError,
-    );
-  }, [customEndpoints]);
+    void getAllKeys().then(setKeys, readFailed);
+  }, [readAttempt]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: readAttempt is the retry trigger, not a value the read uses.
+  useEffect(() => {
+    void getAllCustomEndpointKeys(customEndpoints).then(setEpKeys, readFailed);
+  }, [customEndpoints, readAttempt]);
+
+  const retryKeyRead = () => {
+    setKeysUnreadable(false);
+    setReadAttempt((n) => n + 1);
+  };
 
   const onSaveKey = async (provider: ProviderId, value: string) => {
     await setKey(provider, value);
@@ -335,6 +372,9 @@ export function ModelsSection() {
     return !!cfg.modelId.trim();
   };
 
+  if (keysUnreadable) {
+    return <KeysUnreadable onRetry={retryKeyRead} />;
+  }
   if (!keys) {
     return <div className="text-[12px] text-muted-foreground">Loading…</div>;
   }
@@ -461,6 +501,30 @@ export function ModelsSection() {
       <EmbeddingRoutePanel />
 
       <AlgoModelsPanel />
+    </div>
+  );
+}
+
+/** Short on purpose: the cause is one click away in the toast's Details. */
+function KeysUnreadable({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="flex flex-col gap-7">
+      <SectionHeader
+        title="Models"
+        description="Connect the providers you use. Keys live in your OS keychain and are used only by Hylla."
+      />
+      <Alert variant="destructive" data-tone="error">
+        <AlertTitle>Saved API keys could not be read</AlertTitle>
+        <AlertDescription>Your keys are unchanged.</AlertDescription>
+        <Button
+          size="sm"
+          variant="outline"
+          className="mt-2 w-fit"
+          onClick={onRetry}
+        >
+          Try again
+        </Button>
+      </Alert>
     </div>
   );
 }

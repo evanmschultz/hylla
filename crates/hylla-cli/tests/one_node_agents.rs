@@ -749,6 +749,14 @@ fn argv_count(record: &Value, flag: &str) -> usize {
         .count()
 }
 
+/// The coverage run's profile path, for a server this test starts with a cleared environment,
+/// so its profile goes where the run collects it rather than into the server's working dir.
+fn coverage_env() -> Vec<(String, String)> {
+    std::env::var("LLVM_PROFILE_FILE")
+        .map(|path| vec![("LLVM_PROFILE_FILE".to_owned(), path)])
+        .unwrap_or_default()
+}
+
 /// The whole frontier's units, read through an unbound serve that claims nothing.
 fn frontier(s: &Sandbox) -> Value {
     let mut session = hylla_runtime::upstream::UpstreamSession::open(
@@ -759,8 +767,9 @@ fn frontier(s: &Sandbox) -> Value {
                 s.config.to_str().expect("utf8").to_owned(),
                 "serve".to_owned(),
             ],
-            env: Vec::new(),
+            env: coverage_env(),
         },
+        s.dir.path(),
         std::time::Duration::from_secs(60),
     )
     .expect("open an unbound serve");

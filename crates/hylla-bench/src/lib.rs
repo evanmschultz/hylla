@@ -7,8 +7,13 @@
 //! hardware, git commit), `run.trec` (the raw ranked lists), `metrics.json` (per query and
 //! mean). Every input is validated before anything is written; a refused run leaves no
 //! directory behind.
+//!
+//! The `hylla-fusion` retriever plus `tests/fixtures/golden` is the golden-query harness
+//! DL-374 item 4 requires before fusion weights may be called tuned. The committed set is
+//! SMALL and hand-built: it proves the harness measures, not that any weight is good.
 
 mod declaration;
+pub mod fusion;
 pub mod headtohead;
 pub mod judgments;
 mod metrics;
@@ -76,8 +81,14 @@ pub enum BenchError {
         cutoff: usize,
         depth: usize,
     },
-    #[error("unknown retriever kind {0:?}; available: grep, trec-run")]
+    #[error("unknown retriever kind {0:?}; available: grep, trec-run, hylla-fusion")]
     UnknownRetriever(String),
+    #[error("retriever kind hylla-fusion requires a `fusion` block")]
+    FusionRequired,
+    #[error("retriever kind {0:?} runs no fusion; `fusion` would be ignored")]
+    FusionNotAllowed(String),
+    #[error("hylla-fusion retriever: {reason}")]
+    Fusion { reason: String },
     #[error("retriever kind trec-run requires both `run` and `run_sha256`")]
     RunFileRequired,
     #[error("retriever kind {0:?} reads no run file; `run`/`run_sha256` would be ignored")]
@@ -178,6 +189,9 @@ pub struct RetrieverDecl {
     pub run: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_sha256: Option<String>,
+    /// The weights and graph walk a `hylla-fusion` retriever runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fusion: Option<fusion::FusionDecl>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -289,7 +303,14 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
     }
     let mut retriever_decl = decl.retriever;
     retriever_decl.run = retriever_decl.run.map(|p| resolve(base, &p));
-    let retriever = Retriever::from_decl(&retriever_decl, retriever_decl.run.as_deref())?;
+    if let Some(fusion) = retriever_decl.fusion.as_mut() {
+        fusion.links = fusion.links.as_ref().map(|p| resolve(base, p));
+    }
+    let links = retriever_decl
+        .fusion
+        .as_ref()
+        .and_then(|f| f.links.as_deref());
+    let retriever = Retriever::from_decl(&retriever_decl, retriever_decl.run.as_deref(), links)?;
 
     let corpus_root = resolve(base, &decl.corpus.root);
     let docs = verify_corpus(&corpus_root, &decl.corpus.files)?;
@@ -302,6 +323,7 @@ pub fn run(declaration: &Path, run_dir: &Path, repo: &Path) -> Result<RunRecord,
     let qrels = judgments::parse_qrels(&qrels_path, &qrels_text)?;
     judgments::cross_check(&queries, &qrels, |d| docs.contains_key(d))?;
     retriever.check(&queries, &docs)?;
+    let retriever = retriever.prepare(&queries, &docs, decl.depth)?;
 
     if run_dir.exists() {
         return Err(BenchError::RunDirExists(run_dir.to_path_buf()));

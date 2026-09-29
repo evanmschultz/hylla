@@ -4,6 +4,11 @@ import {
   settleQuestion,
   useLinkedQuestion,
 } from "@/lib/questionLink";
+import {
+  requestTerminal,
+  settleTerminal,
+  useLinkedTerminal,
+} from "@/lib/terminalLink";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import * as React from "react";
@@ -12,21 +17,29 @@ import * as React from "react";
 export const QUESTION_LINK_EVENT = "hylla://question-link";
 
 /** `OpenedLink` in `mobile/src-tauri/src/question_link.rs`. */
-type OpenedLink = { kind: "question"; id: string } | { kind: "unknown" };
+type OpenedLink =
+  | { kind: "question"; id: string }
+  | { kind: "terminal"; id: number; pid: number }
+  | { kind: "unknown" };
 
 function isOpenedLink(v: unknown): v is OpenedLink {
-  const l = v as { kind?: unknown; id?: unknown } | null;
+  const l = v as { kind?: unknown; id?: unknown; pid?: unknown } | null;
   if (typeof l !== "object" || l === null) return false;
   return (
-    l.kind === "unknown" || (l.kind === "question" && typeof l.id === "string")
+    l.kind === "unknown" ||
+    (l.kind === "question" && typeof l.id === "string") ||
+    (l.kind === "terminal" && Number.isInteger(l.id) && Number.isInteger(l.pid))
   );
 }
 
 export const UNKNOWN_LINK = "That link doesn't open anything in Hylla.";
 export const OPENING = "Opening the question when your computer connects.";
+export const OPENING_TERMINAL =
+  "Opening the terminal when your computer connects.";
 
 /**
- * Takes the links iOS opened the app with and hands a question to the board.
+ * Takes the links iOS opened the app with and hands a question to the board,
+ * or a desktop terminal to the App.
  * The native side holds a link until it is taken, so a cold start's link is
  * read on mount and a warm one on its event; both take through one command, so
  * neither is handled twice.
@@ -34,6 +47,7 @@ export const OPENING = "Opening the question when your computer connects.";
 export function QuestionLinks(): React.ReactElement | null {
   const [unknown, setUnknown] = React.useState(false);
   const linked = useLinkedQuestion();
+  const terminal = useLinkedTerminal();
 
   React.useEffect(() => {
     let live = true;
@@ -46,7 +60,8 @@ export function QuestionLinks(): React.ReactElement | null {
             return;
           }
           setUnknown(false);
-          requestQuestion(link.id);
+          if (link.kind === "terminal") requestTerminal(link.id, link.pid);
+          else requestQuestion(link.id);
         },
         (e: unknown) => {
           console.error("hylla: reading an opened link failed:", e);
@@ -78,6 +93,15 @@ export function QuestionLinks(): React.ReactElement | null {
         role="status"
         text={OPENING}
         onDismiss={() => settleQuestion(linked)}
+      />
+    );
+  }
+  if (terminal !== null) {
+    return (
+      <Band
+        role="status"
+        text={OPENING_TERMINAL}
+        onDismiss={() => settleTerminal(terminal)}
       />
     );
   }

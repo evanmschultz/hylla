@@ -28,7 +28,8 @@
 #   v6.1.0 (2026-09-05) · Swatinem/rust-cache v2.9.2 (2026-08-06) ·
 #   astral-sh/setup-uv v10.2.0 (2026-09-21) · taiki-e/install-action v2.87.18
 #   (2026-09-22) · dtolnay/rust-toolchain: publishes no releases; master at
-#   2026-09-12 · cargo-nextest 0.9.146 (2026-09-21).
+#   2026-09-12 · cargo-nextest 0.9.146 (2026-09-21) · cargo-deny 0.20.2
+#   (2026-07-09).
 #
 # `fallback: none` on every install-action step here: without it a tool the
 # action has no manifest for is installed by cargo-binstall instead (the
@@ -120,7 +121,7 @@ jobs:
               run: cargo xtask ci-job select --event "$EVENT_NAME" --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
 
     # Lint tier: workflow drift, the static guards, fmt, clippy (deny warnings),
-    # and the cascade scratch tests. Debug build graph only.
+    # and the .claude/tools tests. Debug build graph only.
     lint:
         name: lint (guards · fmt · clippy)
         runs-on: ubuntu-latest
@@ -154,12 +155,19 @@ jobs:
                   # enlarging it. Hard runner loss can also skip the save.
                   cache-on-failure: true
 
-            # The cascade scratch tests confine themselves under /private/tmp, the macOS
+            # The .claude/tools tests confine themselves under /private/tmp, the macOS
             # temp root Linux lacks.
             - name: Prepare /private/tmp
               run: |
                   sudo mkdir -p /private/tmp
                   sudo chmod 1777 /private/tmp
+
+            # Duplicate crates (cargo-deny bans), every Cargo graph (DL-401).
+            - name: Install cargo-deny
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-deny@0.20.2
+                  fallback: none
 
             # The scratch tests drive the real lsof, and an image without it fails them as
             # "lsof unavailable". The local act image ships none; installed only when absent.
@@ -380,16 +388,6 @@ jobs:
 
             - name: Checks
               run: cargo xtask ci-job frontend-unit
-
-    # The cascade-records tier is GONE. docs/cascades/ is no longer version
-    # controlled, so a checkout has zero record directories and the job failed on
-    # its own zero-directories guard — a tier that can only prove nothing.
-    # Record checking still runs LOCALLY, where the records actually live, via
-    # check_nodes.py and the commit-time hook.
-    #
-    # This tooling is TEMPORARY BY INTENT: cascade is a stepping stone, and the
-    # Python goes away entirely once Hylla's own workflows and kanban can carry
-    # the work. Do not reinstate a CI tier for it.
 
     # Coverage: see .github/workflows/coverage.yml (own workflow + concurrency
     # group so nightly and push CI can't starve each other; DL-37).

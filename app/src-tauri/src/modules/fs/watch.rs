@@ -255,7 +255,7 @@ fn ensure_started<R: Runtime>(state: &FsWatchState, app: &AppHandle<R>) -> Resul
 
     let app = app.clone();
     std::thread::Builder::new()
-        .name("terax-fs-watch".into())
+        .name("hylla-fs-watch".into())
         .spawn(move || drain_loop(rx, app))
         .map_err(|e| e.to_string())?;
 

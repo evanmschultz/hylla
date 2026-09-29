@@ -27,7 +27,7 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 14] = [
+const KEPT: [&str; 15] = [
     "hylla_board_get",
     "hylla_card_archive",
     "hylla_card_move",
@@ -38,6 +38,7 @@ const KEPT: [&str; 14] = [
     "hylla_graph_stats",
     "hylla_imports_find",
     "hylla_node_full",
+    "hylla_query",
     "hylla_search",
     "hylla_shortest_path",
     "hylla_skill_list",
@@ -83,6 +84,8 @@ fn node(branch: &str, segment: &str) -> Node {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
         enrichment: None,
@@ -345,6 +348,49 @@ async fn mint_pins_every_kept_read_to_one_branch_and_drops_writes() {
         String::from_utf8_lossy(&again.stderr).contains("session-orch-a"),
         "the refusal names the run dir: {}",
         String::from_utf8_lossy(&again.stderr)
+    );
+}
+
+/// The probed server runs in the session's own workspace, never in the dir the mint was typed
+/// in. The probe kills its server, so nothing the server writes on exit can show this; what
+/// shows it is a path the server opens relative to its working dir. Here that is the corpus:
+/// the config names it relatively, the mint resolves it against its own dir (the seeded one),
+/// and the probed server opening it creates a fresh file wherever it was started.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mint_probes_its_server_in_the_session_workspace() {
+    const SESSION: &str = "orch-probe-cwd";
+    let fixture = Fixture::new().await;
+    let config = fixture.dir.path().join("hylla-relative-corpus.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \"hylla.sqlite3\"\n{}",
+            fixture.dir.path().join("state").to_str().expect("utf8"),
+            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
+        ),
+    )
+    .expect("write config");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .arg("--config")
+        .arg(&config)
+        .args(["policy", "mint", "--ceiling", CEILING])
+        .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
+        .args(["--version-pin", "@LATEST", "--serve", "unbound"])
+        .args(["--session", SESSION])
+        .current_dir(fixture.dir.path())
+        .output()
+        .expect("run hylla policy mint");
+    entry_of(&out);
+
+    let workspace = fixture
+        .dir
+        .path()
+        .join(format!("state/agent-runs/runs/session-{SESSION}/workspace"));
+    assert!(
+        workspace.join("hylla.sqlite3").is_file(),
+        "the probed server did not start in the session workspace {}",
+        workspace.display()
     );
 }
 
@@ -676,6 +722,57 @@ async fn a_pair_tool_call_naming_a_version_pin_is_refused_by_lagom() {
     assert_eq!(
         args["branch"], BRANCH,
         "the server saw the pinned branch: {args}"
+    );
+}
+
+/// DL-358 and DL-359 over the real `hylla serve`, through the gate: `hylla_graph_nav` and
+/// `hylla_query` answer in one call on the pinned branch, and a foreign-branch node never
+/// reaches either answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_query_surface_answers_in_one_call_on_the_pinned_branch() {
+    let fixture = Fixture::new().await;
+    let entry = fixture.minted_entry("orch-query");
+    let mut session = Proxied::start(&entry);
+
+    let nav = session.call(
+        "hylla_graph_nav",
+        json!({"start": node_id(BRANCH, "on_main.rs"), "max_hops": 1, "direction": "both"}),
+    );
+    assert!(nav.get("error").is_none(), "{nav}");
+    let nav = &nav["result"]["structuredContent"];
+    assert_eq!(
+        nav["nodes"][0]["id"],
+        node_id(BRANCH, "on_main.rs"),
+        "{nav}"
+    );
+    assert!(
+        nav["edges"].as_array().is_some(),
+        "edges ride the same answer: {nav}"
+    );
+    assert_eq!(nav["truncation"]["depth_limited"], false, "{nav}");
+
+    let query = session.call(
+        "hylla_query",
+        json!({"keyword": {"text": "on_main.rs"}, "graph": {"direction": "both"}}),
+    );
+    assert!(query.get("error").is_none(), "{query}");
+    let query = &query["result"]["structuredContent"];
+    let ids: Vec<&str> = query["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|i| i["id"].as_str().expect("id"))
+        .collect();
+    let main_id = node_id(BRANCH, "on_main.rs");
+    assert_eq!(ids, [main_id.as_str()], "{query}");
+    assert!(
+        !query.to_string().contains("on_feature"),
+        "the foreign branch never reaches the answer: {query}"
+    );
+    let declared = query["declared"].as_array().expect("declared");
+    assert!(
+        declared.iter().all(|d| d["source"] == "default"),
+        "every weight says it is the shipped default: {query}"
     );
 }
 

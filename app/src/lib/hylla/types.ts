@@ -104,6 +104,11 @@ export interface NodeCore {
   locator: Locator | null;
   /** Raw text for content not reconstructible from a locator; else `null`. */
   content: string | null;
+  /**
+   * `true` when a structure-only ingest wrote this node: it has no summary
+   * and no embedding (DL-320 item 4). Absent on the wire otherwise.
+   */
+  structural_only?: boolean;
 }
 
 /** Full graph node — `hylla_model::Node`. `enrichment` `null` pre-enrichment. */
@@ -299,6 +304,11 @@ export interface GraphStats {
 export interface ArtifactMeta {
   display_name: string;
   latest_version: Snapshot;
+  /**
+   * `true` when the latest ingest was structure-only: no summaries and no
+   * embeddings anywhere in it (DL-320 item 4). Absent on the wire otherwise.
+   */
+  structural_only?: boolean;
 }
 
 /** One artifact-picker row — `hylla_fe_api::ArtifactSummary`. */
@@ -345,6 +355,8 @@ export interface PromptSetChoice {
 export interface IngestChoices {
   artifact_types: ArtifactTypeChoice[];
   prompt_sets: PromptSetChoice[];
+  /** How long the app waits for one ingest, ms: the declared `ingest.wait`. */
+  wait_timeout_ms: number;
 }
 
 /** Saves or clears the user's prompt set for one type. */
@@ -437,6 +449,20 @@ export interface EnrichmentCoverage {
  * Validated fail-loud at the client seam, NEVER `as`-cast off a raw wire string.
  */
 export type HarnessOutputMode = "json" | "jsonl" | "text";
+
+/**
+ * One seeded settings row that holds something other than what this release
+ * ships — `hylla_settings::ShippedDifference`. `id` is `<set>/<key>`, the same
+ * name the startup warning and `hylla settings reset` use. `yours` is
+ * `{ unreadable: string }` for a row that fails to read.
+ */
+export interface ShippedDifference {
+  id: string;
+  set: string;
+  key: string;
+  yours: unknown;
+  shipped: unknown;
+}
 
 /**
  * How a spawned harness authenticates — `hylla_settings::ApiAuthMode` on-disk
@@ -729,6 +755,15 @@ export interface TrustListing {
 }
 
 /**
+ * A path a GDD leg refused that no decision covers yet — the app asks the owner
+ * about it. Same shape on both legs (`TrustRequestWire` / `GET /trust_requests`).
+ */
+export interface TrustRequest {
+  path: string;
+  kind: TrustKind;
+}
+
+/**
  * The names Hylla SEEDS — a byte-exact mirror of the Rust golden snapshot
  * (`golden_event_name_snapshot` in `crates/hylla-workflow/src/event.rs`), in
  * seed order. A test reads that golden and fails on any drift, so this list is
@@ -962,6 +997,7 @@ export interface WorkbenchLayout {
   active: { primary: string | null; secondary: string | null };
   /** Main-area views folded to their edge; a subset of `regions.main`. */
   minimized: string[];
-  /** Sidebar widths in px, by sidebar id. */
+  /** Sizes the user chose, in px, by name: sidebar widths by sidebar id, and
+   * panel and box sizes by a dotted key such as `kanban.card-sheet.width`. */
   sizes: Record<string, number>;
 }

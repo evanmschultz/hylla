@@ -244,7 +244,11 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
-            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            serve: hylla_runtime::serve_binding::RunServe::new(
+                format!("{base}/data"),
+                None,
+                hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+            ),
             gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )
@@ -409,7 +413,11 @@ async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
             run_root: format!("{base}/runs"),
             route_inputs,
             spawn_concurrency: 1,
-            serve: hylla_runtime::serve_binding::RunServe::new(format!("{base}/data"), None),
+            serve: hylla_runtime::serve_binding::RunServe::new(
+                format!("{base}/data"),
+                None,
+                hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+            ),
             gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         },
     )

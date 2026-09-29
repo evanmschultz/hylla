@@ -2,7 +2,6 @@ const LABELS: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
   gemini: "Gemini",
-  terax: "Hylla",
 };
 
 export function displayAgent(agent: string): string {

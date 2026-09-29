@@ -1,8 +1,13 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { PairApproval } from "@/features/pairing/PairApproval";
+import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
+import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { getLaunchDir } from "@/lib/launchDir";
 import { useOpenBoardOnLinkedQuestion } from "@/lib/questionLink";
+import { sayLinkNotice } from "@/lib/remote/linkStatus";
 import { quoteShellArg } from "@/lib/shellQuote";
+import { mirrorTabs, useOpenLinkedTerminal } from "@/lib/terminalLink";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
@@ -21,8 +26,6 @@ import {
   useChatStore,
   useSelectionAskAi,
 } from "@/modules/ai";
-import { PairApproval } from "@/features/pairing/PairApproval";
-import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
 import { native } from "@/modules/ai/lib/native";
 import { CommandPalette, createCommandItems } from "@/modules/command-palette";
@@ -45,19 +48,12 @@ import {
   type SearchTarget,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
+import { NoticesBridge } from "@/modules/notices/NoticesBridge";
+import { loadNoticeBoard, openTappedTerminal } from "@/modules/notices/open";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
-import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import {
-  desktopSession,
-  listDesktopSessions,
-  thisDevice,
-} from "@/modules/sidebar/lib/desktopSession";
-import { mirrorDesktopSession } from "@/modules/spaces/lib/mirrorDesktop";
-import type { ReattachDesktopSession } from "@/modules/spaces/lib/serialize";
-import { SettingsSheet } from "@/settings/SettingsSheet";
-import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   type ShortcutHandlers,
   type ShortcutId,
@@ -76,6 +72,11 @@ import {
   type SidebarPanelContext,
   useSidebarLayout,
 } from "@/modules/sidebar";
+import {
+  desktopSession,
+  listDesktopSessions,
+  thisDevice,
+} from "@/modules/sidebar/lib/desktopSession";
 import { useSourceControlContext } from "@/modules/source-control";
 import {
   SpaceSwitcher,
@@ -83,6 +84,7 @@ import {
   useSpaces,
   useSpacesBoot,
 } from "@/modules/spaces";
+import type { ReattachDesktopSession } from "@/modules/spaces/lib/serialize";
 import { StatusBar } from "@/modules/statusbar";
 import {
   type FeatureKind,
@@ -100,6 +102,7 @@ import {
   hasLeaf,
   leafIds,
   navigateFocusedBlocks,
+  subscribePtyGone,
   type TerminalPaneHandle,
   useTerminalFileDrop,
   writeToSession,
@@ -128,6 +131,7 @@ import {
   workbenchBoot,
 } from "@/modules/workbench/store";
 import { useWorkspaceEnvStore, type WorkspaceEnv } from "@/modules/workspace";
+import { SettingsSheet } from "@/settings/SettingsSheet";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { SearchAddon } from "@xterm/addon-search";
 import {
@@ -150,6 +154,10 @@ import {
 import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
+import {
+  useActivateTerminalTarget,
+  usePhoneLaunchMirror,
+} from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
 import {
   type DockedSidebar,
@@ -176,7 +184,11 @@ function focusedMainView(): string | null {
 /** Only the phone mirrors desktop sessions, so only it can bring one back. */
 const REATTACH_DESKTOP_SESSION: ReattachDesktopSession | undefined =
   isPhoneBuild()
-    ? (sessionId) => ({ ...desktopSession(thisDevice()), sessionId })
+    ? (sessionId, shellPid) => ({
+        ...desktopSession(thisDevice()),
+        sessionId,
+        shellPid,
+      })
     : undefined;
 
 export default function App() {
@@ -214,6 +226,7 @@ export default function App() {
     updateTab,
     selectByIndex,
     setLeafCwd,
+    setTabLaunch,
     focusPane,
     focusNextPaneInTab,
     splitActivePane,
@@ -311,27 +324,53 @@ export default function App() {
     enabled: spacesHydrated,
   });
 
-  // The phone opens on the desktop's terminal; its own shell is a navigation
-  // away, never what launch hands it.
-  const mirrored = useRef(false);
+  // Tabs for terminals the desktop no longer has are closed and said so where
+  // the link is.
+  usePhoneLaunchMirror(
+    isPhoneBuild() && spacesHydrated,
+    tabsRef,
+    attachDesktopSessionTab,
+    (gone) => {
+      const now = tabsRef.current;
+      const closing = now.find((t) => t.id === gone.tabId);
+      // A space is never left empty, and the board needs no terminal.
+      if (
+        closing !== undefined &&
+        !now.some((t) => t.id !== gone.tabId && t.spaceId === closing.spaceId)
+      ) {
+        openFeatureTab("kanban");
+      }
+      closeTab(gone.tabId);
+      sayLinkNotice(
+        `gone:${gone.tabId}`,
+        `Closed “${gone.name}”: the desktop no longer has that terminal.`,
+      );
+    },
+  );
+
+  // A shell the phone opened itself ends with the desktop that ran it, and
+  // its number is never handed out again. Its pane closes as a mirrored tab
+  // does, with the same words, wherever the phone learns it: a keystroke, or
+  // the ask each returning link makes.
   useEffect(() => {
-    if (!isPhoneBuild() || !spacesHydrated || mirrored.current) return;
-    mirrored.current = true;
-    void mirrorDesktopSession({
-      list: listDesktopSessions,
-      mirrors: () =>
-        tabsRef.current.some(
-          (t) => t.kind === "terminal" && t.remote !== undefined,
-        ),
-      attach: (sessionId) =>
-        attachDesktopSessionTab({
-          ...desktopSession(thisDevice()),
-          sessionId,
-        }),
-    }).catch((e: unknown) => {
-      console.error("[hylla] could not mirror a desktop session:", e);
+    if (!isPhoneBuild()) return;
+    return subscribePtyGone((leafId) => {
+      const now = tabsRef.current;
+      const tab = now.find(
+        (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
+      );
+      if (tab?.kind !== "terminal") return;
+      const lastInSpace =
+        leafIds(tab.paneTree).length === 1 &&
+        !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
+      if (lastInSpace) openFeatureTab("kanban");
+      closePaneByLeaf(leafId);
+      sayLinkNotice(
+        `gone-leaf:${leafId}`,
+        `Closed “${tab.customTitle ?? tab.title}”: the desktop no longer has that terminal.`,
+      );
     });
-  }, [spacesHydrated, attachDesktopSessionTab]);
+  }, [closePaneByLeaf, openFeatureTab]);
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {
@@ -606,9 +645,19 @@ export default function App() {
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
   // A tapped question push lands on the board; the board opens the question.
+  // On the phone the board is a tab, and closing the question goes back to the
+  // tab the push took the reader from, if it is still there.
   useOpenBoardOnLinkedQuestion(
     () => openHyllaFeature("kanban"),
     activeTab?.kind === "kanban",
+    compact
+      ? () => {
+          const from = activeId;
+          return () => {
+            if (tabsRef.current.some((t) => t.id === from)) setActiveId(from);
+          };
+        }
+      : undefined,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
@@ -765,7 +814,7 @@ export default function App() {
       // Dispatch a window event the composer listens for. Same pattern as
       // selections — keeps file-explorer decoupled from the AI module.
       window.dispatchEvent(
-        new CustomEvent<string>("terax:ai-attach-file", { detail: path }),
+        new CustomEvent<string>("hylla:ai-attach-file", { detail: path }),
       );
       openPanel();
       focusInput(null);
@@ -952,18 +1001,10 @@ export default function App() {
 
   const [zenMode, setZenMode] = useState(false);
 
-  // Focus an agent's tab, switching to its space first so the header and tab
-  // strip don't end up showing a different space than the focused pane.
-  const activateAgentTarget = useCallback(
-    (tabId: number, leafId: number) => {
-      const space = tabsRef.current.find((t) => t.id === tabId)?.spaceId;
-      if (space && space !== useSpaces.getState().activeId) {
-        useSpaces.getState().setActive(space);
-      }
-      setActiveId(tabId);
-      focusPane(tabId, leafId);
-    },
-    [setActiveId, focusPane],
+  const activateAgentTarget = useActivateTerminalTarget(
+    tabsRef,
+    setActiveId,
+    focusPane,
   );
 
   const shortcutHandlers = useMemo<ShortcutHandlers>(
@@ -1003,20 +1044,17 @@ export default function App() {
         if (editor) editor.openSearch();
         else searchInlineRef.current?.focus();
       },
-      // Phone build has no AI chat: its keys must stay unbound, not open settings.
-      ...(AI_CHAT_ON_THIS_BUILD
-        ? {
-            "ai.toggle": togglePanelAndFocus,
-            "ai.toggleMini": () => {
-              if (!hasComposer) {
-                void openSettingsWindow("models");
-                return;
-              }
-              toggleMini();
-            },
-            "ai.askSelection": askFromSelection,
-          }
-        : {}),
+      // The dispatcher binds these only on a build with the in-app chat
+      // (`shortcutOnThisBuild`), so no build without it reaches them by key.
+      "ai.toggle": togglePanelAndFocus,
+      "ai.toggleMini": () => {
+        if (!hasComposer) {
+          void openSettingsWindow("models");
+          return;
+        }
+        toggleMini();
+      },
+      "ai.askSelection": askFromSelection,
       "agent.focusAttention": () => {
         const t = nextAttentionTarget();
         if (t) activateAgentTarget(t.tabId, t.leafId);
@@ -1193,6 +1231,37 @@ export default function App() {
   );
 
   const onActivateAgent = activateAgentTarget;
+  // A notice's Back: the tab the person was on, in its own space.
+  const showTab = useCallback(
+    (tabId: number) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return;
+      if (tab.spaceId && tab.spaceId !== useSpaces.getState().activeId) {
+        useSpaces.getState().setActive(tab.spaceId);
+      }
+      setActiveId(tabId);
+    },
+    [setActiveId],
+  );
+
+  // A tapped phone push opens that desktop terminal here; Back returns.
+  useOpenLinkedTerminal(isPhoneBuild() && spacesHydrated, ({ id, pid }) => {
+    const back = activeId;
+    return openTappedTerminal(id, pid, {
+      tabs: mirrorTabs(tabsRef.current),
+      list: listDesktopSessions,
+      show: showTab,
+      attach: (sessionId) =>
+        attachDesktopSessionTab({
+          ...desktopSession(thisDevice()),
+          sessionId,
+          // Checked against the listing before attaching, so a desktop that
+          // later hands this number to another shell closes the tab.
+          shellPid: pid,
+        }),
+      back: () => showTab(back),
+    });
+  });
 
   const onActivateLocalAgent = useCallback(() => {
     openPanel();
@@ -1627,6 +1696,7 @@ export default function App() {
               onClose={handleClose}
               onPin={pinTab}
               onRename={handleRenameTab}
+              onSetLaunch={setTabLaunch}
               onReorder={reorderTabByGap}
               onToggleSidebar={toggleSidebar}
               onOpenCommandPalette={() => openCommandPalette("commands")}
@@ -1733,10 +1803,22 @@ export default function App() {
             activeId={activeId}
             onActivate={onActivateAgent}
           />
+          {/* The desktop owns the shells and the choices; the phone hears by push. */}
+          {isPhoneBuild() ? null : (
+            <NoticesBridge
+              tabs={tabs}
+              activeId={activeId}
+              onActivate={onActivateAgent}
+              onShowTab={showTab}
+              loadBoard={loadNoticeBoard}
+            />
+          )}
           <Toaster position="bottom-right" />
           <SettingsSheet />
           {/* The desktop answers phones; the phone build runs this App too. */}
           {isPhoneBuild() ? null : <PairApproval />}
+          {/* Agents edit through the desktop's settings.db; the desktop asks. */}
+          {isPhoneBuild() ? null : <GddTrustPrompt />}
 
           {hasComposer ? (
             <>

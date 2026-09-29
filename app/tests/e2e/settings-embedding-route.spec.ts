@@ -249,16 +249,8 @@ async function installTauriBridge(page: Page): Promise<void> {
             : [];
         case "secrets_get":
           return null;
-        case "plugin:store|entries":
-        case "plugin:store|keys":
-        case "plugin:store|values":
+        case "hylla_app_store_entries":
           return [];
-        case "plugin:store|get":
-          return [null, false];
-        case "plugin:store|length":
-          return 0;
-        case "plugin:store|has":
-          return false;
         default:
           return null;
       }

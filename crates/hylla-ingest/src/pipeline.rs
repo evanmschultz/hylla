@@ -146,6 +146,16 @@ where
     /// names, so no declared rule governs their embedding.
     #[error(transparent)]
     UndeclaredLanguageRule(#[from] crate::embedding::UndeclaredLanguageRule),
+    /// The ingest root is a file, not a directory. A file root has no
+    /// root-relative name of its own, so no name rule (an env file's above
+    /// all) could see it; refused before anything opens or reads it.
+    #[error(
+        "ingest refused: {repo} is a file, not a directory. Nothing was read. Name the directory that holds it"
+    )]
+    RootNotADirectory {
+        /// The root as the caller spelled it.
+        repo: Utf8PathBuf,
+    },
     /// The repo walk itself failed (I/O, non-UTF-8 path).
     #[error("walk {repo}: {source}")]
     Walk {
@@ -167,6 +177,15 @@ where
     /// before the first write.
     #[error(transparent)]
     TypeDoesNotCover(#[from] crate::unparseable::TypeDoesNotCover),
+    /// Files a text route reached cannot be built as that route: not UTF-8, a
+    /// `.jsonl` line that is not one JSON value, or a character longer than
+    /// the declared size. Raised before the first write.
+    #[error(transparent)]
+    TextRoute(#[from] crate::unparseable::TextRouteRefusal),
+    /// The ingest declared the plain-text split but no split size, so there
+    /// is nothing to cut at. Raised before the first write.
+    #[error(transparent)]
+    PlainTextNeedsSplitSize(#[from] crate::unparseable::PlainTextNeedsSplitSize),
     /// Reading the artifact's prior recorded version failed for a reason
     /// other than "no such artifact yet" — that expected first-ingest case
     /// is handled without erroring, see [`IngestPipeline::ingest`].
@@ -222,6 +241,22 @@ where
         /// Snapshot carried by the rejected publication mapping.
         mapping_snapshot: i64,
     },
+    /// This commit is already ingested for this artifact and branch. One commit
+    /// maps to one snapshot, so publishing it again could only fail after the
+    /// write; refusing first leaves the corpus as it was.
+    #[error(
+        "commit {git_hash} is already ingested as snapshot {existing_snapshot}. Nothing was written. Commit a change, then ingest again"
+    )]
+    CommitAlreadyIngested {
+        /// The commit this ingest would have published.
+        git_hash: String,
+        /// The committed snapshot that commit already maps to.
+        existing_snapshot: i64,
+    },
+    /// Reading the recorded snapshot↔version mappings failed, so whether this
+    /// commit is already ingested is unknown — and unknown refuses.
+    #[error("read the recorded snapshot-version mappings: {0}")]
+    ReadMappings(#[source] StorageError),
     /// M-D1b ruling 3 (meta-committedness coherence): the artifact's
     /// PERSISTED `latest_version` read at the forward guard is itself NOT
     /// COMMITTED — a working sub-sequence or a negative multiple of
@@ -317,6 +352,25 @@ where
         /// the rejected candidate or, when none do, nodes carrying a summary
         /// forward — a summary is always embedded (DL-320 item 3).
         eligible_nodes: usize,
+    },
+    /// The ingest was declared structural-only AND given a content-embedding
+    /// runtime. The two declarations contradict each other, and choosing
+    /// either would ingest something the caller did not ask for. Raised before
+    /// any read or write.
+    #[error(
+        "ingest refused: declared structural-only (no embeddings, no summaries) and also given a content-embedding route; declare one or the other"
+    )]
+    StructuralOnlyWithEmbedding,
+    /// A structural-only ingest over a graph whose current nodes carry vectors
+    /// or summaries. Publishing it would leave those vectors describing content
+    /// the new graph no longer claims, under an artifact labelled as having
+    /// none. Raised before any node is written.
+    #[error(
+        "ingest refused: {nodes} node(s) of the current graph carry embeddings or summaries, so a structural-only ingest cannot replace it; ingest with embeddings, or structural-only under a new artifact or branch"
+    )]
+    StructuralOnlyOverEmbedded {
+        /// Current nodes that carry, or owe, a content or summary vector.
+        nodes: usize,
     },
     /// An embedding-stage failure after the mutating working-band reconciliation
     /// sweep. The exact sweep report travels with the error so cleanup cannot
@@ -463,10 +517,11 @@ where
     /// units, so the graph's `calls` edges cannot be built.
     #[error("build `calls` edges from the language servers: {0}")]
     CallEdges(#[from] CallEdgeError),
-    /// An over-size unit's `_N` piece id is one another node already carries.
+    /// An over-size unit could not be split: a `_N` piece id another node
+    /// already carries, or one character longer than the declared size.
     /// Raised before the candidate apply, so the refusal writes nothing.
     #[error(transparent)]
-    SplitIdCollision(#[from] crate::split::SplitIdCollision),
+    Split(#[from] crate::split::SplitError),
     /// A ready server could not say where a used imported name is defined, so
     /// the graph's `imports` edges cannot be built.
     #[error("build `imports` edges from the language servers: {0}")]
@@ -638,6 +693,8 @@ where
     call_ignore: CallIgnore,
     artifact_type: Option<ArtifactTypeCover>,
     skip_list: SkipList,
+    plain_text: bool,
+    structural_only: bool,
     #[cfg(test)]
     stop_after_candidate_apply_once: AtomicBool,
 }
@@ -679,9 +736,36 @@ where
             call_ignore: CallIgnore::none(),
             artifact_type: None,
             skip_list: SkipList::shipped(),
+            plain_text: false,
+            structural_only: false,
             #[cfg(test)]
             stop_after_candidate_apply_once: AtomicBool::new(false),
         }
+    }
+
+    /// Declares this ingest STRUCTURAL-ONLY (DL-320 item 4, DL-328): nodes and
+    /// edges only, no content embedding and no summary. Eligible content that
+    /// would otherwise refuse for want of an embedding declaration is published
+    /// vector-less, and every node it writes, plus the artifact's metadata,
+    /// carries the `structural_only` label so no reader takes the graph for an
+    /// embedded one.
+    ///
+    /// Refused at ingest time alongside [`Self::with_content_embedding`], and
+    /// over a graph whose nodes already carry vectors or summaries.
+    #[must_use]
+    pub fn with_structural_only(mut self) -> Self {
+        self.structural_only = true;
+        self
+    }
+
+    /// This ingest's plain-text declaration (DL-386 item 1). With it, a file
+    /// Hylla has no parser for is split as plain text at the declared split
+    /// size, every such node is labelled, and the report warns loudly;
+    /// without it (the default) such a file refuses the whole ingest.
+    #[must_use]
+    pub fn with_plain_text(mut self, opt_in: bool) -> Self {
+        self.plain_text = opt_in;
+        self
     }
 
     /// The call's own ignore list, beyond `.gitignore`. It governs every file
@@ -827,6 +911,51 @@ where
             dockerfiles,
             kinds,
         })
+    }
+
+    /// Reads every text-route file and checks it is what its route builds,
+    /// exactly as the build will: UTF-8, one JSON value per `.jsonl` line, an
+    /// assignment, comment or blank on every env template line, and no
+    /// character longer than `split_size` in a plain-text file. Every failure
+    /// is named, not just the first.
+    fn check_text_routes(
+        &self,
+        walked: &[WalkedFile],
+        source: &SourceTree,
+        split_size: Option<crate::split::SplitSize>,
+    ) -> Result<(), IngestError<L::Error>> {
+        let mut failures = Vec::new();
+        for file in walked.iter().filter(|file| {
+            matches!(
+                file.route,
+                Route::PlainText | Route::Jsonl | Route::EnvTemplate
+            )
+        }) {
+            let src = source.read(&file.path).map_err(|source| {
+                IngestError::Build(RunFileError::Read {
+                    path: file.path.clone(),
+                    source,
+                })
+            })?;
+            let checked = match (file.route, split_size) {
+                (Route::PlainText, Some(size)) => {
+                    crate::builder::plain::plain_text_pieces(&file.path, &src, size).map(drop)
+                }
+                (Route::PlainText, None) => Ok(()),
+                (Route::EnvTemplate, _) => {
+                    crate::builder::plain::dotenv_entries(&file.path, &src).map(drop)
+                }
+                _ => crate::builder::plain::jsonl_records(&file.path, &src).map(drop),
+            };
+            if let Err(failure) = checked {
+                failures.push(failure);
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(crate::unparseable::TextRouteRefusal { failures }.into())
+        }
     }
 
     #[cfg(test)]
@@ -1026,6 +1155,10 @@ where
             report.ignore_patterns = self.call_ignore.patterns().to_vec();
             report.files_ignored_by_call = left_out.ignored_by_call;
             report.not_read = left_out.not_read;
+            report.plain_text = left_out.plain_text;
+            report.structural_only = self
+                .structural_only
+                .then(crate::report::StructuralOnlyReport::new);
             report
         })
     }
@@ -1049,6 +1182,9 @@ where
             publication_mapping,
             operation_identity,
         } = options;
+        if self.structural_only && self.content_embedding.is_some() {
+            return Err(IngestError::StructuralOnlyWithEmbedding);
+        }
         if let Some(mapping) = publication_mapping.as_ref()
             && mapping.snapshot != version
         {
@@ -1088,6 +1224,15 @@ where
             return Err(IngestError::NonCommittedSnapshot {
                 attempted: version.value(),
                 scale: Snapshot::SCALE,
+            });
+        }
+
+        // Ahead of the git probes, which open the root, and the walk, which
+        // reads it. A root that cannot be stat'ed falls through to them and
+        // fails there, loudly.
+        if std::fs::metadata(repo).is_ok_and(|meta| !meta.is_dir()) {
+            return Err(IngestError::RootNotADirectory {
+                repo: repo.to_owned(),
             });
         }
 
@@ -1209,6 +1354,29 @@ where
             }
         }
 
+        // Finalize records the mapping only after the candidate rows land, and
+        // the commit hash is injective per artifact+branch: a hash already held
+        // by another snapshot would fail there with the rows already written.
+        if let Some(hash) = publication_mapping
+            .as_ref()
+            .and_then(|mapping| mapping.git_hash.as_deref())
+        {
+            let recorded = self
+                .storage
+                .snapshot_versions(&artifact)
+                .await
+                .map_err(IngestError::ReadMappings)?;
+            if let Some(existing) = recorded
+                .iter()
+                .find(|row| row.git_hash.as_deref() == Some(hash) && row.snapshot != version)
+            {
+                return Err(IngestError::CommitAlreadyIngested {
+                    git_hash: hash.to_owned(),
+                    existing_snapshot: existing.snapshot.value(),
+                });
+            }
+        }
+
         // An open edit session OUTRANKS this ingest. Placed above every write —
         // and above the walk and the language-server spawn, which cost real work
         // an ingest that cannot proceed should never buy. A working band is what
@@ -1249,14 +1417,20 @@ where
         // Walked ahead of reconcile, which writes: every refusal about what the
         // walk found must leave the store untouched.
         let phase = PhaseClock::start(&artifact, "walk");
-        let walk = walker::walk_source_declared(&source, &self.skip_list, &self.call_ignore)
-            .map_err(|source| IngestError::Walk {
-                repo: repo.to_owned(),
-                source,
-            })?;
+        let walk = walker::walk_source_routed(
+            &source,
+            &self.skip_list,
+            &self.call_ignore,
+            self.plain_text,
+        )
+        .map_err(|source| IngestError::Walk {
+            repo: repo.to_owned(),
+            source,
+        })?;
         *left_out = LeftOut {
             ignored_by_call: walk.ignored_by_call,
             not_read: walk.not_read.clone(),
+            plain_text: None,
         };
         let walked = walk.files;
         // Parse-or-refuse (SPEC INV-218), FIRST among the walk's refusals: no
@@ -1275,13 +1449,48 @@ where
         if let Some(refusal) = Unparseable::from_files(&walk.unsupported, &need_reader) {
             return Err(refusal.with_not_read(walk.not_read).into());
         }
+        // The text routes are chosen by declaration, not by reading, so their
+        // bytes are read and checked here: a file that is not what its route
+        // says refuses the ingest before anything is written.
+        let split_size = self
+            .content_embedding
+            .as_ref()
+            .and_then(ContentEmbeddingRuntime::split_size);
+        let plain_text_files: Vec<Utf8PathBuf> = walked
+            .iter()
+            .filter(|file| file.route == Route::PlainText)
+            .map(|file| file.path.clone())
+            .collect();
+        if !plain_text_files.is_empty() && split_size.is_none() {
+            return Err(crate::unparseable::PlainTextNeedsSplitSize {
+                files: plain_text_files,
+            }
+            .into());
+        }
+        self.check_text_routes(&walked, &source, split_size)?;
+        if let (false, Some(size)) = (plain_text_files.is_empty(), split_size) {
+            let report = crate::report::PlainTextReport::new(plain_text_files, size.chars());
+            tracing::warn!(
+                artifact = %artifact,
+                files = report.files.len(),
+                size_chars = report.size_chars,
+                splitter_version = report.splitter_version,
+                "{}",
+                report.warning
+            );
+            left_out.plain_text = Some(report);
+        }
         // Read-only, and ahead of the type check because their files are kinds
         // the declared type must cover too.
         let surfaces = self.walk_surfaces(repo, &source, &artifact, version)?;
         if let Some(cover) = &self.artifact_type {
+            // The plain-text opt-in is itself this call's declaration for the
+            // files it reaches, so it is honoured under any type (DL-410
+            // item 5); every other kind must be one the type covers.
             cover.check(
                 walked
                     .iter()
+                    .filter(|file| file.route != Route::PlainText)
                     .map(|file| (&file.path, file.route.kind_name(&file.path)))
                     .chain(surfaces.kinds.iter().map(|(p, k)| (p, (*k).to_owned()))),
             )?;
@@ -1302,14 +1511,14 @@ where
         let detected = lsp_detect::detect(
             walked.iter().filter_map(|file| match file.route {
                 Route::Bage(lang) => Some(lang.name()),
-                Route::Doc => None,
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
             }),
             &self.language_servers,
         )?;
         lsp_detect::unserved_layout(
             walked.iter().filter_map(|file| match file.route {
                 Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
-                Route::Doc => None,
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
             }),
             &detected,
             &self.language_servers,
@@ -1413,6 +1622,13 @@ where
                 prior_nodes.insert(node.core.id.clone(), node);
             }
         }
+        // Before any build or provider work, and before the first node write.
+        if self.structural_only {
+            let nodes = prior_nodes.values().filter(|n| carries_vectors(n)).count();
+            if nodes > 0 {
+                return Err(IngestError::StructuralOnlyOverEmbedded { nodes });
+            }
+        }
         let reader = Arc::new(StorageNodeLookup { nodes: prior_nodes });
 
         // One slot per walked file, keyed by walk index so results reassemble
@@ -1428,13 +1644,20 @@ where
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
         let phase = PhaseClock::start(&artifact, "parse");
+        // Pages and plain text chunk at the same declared size, from the same
+        // cap-checked source, as the content split below.
+        let page_split = self
+            .content_embedding
+            .as_ref()
+            .and_then(ContentEmbeddingRuntime::split_size);
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
-        // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway.
+        // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway. The
+        // text routes are a read and a split, too cheap to fan out.
         for (idx, file) in walked
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.route == Route::Doc)
+            .filter(|(_, f)| !matches!(f.route, Route::Bage(_)))
         {
             if cancel.is_cancelled() {
                 return Err(IngestError::CancelledAfterReconcile { reconcile });
@@ -1448,6 +1671,7 @@ where
                 version,
                 &source,
                 file,
+                page_split,
             )
             .await?;
             per_file[idx] = Some(FileWork::from_outcome(&file.path, outcome));
@@ -1725,7 +1949,16 @@ where
         // built nodes are the earliest point eligibility is knowable. Rejecting
         // here also precedes the same-candidate checkpoint replay: a vectorless
         // candidate carrying eligible content must not replay either.
-        if self.content_embedding.is_none() {
+        //
+        // A DECLARED structural-only ingest is the one exception (DL-320 item
+        // 4): its nodes publish vector-less and every one says so. Labelled
+        // here, after the last node is built and before the request digest, so
+        // a checkpoint authenticates the labels it publishes.
+        if self.structural_only {
+            for node in &mut cs.nodes {
+                node.core.structural_only = true;
+            }
+        } else if self.content_embedding.is_none() {
             let eligible_nodes = eligible_content_count(&cs.nodes);
             if eligible_nodes > 0 {
                 return Err(IngestError::MissingEmbeddingDeclaration { eligible_nodes });
@@ -2052,6 +2285,7 @@ where
                     publication_mapping.clone(),
                     &request,
                     checkpoint,
+                    artifact_label(left_out),
                 )
                 .await;
         }
@@ -2235,6 +2469,7 @@ where
             publication_mapping,
             &request,
             &outcome.checkpoint,
+            artifact_label(left_out),
         )
         .await
     }
@@ -2275,6 +2510,7 @@ where
         publication_mapping: Option<SnapshotVersion>,
         request_digest: &hylla_storage::IngestDigest,
         checkpoint: &IngestCheckpoint,
+        split_label: Option<hylla_model::SplitLabel>,
     ) -> Result<IngestReport, IngestError<L::Error>> {
         let seed = decode_seed(&checkpoint.receipt_seed).map_err(|source| {
             IngestError::CheckpointReceipt {
@@ -2298,6 +2534,8 @@ where
                 request_digest: request_digest.clone(),
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 result_receipt,
+                split_label,
+                structural_only: self.structural_only,
             })
             .await
             .map_err(IngestError::CheckpointFinalize)?;
@@ -2344,6 +2582,32 @@ impl PhaseClock {
 struct LeftOut {
     ignored_by_call: u64,
     not_read: crate::not_read::NotRead,
+    /// The plain-text split this call took, owed on every report it returns.
+    plain_text: Option<crate::report::PlainTextReport>,
+}
+
+/// Whether a published node carries, or owes, a vector: a summary is always
+/// embedded (DL-320 item 3), and eligible content an embedding ingest wrote was
+/// embedded or refused. Only a node a structural-only ingest wrote owes none.
+fn carries_vectors(node: &hylla_model::Node) -> bool {
+    let summarized = node.enrichment.as_ref().is_some_and(|e| {
+        e.status == hylla_model::EnrichmentStatus::Enriched && !e.summary.is_empty()
+    });
+    let embedded_content = !node.core.structural_only
+        && matches!(
+            node.core.embedding_eligibility(),
+            hylla_model::EmbeddingEligibility::Eligible
+        );
+    summarized || embedded_content
+}
+
+/// The split label the artifact's metadata carries after this ingest: the
+/// plain-text split's when it took one, else none (DL-386 item 2).
+fn artifact_label(left_out: &LeftOut) -> Option<hylla_model::SplitLabel> {
+    left_out
+        .plain_text
+        .as_ref()
+        .map(crate::report::PlainTextReport::split_label)
 }
 
 /// One walked file's fully-built outcome, tagged with the path the serial
@@ -3190,6 +3454,140 @@ mod tests {
         );
     }
 
+    fn commit_mapping(snapshot: Snapshot, hash: &str) -> SnapshotVersion {
+        SnapshotVersion {
+            snapshot,
+            version: Some(ReleaseStamp::git_ordinal(1)),
+            label: None,
+            git_hash: Some(hash.to_owned()),
+        }
+    }
+
+    /// Everything a second ingest could have touched, read back from the store.
+    async fn published_state(
+        storage: &LibsqlStorage,
+        artifact: &ArtifactRef,
+    ) -> (
+        Snapshot,
+        u64,
+        Vec<SnapshotVersion>,
+        Option<IngestCheckpoint>,
+        u64,
+    ) {
+        (
+            Storage::get_artifact(storage, artifact)
+                .await
+                .expect("artifact")
+                .latest_version,
+            storage
+                .artifact_mutation_epoch(artifact)
+                .await
+                .expect("epoch"),
+            Storage::snapshot_versions(storage, artifact)
+                .await
+                .expect("mappings"),
+            storage
+                .ingest_checkpoint(artifact)
+                .await
+                .expect("checkpoint"),
+            Storage::graph_head(storage, Some(Scope::Artifact(artifact.clone())))
+                .await
+                .expect("head")
+                .node_count,
+        )
+    }
+
+    /// Re-ingesting the commit an earlier snapshot already published refuses
+    /// before any write. Finalize alone would reject the duplicate hash only
+    /// after the candidate rows had landed, leaving an `Applied` checkpoint that
+    /// blocks every later ingest.
+    #[tokio::test]
+    async fn reingesting_an_already_published_commit_refuses_before_any_write() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let head = commit_main(&root, &[("lib.rs", "fn f() -> i32 {\n    1\n}\n")]);
+        // `commit_main` writes no index; a clean tree needs one, since the
+        // publication path refuses a dirty tree.
+        let repo = gix::open(root.as_std_path()).expect("open repo");
+        let tree = repo
+            .find_commit(head)
+            .expect("head commit")
+            .tree_id()
+            .expect("head tree")
+            .detach();
+        repo.index_from_tree(tree.as_ref())
+            .expect("index from tree")
+            .write(gix::index::write::Options::default())
+            .expect("write index");
+        let head = head.to_string();
+        let artifact = ArtifactRef::new("github.com/me/same-commit", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let p = embedding_pipeline(storage.clone(), blobs);
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+
+        p.ingest_with_publication(
+            &root,
+            artifact.clone(),
+            one,
+            Some(commit_mapping(one, &head)),
+        )
+        .await
+        .expect("first ingest publishes the commit");
+        let before = published_state(&storage, &artifact).await;
+
+        let err = p
+            .ingest_with_publication(
+                &root,
+                artifact.clone(),
+                two,
+                Some(commit_mapping(two, &head)),
+            )
+            .await
+            .expect_err("the same commit must refuse");
+        match &err {
+            IngestError::CommitAlreadyIngested {
+                git_hash,
+                existing_snapshot,
+            } => {
+                assert_eq!(git_hash, &head);
+                assert_eq!(*existing_snapshot, one.value());
+            }
+            other => panic!("expected CommitAlreadyIngested, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains("Nothing was written"),
+            "the refusal says the corpus is untouched: {err}"
+        );
+        assert_eq!(
+            published_state(&storage, &artifact).await,
+            before,
+            "head, epoch, mappings, checkpoint and nodes are exactly as before"
+        );
+
+        // Control: a commit no snapshot holds publishes, so the refusal is
+        // keyed on the hash and not on "any second ingest".
+        p.ingest_with_publication(
+            &root,
+            artifact.clone(),
+            two,
+            Some(commit_mapping(
+                two,
+                "ffffffffffffffffffffffffffffffffffffffff",
+            )),
+        )
+        .await
+        .expect("a new commit publishes");
+        assert_eq!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            two
+        );
+    }
+
     /// A re-ingest REFUSES while working rows exist, and the rows SURVIVE.
     ///
     /// The band carries no liveness predicate, so "stranded" is unprovable from
@@ -3714,6 +4112,212 @@ mod tests {
         assert!(hits.is_empty(), "no eligible content, no vectors: {hits:?}");
     }
 
+    fn eligible_rust_repo() -> TempDir {
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        dir
+    }
+
+    /// Every open node of the artifact paired with its label, so a failure
+    /// names the node that lost it.
+    async fn open_labels(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<(String, bool)> {
+        node_rows(storage, &Scope::Artifact(artifact.clone()), None)
+            .await
+            .iter()
+            .map(|n| (n.core.id.as_str().to_owned(), n.core.structural_only))
+            .collect()
+    }
+
+    /// DL-320 item 4: a DECLARED structural-only ingest publishes the eligible
+    /// content the undeclared path refuses (the control above), with no vector,
+    /// and every node, the artifact metadata and the report say so. A second
+    /// structural-only ingest over its own graph is allowed.
+    #[tokio::test]
+    async fn structural_only_graph_is_labelled() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/structural-only", "main").unwrap();
+        let storage = vector_store(NonZeroU32::new(2).unwrap()).await;
+        let (blobs, _bd) = blob_store();
+        let pl = pipeline(storage.clone(), blobs).with_structural_only();
+
+        let report = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("a declared structural-only ingest publishes eligible content");
+        assert!(report.embedding.is_vectorless(), "{report:?}");
+        assert_eq!(
+            report.structural_only,
+            Some(crate::report::StructuralOnlyReport::new()),
+            "{report:?}"
+        );
+        let labels = open_labels(&storage, &artifact).await;
+        assert_eq!(
+            u64::try_from(labels.len()).unwrap(),
+            report.nodes_written,
+            "every published node is read back: {labels:?}"
+        );
+        assert_eq!(
+            crate::embedding::eligible_content_count(
+                &node_rows(&storage, &Scope::Artifact(artifact.clone()), None).await
+            ),
+            2,
+            "the file and `f` carry eligible content, or this proves nothing"
+        );
+        assert!(
+            labels.iter().all(|(_, l)| *l),
+            "an unlabelled node: {labels:?}"
+        );
+        assert!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only,
+            "the artifact metadata must say it holds no embeddings"
+        );
+        let hits = Storage::vector(&storage)
+            .expect("vector capability")
+            .top_k(
+                &[0.0, 0.0],
+                NonZeroU32::new(8).unwrap(),
+                Some(&Scope::Artifact(artifact.clone())),
+            )
+            .await
+            .expect("vector probe");
+        assert!(hits.is_empty(), "structural-only wrote a vector: {hits:?}");
+
+        let again = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("structural-only over its own graph is allowed");
+        assert!(again.structural_only.is_some(), "{again:?}");
+        assert!(
+            open_labels(&storage, &artifact)
+                .await
+                .iter()
+                .all(|(_, l)| *l)
+        );
+    }
+
+    /// Declaring structural-only AND an embedding route is a contradiction the
+    /// pipeline refuses before it reads or writes anything.
+    #[tokio::test]
+    async fn structural_only_with_an_embedding_route_refuses_before_any_write() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/structural-contradiction", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let error = embedding_pipeline(storage.clone(), blobs)
+            .with_structural_only()
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("both declarations must refuse");
+        assert!(
+            matches!(error, IngestError::StructuralOnlyWithEmbedding),
+            "{error:?}"
+        );
+        assert!(
+            all_committed_rows(&storage, &Scope::Artifact(artifact))
+                .await
+                .is_empty()
+        );
+    }
+
+    /// A structural-only ingest over an EMBEDDED graph refuses before any node
+    /// is written, counting the nodes that carry vectors, and the embedded
+    /// graph and its metadata stay exactly as they were.
+    #[tokio::test]
+    async fn structural_only_over_an_embedded_graph_refuses_and_keeps_it() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/structural-over-embedded", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        embedding_pipeline(storage.clone(), blobs)
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("embedded ingest");
+        let before = open_labels(&storage, &artifact).await;
+        assert!(before.iter().all(|(_, l)| !*l), "{before:?}");
+
+        let (blobs, _bd2) = blob_store();
+        let error = pipeline(storage.clone(), blobs)
+            .with_structural_only()
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect_err("structural-only must not replace an embedded graph");
+        assert!(
+            // The file node and `f`: the artifact node carries no content.
+            matches!(error, IngestError::StructuralOnlyOverEmbedded { nodes } if nodes == 2),
+            "{error:?}"
+        );
+        assert_eq!(open_labels(&storage, &artifact).await, before);
+        let meta = Storage::get_artifact(&storage, &artifact)
+            .await
+            .expect("artifact metadata");
+        assert!(!meta.structural_only, "{meta:?}");
+        assert_eq!(meta.latest_version, Snapshot::committed(1).unwrap());
+    }
+
+    /// An embedding ingest over a structural-only graph embeds every eligible
+    /// node and clears every label, on the nodes and on the artifact.
+    #[tokio::test]
+    async fn an_embedding_ingest_over_a_structural_graph_clears_every_label() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/embedded-over-structural", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        pipeline(storage.clone(), blobs)
+            .with_structural_only()
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("structural-only ingest");
+        // Precondition: there are labels to clear.
+        assert!(
+            open_labels(&storage, &artifact)
+                .await
+                .iter()
+                .all(|(_, l)| *l)
+        );
+        assert!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only
+        );
+
+        let (blobs, _bd2) = blob_store();
+        let report = embedding_pipeline(storage.clone(), blobs)
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("embedding ingest over a structural graph");
+        assert_eq!(report.structural_only, None, "{report:?}");
+        let labels = open_labels(&storage, &artifact).await;
+        assert!(
+            labels.iter().all(|(_, l)| !*l),
+            "a label survived: {labels:?}"
+        );
+        assert!(
+            !Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only
+        );
+        let hits = Storage::vector(&storage)
+            .expect("vector capability")
+            .top_k(
+                &vec![1.0; crate::testing::dimension().get() as usize],
+                NonZeroU32::new(16).unwrap(),
+                Some(&Scope::Artifact(artifact)),
+            )
+            .await
+            .expect("vector probe");
+        assert!(!hits.is_empty(), "the embedding ingest wrote no vector");
+    }
+
     /// An open edit session OUTRANKS the vectorless-declaration reject, and the
     /// guarantee is ZERO MUTATION rather than merely zero nodes written.
     ///
@@ -3845,6 +4449,7 @@ mod tests {
             initialization_options: None,
             experimental_capabilities: None,
             ready_failures: Vec::new(),
+            ready_signals: Vec::new(),
             stderr_tail_bytes: 16 * 1024,
         }
     }
@@ -5448,5 +6053,861 @@ mod tests {
         assert_eq!(kinds, [SURFACE_DOCKERFILE, "markdown"]);
         assert_eq!(refusal.uncovered[1].files, [Utf8PathBuf::from("README.md")]);
         assert_untouched(&observer, &artifact).await;
+    }
+
+    /// The plain-text opt-in is its own declaration: a type that does not
+    /// name `plain-text` still takes the files it reaches, while every other
+    /// kind the type does not cover still refuses (DL-410 item 5).
+    #[tokio::test]
+    async fn the_plain_text_opt_in_is_honoured_under_any_type() {
+        let paper = || ArtifactTypeCover {
+            name: "paper".into(),
+            covers: BTreeSet::from(["pdf".to_owned()]),
+        };
+        let run = |files: &'static [(&'static str, &'static str)], id: &'static str| async move {
+            let repo = repo_with(files);
+            let artifact = ArtifactRef::new(id, "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let observer = storage.clone();
+            let (blobs, _bd) = blob_store();
+            let result = pipeline(storage, blobs)
+                .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_plain_text(true)
+                .with_artifact_type(paper())
+                .ingest(
+                    &utf8_root(&repo),
+                    artifact.clone(),
+                    Snapshot::committed(1).unwrap(),
+                )
+                .await;
+            (result, artifact_nodes(&observer, &artifact).await)
+        };
+
+        let (result, nodes) = run(&[("notes.txt", NOTES)], "github.com/me/paper-notes").await;
+        result.expect("the opt-in declares notes.txt");
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == "plain-text.File"),
+            "notes.txt was split as plain text"
+        );
+
+        let (result, nodes) = run(
+            &[("notes.txt", NOTES), ("rows.jsonl", "{\"a\":1}\n")],
+            "github.com/me/paper-rows",
+        )
+        .await;
+        let err = result.expect_err("paper does not cover jsonl");
+        let IngestError::TypeDoesNotCover(refusal) = &err else {
+            panic!("expected TypeDoesNotCover, got {err:?}");
+        };
+        let kinds: Vec<&str> = refusal.uncovered.iter().map(|k| k.kind.as_str()).collect();
+        assert_eq!(kinds, ["jsonl"], "plain-text is never an uncovered kind");
+        assert!(nodes.is_empty(), "the refusal wrote nothing");
+    }
+
+    /// Supplies page PAYLOAD only; pdfium is not what is under test. The ids,
+    /// kinds and chunking come from the builders the pipeline runs.
+    struct TextPagesLoader(Vec<String>);
+
+    impl hylla_doc::DocLoader for TextPagesLoader {
+        type Error = std::convert::Infallible;
+
+        async fn load<B: BlobStore>(
+            &self,
+            bytes: Vec<u8>,
+            blobs: &B,
+        ) -> Result<hylla_doc::LoadedDoc, Self::Error> {
+            let raw = blobs
+                .put(&bytes, "application/pdf")
+                .await
+                .expect("blob store accepts document bytes");
+            let mut pages = Vec::new();
+            for (index, text) in self.0.iter().enumerate() {
+                let image = blobs
+                    .put(format!("page {index}").as_bytes(), "image/png")
+                    .await
+                    .expect("blob store accepts page image bytes");
+                pages.push(hylla_doc::LoadedPage {
+                    index,
+                    image,
+                    text: text.clone(),
+                });
+            }
+            Ok(hylla_doc::LoadedDoc {
+                raw,
+                pages,
+                gate_warnings: Vec::new(),
+            })
+        }
+    }
+
+    /// A paper ingested with a declared split size: every page's text lands in
+    /// `doc.Chunk` leaves no larger than the size, the leaves read back in
+    /// order as the page byte for byte, and no byte is stored twice — neither
+    /// between neighbouring chunks nor on the page itself (DL-319, DL-386
+    /// item 3, DL-348 item 7).
+    #[tokio::test]
+    async fn a_paper_chunks_at_the_declared_size_with_every_byte_stored_once() {
+        const SIZE: usize = 120;
+        let sentence = "Every eligible byte lands in exactly one chunk of the page. ";
+        let page_texts = vec![
+            format!("{}\n\n{}\n", sentence.repeat(9), sentence.repeat(4)),
+            "A short second page.\n".to_owned(),
+            "   \n".to_owned(),
+        ];
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("paper.pdf"), b"%PDF-1.7\n").expect("write paper");
+        let artifact = ArtifactRef::new("github.com/me/declared-chunks", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        IngestPipeline::<_, TextPagesLoader, _>::new(
+            storage.clone(),
+            Some(TextPagesLoader(page_texts.clone())),
+            blobs,
+        )
+        .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+        .with_embedding_units(crate::testing::shipped_embedding_units())
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("ingest the paper");
+
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        for (index, text) in page_texts.iter().enumerate() {
+            let page = nodes
+                .iter()
+                .find(|n| {
+                    n.core.kind.as_str() == "doc.Page" && n.core.name == format!("page-{index}")
+                })
+                .unwrap_or_else(|| panic!("page {index} was minted"));
+            assert_eq!(page.core.content, None, "page {index} holds no second copy");
+            let prefix = format!("{}/chunk-", page.core.id.as_str());
+            let mut chunks: Vec<(usize, &str)> = nodes
+                .iter()
+                .filter(|n| n.core.kind.as_str() == "doc.Chunk")
+                .filter_map(|n| {
+                    let ordinal = n.core.id.as_str().strip_prefix(&prefix)?.parse().ok()?;
+                    Some((
+                        ordinal,
+                        n.core.content.as_deref().expect("chunk holds text"),
+                    ))
+                })
+                .collect();
+            chunks.sort_by_key(|(ordinal, _)| *ordinal);
+            let joined: String = chunks.iter().map(|(_, c)| *c).collect();
+            if text.trim().is_empty() {
+                assert!(chunks.is_empty(), "a blank page mints no chunk");
+                continue;
+            }
+            assert_eq!(joined, *text, "page {index} reads back as its chunks");
+            for (ordinal, chunk) in &chunks {
+                assert!(
+                    chunk.chars().count() <= SIZE,
+                    "page {index} chunk {ordinal}: {} chars over the declared {SIZE}",
+                    chunk.chars().count()
+                );
+            }
+        }
+        let first_page_chunks = nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() == "doc.Chunk" && n.core.id.as_str().contains("/0/"))
+            .count();
+        assert!(
+            first_page_chunks > 3,
+            "the first page must split at the declared size, got {first_page_chunks}"
+        );
+    }
+
+    /// Every row the artifact holds after an ingest.
+    async fn artifact_nodes(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<Node> {
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        nodes
+    }
+
+    /// The pieces of `path` of `kind`, in byte order, as `(start, content)`.
+    fn pieces_of<'a>(nodes: &'a [Node], path: &str, kind: &str) -> Vec<(u64, &'a str)> {
+        let mut pieces: Vec<(u64, &str)> = nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() == kind)
+            .filter_map(|n| {
+                let l = n.core.locator.as_ref()?;
+                (l.file_path == path).then(|| {
+                    (
+                        l.start_byte,
+                        n.core.content.as_deref().expect("a piece holds its text"),
+                    )
+                })
+            })
+            .collect();
+        pieces.sort_by_key(|(start, _)| *start);
+        pieces
+    }
+
+    const NOTES: &str = "Plain notes, first paragraph.\n\nA second paragraph that runs \
+                         long enough to need more than one piece at the size.\nLast line.\n";
+
+    /// With no opt-in, a text file Hylla has no parser for refuses the whole
+    /// ingest before any write, and the refusal names the declaration that
+    /// would split it instead (DL-383 item 3, DL-386 item 1).
+    #[tokio::test]
+    async fn a_text_file_without_the_opt_in_refuses_naming_the_flag() {
+        let repo = repo_with(&[("README.md", "# Doc\n\nBody.\n"), ("notes.txt", NOTES)]);
+        let artifact = ArtifactRef::new("github.com/me/no-opt-in", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("no opt-in, no parser");
+        let IngestError::Unparseable(refusal) = &err else {
+            panic!("expected Unparseable, got {err:?}");
+        };
+        assert_eq!(refusal.formats[0].files, [Utf8PathBuf::from("notes.txt")]);
+        assert_eq!(refusal.plain_text_opt_in, Some("plain_text"));
+        assert!(err.to_string().contains("declare `plain_text`"), "{err}");
+        assert_untouched(&observer, &artifact).await;
+    }
+
+    /// With the opt-in, every text file with no parser is split at the declared
+    /// size into labelled pieces that tile it byte for byte and are embedded,
+    /// the report warns loudly and names the splitter version and size, and a
+    /// `.jsonl` file lands one record per line (DL-386 items 1, 2, 4).
+    #[tokio::test]
+    async fn the_opt_in_splits_labels_embeds_and_warns() {
+        const SIZE: usize = 40;
+        let license = "Permission is hereby granted, free of charge, to any person \
+                       obtaining a copy of this software.\n";
+        let rows = "{\"id\":1,\"text\":\"one\"}\n{\"id\":2,\"text\":\"two\"}\n";
+        let repo = repo_with(&[
+            ("README.md", "# Doc\n\nBody.\n"),
+            ("notes.txt", NOTES),
+            ("LICENSE", license),
+            ("data/rows.jsonl", rows),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/plain-text", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(true)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("the opt-in ingests the text files");
+
+        let plain = report
+            .plain_text
+            .as_ref()
+            .expect("the report names the split");
+        assert_eq!(
+            plain.files,
+            [Utf8PathBuf::from("LICENSE"), Utf8PathBuf::from("notes.txt")]
+        );
+        assert_eq!(
+            (
+                plain.label.as_str(),
+                plain.size_chars,
+                plain.splitter_version
+            ),
+            ("plain-text", SIZE, crate::split::SPLITTER_VERSION)
+        );
+        assert!(
+            plain.warning.starts_with("WEAKER RESULT"),
+            "{}",
+            plain.warning
+        );
+
+        let nodes = artifact_nodes(&observer, &artifact).await;
+        for (path, body) in [("notes.txt", NOTES), ("LICENSE", license)] {
+            let pieces = pieces_of(&nodes, path, "plain-text.Chunk");
+            assert!(pieces.len() > 1, "{path} splits at {SIZE}: {pieces:?}");
+            let joined: String = pieces.iter().map(|(_, c)| *c).collect();
+            assert_eq!(joined, body, "{path} reads back as its pieces");
+            assert!(
+                pieces.iter().all(|(_, c)| c.chars().count() <= SIZE),
+                "{path}: a piece over {SIZE}"
+            );
+            assert!(
+                nodes
+                    .iter()
+                    .any(|n| n.core.kind.as_str() == "plain-text.File" && n.core.name == path),
+                "{path} has its labelled file node"
+            );
+        }
+        let records = pieces_of(&nodes, "data/rows.jsonl", "jsonl.Record");
+        assert_eq!(
+            records.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+            [
+                "{\"id\":1,\"text\":\"one\"}\n",
+                "{\"id\":2,\"text\":\"two\"}\n"
+            ]
+        );
+
+        // Read the vectors back rather than trusting a count: every piece and
+        // record carries one.
+        let hits = Storage::vector(&observer)
+            .expect("vector capability")
+            .top_k(
+                &crate::testing::expected_vector(),
+                NonZeroU32::new(10_000).unwrap(),
+                Some(&Scope::Artifact(artifact.clone())),
+            )
+            .await
+            .expect("vector probe");
+        let embedded: BTreeSet<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        for node in nodes
+            .iter()
+            .filter(|n| matches!(n.core.kind.as_str(), "plain-text.Chunk" | "jsonl.Record"))
+        {
+            assert!(
+                embedded.contains(node.core.id.as_str()),
+                "{} carries no vector",
+                node.core.id
+            );
+        }
+
+        // The label is a field on every plain-text node as storage returns
+        // it, and on the artifact; no other node carries one (DL-386 item 2).
+        let label = hylla_model::SplitLabel {
+            label: "plain-text".into(),
+            splitter_version: crate::split::SPLITTER_VERSION,
+            size_chars: SIZE as u64,
+        };
+        for node in &nodes {
+            let owed = node.core.kind.starts_with("plain-text.").then_some(&label);
+            assert_eq!(node.core.split_label.as_ref(), owed, "{}", node.core.id);
+        }
+        assert_eq!(
+            Storage::get_artifact(&observer, &artifact)
+                .await
+                .expect("the artifact row")
+                .split_label,
+            Some(label)
+        );
+    }
+
+    /// An env template ingests by its own declared rule with no opt-in, one
+    /// entry per variable, beside a `.env` that is never read (DL-386 item 4).
+    /// And the artifact's label follows the latest ingest: one that splits
+    /// nothing as plain text clears it.
+    #[tokio::test]
+    async fn an_env_template_ingests_and_the_artifact_label_follows_the_latest_ingest() {
+        const SIZE: usize = 40;
+        let repo = repo_with(&[
+            ("README.md", "# Doc\n\nBody.\n"),
+            ("notes.txt", NOTES),
+            (".env.example", "# Where the API lives\nAPI_URL=\n"),
+            (".env", "API_URL=https://secret.example\n"),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/env-template", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let pipeline = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(SIZE))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(true);
+
+        let report = pipeline
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("an env template has a declared route");
+        let nodes = artifact_nodes(&observer, &artifact).await;
+        assert_eq!(
+            pieces_of(&nodes, ".env.example", "dotenv.Variable"),
+            [(0, "# Where the API lives\nAPI_URL=\n")]
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == "dotenv.File" && n.core.name == ".env.example")
+        );
+        for node in &nodes {
+            assert!(
+                !node
+                    .core
+                    .content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("secret")
+                    && node.core.name != ".env"
+                    && node
+                        .core
+                        .locator
+                        .as_ref()
+                        .is_none_or(|l| l.file_path != ".env"),
+                "{} carries the .env",
+                node.core.id
+            );
+        }
+        assert!(
+            report.not_read.groups.iter().any(|g| g.reason
+                == crate::not_read::NotReadReason::NeverIngested
+                && g.files == [Utf8PathBuf::from(".env")]),
+            "the .env is named as never ingested: {:?}",
+            report.not_read
+        );
+        assert!(
+            Storage::get_artifact(&observer, &artifact)
+                .await
+                .expect("the artifact row")
+                .split_label
+                .is_some(),
+            "the first ingest split notes.txt"
+        );
+
+        std::fs::remove_file(repo.path().join("notes.txt")).expect("remove notes.txt");
+        let report = pipeline
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+            )
+            .await
+            .expect("the second ingest splits nothing");
+        assert_eq!(report.plain_text, None);
+        assert_eq!(
+            Storage::get_artifact(&observer, &artifact)
+                .await
+                .expect("the artifact row")
+                .split_label,
+            None,
+            "an ingest that split nothing leaves the artifact unlabelled"
+        );
+    }
+
+    /// `.jsonl` is a declared file rule, not the opt-in: it ingests without it,
+    /// and the report owes no plain-text warning.
+    #[tokio::test]
+    async fn a_jsonl_file_ingests_without_the_opt_in() {
+        let repo = repo_with(&[("rows.jsonl", "{\"a\":1}\r\n[true]\n")]);
+        let artifact = ArtifactRef::new("github.com/me/jsonl-only", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = embedding_pipeline(storage, blobs)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("jsonl has a declared route");
+        assert_eq!(report.plain_text, None);
+        let nodes = artifact_nodes(&observer, &artifact).await;
+        assert_eq!(
+            pieces_of(&nodes, "rows.jsonl", "jsonl.Record")
+                .iter()
+                .map(|(_, c)| *c)
+                .collect::<Vec<_>>(),
+            ["{\"a\":1}\r\n", "[true]\n"]
+        );
+    }
+
+    /// A text-route file that is not what its route builds refuses the whole
+    /// ingest before any write, and every such file is named, not just the
+    /// first: a zip under the opt-in is not text, and a `.jsonl` line that is
+    /// not one JSON value names its line.
+    #[tokio::test]
+    async fn a_text_route_file_that_is_not_what_its_route_says_refuses_before_any_write() {
+        let dir = repo_with(&[("notes.txt", NOTES), ("rows.jsonl", "{\"a\":1}\n{\"b\":\n")]);
+        std::fs::write(dir.path().join("book.epub"), b"PK\x03\x04\xff\xfe\x00").expect("zip");
+        let artifact = ArtifactRef::new("github.com/me/bad-text", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(true)
+            .ingest(
+                &utf8_root(&dir),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("a zip is not text and the jsonl is broken");
+        let IngestError::TextRoute(refusal) = &err else {
+            panic!("expected TextRoute, got {err:?}");
+        };
+        assert_eq!(refusal.failures.len(), 2, "{refusal}");
+        assert!(matches!(
+            &refusal.failures[0],
+            crate::builder::plain::TextRouteError::NotText { path, .. } if path == "book.epub"
+        ));
+        assert!(matches!(
+            &refusal.failures[1],
+            crate::builder::plain::TextRouteError::NotJsonLine { path, line: 2, .. }
+                if path == "rows.jsonl"
+        ));
+        let text = err.to_string();
+        for part in ["Nothing was ingested", "book.epub", "rows.jsonl line 2"] {
+            assert!(text.contains(part), "{part:?} missing from {text}");
+        }
+        assert_untouched(&observer, &artifact).await;
+    }
+
+    /// An env template with a line that is not a variable refuses the whole
+    /// ingest before any write, naming the line, with no opt-in declared.
+    #[tokio::test]
+    async fn an_env_template_that_is_not_one_refuses_before_any_write() {
+        let dir = repo_with(&[
+            ("notes.md", "# Notes\n"),
+            (".env.example", "A=1\nMY KEY=2\n"),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/bad-env-template", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .ingest(
+                &utf8_root(&dir),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("line 2 is not a variable");
+        let IngestError::TextRoute(refusal) = &err else {
+            panic!("expected TextRoute, got {err:?}");
+        };
+        assert!(
+            matches!(
+                refusal.failures.as_slice(),
+                [crate::builder::plain::TextRouteError::NotEnvLine { path, line: 2, .. }]
+                    if path == ".env.example"
+            ),
+            "{refusal}"
+        );
+        assert_untouched(&observer, &artifact).await;
+    }
+
+    /// The opt-in cuts at the declared split size, so an ingest declaring the
+    /// opt-in and no size has nothing to cut at: it refuses by file before any
+    /// write rather than keeping each file whole under a size nobody chose.
+    #[tokio::test]
+    async fn the_opt_in_without_a_split_size_refuses_before_any_write() {
+        let repo = repo_with(&[("notes.txt", NOTES)]);
+        let artifact = ArtifactRef::new("github.com/me/no-size", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = embedding_pipeline(storage, blobs)
+            .with_plain_text(true)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("no size declared");
+        assert!(
+            matches!(&err, IngestError::PlainTextNeedsSplitSize(refusal) if refusal.files == [Utf8PathBuf::from("notes.txt")]),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("split_max_chars"), "{err}");
+        assert_untouched(&observer, &artifact).await;
+    }
+
+    /// Every `*.env` file is left out like `.env`, in any case spelling and
+    /// under the plain-text opt-in (DL-408): the ingest goes on, no node
+    /// carries its bytes, and the report names each one as never ingested.
+    #[tokio::test]
+    async fn the_opt_in_never_ingests_an_env_file() {
+        let repo = repo_with(&[
+            ("notes.txt", NOTES),
+            ("prod.env", "API_KEY=secret\n"),
+            ("svc/app.ENV", "DB_PASSWORD=secret\n"),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/env-file", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(true)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("an env file is left out, never a refusal");
+        let nodes = artifact_nodes(&observer, &artifact).await;
+        assert!(!nodes.is_empty(), "notes.txt was ingested");
+        for node in &nodes {
+            let file = node.core.locator.as_ref().map(|l| l.file_path.as_str());
+            assert!(
+                !node
+                    .core
+                    .content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("secret")
+                    && !matches!(file, Some("prod.env" | "svc/app.ENV")),
+                "{} carries an env file",
+                node.core.id
+            );
+        }
+        let never: Vec<&Utf8PathBuf> = report
+            .not_read
+            .groups
+            .iter()
+            .filter(|g| g.reason == crate::not_read::NotReadReason::NeverIngested)
+            .flat_map(|g| &g.files)
+            .collect();
+        assert_eq!(
+            never,
+            [
+                &Utf8PathBuf::from("prod.env"),
+                &Utf8PathBuf::from("svc/app.ENV")
+            ],
+            "{:?}",
+            report.not_read
+        );
+    }
+
+    /// DL-408 covers every route, the surface readers included: a
+    /// `Dockerfile.<suffix>` name whose suffix is `env` is still a `*.env`
+    /// file, so no node may carry it, and the report's "never ingested" must
+    /// be true of the graph.
+    #[tokio::test]
+    async fn dl408_a_surface_reader_never_ingests_a_star_env_file() {
+        let repo = repo_with(&[
+            ("notes.txt", NOTES),
+            ("Dockerfile.env", "FROM scratch\nENV API_KEY=secret\n"),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/env-surface", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(true)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("an env file is left out, never a refusal");
+        assert!(
+            report
+                .not_read
+                .groups
+                .iter()
+                .filter(|g| g.reason == crate::not_read::NotReadReason::NeverIngested)
+                .any(|g| g.files.iter().any(|f| f == "Dockerfile.env")),
+            "{:?}",
+            report.not_read
+        );
+        for node in artifact_nodes(&observer, &artifact).await {
+            let file = node.core.locator.as_ref().map(|l| l.file_path.as_str());
+            assert!(
+                file != Some("Dockerfile.env")
+                    && !node
+                        .core
+                        .content
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("secret"),
+                "{} ({}) carries Dockerfile.env, which the report calls never ingested",
+                node.core.id,
+                node.core.kind
+            );
+        }
+    }
+
+    /// Every `.env.<suffix>` file is left out like `.env`, in any case
+    /// spelling, whatever route its suffix would take and on every reader,
+    /// the workflow surface included; `.env.example` alone is read, by its own
+    /// route. The report's "never ingested" names each one and is true of the
+    /// graph.
+    #[tokio::test]
+    async fn every_dot_env_suffix_file_is_never_ingested_but_the_template() {
+        let env_files = [
+            ".env.json",
+            ".env.local",
+            ".github/workflows/.env.yml",
+            "Dockerfile.env",
+            "web/.ENV.Production",
+        ];
+        let mut files = vec![("notes.txt", NOTES), (".env.example", "API_URL=\n")];
+        files.extend(
+            env_files
+                .iter()
+                .map(|p| (*p, "{\"API_KEY\": \"secret\"}\n")),
+        );
+        let repo = repo_with(&files);
+        let artifact = ArtifactRef::new("github.com/me/env-suffix", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(40))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(true)
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("an env file is left out, never a refusal");
+
+        let mut never: Vec<&str> = report
+            .not_read
+            .groups
+            .iter()
+            .filter(|g| g.reason == crate::not_read::NotReadReason::NeverIngested)
+            .flat_map(|g| g.files.iter().map(|f| f.as_str()))
+            .collect();
+        never.sort_unstable();
+        let mut expected = env_files.to_vec();
+        expected.sort_unstable();
+        assert_eq!(never, expected, "{:?}", report.not_read);
+
+        let nodes = artifact_nodes(&observer, &artifact).await;
+        for node in &nodes {
+            let file = node.core.locator.as_ref().map(|l| l.file_path.as_str());
+            assert!(
+                file.is_none_or(|f| !env_files.contains(&f))
+                    && !node
+                        .core
+                        .content
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("secret"),
+                "{} ({}) carries an env file",
+                node.core.id,
+                node.core.kind
+            );
+        }
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == "dotenv.File" && n.core.name == ".env.example"),
+            "the env template is read"
+        );
+    }
+
+    /// An env file named as the ingest root is never read either: its path
+    /// relative to itself is empty, so a name check on the walked path alone
+    /// cannot see it, and under the plain-text opt-in its bytes would reach
+    /// the embedding provider before anything refuses (DL-408).
+    #[tokio::test]
+    async fn an_env_file_given_as_the_ingest_root_is_never_read() {
+        let repo = repo_with(&[(".env.local", "API_KEY=secret\n")]);
+        let root = utf8_root(&repo).join(".env.local");
+        let artifact = ArtifactRef::new("github.com/me/env-root", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let (runtime, calls) = crate::testing::counting_text_embedding_runtime(
+            8_192,
+            hylla_llm::FallbackPolicy::Split,
+        );
+        let runtime = runtime
+            .with_split_size(std::num::NonZeroUsize::new(40).unwrap())
+            .unwrap();
+        let result = pipeline(storage, blobs)
+            .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(true)
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await;
+        let calls = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            calls, 0,
+            "the env file's bytes reached the embedding provider: {result:?}"
+        );
+        assert!(
+            matches!(&result, Err(IngestError::RootNotADirectory { repo }) if *repo == root),
+            "a file root is refused by name before anything reads it: {result:?}"
+        );
+        for node in artifact_nodes(&observer, &artifact).await {
+            assert!(
+                !node
+                    .core
+                    .content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("secret"),
+                "{} ({}) carries the env file's bytes",
+                node.core.id,
+                node.core.kind
+            );
+        }
+    }
+
+    /// A root reached through a symlink is judged by what it resolves to: a
+    /// link with an ordinary name onto an env file is still a file root.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_root_linked_onto_an_env_file_is_never_read() {
+        let repo = repo_with(&[(".env.production", "API_KEY=secret\n")]);
+        let root = utf8_root(&repo).join("checkout");
+        std::os::unix::fs::symlink(".env.production", &root).expect("link the root");
+        let artifact = ArtifactRef::new("github.com/me/env-link-root", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let (runtime, calls) = crate::testing::counting_text_embedding_runtime(
+            8_192,
+            hylla_llm::FallbackPolicy::Split,
+        );
+        let runtime = runtime
+            .with_split_size(std::num::NonZeroUsize::new(40).unwrap())
+            .unwrap();
+        let result = pipeline(storage, blobs)
+            .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_plain_text(true)
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            matches!(&result, Err(IngestError::RootNotADirectory { repo }) if *repo == root),
+            "{result:?}"
+        );
+        assert!(artifact_nodes(&observer, &artifact).await.is_empty());
     }
 }

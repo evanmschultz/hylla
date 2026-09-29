@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
  * The minimal Tauri v2 bridge `index.html` needs to mount in a plain Chromium tab.
@@ -18,7 +19,7 @@ import type { Page } from "@playwright/test";
  * recommend (`@tauri-apps/api/mocks`).
  */
 export async function installTauriStub(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+  await page.addInitScript((notices) => {
     const w = window as unknown as {
       __TAURI_INTERNALS__?: Record<string, unknown>;
       __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
@@ -45,6 +46,12 @@ export async function installTauriStub(page: Page): Promise<void> {
           return 0;
         case "plugin:store|has":
           return false;
+        // The main window's trust prompt polls this; none pending here.
+        case "hylla_trust_requests":
+          return [];
+        // The main window's notices poll reads this; no row declared here.
+        case "hylla_notices_get":
+          return notices;
         default:
           return null;
       }
@@ -66,5 +73,5 @@ export async function installTauriStub(page: Page): Promise<void> {
       callbacks.get(id)?.(data);
     w.__TAURI_INTERNALS__.callbacks = callbacks;
     w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
-  });
+  }, noticesUndeclared());
 }

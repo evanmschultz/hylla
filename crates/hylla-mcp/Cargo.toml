@@ -69,8 +69,6 @@ hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 # hylla-workflow carries no hylla-mcp edge.
 hylla-workflow = { path = "../hylla-workflow" }
 tempfile = { workspace = true }
-toml = { workspace = true }
-insta = { workspace = true }
 pretty_assertions = { workspace = true }
 
 [lints]

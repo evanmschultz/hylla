@@ -192,6 +192,64 @@ def retry_after_deregister_failures() -> list[str]:
     return bad
 
 
+def locked_lane_failures() -> list[str]:
+    """`lanes.py new` locks every lane so `recover` can read its owner; landing must still reap it."""
+    import worktrees
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "held")
+        locked = git("worktree", "lock", "--reason", worktrees.lock_reason("held", os.getpid()),
+                     str(lane), cwd=repo)
+        if locked.returncode:
+            return [f"control: could not lock the lane: {locked.stderr.strip()}"]
+        if "locked" not in git("worktree", "list", "--porcelain", cwd=repo).stdout:
+            bad.append("control: git does not list the lane as locked")
+        if land_main("held", "--reap") != 0:
+            bad.append("--reap refused a merged, clean lane because it was locked")
+        if lane.exists():
+            bad.append("--reap left a locked lane's folder")
+        if git("branch", "--list", branch, cwd=repo).stdout.strip():
+            bad.append("--reap left a locked lane's branch")
+    return bad
+
+
+def live_owner_failures() -> list[str]:
+    """A lane locked by ANOTHER live process is its owner's, not ours to land or reap; once that
+    pid is gone the stale lock is lifted and the lane reaps.
+
+    The owner here is a sibling `sleep`, never an ancestor: `locked_lane_failures` covers the lane
+    whose owner is the process landing it.
+    """
+    import worktrees
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "owned")
+        owner = subprocess.Popen(["/bin/sleep", "300"])
+        reason = worktrees.lock_reason("owned", owner.pid)
+        try:
+            if git("worktree", "lock", "--reason", reason, str(lane), cwd=repo).returncode:
+                return ["control: could not lock the lane"]
+            if land_main("owned", "--reap") == 0:
+                bad.append("--reap reaped a lane whose owner pid is alive")
+            if not lane.is_dir() or not git("branch", "--list", branch, cwd=repo).stdout.strip():
+                bad.append("--reap removed a live owner's lane or branch")
+            if reason not in git("worktree", "list", "--porcelain", cwd=repo).stdout:
+                bad.append("--reap lifted a live owner's lock")
+            problems, _ = land.readiness("owned")
+            if not any(str(owner.pid) in p for p in problems):
+                bad.append(f"--check does not name the live owner: {problems}")
+            if land.remove_worktree(lane) == 0 or not lane.is_dir():
+                bad.append("remove_worktree unlocked and removed a live owner's lane")
+        finally:
+            owner.kill()
+            owner.wait()
+        if land_main("owned", "--reap") != 0:
+            bad.append("--reap refused a lane whose lock names a dead pid")
+        if lane.exists():
+            bad.append("--reap left a dead owner's lane on disk")
+    return bad
+
+
 def hook_rebuild_failures() -> list[str]:
     """The full commit+merge path must not start graphify's rebuild of a lane it is deleting.
 
@@ -442,6 +500,17 @@ def build_dir_failures() -> list[str]:
         if any(owned[0].rglob("*.rlib")):
             bad.append("control: with probe-rel live, probe's own dir was not cleaned")
 
+        # A lane `lanes.py` cloned from an untagged seed: the seed stamp and no CACHEDIR.TAG, which
+        # `cargo clean --target-dir` refuses on its own. Landing must still free it.
+        seeded = built("hylla-gate-lane-seeded")
+        (seeded / "CACHEDIR.TAG").unlink()
+        (seeded / reap.SEED_STAMP).write_text('{"lock_sha256": "' + "ab" * 32
+                                              + '", "toolchain": "rustc 1.98.1"}')
+        if land.clean_build_dirs("seeded", root=scratch) != 0:
+            bad.append("clean_build_dirs failed on a seeded lane's build dir")
+        if any(seeded.rglob("*.rlib")):
+            bad.append("landing a seeded lane left its build dir full")
+
         # The developer's Dev app runs from this dir; nothing holds it between runs.
         dev = built("hylla-gate-lane-dev-phone-tauri")
         land.clean_build_dirs("dev-phone", root=scratch)
@@ -550,6 +619,8 @@ def main() -> int:
 
     failures.extend(reap_guard_failures())
     failures.extend(retry_after_deregister_failures())
+    failures.extend(locked_lane_failures())
+    failures.extend(live_owner_failures())
     failures.extend(hook_rebuild_failures())
     failures.extend(settle_failures())
     failures.extend(corrupt_index_failures())

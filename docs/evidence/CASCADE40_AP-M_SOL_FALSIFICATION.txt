@@ -1,9 +1,0 @@
-VERDICT: REFUTED
-
-- BLOCKING — Scope omits two active planning-model sites: [cas_rs_plan.md](/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/cas_rs_plan.md:4) and [cas_fe_plan.md](/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/cas_fe_plan.md:4) both declare `model: opus`. [SKILL.md](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/SKILL.md:39) explicitly dispatches these planners. Neither file appears in any AP-M path, so acceptance 1–2 can remain false after every planned child succeeds.
-
-- MAJOR — AP-M-1, AP-M-2, and AP-M-3 provide only manual diff/readback validation; none requires an executed falsifier demonstrating its oracle goes red. `check_nodes.py` independently reports exactly three corresponding “no falsifier that must be RUN and go RED” advisories. The named assertions are prose, not implemented tests.
-
-Measured: 90 cascade records, 56 QA records, checker `GREEN` with 3 advisories. AP-M declares 4 paths and decomposes into 3 build droplets plus 1 recursive segment; all sizing fields correctly re-derive to zero code symbols/LOC/tests/files. AP-M-4 currently has 0 descendants; recursion makes that count non-refuting by itself. The live policy search found 8 present-tense Opus-planning statements across 6 active files, plus DL-140/DL-148’s 2 historical passages. AP-M covers only 4 of those 7 unique files.
-
-Record comments array: empty. No files modified. Final `git status --short` remains the pre-existing `?? docs/evidence/CODEX-PLANNER-TEST.md`.

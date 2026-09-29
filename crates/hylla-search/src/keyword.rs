@@ -67,21 +67,24 @@ pub async fn search(
         return Ok(page);
     }
 
-    let segments = rank::tokenize_qualified(&query.query);
-    let effective_query = match segments.len() {
-        0 | 1 => query.query.clone(),
-        _ => segments
-            .last()
-            .expect("segments.len() > 1 guarantees a last element")
-            .to_string(),
-    };
-
-    let mut inner_query = query.clone();
-    inner_query.query = effective_query;
-
-    let mut page = storage.search(inner_query).await?;
+    let mut page = storage.search(narrowed(&query)).await?;
     page.items = rank::rerank(page.items, &query.query);
     Ok(page)
+}
+
+/// The query text the keyword index is actually sent: a qualified reference
+/// (`pkg.Foo`, `pkg::Foo`) narrows to its last segment, the identifier the index
+/// can match. Every other field rides through unchanged.
+pub(crate) fn narrowed(query: &SearchQuery) -> SearchQuery {
+    let segments = rank::tokenize_qualified(&query.query);
+    let mut inner = query.clone();
+    if segments.len() > 1 {
+        inner.query = segments
+            .last()
+            .expect("segments.len() > 1 guarantees a last element")
+            .to_string();
+    }
+    inner
 }
 
 /// [`search`] plus the rest of the ranking pipeline: the adapter's relevance is
@@ -173,6 +176,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -505,6 +510,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,

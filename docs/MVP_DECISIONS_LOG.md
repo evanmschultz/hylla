@@ -15079,3 +15079,204 @@ really matter. We just don't want bloat or spaghetti nasty code or deps we don't
 
 Broken if: a gate failing on binary size alone; an unused or duplicated dependency passing a gate
 with no recorded reason.
+
+## DL-402 · "HARDCODES NOTHING" HAS A SCOPE; GRAPH CONSTRUCTION IS OURS (dev-ruled 2026-09-27)
+
+**Narrows how HYLLA.md §1's first rule is read; supersedes any reading of DL-196/DL-197 that makes
+graph construction a user declaration.** His words: "We do hardcode things like graph construction,
+api, a lot of … shit. We just don't hardcode prompts and workflows, but we do hardcode how workflows
+are enforced and things. The recursive thing is not something we are flexible about. We NEED it to be
+most sensible and best for graph construction and retrieval of codebases."
+
+1. **Declared by users:** prompts, workflows, harness and agent definitions, and the taxonomies those
+   use (hook kinds, event names, kanban columns, the audit failure taxonomy).
+2. **Hylla's own, and fixed:** graph construction, the APIs, and how declarations are ENFORCED. Where
+   a choice decides graph quality for construction or retrieval, we pick the best answer and ship it;
+   it is never pushed to the user as a setting.
+3. **Applied:** the community-detection projection ALWAYS drops a self-link (a recursive function's
+   edge to itself) and counts it — `mapeq` refuses self links and one carries no community signal. The
+   stored graph and graph navigation keep the self-edge.
+4. **Kept declared, by his ruling on the same day:** the per-edge-kind weights that projection uses.
+
+Broken if: a graph-construction or retrieval choice exposed as a required user declaration; a
+self-link reaching `mapeq`.
+
+## DL-403 · RULINGS OF 2026-09-27: NAMES, PINS, PLATFORMS, MVP BAR, SESSIONS (dev-ruled 2026-09-27)
+
+1. **No Terax name in Hylla.** "Terax" appears only in the Terax theme (Terax's own default) and in
+   credits (`LICENSE`, `NOTICE`, `app/VENDORED_FROM.md`, the in-app credits). No other theme carries
+   it. Persisted old names migrate without loss; the `LEGACY_*` migration names are deleted in a later
+   release. Terax's own project files and instruction files (`app/TERAX.md`, `app/AGENTS.md`,
+   `app/CLAUDE.md`, its guides) are removed; only `HYLLA.md` governs.
+2. **About & licences.** A settings page with hand-written credits (Terax first, each ported theme's
+   original author, bage, lagom) and build-generated open-source licence lists for Rust and npm.
+3. **The app carries the CLI** with a one-click "Install `hylla` command"; app users need neither.
+4. **Phone settings are SQLite**, consistent with desktop (best practice for a shared, synced model);
+   JSON remains only until the SQLite move lands.
+5. **Session persistence** is a crate in this repo with an obvious name, a single install, and the
+   herdr-style handover so updates keep sessions alive.
+6. **Exact pins, split by kind (refines DL-357 for owned packages).** End products pin exactly
+   (Hylla, the lagom CLI, the lagom bindings and parity runners, bage's CLI). Published library crates
+   declare minimum versions; the committed `Cargo.lock` plus `--locked` decides what we build.
+7. **Community-detection edge weights (refines DL-402 item 4).** No graph behaviour is a user control
+   by default. The weights stay adjustable only because shipping tuned per-edge-kind defaults with an
+   optional, easy override is normal graph-tool practice; if research shows it is not, they become
+   fixed. A required declaration with no default is wrong.
+8. **Terax's built-in AI agent is hidden for MVP**, with a WHY comment in code. Post-MVP it is planned
+   as a front-end-only customisation agent (TS and/or Python mods; never backend or server). Harness
+   agents stay an OPTION, never a requirement.
+9. **MVP platforms: macOS and iPhone.** Desktop updates through Tauri's official signed updater, whose
+   new dependency still needs the written justification. Signing waits on the EIN. Windows and Linux
+   desktop are post-MVP.
+10. **Single-URL web ingest is post-MVP.**
+11. **The MVP bar:** DL-380's fixtures with a determinism check on every push, AND one G12
+    fresh-dogfood run as the final sign-off, AND every release-blocking board item done. Boards
+    organised per project and nested sub-project (Tillsyn's intent, more flexible) are among them and
+    need a plan and prototypes first.
+12. **Notices:** a terminal needing attention and a long-running command finishing notify desktop AND
+    phone by default, smart about focus, with per-device settings.
+
+Broken if: "terax" outside the theme and credits; a published library crate pinned `=X.Y.Z`; a
+required edge-weight declaration with no shipped default; the Terax agent reachable in the MVP UI.
+
+## DL-404 · `unicode-segmentation =1.13.3` ADDED TO `hylla-ingest` (DL-382 justification, 2026-09-27)
+
+Approval: DL-388 item 2 (a Unicode segmentation dependency for the plain-text splitter), subject to
+this written justification.
+
+- **Need:** the plain-text route (DL-386) splits by size; a cut inside a grapheme cluster corrupts
+  text. The live `split_text` does exactly that (red test
+  `split::tests::a_hard_cut_never_lands_inside_a_grapheme_cluster`). UAX #29 is not hand-rolled.
+- **Licence:** MIT OR Apache-2.0.
+- **Release:** 1.13.3, 2026-06-01, older than 72h, not yanked; newest release.
+- **Advisories:** none — RustSec `crates/unicode-segmentation` does not exist (control:
+  `crates/time` does).
+- **Maintenance:** unicode-rs org (`github.com/unicode-rs/unicode-segmentation`); ~572M downloads.
+- **Footprint:** pure Rust; zero runtime dependencies (criterion, proptest, quickcheck are dev-only).
+
+Broken if: the pin moves off an exact `=` version, or a second segmentation crate enters the tree.
+
+## DL-405 · GDD REFUSES `.env` (dev-ruled 2026-09-27, board question aa480e3e)
+
+**Widens DL-386 item 4** ("`.env` is never ingested") from ingest to editing. Asked because an agent
+could create a `.env` through GDD, and the file and its secrets would then enter the graph.
+
+1. Every GDD write path (create, edit, commit) refuses a `.env` path before any write, with a typed
+   error naming the path. Zero mutation.
+2. `.env.example` is unaffected and stays ingestible (DL-386 item 4).
+
+Broken if: any GDD route writes a `.env` file or node; `.env.example` refused.
+
+## DL-406 · BOARD: SHORT STATUS NAMES, A SEPARATE THREE-LEVEL ATTENTION BADGE (dev-ruled 2026-09-27)
+
+Board question 9054c581 on the Board UX card; the developer accepted the recommendation.
+
+1. **Status says where a card is.** Shipped display labels: Backlog · Ready · Running · Blocked ·
+   Needs you · Done · Skipped · Failed. "Needs you" replaces `waiting_on_human` on screen. The
+   declared status names stay; labels are defaults the user can edit.
+2. **Attention says how urgent, as a badge, three levels:** Blocking (other work waits on this; shows
+   how many), Question (a question awaits an answer), Notice (information, no action). "Needs you"
+   sorts Blocking, then Question, then Notice.
+3. **Blocking is derived** from the card dependency links, never set by hand.
+4. Every level carries a word and an icon, never colour alone. More levels are not added: they stop
+   meaning anything.
+
+Broken if: status and urgency share one field; a hand-set Blocking; a level shown by colour alone;
+a status renamed underneath instead of labelled.
+
+## DL-407 · WAVE-1 BUILDER FORKS, RULED BY THE ORCHESTRATOR (2026-09-27, HYLLA §4)
+
+Forks the wave-1 fix round raised. None touches the scope of a ruled requirement; the one that
+does (`*.env` beyond `.env`) went to the developer.
+
+1. **Sessions replay: chunked, never capped.** `reload_ring_bytes` is user-declared with no
+   maximum; a cap would be a compiled limit on a declaration. Every byte stays reachable.
+2. **Sessions daemon that cannot leave its launcher's session fails loud** (`DaemonError::Detach`)
+   rather than run where closing the terminal kills every shell. The app spawns it correctly.
+3. **act jobs are serialised host-wide** by one lock held from clean to end: correctness over
+   speed. **The lock lives in the git common dir**, so every worktree shares it whatever its
+   `TMPDIR`. **A failed clean or lock fails the job** (blocks the push), never a named skip.
+4. **Exact-pin checker:** git `tag` pins stay accepted (owned packages pin by release tag);
+   `rev` must be a full commit id; unmodelled pnpm constructs (`$name` overrides, `catalog:` in
+   overrides, `packageExtensions`) are refused loudly; `workspace:^` and `workspace:~` are REFUSED
+   (a range at publish; none is used), `workspace:*` stays.
+5. **Plain-text split:** a grapheme cluster longer than the declared size refuses the whole ingest
+   (`ClusterOverSize`), like any size the input cannot take; an opt-in with no declared size refuses
+   (`PlainTextNeedsSplitSize`). Grapheme-safe cuts apply to every split (a correctness fix); the
+   blank-line-first preference applies to the plain-text route ONLY, so existing code and PDF `_N`
+   boundaries do not move.
+6. **The `plain-text` label is a real node field and artifact metadata** (DL-386 item 2 requires
+   both); edge provenance alone does not meet it. The schema change is owed, not a choice.
+7. **Default prompt bodies and taxonomy for `plain-text.*` and `jsonl.*` ship as editable
+   definitions** (DL-402 scope: prompts are declared, our defaults are downloadable definitions),
+   with `plain-text.File` and `jsonl.File` as file-root kinds.
+8. The `hashbrown` 0.15.5 → 0.17.1 move for one gix crate, from adding `unicode-segmentation`, is
+   accepted: 0.17.1 was already in the lock, released 2026-05-09, not yanked.
+
+Broken if: a compiled cap on the replay; a silent skip of a failed act clean; a short `rev`
+accepted; `workspace:^` accepted; code or PDF split boundaries moved by the plain-text preference;
+a `plain-text` node without the label field.
+
+## DL-408 · EVERY `*.env` FILE IS REFUSED, NOT ONLY `.env` (dev-ruled 2026-09-27, board 269b88d0)
+
+**Widens DL-386 item 4 and DL-405.** A file named `.env` or ending in `.env` (`prod.env`,
+`app.env`) is never ingested, on any route including the plain-text opt-in, and every GDD write
+path refuses it before any write. `.env.example` stays ingestible (DL-386 item 4).
+
+Broken if: any `*.env` file reaches the graph by ingest or GDD; `.env.example` refused.
+
+## DL-409 · WAVE-2 FORKS, RULED BY THE ORCHESTRATOR (2026-09-27, HYLLA §4)
+
+1. **Hidden Terax AI (DL-403 item 8):** the `ai_http_*` and `secrets_*` commands also leave the
+   IPC allowlist for MVP; a UI gate alone is one layer. "Hidden from AI" on private terminals stays:
+   it means any AI reading the terminal, harness agents included.
+2. **Whole-app scaling:** UI zoom is the ONE control for all UI text, like browser and editor
+   window zoom; terminal and editor font sizes stay their own settings and say so.
+3. **No process writes into its launch directory:** the GDD write-ahead log defaults under the
+   data dir like blobs, and upstream servers a run starts get a declared or RunDir working
+   directory, as the harness spawn already does.
+4. **CLI install:** `~/.local/bin` (no admin), with the PATH line shown, never a dotfile edit. A
+   link that points into another Hylla app is replaced; a link to anything else is refused.
+5. **Licences:** the About page ships the deduplicated licence and NOTICE texts, not only a list;
+   MIT and Apache-2.0 attribution in a binary requires them (DL-254). Theme credits are verified
+   against each theme's own source before shipping.
+
+Broken if: an AI command reachable over IPC in an MVP build; a `.hylla/` directory created in a
+launch directory; a dotfile edited by the CLI install; a licence list shipped without its texts.
+
+## DL-410 · WAVE-1 ROUND-2 FORKS, RULED BY THE ORCHESTRATOR (2026-09-27, HYLLA §4)
+
+1. **Phone typing-drop notice:** its own error band that stays until dismissed, so the reader
+   learns what was lost; plain words (no raw key names); a 44pt Dismiss; cleared on re-pair.
+2. **Sessions:** `--open-timeout-ms` and `--input-timeout-ms` are separate REQUIRED declarations;
+   a shell that stops reading ends that client's connection with `InputStalled`, the session lives.
+3. **act lock (amends DL-407 item 3):** it lives under the declared scratch root, so every clone
+   on the host shares it; waiting on it has a declared timeout that fails the job loudly.
+4. **Exact-pin checker:** `.cargo/config` `paths` overrides accepted shape-checked; every
+   `workspace:` form beyond `*`, bare and exact refused; catalogs refuse `workspace:`/`link:`/`file:`;
+   a leading zero in a numeric version part refused.
+5. **Parse routes:** `.env.example` takes a declared `dotenv` route (File + Variable nodes); the
+   shipped `code` type covers `dotenv` AND `jsonl`; the plain-text opt-in is itself the declaration
+   and is honoured under any type; the `.env` refusal ignores case.
+6. **Attachments:** the phone checks the recorded size first and says "open it on the desktop" above
+   the link frame; PDFs open in the system viewer on desktop, never an unsandboxed in-app frame; the
+   size limit is settable on every settings surface (Tauri and MCP), or the message must not name
+   it; `libc` in `hylla-work` at the workspace's existing exact pin is not a new dependency.
+
+Broken if: a raw key name in phone copy; an undeclared sessions timeout; a per-clone act lock;
+`.jsonl` refused in a code repo; an attachment message naming a setting nothing can set.
+
+## DL-411 · LANE BUILDS: SEEDS YES, SCCACHE NO, BUILD ONLY WHAT YOU TOUCH (dev-ruled 2026-09-27, board 5e98ee1a)
+
+Measured: warm seeds share all 598 registry units; every lane still compiles our own 35 crates
+(281 units) because cargo keys them by source path. sccache 0.18.0 gave ZERO cross-lane reuse: its
+Rust key includes the source path and `CARGO_TARGET_DIR`, and `SCCACHE_BASEDIRS` is ignored for
+Rust. The developer chose option A.
+
+1. Lanes are minted from seeds (`lanes.py new`); sccache is removed from the tooling and the host.
+2. Agents build and test only the crates they touch (`-p`), widening to the workspace only when the
+   change requires it; the pre-push gate stays the full check.
+3. A shared build dir across lanes stays rejected (false greens). A same-path trick is not adopted.
+
+Broken if: a lane minted without a seed; sccache reintroduced without new measurements; one target
+dir shared by two lanes.

@@ -1,4 +1,4 @@
-//! Hylla FE seam grafted onto the terax shell.
+//! Hylla FE seam grafted onto the vendored terminal shell.
 //!
 //! Thin `#[tauri::command]` wrappers over `Arc<dyn hylla_fe_api::FeApi>` — the
 //! same port `hylla-fe-api`'s axum devserver (the Playwright e2e target)
@@ -9,8 +9,9 @@
 //! Each command is a one-liner over a plain `*_impl` fn taking `&HyllaState`
 //! (not `tauri::State`) — `tauri::State`'s inner field has no public ctor
 //! outside a live `tauri::App`, so plain-fn bodies stay unit-testable against a
-//! real `FeApi` without booting Tauri. Registered from terax's `run()` via an
-//! additive `.manage()` + `generate_handler!` block; terax modules untouched.
+//! real `FeApi` without booting Tauri. Registered from `run()` via an additive
+//! `.manage()` + `generate_handler!` block, so the vendored modules stay as
+//! upstream wrote them.
 
 use std::sync::Arc;
 
@@ -107,6 +108,10 @@ pub struct HyllaState {
     /// and `harness_upsert` overwrites `updated_at = now()` regardless — any
     /// real value is correct. Mirrors the devserver's `harness_ts_donor`.
     harness_ts_donor: HarnessProfile,
+    /// `<set>/<key>` of every seeded row the startup seed kept as the user's edit over a
+    /// different shipped default. Held so the launch can log them once its logger exists: the
+    /// seed runs before any log backend is installed, and a line logged then is lost.
+    kept_edits: Vec<String>,
     /// The work graph at the resolved `work.db`; the kanban board reads it.
     work: WorkGraph,
     /// The desktop hosts the runner: a developer's answer on a card resumes the run waiting on
@@ -146,6 +151,11 @@ impl HyllaState {
     /// doc for WHY a donor row exists (the un-nameable `OffsetDateTime`).
     pub(crate) fn harness_ts_donor(&self) -> &HarnessProfile {
         &self.harness_ts_donor
+    }
+
+    /// The rows the startup seed kept as the user's edit, as `<set>/<key>`.
+    pub(crate) fn kept_edits(&self) -> &[String] {
+        &self.kept_edits
     }
 }
 
@@ -542,7 +552,7 @@ const DEVELOPER: &str = "developer";
 ///
 /// A content-embedding route that does not resolve is CARRIED, never fatal:
 /// `init_state` refuses the launch on that result, so aborting here would take
-/// terax's unrelated terminal, editor and git surfaces down and print the cause
+/// the unrelated terminal, editor and git surfaces down and print the cause
 /// only to stderr. The typed error surfaces at the ingest that needs it.
 fn desktop_api(
     cascade: &Cascade,
@@ -631,7 +641,7 @@ async fn build_state_from(
     // empty-table limitation documented at `resolve_optional_embedding_dim`).
     let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?;
     if embedding_dim.is_none() {
-        // `log` (not `tracing`) — the terax shell's logging facade.
+        // `log` (not `tracing`) — the app shell's logging facade.
         log::info!(
             "hylla: no models.{EMBED_CONTENT_ALGO} model/dimension key resolved from the app cascade (probed models.{EMBED_CONTENT_ALGO} plus {}); no shipped default, settings.db model row or HYLLA_ environment declaration supplied one; vector capability will not be configured",
             models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
@@ -653,7 +663,7 @@ async fn build_state_from(
 
     // Open + migrate `settings.db` at the same persistent root; held for life.
     let settings = open_settings(cascade, &dirs.settings_db.path).await?;
-    let harness_ts_donor = seed_and_capture_donor(&settings).await?;
+    let (harness_ts_donor, kept_edits) = seed_and_capture_donor(&settings).await?;
     // This build's own root decides which phone app a question push opens:
     // Hylla's root seeds the stable scheme, Hylla Dev's `-dev` root the dev one.
     settings.seed_question_link(dirs.flavor()).await?;
@@ -699,6 +709,7 @@ async fn build_state_from(
         api,
         settings,
         harness_ts_donor,
+        kept_edits,
         work,
         card_answer,
         workflow_start,
@@ -765,33 +776,37 @@ async fn open_corpus(
 /// silent skip.
 async fn seed_and_capture_donor(
     settings: &SettingsDb,
-) -> Result<HarnessProfile, Box<dyn std::error::Error>> {
-    hylla_workflow::seed_shipped_defaults(settings).await?;
+) -> Result<(HarnessProfile, Vec<String>), Box<dyn std::error::Error>> {
     // Conffile rule: an unedited shipped row moves to a newer shipped
     // declaration, an edited one is kept and named, so the operator learns a
     // fix exists that their edit is holding back.
-    let seeded = settings.seed_default_agent_routes().await?;
-    for key in &seeded.edited_kept {
-        log::warn!(
-            "hylla: stored row {key} differs from the shipped default and was kept as \
-             edited; a newer shipped declaration is available"
-        );
-    }
-    settings.seed_default_ingest_declarations().await?;
+    let workflow = hylla_workflow::seed_shipped_defaults(settings).await?;
+    let routes = settings.seed_default_agent_routes().await?;
+    let ingest = settings.seed_default_ingest_declarations().await?;
+    let kept_edits = workflow
+        .composites_newer_shipped
+        .iter()
+        .map(|name| hylla_settings::shipped_row_id(hylla_settings::COMPOSITE_SEED_SET, name))
+        .chain(routes.edited_kept)
+        .chain(ingest.edited_kept)
+        .collect();
     settings.seed_default_phone_link().await?;
     settings.seed_default_address_order().await?;
-    settings
+    settings.seed_default_notices().await?;
+    settings.seed_default_terminal_sessions().await?;
+    let donor = settings
         .harness_list(Some(1))
         .await?
         .items
         .into_iter()
         .next()
-        .ok_or_else(|| "seed_default_harness_profiles produced no rows".into())
+        .ok_or("seed_default_harness_profiles produced no rows")?;
+    Ok((donor, kept_edits))
 }
 
 /// Blocks the setup thread to build the real, on-disk [`HyllaState`] at the
-/// PLATFORM-DEFAULT root (`hylla_config::HYLLA_APP_ID`) — called from terax's
-/// `run()` setup, `.manage()`d alongside terax's own states.
+/// PLATFORM-DEFAULT root (`hylla_config::HYLLA_APP_ID`) — called from the
+/// `run()` setup, `.manage()`d alongside the shell's own states.
 ///
 /// Feeds `None` (not a Tauri `app_data_dir`) because it is `.manage()`d without
 /// an `App` handle in scope; the platform default is keyed on
@@ -801,7 +816,13 @@ async fn seed_and_capture_donor(
 /// The shell has no degraded mode without its graph backend, so a failure is a
 /// launch refusal — never a panic, which under `panic = "abort"` and a
 /// windowless subsystem leaves the operator a crash report and no text.
-pub fn init_state(desktop: &DesktopSettings) -> Result<HyllaState, StartupError> {
+///
+/// Takes the data directory's [`Claim`](crate::instance::Claim), so no build
+/// of the app can open these databases before it knows no other app has them.
+pub fn init_state(
+    desktop: &DesktopSettings,
+    _claim: &crate::instance::Claim,
+) -> Result<HyllaState, StartupError> {
     tauri::async_runtime::block_on(build_state_with(desktop, None)).map_err(StartupError)
 }
 
@@ -901,7 +922,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
         .expect("ensure_schema");
     let storage = Arc::new(storage);
     let settings = SettingsDb::open_in_memory().await.expect("settings");
-    let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
+    let (harness_ts_donor, kept_edits) = seed_and_capture_donor(&settings).await.expect("donor");
     let api: Arc<dyn FeApi> = Arc::new(
         LiveFeApi::new(storage.clone())
             .with_content_embedding(Ok(testing::content_embedding_runtime()))
@@ -940,6 +961,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
             api,
             settings,
             harness_ts_donor,
+            kept_edits,
             work: WorkGraph::from_storage(Arc::new(
                 LibsqlStorage::open_in_memory().await.expect("work"),
             ))
@@ -1079,6 +1101,8 @@ mod tests {
                     &ArtifactMeta {
                         display_name: "persist".to_string(),
                         latest_version: Snapshot::new(1),
+                        split_label: None,
+                        structural_only: false,
                     },
                 )
                 .await
@@ -1191,6 +1215,45 @@ mod tests {
             .expect("row");
         assert_eq!(kept.name, "my edited process");
         assert_eq!(kept.definition["name"], "my edited process");
+    }
+
+    /// A launch over a kept language-server edit and a kept composite edit names both, so
+    /// the launch can log them once its logger is up; a fresh install names none.
+    #[tokio::test]
+    async fn build_state_with_names_every_kept_edit() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+
+        let fresh = build_state_with(&no_file(), Some(base.clone()))
+            .await
+            .expect("open 1");
+        assert_eq!(fresh.kept_edits(), [] as [String; 0]);
+        fresh
+            .settings
+            .lsp_set(&hylla_settings::LspServer {
+                language: "rust".into(),
+                command: "rust-analyzer".into(),
+                args: vec![],
+                root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+                install_hint: None,
+            })
+            .await
+            .expect("edit rust");
+        fresh
+            .settings
+            .composite_upsert("judge", &serde_json::json!({"mine": true}))
+            .await
+            .expect("edit judge");
+        drop(fresh);
+
+        let reopened = build_state_with(&no_file(), Some(base))
+            .await
+            .expect("open 2");
+        assert_eq!(
+            reopened.kept_edits(),
+            ["workflow_composites/judge", "lsp_servers/rust"]
+        );
     }
 
     /// An EXPLICIT cascade for the injected `build_state_from` tests: no
@@ -1665,6 +1728,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
                     latest_version: Snapshot::new(1),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await

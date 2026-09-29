@@ -51,7 +51,7 @@ description = "Keyword search over the graph, or vector nearest-neighbour when `
 
 [tools.hylla_graph_nav]
 presence = "keep"
-description = "Multi-hop, cross-artifact graph navigation (read-only)."
+description = "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
 
 # --- explicitly sealed off (documentation; default-presence already drops these) ---
 

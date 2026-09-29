@@ -6,8 +6,7 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 This product includes software developed as part of Terax
 (https://github.com/crynta/terax-ai), Copyright 2026 Crynta, licensed under the
 Apache License, Version 2.0. The desktop application in `app/` is a hard fork of
-Terax v0.8.5; its license text is retained at `app/LICENSE` and its architecture
-reference at `app/TERAX.md`.
+Terax v0.8.5; its license text is retained at `app/LICENSE`.
 
 Hylla is not affiliated with or endorsed by Crynta, and Hylla ships no update
 channel to or from Terax. Terax's own look ships as the "Terax" theme.

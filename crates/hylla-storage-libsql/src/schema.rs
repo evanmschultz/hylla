@@ -121,6 +121,8 @@ CREATE TABLE IF NOT EXISTS artifacts (
     branch TEXT NOT NULL,
     display_name TEXT NOT NULL,
     latest_version INTEGER NOT NULL,
+    split_label_json TEXT,
+    structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
     PRIMARY KEY (artifact_id, branch)
 );
 
@@ -152,6 +154,8 @@ CREATE TABLE IF NOT EXISTS nodes (
     veracity REAL,
     embedding_rejected INTEGER NOT NULL DEFAULT 0,
     external_calls_json TEXT,
+    split_label_json TEXT,
+    structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
 
@@ -437,6 +441,8 @@ impl LibsqlStorage {
         self.ensure_edge_span_check().await?;
         self.ensure_embedding_rejected_column().await?;
         self.ensure_external_calls_column().await?;
+        self.ensure_split_label_columns().await?;
+        self.ensure_structural_only_columns().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
         self.ensure_search_schema_ungated().await?;
         self.ensure_vector_schema_ungated().await?;
@@ -785,6 +791,83 @@ impl LibsqlStorage {
         self.conn
             .execute("ALTER TABLE nodes ADD COLUMN external_calls_json TEXT", ())
             .await?;
+        Ok(())
+    }
+
+    /// Additively grows pre-existing `nodes` and `artifacts` tables with the
+    /// nullable `split_label_json` column (DL-386 item 2). Touches no row:
+    /// NULL reads back as no label, which is what every row written before
+    /// the column recorded, since no route cut by size before it existed.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
+    /// `ALTER TABLE` fails.
+    async fn ensure_split_label_columns(&self) -> Result<(), LibsqlError> {
+        for table in ["nodes", "artifacts"] {
+            let mut present = false;
+            let mut rows = self
+                .conn
+                .query(
+                    &format!("SELECT name FROM pragma_table_info('{table}')"),
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                if row.get::<String>(0)? == "split_label_json" {
+                    present = true;
+                    break;
+                }
+            }
+            drop(rows);
+            if !present {
+                self.conn
+                    .execute(
+                        &format!("ALTER TABLE {table} ADD COLUMN split_label_json TEXT"),
+                        (),
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Additively grows pre-existing `nodes` and `artifacts` tables with the
+    /// `structural_only` flag (DL-320 item 4). Every row written before the
+    /// column came from an ingest that embedded eligible content or refused, so
+    /// `0` is the truth for all of them.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
+    /// `ALTER TABLE` fails.
+    async fn ensure_structural_only_columns(&self) -> Result<(), LibsqlError> {
+        for table in ["nodes", "artifacts"] {
+            let mut present = false;
+            let mut rows = self
+                .conn
+                .query(
+                    &format!("SELECT name FROM pragma_table_info('{table}')"),
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                if row.get::<String>(0)? == "structural_only" {
+                    present = true;
+                    break;
+                }
+            }
+            drop(rows);
+            if !present {
+                self.conn
+                    .execute(
+                        &format!(
+                            "ALTER TABLE {table} ADD COLUMN structural_only INTEGER NOT NULL \
+                             DEFAULT 0 CHECK (structural_only IN (0, 1))"
+                        ),
+                        (),
+                    )
+                    .await?;
+            }
+        }
         Ok(())
     }
 
@@ -1490,6 +1573,97 @@ mod tests {
             node.core.external_calls.is_empty(),
             "a legacy row recorded no external call"
         );
+    }
+
+    /// A database from before the structural-only label (DL-320 item 4): both
+    /// tables gain the column, every legacy row reads unlabelled (each came
+    /// from an ingest that embedded or refused), and the added column refuses
+    /// a value no writer makes exactly as a fresh table's does.
+    #[tokio::test]
+    async fn ensure_schema_adds_structural_only_columns_and_legacy_rows_read_unlabelled() {
+        use std::num::NonZeroU32;
+
+        use hylla_model::{ArtifactRef, NodeIdBuilder, NodeQuery, Scope};
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").expect("valid ref");
+        let node_id = NodeIdBuilder::new(&artifact).segment("f").build();
+        storage
+            .conn
+            .execute_batch(
+                r#"
+                CREATE TABLE artifacts (
+                    artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                    display_name TEXT NOT NULL, latest_version INTEGER NOT NULL,
+                    split_label_json TEXT,
+                    PRIMARY KEY (artifact_id, branch)
+                );
+                CREATE TABLE nodes (
+                    scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                    node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+                    file_path TEXT, locator_json TEXT,
+                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    enrichment_json TEXT, content TEXT,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                );
+                INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
+                    VALUES ('github.com/me/foo', 'main', 'foo', 1000000);
+                "#,
+            )
+            .await
+            .expect("seed pre-label tables");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1000000)",
+                ("github.com/me/foo", node_id.as_str()),
+            )
+            .await
+            .expect("seed legacy node");
+
+        storage
+            .ensure_schema()
+            .await
+            .expect("ensure_schema upgrade");
+        storage
+            .ensure_schema()
+            .await
+            .expect("a second open finds the columns and adds nothing");
+
+        let page = storage
+            .nodes_page(
+                NodeQuery {
+                    scope: Some(Scope::Artifact(artifact.clone())),
+                    ..Default::default()
+                },
+                NonZeroU32::new(16).expect("non-zero"),
+                None,
+            )
+            .await
+            .expect("read legacy node");
+        let node = page
+            .items
+            .iter()
+            .find(|n| n.core.id == node_id)
+            .expect("legacy node hydrates");
+        assert!(!node.core.structural_only, "a legacy node is unlabelled");
+        assert!(
+            !storage
+                .get_artifact(&artifact)
+                .await
+                .expect("legacy artifact")
+                .structural_only,
+            "a legacy artifact is unlabelled"
+        );
+
+        for table in ["nodes", "artifacts"] {
+            storage
+                .conn
+                .execute(&format!("UPDATE {table} SET structural_only = 2"), ())
+                .await
+                .expect_err("the added column refuses a value no writer makes");
+        }
     }
 
     /// `edges` and its indexes exactly as a database created before the span

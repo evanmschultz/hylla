@@ -419,7 +419,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id.clone(),
                 params.branch.clone(),
-                "@LATEST",
+                Some("@LATEST"),
                 None,
             )
             .await?;
@@ -655,6 +655,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

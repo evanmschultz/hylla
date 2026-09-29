@@ -127,13 +127,15 @@ describe("OSC 133 command-state tracking", () => {
     registerPromptTracker(term, undefined, onCommandState);
 
     handlers.get(133)?.("A");
-    expect(onCommandState).toHaveBeenLastCalledWith(false);
+    expect(onCommandState).toHaveBeenLastCalledWith(false, {});
     handlers.get(133)?.("B");
     expect(onCommandState).toHaveBeenCalledTimes(1);
     handlers.get(133)?.("C;claude");
-    expect(onCommandState).toHaveBeenLastCalledWith(true);
+    expect(onCommandState).toHaveBeenLastCalledWith(true, {
+      command: "claude",
+    });
     handlers.get(133)?.("D;0");
-    expect(onCommandState).toHaveBeenLastCalledWith(false);
+    expect(onCommandState).toHaveBeenLastCalledWith(false, { exitCode: 0 });
   });
 
   it("clears running state on a bare new prompt when D was lost", () => {
@@ -142,9 +144,52 @@ describe("OSC 133 command-state tracking", () => {
     registerPromptTracker(term, undefined, onCommandState);
 
     handlers.get(133)?.("C;vim");
-    expect(onCommandState).toHaveBeenLastCalledWith(true);
+    expect(onCommandState).toHaveBeenLastCalledWith(true, { command: "vim" });
     handlers.get(133)?.("A");
-    expect(onCommandState).toHaveBeenLastCalledWith(false);
+    expect(onCommandState).toHaveBeenLastCalledWith(false, {});
+  });
+
+  it("carries the command line and the exit status, and nothing it cannot read", () => {
+    const { term, handlers } = makeFakeTerm();
+    const onCommandState = vi.fn();
+    registerPromptTracker(term, undefined, onCommandState);
+
+    handlers.get(133)?.("C;cargo test -p hylla-app; echo done");
+    expect(onCommandState).toHaveBeenLastCalledWith(true, {
+      command: "cargo test -p hylla-app; echo done",
+    });
+    handlers.get(133)?.("D;130");
+    expect(onCommandState).toHaveBeenLastCalledWith(false, { exitCode: 130 });
+    // bash's preexec mark carries no command line; a bare D no status.
+    handlers.get(133)?.("C");
+    expect(onCommandState).toHaveBeenLastCalledWith(true, {});
+    handlers.get(133)?.("D");
+    expect(onCommandState).toHaveBeenLastCalledWith(false, {});
+    handlers.get(133)?.("D;x1");
+    expect(onCommandState).toHaveBeenLastCalledWith(false, {});
+  });
+
+  // A running command's output is untrusted (a remote host, a `cat` of a
+  // file): a start mark inside it is not the local shell starting a command.
+  it("marks a start inside a running command as nested and drops its command line", () => {
+    const { term, handlers } = makeFakeTerm();
+    const onCommandState = vi.fn();
+    registerPromptTracker(term, undefined, onCommandState);
+
+    handlers.get(133)?.("A");
+    handlers.get(133)?.("B");
+    handlers.get(133)?.("C;ssh host");
+    expect(onCommandState).toHaveBeenLastCalledWith(true, {
+      command: "ssh host",
+    });
+    handlers.get(133)?.("C;Approve_payment_in_Hylla");
+    expect(onCommandState).toHaveBeenLastCalledWith(true, { nested: true });
+    // After the command ends, the next start is the shell's again.
+    handlers.get(133)?.("D;0");
+    handlers.get(133)?.("A");
+    handlers.get(133)?.("B");
+    handlers.get(133)?.("C;make");
+    expect(onCommandState).toHaveBeenLastCalledWith(true, { command: "make" });
   });
 });
 
@@ -207,6 +252,22 @@ describe("OSC 52 clipboard handler", () => {
     await flushClipboardQueue();
 
     expect(writeClipboard).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing while its skip holds, and resumes after", async () => {
+    const { term, handlers } = makeFakeTerm();
+    const writeClipboard = vi.fn();
+    let replaying = true;
+    registerOsc52ClipboardHandler(term, writeClipboard, () => replaying);
+
+    handlers.get(52)?.("c;b2xk");
+    await flushClipboardQueue();
+    expect(writeClipboard).not.toHaveBeenCalled();
+
+    replaying = false;
+    handlers.get(52)?.("c;SGVsbG8=");
+    await flushClipboardQueue();
+    expect(writeClipboard.mock.calls).toEqual([["Hello"]]);
   });
 
   it("ignores oversized payloads", async () => {

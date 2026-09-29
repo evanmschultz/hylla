@@ -308,7 +308,17 @@ async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_pa
     let lib_dir = std::env::var("HYLLA_PDFIUM_LIB_DIR")
         .expect("HYLLA_PDFIUM_LIB_DIR must be set to run this ignored test");
     let lib_dir = Utf8PathBuf::from(lib_dir);
-    let loader = hylla_doc::PdfiumDocLoader::bind_at(&lib_dir).expect("bind native pdfium library");
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::PDF_GATE_DEFAULTS_TOML)
+            .expect("shipped pdf gate definition parses"),
+    );
+    let caps = hylla_doc::PdfGateCaps::from_declared(
+        &hylla_config::resolve_pdf_gate_caps(&cascade).expect("shipped caps resolve"),
+    )
+    .expect("caps fit usize");
+    let loader =
+        hylla_doc::PdfiumDocLoader::bind_at(&lib_dir, caps).expect("bind native pdfium library");
 
     let blob_dir = TempDir::new().expect("tempdir");
     let blob_root =
@@ -362,5 +372,18 @@ async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_pa
         out.pages[0].text.contains("Hello Hylla"),
         "page text carries the extracted content: {:?}",
         out.pages[0].text
+    );
+
+    // Stored once: the page's text lives in its chunk, not on the page too.
+    assert_eq!(page_nodes[0].core.content, None);
+    let chunks: Vec<_> = out
+        .nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "doc.Chunk")
+        .collect();
+    assert_eq!(chunks.len(), 1, "no declared size keeps the page whole");
+    assert_eq!(
+        chunks[0].core.content.as_deref(),
+        Some(out.pages[0].text.as_str())
     );
 }

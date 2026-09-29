@@ -325,6 +325,66 @@ fn every_exact_taxonomy_entry_reaches_a_registered_prompt() {
     );
 }
 
+/// The text routes mint fixed kinds no grammar or unit declaration names, so
+/// neither loop above reaches them. Every kind each route's builder really
+/// mints is summarized (the enrichment policy classes them all), so each owes
+/// an entry and a body. Read off real builds, never a hand list.
+#[test]
+fn every_text_route_kind_reaches_a_registered_prompt() {
+    use hylla_ingest::builder::plain;
+
+    let cascade = shipped_cascade();
+    let registry = shipped_summarize_keys();
+    let artifact = hylla_model::ArtifactRef::new("example/text", "main").expect("artifact");
+    let snapshot = hylla_model::Snapshot::committed(1).expect("snapshot");
+    let size = hylla_ingest::SplitSize::checked_against_cap(
+        std::num::NonZeroUsize::new(16).expect("positive"),
+        u64::MAX,
+    )
+    .expect("under any cap");
+    let builds = [
+        plain::build_plain_text(
+            &artifact,
+            snapshot,
+            camino::Utf8Path::new("notes.txt"),
+            b"first paragraph\n\nsecond one here\n",
+            size,
+        ),
+        plain::build_jsonl(
+            &artifact,
+            snapshot,
+            camino::Utf8Path::new("rows.jsonl"),
+            b"{\"a\":1}\n",
+        ),
+        plain::build_dotenv(
+            &artifact,
+            snapshot,
+            camino::Utf8Path::new(".env.example"),
+            b"# where the API lives\nAPI_URL=\n",
+        ),
+    ];
+
+    let mut kinds = BTreeSet::new();
+    for build in builds {
+        let out = build.expect("each fixture builds");
+        kinds.extend(out.nodes.iter().map(|n| n.core.kind.as_str().to_owned()));
+    }
+    assert_eq!(
+        kinds.len(),
+        6,
+        "every route mints a file and a piece kind: {kinds:?}"
+    );
+    let gaps: Vec<String> = kinds
+        .iter()
+        .filter_map(|raw| {
+            grade_summarized(raw, &cascade, &registry)
+                .err()
+                .map(|why| format!("{raw} is minted, but {why}"))
+        })
+        .collect();
+    assert!(gaps.is_empty(), "{}", gaps.join("\n"));
+}
+
 #[test]
 fn prompt_taxonomy_covers_minted_kinds() {
     let dir = tempfile::tempdir().expect("tempdir");

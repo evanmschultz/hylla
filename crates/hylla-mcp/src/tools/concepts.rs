@@ -839,8 +839,8 @@ pub struct LinkCorpusOutput {
 ///
 /// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
 /// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS). The
-/// artifact/branch/pin triple is schema-mandatory (this is a bounded READ that
-/// funnels the shared `resolve_authority`).
+/// artifact and branch are schema-mandatory and an absent pin is the latest
+/// (this is a bounded READ that funnels the shared `resolve_authority`).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConceptExtractReadyParams {
@@ -851,8 +851,9 @@ pub struct ConceptExtractReadyParams {
     pub branch: String,
     /// The snapshot the summary frontier is computed AS OF, in canonical wire
     /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
-    /// `git_hash:<hash>`).
-    pub version_pin: String,
+    /// `git_hash:<hash>`). Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
     /// never exceed the pin (AC3).
     #[serde(default)]
@@ -985,7 +986,7 @@ impl HyllaServer {
         // NOT at the pin), so `@LATEST` supplies the authority ceiling only — the
         // resolved snapshot gates the call, it never sets the edges' band.
         let bounded = self
-            .resolve_authority(params.artifact_id, params.branch, "@LATEST", None)
+            .resolve_authority(params.artifact_id, params.branch, Some("@LATEST"), None)
             .await?;
         let artifact = bounded.artifact_ref;
 
@@ -1240,7 +1241,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -1275,7 +1276,7 @@ impl HyllaServer {
         // so `@LATEST` supplies the authority ceiling only — the resolved snapshot
         // gates the call, it never sets the marker's band.
         let bounded = self
-            .resolve_authority(params.artifact_id, params.branch, "@LATEST", None)
+            .resolve_authority(params.artifact_id, params.branch, Some("@LATEST"), None)
             .await?;
         // Symmetric kind gate (the `Wm` write half): the extract-done marker's kind
         // must be in scope, raising `out-of-scope-write` rather than silently
@@ -1536,6 +1537,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: enriched.then(|| Enrichment {
@@ -1571,7 +1574,7 @@ mod tests {
         ConceptExtractReadyParams {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
         }
     }
@@ -2570,6 +2573,19 @@ mod tests {
             .expect("extract_ready");
         assert!(out.summary_frontier_remaining > 0);
         assert!(!out.ready, "an unsummarized artifact is not extract-ready");
+
+        let unpinned = server
+            .run_concept_extract_ready(ConceptExtractReadyParams {
+                version_pin: None,
+                ..extract_ready_params(&artifact, "@LATEST")
+            })
+            .await
+            .expect("extract_ready unpinned (DL-257)");
+        assert_eq!(
+            (unpinned.ready, unpinned.summary_frontier_remaining),
+            (out.ready, out.summary_frontier_remaining),
+            "no pin answers exactly as @LATEST"
+        );
     }
 
     #[tokio::test]
@@ -2748,6 +2764,8 @@ mod tests {
                         veracity: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
+                        split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
                     enrichment: None,

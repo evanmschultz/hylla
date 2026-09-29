@@ -1,13 +1,8 @@
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
-import {
-  getCustomEndpointKey,
-  getKey,
-  reportKeyringError,
-} from "@/modules/ai/lib/keyring";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { onKeysChanged } from "@/modules/settings/store";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
 import { redo, undo } from "@codemirror/commands";
 import {
@@ -40,8 +35,8 @@ import {
 } from "./lib/autocomplete/inlineExtension";
 import { useFocusAutoSave } from "./lib/autoSave";
 import { diagnosticsReporter } from "./lib/diagnosticsReporter";
-import { useEditorDraft } from "./lib/drafts";
 import { useDiagnosticsStore } from "./lib/diagnosticsStore";
+import { useEditorDraft } from "./lib/drafts";
 import {
   buildSharedExtensions,
   DEFAULT_INDENT,
@@ -60,6 +55,7 @@ import {
 } from "./lib/externalFormat";
 import { detectIndentUnit } from "./lib/indent";
 import { type LanguageResult, resolveLanguage } from "./lib/languageResolver";
+import { useAutocompleteKey } from "./lib/useAutocompleteKey";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
@@ -168,52 +164,7 @@ export const EditorPane = memo(
     const editorWordWrap = usePreferencesStore((s) => s.editorWordWrap);
     const languageRef = useRef<string | null>(null);
     const [langId, setLangId] = useState<string | null>(null);
-    const apiKeyRef = useRef<string | null>(null);
-
-    useEffect(() => {
-      let cancelled = false;
-      const load = async () => {
-        const s = usePreferencesStore.getState();
-        const provider = s.autocompleteProvider;
-        if (
-          provider === "lmstudio" ||
-          provider === "mlx" ||
-          provider === "ollama"
-        ) {
-          apiKeyRef.current = null;
-          return;
-        }
-        // OpenAI-compatible keys live in a per-endpoint keyring slot.
-        if (provider === "openai-compatible") {
-          const eid = endpointIdFromCompatModel(s.autocompleteModelId);
-          const k = eid ? await getCustomEndpointKey(eid) : null;
-          if (!cancelled) apiKeyRef.current = k;
-          return;
-        }
-        const k = await getKey(provider);
-        if (!cancelled) apiKeyRef.current = k;
-      };
-      const refresh = () => load().catch(reportKeyringError);
-      void refresh();
-      let unlistenKeys: (() => void) | undefined;
-      void onKeysChanged(() => void refresh()).then((un) => {
-        if (cancelled) un();
-        else unlistenKeys = un;
-      });
-      const unsubPrefs = usePreferencesStore.subscribe((state, prev) => {
-        if (
-          state.autocompleteProvider !== prev.autocompleteProvider ||
-          state.autocompleteModelId !== prev.autocompleteModelId
-        ) {
-          void refresh();
-        }
-      });
-      return () => {
-        cancelled = true;
-        unlistenKeys?.();
-        unsubPrefs();
-      };
-    }, []);
+    const apiKeyRef = useAutocompleteKey();
     // Stabilize save + onSaved via refs so the extensions array never changes
     // identity — a new identity makes @uiw/react-codemirror reconfigure the
     // whole state, wiping the language compartment.
@@ -365,7 +316,9 @@ export const EditorPane = memo(
                         ? s.openrouterModelId
                         : s.autocompleteModelId;
             return {
-              enabled: s.autocompleteEnabled,
+              // The setting lives with the in-app chat; while that is off, a
+              // saved "on" must not start direct model calls nobody can see.
+              enabled: AI_CHAT_ON_THIS_BUILD && s.autocompleteEnabled,
               trigger: s.autocompleteTrigger,
               provider: p,
               modelId,
@@ -384,7 +337,8 @@ export const EditorPane = memo(
         // the editor too and one keypress saves once.
         keymap.of([{ key: "Ctrl-g", run: gotoLine }]),
       ],
-      [],
+      // A ref object never changes identity, so this still builds once.
+      [apiKeyRef],
     );
 
     useEffect(() => {

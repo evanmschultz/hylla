@@ -136,7 +136,7 @@ async function freshMobileApp() {
 async function pairWith(value: string, label?: string): Promise<void> {
   const more = (await screen.findByText("More")).closest("details");
   if (more && !more.open) more.open = true;
-  const input = await screen.findByRole("textbox", { name: /pairing link/i });
+  const input = await screen.findByLabelText(/pairing link/i);
   fireEvent.change(input, { target: { value } });
   if (label !== undefined) {
     fireEvent.change(screen.getByRole("textbox", { name: /phone name/i }), {
@@ -186,9 +186,7 @@ describe("mobile entry", () => {
 
     render(<MobileApp />);
 
-    expect(
-      await screen.findByRole("textbox", { name: /pairing link/i }),
-    ).toBeTruthy();
+    expect(await screen.findByLabelText(/pairing link/i)).toBeTruthy();
     expect(calls.map((c) => c.cmd)).toContain("link_status");
     expect(
       calls.filter(
@@ -226,7 +224,7 @@ describe("mobile entry", () => {
     const Relaunched = await freshMobileApp();
     render(<Relaunched />);
     expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: /pairing link/i })).toBe(null);
+    expect(screen.queryByLabelText(/pairing link/i)).toBe(null);
   });
 
   it("a v1 link is refused with an update-the-desktop message", async () => {
@@ -242,7 +240,7 @@ describe("mobile entry", () => {
     expect(alert.textContent).toMatch(/update hylla on the desktop/i);
     expect(link.pairs).toEqual([]);
     expect(stored(calls, disk)).not.toContain(KEY);
-    expect(screen.getByRole("textbox", { name: /pairing link/i })).toBeTruthy();
+    expect(screen.getByLabelText(/pairing link/i)).toBeTruthy();
   });
 
   it("says in one line why a pairing did not land, and pins nothing", async () => {
@@ -421,7 +419,74 @@ describe("mobile entry", () => {
       PINNED.fingerprint,
     );
     expect(screen.queryByText(/insecure/i)).toBe(null);
-    expect(screen.queryByRole("textbox", { name: /pairing link/i })).toBe(null);
+    expect(screen.queryByLabelText(/pairing link/i)).toBe(null);
+  });
+
+  // Typing the old link lost belongs to the old pairing: under a new desktop it
+  // would read as that desktop's.
+  it("clears the typing band when the desktop is forgotten and when a phone pairs again", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    // After the reset, so it is the same module the fresh app reads.
+    const notices = await import("@/lib/remote/linkStatus");
+
+    // Every session attached under a pairing ends through this signal.
+    let ended = 0;
+    notices.onPairingEnd(() => {
+      ended += 1;
+    });
+
+    render(<MobileApp />);
+    await screen.findByText(/connecting to desktop/i);
+    const lost = "Typing in desktop 7 was not sent.";
+    act(() => notices.sayLinkNotice("pty:7", lost));
+    const shownBeforeForget = screen.queryByText(lost) !== null;
+
+    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /forget desktop/i }));
+    await screen.findByLabelText(/pairing link/i);
+    const afterForget = [notices.linkNotices(), ended];
+
+    // One more line lands late, from the session the forget tore down.
+    act(() => notices.sayLinkNotice("pty:7", lost));
+    await pairWith(LINK);
+    await screen.findByText(/connecting to desktop/i);
+
+    expect([
+      shownBeforeForget,
+      afterForget,
+      notices.linkNotices(),
+      ended,
+      screen.queryByText(lost),
+    ]).toEqual([true, [[], 1], [], 2, null]);
+  });
+
+  // The pairing is still there when the forget fails, so what it lost is still
+  // the reader's to see, and nothing attached under it may end.
+  it("keeps the typing band and every session when the forget fails", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.refuseForget = "the phone's keystore is unreachable";
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    const notices = await import("@/lib/remote/linkStatus");
+    let ended = 0;
+    notices.onPairingEnd(() => {
+      ended += 1;
+    });
+
+    render(<MobileApp />);
+    await screen.findByText(/connecting to desktop/i);
+    const lost = "Typing in desktop 7 was not sent.";
+    act(() => notices.sayLinkNotice("pty:7", lost));
+
+    fireEvent.click(screen.getByRole("button", { name: /^connecting$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /forget desktop/i }));
+    await screen.findByText(/didn't work either/i);
+
+    expect([notices.linkNotices(), ended]).toEqual([[lost], 0]);
   });
 
   it("removes a pairing link an older build left in the store", async () => {
@@ -431,7 +496,7 @@ describe("mobile entry", () => {
 
     render(<MobileApp />);
 
-    await screen.findByRole("textbox", { name: /pairing link/i });
+    await screen.findByLabelText(/pairing link/i);
     await waitFor(() => expect(disk).toEqual({}));
   });
 
@@ -464,9 +529,7 @@ describe("mobile entry", () => {
       screen.getByRole("button", { name: /forget link and pair again/i }),
     );
 
-    expect(
-      await screen.findByRole("textbox", { name: /pairing link/i }),
-    ).toBeTruthy();
+    expect(await screen.findByLabelText(/pairing link/i)).toBeTruthy();
     expect(calls.map((c) => c.cmd)).toContain("link_forget");
     expect(shown).not.toMatch(/bytes/);
   });
@@ -554,7 +617,7 @@ describe("mobile entry", () => {
 
     render(<MobileApp />);
 
-    await screen.findByRole("textbox", { name: /pairing link/i });
+    await screen.findByLabelText(/pairing link/i);
     expect(calls.map((c) => c.cmd)).not.toContain("plugin:store|save");
   });
 
@@ -667,6 +730,13 @@ class NativeDesktop {
    */
   sessions: { id: number; cols: number; rows: number; shell_pid: number }[] =
     [];
+  /**
+   * The id `pty_open` hands the phone's own shell; null refuses it, so only a
+   * spec about the phone's own terminal pays for one.
+   */
+  ownShell: number | null = null;
+  /** Terminals this desktop no longer has, as a restart leaves them. */
+  readonly goneShells = new Set<number>();
 
   constructor() {
     this.link.onSend = (frame) => {
@@ -694,13 +764,32 @@ class NativeDesktop {
           id,
           value: { cols: 80, rows: 24, typingWaitLimitMs: 10_000 },
         };
-      default:
-        return {
-          kind: "ERR",
-          id,
-          message: `"${call.cmd}" is not declared in Settings > Pairing > What the phone may start`,
-        };
+      case "pty_open":
+        if (this.ownShell === null) break;
+        return { kind: "OK_JSON", id, value: this.ownShell };
+      // A close of a terminal already gone answers Ok, as `remote_close` does.
+      case "pty_resize":
+      case "pty_close":
+        if (this.ownShell === null) break;
+        return { kind: "OK_JSON", id, value: null };
+      case "pty_write": {
+        if (this.ownShell === null || call.kind !== "CALL_RAW") break;
+        const pty = Number(call.headers.find(([k]) => k === "x-pty-id")?.[1]);
+        // `gone` in `src-tauri/src/modules/pty/mod.rs`.
+        return this.goneShells.has(pty)
+          ? {
+              kind: "ERR",
+              id,
+              message: `pty-gone: pty_write: terminal ${pty} is gone; the desktop no longer has it`,
+            }
+          : { kind: "OK_JSON", id, value: null };
+      }
     }
+    return {
+      kind: "ERR",
+      id,
+      message: `"${call.cmd}" is not declared in Settings > Pairing > What the phone may start`,
+    };
   }
 }
 
@@ -850,7 +939,7 @@ describe("phone boot", () => {
     delete doc.hidden;
   });
 
-  it("a paired boot mounts App; its first remote calls include get_launch_dir and never pty_close_all", async () => {
+  it("a paired boot mounts App; its first remote calls include get_launch_dir and never the desktop's reload lifecycle", async () => {
     const socket = await bootPaired();
 
     expect(socket.link.opened).toEqual(["/rpc"]);
@@ -860,8 +949,14 @@ describe("phone boot", () => {
     );
     const remote = socket.calls.map((c) => c.cmd);
     expect(remote[0]).toBe("get_launch_dir");
-    expect(remote).not.toContain("pty_close_all");
-    expect(attempted).not.toContain("pty_close_all");
+    for (const cmd of [
+      "pty_detach_all",
+      "pty_reap_unclaimed",
+      "pty_reattach",
+    ]) {
+      expect(remote, cmd).not.toContain(cmd);
+      expect(attempted, cmd).not.toContain(cmd);
+    }
     expect(screen.queryByText(/insecure: plaintext/i)).toBe(null);
   }, 90_000);
 
@@ -975,18 +1070,20 @@ describe("phone boot", () => {
     expect(unlocks()).toBe(3);
   }, 90_000);
 
-  it("an unusable lock declaration keeps the phone locked and names the key", async () => {
+  it("an unusable lock declaration keeps the phone locked and names the setting in plain words", async () => {
     desktop.link.paired = PINNED;
     desktop.link.lock = { locked: true, enabled: true };
-    desktop.link.refuseLockState =
-      "phone lock declaration `lock.enabled` is missing from hylla-mobile.json; the phone stays locked";
+    // The native text for a missing `lock.enabled`, as phone_lock.rs writes it.
+    const native =
+      "The phone lock is not set up: its on/off setting is missing. The phone stays locked.";
+    desktop.link.refuseLockState = native;
     mockPhoneLocal({});
     const MobileApp = await freshMobileApp();
     render(<MobileApp />);
 
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "`lock.enabled`",
-    );
+    const shown = (await screen.findByRole("alert")).textContent ?? "";
+    expect(shown).toContain(native);
+    expect(shown).not.toMatch(/`|lock\.enabled/);
     expect(screen.getByRole("button", { name: /^unlock$/i })).toBeTruthy();
     expect(desktop.link.opened).toEqual([]);
     expect(document.querySelector("[data-phone-frame]")).toBe(null);
@@ -1084,7 +1181,7 @@ describe("phone boot", () => {
       .map((c) => (c as { args: { id?: unknown } }).args.id);
   }
 
-  // The boot itself, not the helper: nothing else calls `mirrorDesktopSession`,
+  // The boot itself, not the helper: nothing else calls `syncDesktopTabs`,
   // so short-circuiting it is invisible to every other spec.
   it("opens on the desktop's newest terminal rather than a shell of its own", async () => {
     desktop = new NativeDesktop();
@@ -1121,5 +1218,58 @@ describe("phone boot", () => {
     await waitFor(() => expect(attached(socket)).toEqual([5, 5]), {
       timeout: 20_000,
     });
+  }, 90_000);
+
+  // The desktop numbers its terminals afresh each launch: after a restart the
+  // same number is another shell, and the phone's tab for the old one is dead.
+  it("closes a tab whose desktop terminal is gone, says so, and mirrors the live one", async () => {
+    desktop = new NativeDesktop();
+    desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 200 }];
+    const socket = await bootPaired();
+    await waitFor(() => expect(attached(socket)).toEqual([5]), {
+      timeout: 20_000,
+    });
+
+    desktop.sessions = [{ id: 5, cols: 80, rows: 24, shell_pid: 900 }];
+    act(() => socket.link.end({ kind: "error", message: "desktop restarted" }));
+
+    await waitFor(
+      () =>
+        expect(document.body.textContent).toContain(
+          "Closed “desktop 5”: the desktop no longer has that terminal.",
+        ),
+      { timeout: 20_000 },
+    );
+    const lists = socket.calls.filter((c) => c.cmd === "remote_sessions");
+    expect(lists.length).toBeGreaterThanOrEqual(2);
+  }, 90_000);
+
+  // A shell the phone opened itself ends with the desktop; its number is never
+  // handed out again, so the tab can only ask, be told, and close as a
+  // mirrored one does.
+  it("closes a tab of the phone's own shell the desktop no longer has, and says so", async () => {
+    desktop = new NativeDesktop();
+    desktop.ownShell = 77;
+    const socket = await bootPaired();
+    await waitFor(
+      () => expect(socket.calls.map((c) => c.cmd)).toContain("pty_open"),
+      { timeout: 20_000 },
+    );
+
+    socket.goneShells.add(77);
+    act(() => socket.link.end({ kind: "error", message: "desktop restarted" }));
+
+    await waitFor(
+      () =>
+        expect(document.body.textContent).toMatch(
+          /Closed “[^”]+”: the desktop no longer has that terminal\./,
+        ),
+      { timeout: 20_000 },
+    );
+    const asked = socket.calls.filter(
+      (c) =>
+        c.cmd === "pty_write" && c.kind === "CALL_RAW" && c.body.length === 0,
+    );
+    expect(asked.length).toBeGreaterThanOrEqual(1);
   }, 90_000);
 });

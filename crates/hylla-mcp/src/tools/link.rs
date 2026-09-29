@@ -1,39 +1,39 @@
-//! `hylla_graph_nav` (bounded, scope-tunneling multi-hop navigation) and
+//! `hylla_graph_nav` (one-call multi-hop subgraph, scope-tunneling) and
 //! `hylla_imports_find` (the import-site reverse lookup facet).
 //!
-//! `hylla_graph_nav` is the one tool in this crate that owns its own
-//! traversal (SPEC §1.1.16's tunneling contract is specifically about
-//! multi-hop nav — every OTHER read tool here just filters a single already
-//! -fetched result). It walks outgoing edges breadth-first, up to an
-//! explicit `max_hops` bound (the sole, non-silent cap — SPEC §1.1.22), then
-//! hands the raw walk to [`crate::filter::tunnel_visible`] so filtered
-//! intermediate nodes are transparently passed through rather than breaking
-//! the traversal, with a loud [`crate::McpError::FilteredCycleDetected`] if
-//! the filtered portion of the walk loops. `hylla_imports_find` is a thinner
-//! wrapper, mirroring `hylla_search`'s own structure.
+//! `hylla_graph_nav` answers a neighbourhood question in ONE call (DL-358): the
+//! nodes AND the edges between them, out to `max_hops`, in the declared
+//! direction and edge kinds, at the pin — absent pin = latest. The walk is
+//! [`hylla_search::analytics::neighbourhood`]; this module projects it through
+//! the caller's scope binding. A hidden node is never shown; a visible node
+//! reached THROUGH hidden ones is, with a tunnel entry naming how many hidden
+//! hops it crossed, and a directed cycle made only of hidden nodes is the loud
+//! [`crate::McpError::FilteredCycleDetected`] (SPEC INV-142). Every bound that
+//! cut the answer is reported. `hylla_imports_find` is a thinner wrapper,
+//! mirroring `hylla_search`'s own structure.
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 
-use futures::StreamExt;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::search::{SearchHitDto, SearchOutput, ToolError, parse_node_id, read_node_at, visible};
+use super::search::{SearchHitDto, SearchOutput, ToolError, parse_node_id, visible};
 use crate::HyllaServer;
 use crate::filter::ScopedItem;
+use crate::query_settings::{DeclaredValue, Resolved};
 
-/// One hop discovered during a [`crate::tools::link`] traversal — the raw,
-/// not-yet-scope-filtered unit [`crate::filter::tunnel_visible`] operates on.
+/// One item [`crate::filter::tunnel_visible`] checks: a node, or the far end of
+/// an edge between two nodes (with the near end as its parent).
 struct NavHop {
     id: hylla_model::NodeId,
     kind: String,
-    /// The id of the node whose outgoing edge produced this hop, `None` for
-    /// the traversal's start — required by [`ScopedItem::parent_id`] so
-    /// `tunnel_visible` can tell a genuine filtered cycle apart from two
-    /// unrelated BFS branches that merely happen to revisit the same
-    /// filtered id in this level-by-level walk's flat, interleaved order.
+    /// The edge's `from` for an edge item, `None` for a node item. Only edges
+    /// carry a parent, so the filter's cycle check sees the stored edge
+    /// direction and nothing else — a `both` walk meeting one edge from each end
+    /// is not a cycle.
     parent_id: Option<hylla_model::NodeId>,
 }
 
@@ -69,37 +69,136 @@ pub struct GraphNavParams {
     pub artifact_id: String,
     /// The bound artifact's branch — MANDATORY; branch is an identity key.
     pub branch: String,
-    /// The snapshot pin the whole traversal reads AS OF, in canonical wire
-    /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
-    /// `git_hash:<hash>`).
-    pub version_pin: String,
+    /// The snapshot pin the whole traversal reads AS OF (`@LATEST` |
+    /// `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`). Omit for the
+    /// latest snapshot this caller may read.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
     /// never exceed the pin (AC3).
     #[serde(default)]
     pub version_range: Option<String>,
-    /// Maximum breadth-first depth to explore; required (SPEC §1.1.22 NO
-    /// SILENT CAPS — a traversal is never implicitly unbounded).
+    /// Hops from `start`; required, never implicitly unbounded.
     pub max_hops: u32,
-    /// Restrict traversed edges to these kinds; empty means any kind.
+    /// `out` (default), `in` or `both`, relative to each node expanded.
+    #[serde(default)]
+    pub direction: NavDirection,
+    /// Follow only these edge kinds (`calls`, `imports`, `contains`, ...); empty
+    /// follows every edge.
     #[serde(default)]
     pub edge_kinds: Vec<String>,
+    /// Most nodes returned, `start` included. Omit for the declared
+    /// `query.graph.max_nodes`; a cut is reported in `truncation`.
+    #[serde(default)]
+    pub max_nodes: Option<u32>,
 }
 
-/// One visited (and scope-visible) node.
+/// Which edges a hop follows, relative to the node being expanded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NavDirection {
+    /// Edges leaving the node.
+    #[default]
+    Out,
+    /// Edges arriving at the node.
+    In,
+    /// Both.
+    Both,
+}
+
+impl From<NavDirection> for hylla_search::analytics::Direction {
+    fn from(d: NavDirection) -> Self {
+        match d {
+            NavDirection::Out => Self::Out,
+            NavDirection::In => Self::In,
+            NavDirection::Both => Self::Both,
+        }
+    }
+}
+
+/// One scope-visible node of the walk.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct NavHopDto {
+pub struct NavNodeDto {
     /// The node's id.
     pub id: String,
     /// Structural kind.
     pub kind: String,
+    /// Display name.
+    pub name: String,
+    /// Hops from the nearest start.
+    pub depth: u32,
+}
+
+/// One edge between two scope-visible nodes.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NavEdgeDto {
+    /// Source node id.
+    pub from: String,
+    /// Target node id.
+    pub to: String,
+    /// The edge's label: its verb (`calls`, `imports`, ...) or, where it has
+    /// none, its family (`contains`, ...).
+    pub kind: String,
+    /// Structural family: `contains`, `depends_on` or `defines_value_of`.
+    pub family: String,
+    /// Provenance trust in `[0, 1]`.
+    pub confidence: f32,
+}
+
+/// A visible node reached through hidden ones: the scope binding hides the
+/// nodes between, and this says they were crossed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NavTunnelDto {
+    /// The visible node the walk came from.
+    pub from: String,
+    /// The visible node it reached.
+    pub to: String,
+    /// Hidden nodes crossed.
+    pub hidden_hops: u32,
+}
+
+/// What cut the answer. All zero / `false` means it is complete.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NavTruncationDto {
+    /// Stopped at `max_hops` with more graph beyond. A walk `max_nodes` stopped
+    /// says so in `nodes_cut`, not here.
+    pub depth_limited: bool,
+    /// Nodes next to a returned node that `max_nodes` kept out. At least this
+    /// many: nodes past a cut node were never read.
+    pub nodes_cut: usize,
+    /// Edges from a returned node to a cut node. At least this many.
+    pub edges_cut: usize,
+    /// Nodes the scope binding hides.
+    pub hidden_nodes: usize,
+    /// Edges not shown because an endpoint is hidden.
+    pub hidden_edges: usize,
+    /// Starts absent at the pin.
+    pub missing_starts: Vec<String>,
+}
+
+/// A walked neighbourhood, projected through the caller's scope binding.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SubgraphDto {
+    /// Visible nodes, breadth-first from the starts.
+    pub nodes: Vec<NavNodeDto>,
+    /// Edges whose two endpoints are both visible, each once.
+    pub edges: Vec<NavEdgeDto>,
+    /// Visible nodes reached through hidden ones.
+    pub tunnels: Vec<NavTunnelDto>,
+    /// What cut the answer.
+    pub truncation: NavTruncationDto,
 }
 
 /// `hylla_graph_nav` output.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GraphNavOutput {
-    /// Every distinct scope-visible node reached, tunneling through
-    /// filtered intermediates, in first-visited order.
-    pub visited: Vec<NavHopDto>,
+    /// The neighbourhood: nodes, edges, tunnels, and what was cut.
+    #[serde(flatten)]
+    pub subgraph: SubgraphDto,
+    /// The snapshot the walk read.
+    pub read_at: i64,
+    /// The node limit the walk ran with, and where it came from.
+    pub max_nodes: DeclaredValue,
 }
 
 /// Wire params for `hylla_imports_find`.
@@ -118,8 +217,9 @@ pub struct ImportsFindParams {
     pub branch: String,
     /// The snapshot pin the reverse lookup reads AS OF, in canonical wire
     /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
-    /// `git_hash:<hash>`).
-    pub version_pin: String,
+    /// `git_hash:<hash>`). Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
     /// never exceed the pin (AC3).
     #[serde(default)]
@@ -128,10 +228,15 @@ pub struct ImportsFindParams {
 
 #[tool_router(router = link_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Bounded, scope-tunneling multi-hop graph navigation (SPEC §1.1.16).
+    /// One-call multi-hop subgraph, scope-tunneling (SPEC §1.1.16, DL-358).
     #[tool(
         name = "hylla_graph_nav",
-        description = "Bounded multi-hop graph navigation from a start node, tunneling through scope-filtered intermediates."
+        description = "Returns the neighbourhood of a start node in one call: nodes AND the edges \
+                       between them, out to max_hops. direction: out (default), in or both. \
+                       edge_kinds filters edges. No version_pin = latest. Every cut is reported \
+                       in truncation: the hop limit, max_nodes (default from settings), and nodes \
+                       the scope hides; visible nodes reached through hidden ones appear with a \
+                       tunnel entry."
     )]
     async fn hylla_graph_nav_tool(
         &self,
@@ -165,89 +270,53 @@ impl HyllaServer {
     async fn run_graph_nav(&self, params: GraphNavParams) -> Result<GraphNavOutput, ToolError> {
         let max_hops =
             NonZeroU32::new(params.max_hops).ok_or(ToolError::ZeroBound { field: "max_hops" })?;
-        // Kept as `Vec<String>` (not `Vec<smol_str::SmolStr>`) because this
-        // crate has no direct dependency on `smol_str` — converted into
-        // `EdgeQuery::kinds`'s `Vec<SmolStr>` field type via inference at
-        // each `.clone().into_iter().map(Into::into)` call site below.
-        let edge_kinds = params.edge_kinds;
+        let mut declared =
+            Resolved::new(crate::query_settings::resolve(self.settings.as_ref()).await?);
+        if let Some(n) = params.max_nodes {
+            declared.override_with("query.graph.max_nodes", n.into())?;
+        }
+        let max_nodes = declared.count("query.graph.max_nodes");
+        let max_nodes_value = declared
+            .report()
+            .into_iter()
+            .find(|v| v.key == "query.graph.max_nodes")
+            .expect("declared key");
 
-        // Authority mandatory: the entire walk is pinned to ONE artifact+branch
-        // at a concrete snapshot. Every edge/node read carries the SAME bound
-        // scope + `at`, so the frontier can NEVER follow an edge into another
-        // branch/artifact (a cross-scope edge is not returned by the
-        // scope-filtered `edges` query) nor past the ceiling (AC4).
+        // The whole walk reads ONE artifact+branch at ONE snapshot: every edge
+        // and node read carries the same bound scope and `at`, so the frontier
+        // cannot follow an edge into another branch or past the ceiling (AC4).
         let bounded = self
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
-        let at = bounded.at;
-        let start_id = parse_node_id(params.start);
-        let start_node = read_node_at(self.storage(), &scope, &start_id, at).await?;
-
-        let mut walk = vec![NavHop {
-            id: start_id.clone(),
-            kind: start_node.core.kind.to_string(),
-            parent_id: None,
-        }];
-        let mut frontier = vec![start_id];
-
-        for _ in 0..max_hops.get() {
-            let mut next_frontier = Vec::new();
-            for current_id in &frontier {
-                let mut edges = self.storage().edges(hylla_model::EdgeQuery {
-                    scope: Some(scope.clone()),
-                    kinds: edge_kinds.iter().cloned().map(Into::into).collect(),
-                    from: Some(current_id.clone()),
-                    to: None,
-                    snapshot: Some(at),
-                });
-                while let Some(edge) = edges.next().await {
-                    let edge = edge?;
-                    // Target read is bound to the SAME scope+pin: an edge whose
-                    // `to` lives on another branch (a different-scope node id)
-                    // resolves to NodeNotFound and is skipped — the walk never
-                    // tunnels across the branch boundary. A genuinely dangling
-                    // endpoint is skipped too (same as `imports_find`).
-                    let target = match read_node_at(self.storage(), &scope, &edge.to, at).await {
-                        Ok(node) => node,
-                        Err(ToolError::Storage(hylla_storage::StorageError::NodeNotFound {
-                            ..
-                        })) => continue,
-                        Err(other) => return Err(other),
-                    };
-                    walk.push(NavHop {
-                        id: edge.to.clone(),
-                        kind: target.core.kind.to_string(),
-                        parent_id: Some(current_id.clone()),
-                    });
-                    next_frontier.push(edge.to);
-                }
-            }
-            if next_frontier.is_empty() {
-                break;
-            }
-            frontier = next_frontier;
+        let start = parse_node_id(params.start);
+        let walk = hylla_search::analytics::neighbourhood(
+            self.storage(),
+            &scope,
+            bounded.at,
+            std::slice::from_ref(&start),
+            &hylla_search::analytics::TraversalBounds {
+                direction: params.direction.into(),
+                edge_kinds: params.edge_kinds,
+                max_hops,
+                max_nodes,
+            },
+        )
+        .await?;
+        if walk.missing_starts.contains(&start) {
+            return Err(hylla_storage::StorageError::NodeNotFound { scope, id: start }.into());
         }
-
-        let visible_hops = crate::filter::tunnel_visible(self.scope(), &walk)?;
-
-        let mut seen = std::collections::HashSet::new();
-        let mut visited = Vec::new();
-        for hop in visible_hops {
-            if seen.insert(hop.id.clone()) {
-                visited.push(NavHopDto {
-                    id: hop.id.to_string(),
-                    kind: hop.kind.clone(),
-                });
-            }
-        }
-
-        Ok(GraphNavOutput { visited })
+        let subgraph = project_subgraph(self.scope(), &walk)?;
+        Ok(GraphNavOutput {
+            subgraph,
+            read_at: read_at(bounded.at),
+            max_nodes: max_nodes_value,
+        })
     }
 
     async fn run_imports_find(&self, params: ImportsFindParams) -> Result<SearchOutput, ToolError> {
@@ -258,7 +327,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -295,6 +364,116 @@ impl HyllaServer {
     }
 }
 
+/// The snapshot a resolved read is fixed at. The authority gate always resolves
+/// a pin to one concrete snapshot.
+pub(crate) fn read_at(at: hylla_model::SnapshotPredicate) -> i64 {
+    match at {
+        hylla_model::SnapshotPredicate::At(snap) => snap.value(),
+        other => unreachable!("resolve_bounded_read always yields At(_): {other:?}"),
+    }
+}
+
+/// Projects a walk through the caller's scope binding: hidden nodes and every
+/// edge touching one are withheld and counted, and a visible node reached only
+/// through hidden ones gets a tunnel entry instead of a dangling edge.
+///
+/// A directed cycle made only of hidden nodes is refused (SPEC INV-142); a
+/// hidden dead end is not.
+pub(crate) fn project_subgraph(
+    scope: &crate::ScopeBinding,
+    walk: &hylla_search::analytics::Subgraph,
+) -> Result<SubgraphDto, ToolError> {
+    let by_id: HashMap<&hylla_model::NodeId, &hylla_search::analytics::SubgraphNode> =
+        walk.nodes.iter().map(|n| (&n.id, n)).collect();
+    let shown = |id: &hylla_model::NodeId| {
+        by_id
+            .get(id)
+            .is_some_and(|n| visible(scope, n.kind.as_str(), None))
+    };
+
+    let mut items: Vec<NavHop> = walk
+        .nodes
+        .iter()
+        .map(|n| NavHop {
+            id: n.id.clone(),
+            kind: n.kind.clone(),
+            parent_id: None,
+        })
+        .collect();
+    for edge in &walk.edges {
+        if !shown(&edge.from) && !shown(&edge.to) {
+            items.push(NavHop {
+                id: edge.to.clone(),
+                kind: by_id[&edge.to].kind.clone(),
+                parent_id: Some(edge.from.clone()),
+            });
+        }
+    }
+    crate::filter::tunnel_visible(scope, &items)?;
+
+    let nodes: Vec<NavNodeDto> = walk
+        .nodes
+        .iter()
+        .filter(|n| shown(&n.id))
+        .map(|n| NavNodeDto {
+            id: n.id.to_string(),
+            kind: n.kind.clone(),
+            name: n.name.clone(),
+            depth: n.depth,
+        })
+        .collect();
+    let edges: Vec<NavEdgeDto> = walk
+        .edges
+        .iter()
+        .filter(|e| shown(&e.from) && shown(&e.to))
+        .map(|e| NavEdgeDto {
+            from: e.from.to_string(),
+            to: e.to.to_string(),
+            kind: e.label().to_string(),
+            family: e.edge_family.as_str().to_string(),
+            confidence: e.confidence,
+        })
+        .collect();
+
+    let mut tunnels = Vec::new();
+    for node in walk.nodes.iter().filter(|n| shown(&n.id)) {
+        let mut hidden_hops = 0u32;
+        let mut origin = node.via.as_ref();
+        while let Some(id) = origin.filter(|id| !shown(id)) {
+            hidden_hops += 1;
+            origin = by_id.get(id).and_then(|n| n.via.as_ref());
+        }
+        if hidden_hops > 0
+            && let Some(from) = origin
+        {
+            tunnels.push(NavTunnelDto {
+                from: from.to_string(),
+                to: node.id.to_string(),
+                hidden_hops,
+            });
+        }
+    }
+
+    let truncation = NavTruncationDto {
+        depth_limited: walk.truncation.depth_limited,
+        nodes_cut: walk.truncation.nodes_cut,
+        edges_cut: walk.truncation.edges_cut,
+        hidden_nodes: walk.nodes.len() - nodes.len(),
+        hidden_edges: walk.edges.len() - edges.len(),
+        missing_starts: walk
+            .missing_starts
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    };
+    Ok(SubgraphDto {
+        nodes,
+        edges,
+        tunnels,
+        truncation,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -318,17 +497,23 @@ mod tests {
         ArtifactRef::new("github.com/hylla-io/mcp-link-fixture", "main").unwrap()
     }
 
-    /// Full-authority `graph_nav` params pinned to `@LATEST` with `max_hops`.
+    /// `graph_nav` params pinned to `@LATEST` with `max_hops`.
     fn nav_params(start: &str, artifact: &ArtifactRef, max_hops: u32) -> GraphNavParams {
         GraphNavParams {
             start: start.into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: "@LATEST".into(),
+            version_pin: Some("@LATEST".into()),
             version_range: None,
             max_hops,
+            direction: NavDirection::Out,
             edge_kinds: Vec::new(),
+            max_nodes: None,
         }
+    }
+
+    fn node_ids(out: &GraphNavOutput) -> Vec<String> {
+        out.subgraph.nodes.iter().map(|n| n.id.clone()).collect()
     }
 
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str, name: &str) -> Node {
@@ -361,6 +546,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
@@ -427,11 +614,156 @@ mod tests {
             .await
             .expect("graph_nav");
 
-        let ids: Vec<_> = out.visited.iter().map(|h| h.id.clone()).collect();
         assert_eq!(
-            ids,
+            node_ids(&out),
             vec![start.core.id.to_string(), end.core.id.to_string()],
             "the code.Class intermediate must be tunneled through, not surfaced"
+        );
+        assert!(
+            out.subgraph.edges.is_empty(),
+            "both edges touch the hidden node, so neither is shown"
+        );
+        assert_eq!(out.subgraph.tunnels.len(), 1);
+        let tunnel = &out.subgraph.tunnels[0];
+        assert_eq!(
+            (tunnel.from.as_str(), tunnel.to.as_str(), tunnel.hidden_hops),
+            (start.core.id.as_str(), end.core.id.as_str(), 1)
+        );
+        assert_eq!(out.subgraph.truncation.hidden_nodes, 1);
+        assert_eq!(out.subgraph.truncation.hidden_edges, 2);
+        let wire = serde_json::to_string(&out).expect("serialize");
+        assert!(
+            !wire.contains("mid.rs"),
+            "a hidden node never reaches the wire: {wire}"
+        );
+    }
+
+    /// DL-358: one call answers an incoming-edge question, with the edges, and
+    /// the node limit's cut is reported rather than silent.
+    #[tokio::test]
+    async fn hylla_graph_nav_returns_incoming_edges_in_one_call_and_reports_cuts() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let hub = node(&artifact, "hub.rs", "code.Function", "hub");
+        let a = node(&artifact, "a.rs", "code.Function", "a");
+        let b = node(&artifact, "b.rs", "code.Function", "b");
+        let callee = node(&artifact, "callee.rs", "code.Function", "callee");
+        let edges = vec![
+            edge(scope.clone(), &a, &hub, "calls"),
+            edge(scope.clone(), &b, &hub, "imports"),
+            edge(scope.clone(), &hub, &callee, "calls"),
+        ];
+        let server = server_with(
+            vec![hub.clone(), a.clone(), b.clone(), callee.clone()],
+            edges,
+            scope,
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+
+        let mut params = nav_params(hub.core.id.as_str(), &artifact, 1);
+        params.direction = NavDirection::In;
+        let incoming = server.run_graph_nav(params).await.expect("in");
+        let mut names: Vec<_> = incoming
+            .subgraph
+            .nodes
+            .iter()
+            .map(|n| n.name.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["a", "b", "hub"]);
+        let mut kinds: Vec<_> = incoming
+            .subgraph
+            .edges
+            .iter()
+            .map(|e| (e.to.clone(), e.kind.clone()))
+            .collect();
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            vec![
+                (hub.core.id.to_string(), "calls".to_string()),
+                (hub.core.id.to_string(), "imports".to_string()),
+            ]
+        );
+
+        let mut params = nav_params(hub.core.id.as_str(), &artifact, 1);
+        params.direction = NavDirection::Both;
+        params.edge_kinds = vec!["calls".into()];
+        params.max_nodes = Some(2);
+        let cut = server.run_graph_nav(params).await.expect("both");
+        assert_eq!(cut.subgraph.nodes.len(), 2);
+        assert_eq!(
+            cut.subgraph.truncation.nodes_cut, 1,
+            "b is an imports edge, not cut"
+        );
+        assert_eq!(
+            (cut.max_nodes.value, cut.max_nodes.source),
+            (2.0, crate::query_settings::ValueSource::Query)
+        );
+    }
+
+    /// No pin reads latest; a bound spawn with no pin reads at its own ceiling,
+    /// never past it.
+    #[tokio::test]
+    async fn hylla_graph_nav_with_no_pin_reads_the_latest_the_caller_may_see() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let start = node(&artifact, "start.rs", "code.Function", "start");
+        let old = node(&artifact, "old.rs", "code.Function", "old");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![start.clone(), old.clone()],
+                edges: vec![edge(scope.clone(), &start, &old, "calls")],
+            })
+            .await
+            .expect("band 1");
+        let new = node_at(
+            &artifact,
+            "new.rs",
+            "code.Function",
+            "new",
+            Snapshot::committed(2).unwrap(),
+        );
+        let mut late = edge(scope.clone(), &start, &new, "calls");
+        late.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![new.clone()],
+                edges: vec![late],
+            })
+            .await
+            .expect("band 2");
+        let storage: Arc<dyn hylla_storage::Storage> = Arc::new(storage);
+
+        let mut params = nav_params(start.core.id.as_str(), &artifact, 1);
+        params.version_pin = None;
+        let unbound = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let head = unbound.run_graph_nav(params).await.expect("unbound");
+        assert_eq!(head.subgraph.nodes.len(), 3, "latest holds both callees");
+        assert_eq!(head.read_at, Snapshot::committed(2).unwrap().value());
+
+        let mut binding = ScopeBinding::unrestricted();
+        binding.authority = Some(crate::AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: "snapshot:1000000".parse().unwrap(),
+            version_range: None,
+            identity: None,
+        });
+        let bound = HyllaServer::new(binding, storage);
+        let mut params = nav_params(start.core.id.as_str(), &artifact, 1);
+        params.version_pin = None;
+        let ceiling = bound.run_graph_nav(params).await.expect("bound");
+        assert_eq!(
+            node_ids(&ceiling),
+            vec![start.core.id.to_string(), old.core.id.to_string()],
+            "a bound spawn with no pin reads its own ceiling"
         );
     }
 
@@ -484,7 +816,7 @@ mod tests {
                 import_name: "glamour".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
             })
             .await
@@ -533,26 +865,107 @@ mod tests {
             .run_graph_nav(nav_params(&start.core.id.to_string(), &main, 3))
             .await
             .expect("graph_nav");
-        let ids: Vec<_> = out.visited.iter().map(|h| h.id.clone()).collect();
         assert_eq!(
-            ids,
+            node_ids(&out),
             vec![start.core.id.to_string()],
             "the dev-branch target must never be reached from a main-bound walk"
         );
     }
 
-    /// AC6: `graph_nav` request missing the mandatory pin is rejected at
-    /// deserialization.
+    /// DL-257: a `graph_nav` with no pin walks the latest band. The only edge
+    /// to `late` opens at band 2, so reaching it proves the walk ran at HEAD,
+    /// and the band-1 pin control proves it would not have otherwise.
+    #[tokio::test]
+    async fn hylla_graph_nav_without_a_pin_walks_the_latest() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let start = node(&artifact, "start.rs", "code.Function", "start");
+        let late = node_at(
+            &artifact,
+            "late.rs",
+            "code.Function",
+            "late",
+            Snapshot::committed(2).unwrap(),
+        );
+        let mut late_edge = edge(scope.clone(), &start, &late, "calls");
+        late_edge.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        for (nodes, edges) in [
+            (vec![start.clone()], Vec::new()),
+            (vec![late.clone()], vec![late_edge]),
+        ] {
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes,
+                    edges,
+                })
+                .await
+                .expect("apply");
+        }
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let params = serde_json::from_value::<GraphNavParams>(serde_json::json!({
+            "start": start.core.id.to_string(),
+            "artifact_id": artifact.artifact_id.to_string(),
+            "branch": artifact.branch.to_string(),
+            "max_hops": 2,
+        }))
+        .expect("version_pin is optional");
+        assert_eq!(
+            node_ids(&server.run_graph_nav(params).await.expect("unpinned nav")),
+            vec![start.core.id.to_string(), late.core.id.to_string()]
+        );
+        assert_eq!(
+            node_ids(
+                &server
+                    .run_graph_nav(GraphNavParams {
+                        version_pin: Some("snapshot:1000000".into()),
+                        ..nav_params(&start.core.id.to_string(), &artifact, 2)
+                    })
+                    .await
+                    .expect("band-1 nav")
+            ),
+            vec![start.core.id.to_string()],
+            "control: a band-1 pin never reaches the band-2 edge"
+        );
+    }
+
+    /// The pin is optional on the wire; the artifact and branch are not, and an
+    /// unknown field is still loud.
     #[test]
-    fn hylla_graph_nav_request_missing_version_pin_fails_deserialization() {
-        let err = serde_json::from_value::<GraphNavParams>(serde_json::json!({
+    fn hylla_graph_nav_request_needs_artifact_and_branch_but_not_a_pin() {
+        let params = serde_json::from_value::<GraphNavParams>(serde_json::json!({
             "start": "x",
             "artifact_id": "github.com/me/foo",
             "branch": "main",
             "max_hops": 2,
         }))
-        .expect_err("a missing version_pin must fail the schema");
-        assert!(err.to_string().contains("version_pin"));
+        .expect("no pin = latest");
+        assert_eq!(params.version_pin, None);
+        assert_eq!(params.direction, NavDirection::Out);
+
+        let err = serde_json::from_value::<GraphNavParams>(serde_json::json!({
+            "start": "x",
+            "artifact_id": "github.com/me/foo",
+            "max_hops": 2,
+        }))
+        .expect_err("branch is an identity key");
+        assert!(err.to_string().contains("branch"));
+
+        assert!(
+            serde_json::from_value::<GraphNavParams>(serde_json::json!({
+                "start": "x",
+                "artifact_id": "github.com/me/foo",
+                "branch": "main",
+                "max_hops": 2,
+                "dirction": "in",
+            }))
+            .is_err()
+        );
     }
 
     /// AC6: an `imports_find` pinned at band N returns the importer's band-N
@@ -607,9 +1020,26 @@ mod tests {
             import_name: "glamour".into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
         };
+
+        let unpinned = server
+            .run_imports_find(ImportsFindParams {
+                version_pin: None,
+                ..params("snapshot:1000000")
+            })
+            .await
+            .expect("imports_find unpinned");
+        assert_eq!(
+            unpinned
+                .items
+                .iter()
+                .map(|h| h.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["newimporter"],
+            "no pin reads the latest, never the closed band-1 name"
+        );
 
         let at_1 = server
             .run_imports_find(params("snapshot:1000000"))
@@ -680,7 +1110,7 @@ mod tests {
                 import_name: "glamour".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
             })
             .await
@@ -734,7 +1164,7 @@ mod tests {
                 import_name: "glamour".into(),
                 artifact_id: main.artifact_id.to_string(),
                 branch: main.branch.to_string(),
-                version_pin: "@LATEST".into(),
+                version_pin: Some("@LATEST".into()),
                 version_range: None,
             })
             .await

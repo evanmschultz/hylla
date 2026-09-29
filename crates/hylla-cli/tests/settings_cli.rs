@@ -146,6 +146,26 @@ async fn set_get_refuse_and_reset_notify() {
     assert_eq!(field(&got, "notify.enabled")["source"], json!("shipped"));
 }
 
+/// The browser timer ceiling is the longest wait stored; one above is refused
+/// by name before any write.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ingest_wait_write_holds_the_timer_ceiling_and_refuses_above_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let at = json!({"timeout_ms": 2_147_483_647_i64});
+    settings_set(data, "ingest.wait", &at.to_string());
+    assert_eq!(stored(data, "ingest.wait").await, Some(at.clone()));
+
+    let stderr = refused(data, "ingest.wait", r#"{"timeout_ms":2147483648}"#);
+    assert!(stderr.contains("ingest.wait.timeout_ms"), "{stderr}");
+    assert!(stderr.contains("2147483647"), "{stderr}");
+    assert_eq!(
+        stored(data, "ingest.wait").await,
+        Some(at),
+        "a refusal wrote"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merge_keeps_the_row_sparse_and_reset_field_removes_one() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -349,6 +369,86 @@ async fn list_names_a_bad_lagom_row_and_still_shows_the_others() {
         .output()
         .expect("run hylla settings get");
     assert!(!out.status.success(), "get on a bad row must refuse");
+}
+
+/// The developer's upgrade, through the real binary: a hand-added rust server is kept as an
+/// edit, every open says so on stderr naming both commands, `review` shows both sides, and
+/// `reset` brings the shipped row back so the warning stops.
+#[test]
+fn a_kept_edit_is_warned_reviewed_and_reset() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let run = |args: &[&str]| {
+        let out = hylla(data).args(args).output().expect("run hylla");
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    run(&[
+        "lsp",
+        "add",
+        "rust",
+        "--command",
+        "rust-analyzer",
+        "--arg",
+        "--root-marker",
+        "Cargo.toml",
+        "--root-marker",
+        "Cargo.lock",
+    ]);
+
+    let warned = run(&["lsp", "list"]);
+    assert!(
+        warned.contains("lsp_servers/rust keeps your edit")
+            && warned.contains("hylla settings review")
+            && warned.contains("hylla settings reset lsp_servers/rust"),
+        "{warned}"
+    );
+    let review = json_out(data, &["review"]);
+    let rows = review["rows"].as_array().expect("rows");
+    let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+    assert_eq!(ids, ["lsp_servers/rust"], "{review}");
+    assert_eq!(
+        rows[0]["yours"]["root_markers"],
+        json!(["Cargo.toml", "Cargo.lock"])
+    );
+    assert_ne!(rows[0]["shipped"], rows[0]["yours"]);
+
+    run(&["settings", "reset", "lsp_servers/rust"]);
+    let review = json_out(data, &["review"]);
+    assert_eq!(review["rows"], json!([]), "{review}");
+    let quiet = run(&["lsp", "list"]);
+    assert!(!quiet.contains("keeps your edit"), "{quiet}");
+
+    // One plain sentence, said once, on both doors.
+    for (args, id) in [
+        (
+            &["settings", "reset", "lsp_servers/zig"][..],
+            "lsp_servers/zig",
+        ),
+        (&["lsp", "reset", "zig"][..], "lsp_servers/zig"),
+        (&["settings", "reset", "nope/x"][..], "nope/x"),
+    ] {
+        let out = hylla(data).args(args).output().expect("run hylla reset");
+        assert!(
+            !out.status.success(),
+            "{args:?}: a row nothing ships must refuse"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let sentence = format!(
+            "error: `{id}` has no shipped default to reset to; \
+             `hylla settings review` lists settings you can reset\n"
+        );
+        assert!(stderr.ends_with(&sentence), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr.matches("has no shipped default").count(),
+            1,
+            "{args:?}: {stderr}"
+        );
+    }
 }
 
 #[test]

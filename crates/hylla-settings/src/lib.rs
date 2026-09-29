@@ -43,6 +43,7 @@ mod lsp;
 mod lsp_session;
 mod migrate;
 mod node_type;
+mod notices;
 mod phone_link;
 mod phone_link_addresses;
 mod profile_name;
@@ -56,9 +57,12 @@ mod routes;
 mod seed;
 mod session;
 mod settings;
+mod shipped_review;
 mod skills;
 mod skip_list;
+mod terminal_sessions;
 mod trust;
+mod trust_request;
 mod unit_rules;
 mod util;
 mod vocab;
@@ -69,7 +73,7 @@ pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_p
 pub use artifact_type::{
     ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
 };
-pub use composite::{CompositeRow, CompositeSeedReport};
+pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,
@@ -83,8 +87,8 @@ pub use event_log::EventRow;
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{
-    ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, SEED_HARNESS_PROFILES,
-    shipped_harness_profiles,
+    ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, PROFILE_SEED_SET,
+    SEED_HARNESS_PROFILES, shipped_harness_profiles,
 };
 pub use lagom_assets::{
     AssetListing, AssetOrigin, CorruptAsset, DENY_SET_PREFIX, DenySetDocument, DenySetEntry,
@@ -92,13 +96,16 @@ pub use lagom_assets::{
     ShippedDenySet, ShippedLagomPolicy, parse_deny_set, parse_lagom_policy, shipped_deny_sets,
     shipped_lagom_policies, shipped_names,
 };
-pub use lsp::{InvalidLspDeclaration, LspCandidate, LspDeclaration, LspServer};
+pub use lsp::{
+    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, LspServer,
+};
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
     shipped_lsp_session_bounds, shipped_lsp_session_pool,
 };
 pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
+pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
     InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning, TailscaleLookup,
     is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
@@ -110,21 +117,27 @@ pub use phone_link_addresses::{
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
-pub use prompt_profile::{Description, DescriptionError, PromptProfile, PromptProfileError};
+pub use prompt_profile::{
+    BodyOverlap, Description, DescriptionError, ProfileClash, PromptProfile, PromptProfileError,
+};
 pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
     SkippedProfile,
 };
 pub use question_link::{QUESTION_LINK_KEY, QuestionLink, shipped_question_link};
 pub use retry::OpenLockBudget;
-pub use routes::{AgentRouteRow, shipped_agent_routes};
-pub use seed::ShippedSeedReport;
+pub use routes::{AgentRouteRow, HYLLA_PLACEHOLDER, shipped_agent_routes};
+pub use seed::{ShippedDifference, ShippedSeedReport, kept_edit_warning, shipped_row_id};
 pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
+pub use terminal_sessions::{
+    TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
+};
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
-pub use unit_rules::{shipped_language_requirements, shipped_unit_rules};
+pub use trust_request::TrustRequest;
+pub use unit_rules::{IngestSeedReport, shipped_language_requirements, shipped_unit_rules};
 pub use util::Listing;
 pub use vocab::{BoardColumnDecl, EventNameDecl};
 pub use workbench::{
@@ -248,12 +261,15 @@ impl SettingsDb {
             .seal()?;
         // A fresh connection per attempt: a refused attempt's connection may
         // still carry the step transaction its failure rolled back.
-        // No SQLite wait during the open: it blocks the calling thread, so a
-        // same-task rival cannot release, and it multiplies the declared budget
-        // by `max_attempts`. The open waits only through the budget's own sleeps.
-        let conn = retry::open_with_lock_budget(&budget, || async {
+        // SQLite's own wait during the open is the budget's pause after this
+        // attempt, not the declared in-statement wait. It applies per
+        // statement and an attempt runs several, so one attempt can block its
+        // thread for more than one pause; the declared wait would stretch that
+        // further, `max_attempts` times over.
+        let db = &db;
+        let conn = retry::open_with_lock_budget(&budget, |pause| async move {
             let conn = db.connect().seal()?;
-            conn.busy_timeout(std::time::Duration::ZERO).seal()?;
+            conn.busy_timeout(pause).seal()?;
             migrate::migrate(&conn).await?;
             Ok(conn)
         })
@@ -310,7 +326,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 39);
+        assert_eq!(v, 43);
 
         for table in [
             "settings",
@@ -339,6 +355,7 @@ mod tests {
             "artifact_types",
             "prompt_group_types",
             "artifact_type_default_prompt",
+            "trust_requests",
         ] {
             let mut rows = db
                 .conn()

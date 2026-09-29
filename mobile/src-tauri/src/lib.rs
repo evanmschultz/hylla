@@ -10,8 +10,10 @@ pub mod phone_lock;
 pub mod question_link;
 
 /// Every shipped declaration into a store holding none of it, then the lock that
-/// store declares. `file` is a parameter so a test drives the real boot against
-/// its own store rather than the phone's.
+/// store declares, then a retired unlock method moved to the shipped one for the
+/// next launch — after the parse, so this launch tells the owner it changed.
+/// `file` is a parameter so a test drives the real boot against its own store
+/// rather than the phone's.
 fn boot<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     file: &str,
@@ -19,17 +21,20 @@ fn boot<R: tauri::Runtime>(
     use tauri::Manager;
     use tauri_plugin_store::StoreExt;
     let store = app.store(file)?;
-    let mut seeds = phone_lock::seed(|key| store.get(key));
-    seeds.extend(link_retry::seed(|key| store.get(key)));
-    if !seeds.is_empty() {
-        for (key, value) in seeds {
-            store.set(key, value);
-        }
+    let mut writes = phone_lock::seed(|key| store.get(key));
+    writes.extend(link_retry::seed(|key| store.get(key)));
+    for (key, value) in &writes {
+        store.set(*key, value.clone());
+    }
+    let declaration = phone_lock::LockDeclaration::parse(|key| store.get(key));
+    let retired = phone_lock::retire(|key| store.get(key));
+    for (key, value) in &retired {
+        store.set(*key, value.clone());
+    }
+    if !writes.is_empty() || !retired.is_empty() {
         store.save()?;
     }
-    app.manage(phone_lock::PhoneLock::new(
-        phone_lock::LockDeclaration::parse(|key| store.get(key)),
-    ));
+    app.manage(phone_lock::PhoneLock::new(declaration));
     Ok(())
 }
 
@@ -134,23 +139,49 @@ mod tests {
         }
     }
 
-    /// A `HOME` of this test's own. The shipped composition names its store by
-    /// the bare file name the webview uses, so driving it resolves a real
-    /// app-data directory — and that must never be the phone owner's.
-    struct ScratchHome(std::path::PathBuf);
+    /// `HOME` is one per process and the path resolver reads it on every call,
+    /// so a test that sets it holds this until it is done.
+    static HOME_HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A `HOME` of this test's own, set for the test's whole run. The shipped
+    /// composition names its store by the bare file name the webview uses, so
+    /// driving it resolves a real app-data directory — and that must never be
+    /// the phone owner's, nor another test's that deletes it on drop.
+    struct ScratchHome {
+        path: std::path::PathBuf,
+        previous: Option<std::ffi::OsString>,
+        // Dropped after `drop` has put `HOME` back and removed the dir.
+        _held: std::sync::MutexGuard<'static, ()>,
+    }
 
     impl ScratchHome {
-        fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("hylla-mobile-home-{}", std::process::id()));
+        fn new(name: &str) -> Self {
+            // A test that panicked while holding it has already put `HOME` back.
+            let held = HOME_HELD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let path = std::env::temp_dir()
+                .join(format!("hylla-mobile-home-{name}-{}", std::process::id()));
+            // Left by an earlier run that died before its drop; absent is the usual case.
             let _ = std::fs::remove_dir_all(&path);
-            Self(path)
+            let previous = std::env::var_os("HOME");
+            std::env::set_var("HOME", &path);
+            Self {
+                path,
+                previous,
+                _held: held,
+            }
         }
     }
 
     impl Drop for ScratchHome {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            match &self.previous {
+                Some(home) => std::env::set_var("HOME", home),
+                None => std::env::remove_var("HOME"),
+            }
+            // Nothing reads the dir after the test; a failed removal only leaves temp files.
+            let _ = std::fs::remove_dir_all(&self.path);
         }
     }
 
@@ -217,6 +248,54 @@ mod tests {
         assert!(!saved.contains_key(phone_lock::KEY_KEYCHAIN_POLICY));
     }
 
+    /// A store still holding the retired Face ID only method: the boot that finds it
+    /// refuses the lock in plain words and saves the shipped method, so the NEXT
+    /// launch unlocks. Moved before the parse, the owner is never told; never saved,
+    /// the phone stays locked for good.
+    #[test]
+    fn a_retired_unlock_method_is_refused_once_and_the_next_boot_unlocks() {
+        let scratch = Scratch::new("boot-retired");
+        let (retired, _) = phone_lock::RETIRED_KEYCHAIN_POLICY_VALUES[0];
+        // Every other declaration already held, so no seed write can carry the move to disk.
+        let mut held = defaults(link_retry::SHIPPED_DEFAULT);
+        held.insert(phone_lock::KEY_ENABLED.into(), json!(true));
+        held.insert(phone_lock::KEY_KEYCHAIN_POLICY.into(), json!(retired));
+        std::fs::write(&scratch.0, json!(held).to_string()).expect("seed the held store");
+
+        let first = app();
+        boot(first.handle(), scratch.file()).expect("boot");
+        let err = first
+            .state::<phone_lock::PhoneLock>()
+            .declaration()
+            .expect_err("the retired method was accepted")
+            .clone();
+        assert!(
+            matches!(err, phone_lock::LockDeclarationError::Retired { .. }),
+            "{err:?}"
+        );
+        let want = defaults(phone_lock::SHIPPED_DEFAULT);
+        let saved = scratch.saved();
+        assert_eq!(
+            saved.get(phone_lock::KEY_KEYCHAIN_POLICY),
+            want.get(phone_lock::KEY_KEYCHAIN_POLICY),
+            "the retired method was not moved for the next launch"
+        );
+        assert_eq!(saved.get(phone_lock::KEY_ENABLED), Some(&json!(true)));
+        drop(first);
+
+        let second = app();
+        boot(second.handle(), scratch.file()).expect("second boot");
+        let declared = second
+            .state::<phone_lock::PhoneLock>()
+            .declaration()
+            .expect("the next launch parses")
+            .clone();
+        assert_eq!(
+            declared.keychain_policy,
+            phone_lock::KeychainPolicy::UserPresence
+        );
+    }
+
     /// The composition `run` ships, driven through the real setup hook to the
     /// real store path. Nothing else observes that line: drop it, or point it at
     /// another file, and a fresh install parses no declaration, so `PhoneLock`
@@ -227,8 +306,7 @@ mod tests {
     /// composition would leave every test green and every phone unbooted.
     #[test]
     fn the_shipped_composition_boots_the_store_the_webview_reads() {
-        let home = ScratchHome::new();
-        std::env::set_var("HOME", &home.0);
+        let home = ScratchHome::new("boot");
 
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = "io.hylla.mobile.boot-test".into();
@@ -237,7 +315,7 @@ mod tests {
         // Before the hook runs, so a HOME the path resolver ignored fails here
         // rather than in the phone owner's own app-data directory.
         let dir = app.path().app_data_dir().expect("app data dir");
-        assert!(dir.starts_with(&home.0), "boot would write to {dir:?}");
+        assert!(dir.starts_with(&home.path), "boot would write to {dir:?}");
         // The mock runtime's iteration is a no-op. It is here because `build`
         // defers the setup hook and the hook is the whole subject.
         #[allow(deprecated)]
@@ -271,8 +349,7 @@ mod tests {
     /// the scheme this build's config declares.
     #[test]
     fn an_opened_link_waits_for_the_webview_and_is_taken_once() {
-        let home = ScratchHome::new();
-        std::env::set_var("HOME", &home.0);
+        let _home = ScratchHome::new("link");
 
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = "io.hylla.mobile.link-test".into();
@@ -337,8 +414,7 @@ mod tests {
     /// exist, and every Rust test of the command itself still passes.
     #[test]
     fn every_command_the_webview_calls_is_registered() {
-        let home = ScratchHome::new();
-        std::env::set_var("HOME", &home.0);
+        let _home = ScratchHome::new("handlers");
 
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = "io.hylla.mobile.handler-test".into();

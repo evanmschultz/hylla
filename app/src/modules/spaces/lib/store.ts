@@ -1,5 +1,5 @@
+import { appStore } from "@/lib/appStore";
 import type { WorkspaceEnv } from "@/modules/workspace";
-import { LazyStore } from "@tauri-apps/plugin-store";
 import type { SerializedTab } from "./serialize";
 
 export type SpaceMeta = {
@@ -18,13 +18,12 @@ export type SpaceState = {
   activeTabIndex: number;
 };
 
-const STORE_PATH = "terax-spaces.json";
 const KEY_SPACES = "spaces";
 const KEY_ACTIVE = "activeId";
 const STATE_PREFIX = "state:";
 const stateKey = (id: string) => `${STATE_PREFIX}${id}`;
 
-const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 500 });
+const store = appStore("spaces");
 
 export type LoadedSpaces = {
   spaces: SpaceMeta[];

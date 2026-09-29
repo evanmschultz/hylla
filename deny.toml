@@ -7,6 +7,9 @@
 # fixed here. The DATE lives in osv-scanner.toml's `ignoreUntil`, which is machine-read, because
 # cargo-deny's `IgnoreId` has no expiry field and a date written here would be prose no program
 # enforces. `cargo xtask ci-job lint` holds the two sides in parity and refuses a lapsed date.
+#
+# Duplicate crates are not judged here: each graph has its own `deny-bans.toml` beside its
+# manifest, so every skip names a duplicate that graph really has (`cargo xtask duplicate-deps`).
 
 [graph]
 all-features = true
@@ -61,13 +64,6 @@ unused-allowed-license = "allow"
 
 [licenses.private]
 ignore = true
-
-[bans]
-# Pins are owned by `cargo xtask exact-pins`, which demands `=X.Y.Z` — stricter than a wildcard ban.
-# cargo-deny's own ban would also refuse every versionless workspace `path` dependency, since no
-# crate here sets `publish = false`.
-wildcards = "allow"
-multiple-versions = "allow"
 
 [sources]
 unknown-registry = "deny"

@@ -17,8 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use hylla_model::{ContainerScope, LanguageContainer, ReExportRule, UnitClass, UnitRules};
 use libsql::{Row, Value};
 
+use crate::lsp::LSP_SEED_SET;
 use crate::retry::execute_with_lock_retry;
-use crate::seed::{SeedRow, seed_set};
+use crate::seed::{SeedRow, ShippedSeedReport, seed_set};
 use crate::{SealDriverError, SettingsDb, SettingsError, util};
 
 /// The shipped defaults as data, grouped by class so a reviewer reads each
@@ -688,21 +689,41 @@ impl SettingsDb {
 
     /// Seeds every shipped declaration ingest and enrichment read — unit rules,
     /// language-server declarations, their session bounds and pool policy, and
-    /// which surface kinds are summarized — writing only keys never seeded
-    /// before, so removals and edits survive. One entry point so
-    /// no startup path can seed one half and forget the other. Returns the
-    /// count inserted.
+    /// which surface kinds are summarized — so removals and edits survive
+    /// (language servers also move an unedited row to a newer shipped body).
+    /// One entry point so no startup path can seed one half and forget the
+    /// other.
     ///
     /// # Errors
     /// Either seed's failure; the first one stops the call.
-    pub async fn seed_default_ingest_declarations(&self) -> Result<usize, SettingsError> {
-        Ok(self.seed_default_unit_rules().await?
-            + self.seed_default_lsp_servers().await?
+    pub async fn seed_default_ingest_declarations(
+        &self,
+    ) -> Result<IngestSeedReport, SettingsError> {
+        let units = self.seed_default_unit_rules().await?;
+        let lsp = self.seed_default_lsp_servers().await?;
+        let written = units
+            + lsp.written()
             + self.seed_default_lsp_session_bounds().await?
             + self.seed_default_lsp_session_pool().await?
             + self.seed_default_artifact_types().await?
-            + self.seed_default_enrichment_kind_rules().await?)
+            + self.seed_default_enrichment_kind_rules().await?;
+        let mut kept = ShippedSeedReport::default();
+        kept.absorb(LSP_SEED_SET, lsp);
+        Ok(IngestSeedReport {
+            written,
+            edited_kept: kept.edited_kept,
+        })
     }
+}
+
+/// What [`SettingsDb::seed_default_ingest_declarations`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IngestSeedReport {
+    /// Rows written.
+    pub written: usize,
+    /// `<set>/<key>` of every row kept as the user's edit although this release ships a
+    /// different body. A host must say so: the edit may be holding back a fix.
+    pub edited_kept: Vec<String>,
 }
 
 /// A declared container column, or SQL `NULL` for a language that forms none.
@@ -1379,7 +1400,13 @@ mod tests {
     #[tokio::test]
     async fn ingest_declarations_seed_both_and_keep_edits() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        assert!(db.seed_default_ingest_declarations().await.expect("seed") > 0);
+        assert!(
+            db.seed_default_ingest_declarations()
+                .await
+                .expect("seed")
+                .written
+                > 0
+        );
         assert!(!db.unit_rules_all().await.expect("rules").is_empty());
         db.lsp_get("rust").await.expect("rust server seeded");
         db.unit_rule_set("text", "line", UnitClass::Unit)
@@ -1389,11 +1416,34 @@ mod tests {
             db.seed_default_ingest_declarations()
                 .await
                 .expect("re-seed"),
-            0
+            IngestSeedReport::default()
         );
         assert_eq!(
             db.unit_rules("text").await.expect("load").classify("line"),
             Ok(UnitClass::Unit)
         );
+    }
+
+    /// A kept language-server edit reaches the caller by name, so every host can say so; the
+    /// count alone would lose it.
+    #[tokio::test]
+    async fn a_kept_language_server_edit_is_named_in_the_report() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_ingest_declarations().await.expect("seed");
+        db.lsp_set(&crate::LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+            install_hint: None,
+        })
+        .await
+        .expect("edit");
+        let report = db
+            .seed_default_ingest_declarations()
+            .await
+            .expect("re-seed");
+        assert_eq!(report.edited_kept, ["lsp_servers/rust"]);
+        assert_eq!(report.written, 0);
     }
 }

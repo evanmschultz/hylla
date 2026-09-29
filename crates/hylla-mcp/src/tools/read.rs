@@ -4,8 +4,8 @@
 //! A direct id lookup bypasses `hylla-search`'s ranking entirely (a caller
 //! already has an exact id, from a prior search/nav hit). It is a thin wrapper
 //! over the authority-bounded [`super::search::read_node_at`] (the node + its
-//! window read AS OF the MANDATORY pin, not HEAD) plus the visibility gate
-//! every read tool in this crate applies.
+//! window read AS OF the pin, the latest when none is given) plus the
+//! visibility gate every read tool in this crate applies.
 
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -32,7 +32,9 @@ pub struct NodeFullParams {
     pub branch: String,
     /// The snapshot pin the node is read AS OF, in canonical wire spelling
     /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
-    pub version_pin: String,
+    /// Omit it to read the latest.
+    #[serde(default)]
+    pub version_pin: Option<String>,
     /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
     /// never exceed the pin (AC3).
     #[serde(default)]
@@ -82,6 +84,10 @@ pub struct NodeFullOutput {
     /// This node's grounded summary prose, once `enrichment_status` is
     /// `enriched`.
     pub summary: Option<String>,
+    /// `true` when a structural-only ingest wrote this node: its content has
+    /// NO embedding, so vector search cannot find it by meaning, and ingest
+    /// wrote no summary for it.
+    pub structural_only: bool,
 }
 
 #[tool_router(router = read_tool_router, vis = "pub(crate)")]
@@ -119,7 +125,7 @@ impl HyllaServer {
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
-                &params.version_pin,
+                params.version_pin.as_deref(),
                 params.version_range.as_deref(),
             )
             .await?;
@@ -150,6 +156,7 @@ impl HyllaServer {
             content: node.core.content,
             version_start: node.version.version_start.value(),
             version_end: node.version.version_end.map(|v| v.value()),
+            structural_only: node.core.structural_only,
             summary: node
                 .enrichment
                 .as_ref()
@@ -195,7 +202,7 @@ mod tests {
             id: id.into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
         }
     }
@@ -228,6 +235,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
@@ -293,6 +302,24 @@ mod tests {
         assert_eq!(out.content.as_deref(), Some("the extracted page body text"));
     }
 
+    /// A node a structural-only ingest wrote says so on the read (DL-320 item
+    /// 4); one an embedding ingest wrote says it is not.
+    #[tokio::test]
+    async fn hylla_node_full_states_whether_a_node_is_structural_only() {
+        let artifact = artifact();
+        for labelled in [true, false] {
+            let mut target = node(&artifact, "lib.rs/f", "code.Function", "f");
+            target.core.structural_only = labelled;
+            let target_id = target.core.id.clone();
+            let server = server_with(target, ScopeBinding::unrestricted()).await;
+            let out = server
+                .run_node_full(params_at(&target_id.to_string(), &artifact, "@LATEST"))
+                .await
+                .expect("node_full");
+            assert_eq!(out.structural_only, labelled);
+        }
+    }
+
     #[tokio::test]
     async fn hylla_node_full_surfaces_an_enriched_nodes_summary_text() {
         let artifact = artifact();
@@ -354,17 +381,111 @@ mod tests {
         ));
     }
 
-    /// AC6: `node_full` request missing the mandatory pin is rejected at
-    /// deserialization — never reaches `run_node_full`/storage.
-    #[test]
-    fn hylla_node_full_request_missing_version_pin_fails_deserialization() {
-        let err = serde_json::from_value::<NodeFullParams>(serde_json::json!({
-            "id": "x",
-            "artifact_id": "github.com/me/foo",
-            "branch": "main",
+    /// DL-257: a request with no pin reads the latest — the open windows. A
+    /// node a later band closed is gone and its successor is there, exactly as
+    /// an explicit `@LATEST` answers.
+    #[tokio::test]
+    async fn hylla_node_full_without_a_pin_reads_the_latest() {
+        let artifact = artifact();
+        let old = node_at(
+            &artifact,
+            "same.rs",
+            "code.Function",
+            "Old",
+            Snapshot::committed(1).unwrap(),
+        );
+        let new = node_at(
+            &artifact,
+            "same.rs",
+            "code.Function",
+            "New",
+            Snapshot::committed(2).unwrap(),
+        );
+        let id = old.core.id.clone();
+        // Applying `new` at band 2 closes `old`'s window.
+        let server = server_with_bands(vec![old, new], ScopeBinding::unrestricted()).await;
+
+        let params = serde_json::from_value::<NodeFullParams>(serde_json::json!({
+            "id": id.to_string(),
+            "artifact_id": artifact.artifact_id.to_string(),
+            "branch": artifact.branch.to_string(),
         }))
-        .expect_err("a missing version_pin must fail the schema");
-        assert!(err.to_string().contains("version_pin"));
+        .expect("version_pin is optional");
+        assert_eq!(params.version_pin, None);
+        let latest = server.run_node_full(params).await.expect("unpinned read");
+        assert_eq!(latest.name, "New");
+        assert_eq!(latest.version_end, None, "only an open window answers");
+
+        let explicit = server
+            .run_node_full(params_at(&id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("explicit @LATEST");
+        assert_eq!(explicit.name, latest.name);
+        assert_eq!(explicit.version_start, latest.version_start);
+
+        let pinned = server
+            .run_node_full(params_at(&id.to_string(), &artifact, "snapshot:1000000"))
+            .await
+            .expect("an explicit historical pin still works");
+        assert_eq!(pinned.name, "Old");
+    }
+
+    /// A bound spawn whose ceiling sits behind HEAD reads its ceiling when no
+    /// pin is given: the band-1 node answers, the band-2 node does not exist
+    /// there, and an explicit `@LATEST` past the ceiling still refuses by name.
+    #[tokio::test]
+    async fn hylla_node_full_without_a_pin_reads_a_bound_ceiling_never_past_it() {
+        let artifact = artifact();
+        let n1 = node_at(
+            &artifact,
+            "one.rs",
+            "code.Function",
+            "One",
+            Snapshot::committed(1).unwrap(),
+        );
+        let n2 = node_at(
+            &artifact,
+            "two.rs",
+            "code.Function",
+            "Two",
+            Snapshot::committed(2).unwrap(),
+        );
+        let id = n1.core.id.clone();
+        let late = n2.core.id.clone();
+        let binding = AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+            version_range: None,
+            identity: None,
+        };
+        let scope = ScopeBinding::unrestricted().with_authority(Some(binding));
+        let server = server_with_bands(vec![n1, n2], scope).await;
+        let unpinned = |node: &str| NodeFullParams {
+            version_pin: None,
+            ..params_at(node, &artifact, "@LATEST")
+        };
+
+        server
+            .run_node_full(unpinned(id.as_str()))
+            .await
+            .expect("no pin reads the bound ceiling");
+        let err = server
+            .run_node_full(unpinned(late.as_str()))
+            .await
+            .expect_err("the band-2 node is past the ceiling");
+        assert!(matches!(
+            err,
+            ToolError::Storage(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
+
+        let err = server
+            .run_node_full(params_at(id.as_str(), &artifact, "@LATEST"))
+            .await
+            .expect_err("an explicit @LATEST is past the bound ceiling");
+        assert!(matches!(
+            err,
+            ToolError::Scope(crate::McpError::SnapshotBoundExceeded { .. })
+        ));
     }
 
     /// AC3/AC6: pin band N cannot see a node minted at band N+1.

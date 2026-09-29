@@ -2,8 +2,8 @@
 ; HKCU matches installer currentUser scope. %V = clicked path.
 ; NoWorkingDirectory keeps Explorer from overriding %V (System32 on Drive).
 ; MAINBINARYNAME is Tauri's installer define, so the verb follows mainBinaryName.
-; The key name is Hylla's own: sharing Terax's would overwrite their verb on
-; install and delete it on uninstall.
+; The key name is Hylla's own: sharing another app's key would overwrite its
+; verb on install and delete it on uninstall.
 
 !macro NSIS_HOOK_POSTINSTALL
   WriteRegStr HKCU "Software\Classes\Directory\shell\OpenInHylla" "" "Open in ${PRODUCTNAME}"

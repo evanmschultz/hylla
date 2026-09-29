@@ -304,7 +304,7 @@ export class SearchRunner {
   /**
    * Cancel any pending debounce + in-flight fetch. Idempotent and NON-terminal:
    * the runner stays reusable afterward, because React 19 StrictMode runs the
-   * hook's cleanup between its double-mount (terax-inherited) and the surviving
+   * hook's cleanup between its double-mount and the surviving
    * mount reuses the same instance — a permanent teardown would dead-end it.
    */
   dispose(): void {

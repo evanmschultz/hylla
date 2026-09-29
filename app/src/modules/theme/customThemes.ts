@@ -6,7 +6,7 @@ import { validateTheme } from "./validateTheme";
 
 const SNAPSHOT_COMMAND = "theme_authority_snapshot";
 const MUTATE_COMMAND = "theme_authority_mutate";
-const CHANGED_EVENT = "terax://theme-authority-changed";
+const CHANGED_EVENT = "hylla://theme-authority-changed";
 const SCHEMA_VERSION = 1;
 const MAX_RECORDS = 512;
 const MAX_DIAGNOSTICS = 512;

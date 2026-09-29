@@ -11,14 +11,10 @@ authors.workspace = true
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
-tokio = { workspace = true }
 futures = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 smol_str = { workspace = true }
-anyhow = { workspace = true }
 tempfile = { workspace = true }
-pretty_assertions = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
@@ -26,6 +22,7 @@ async-trait = { workspace = true }
 # Substring checks cannot see malformed TOML, and this crate must not depend on
 # hylla-config — resolution belongs to the consuming crate, syntax belongs here.
 toml = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

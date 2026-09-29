@@ -209,7 +209,9 @@ export function NodeDetailPanel({
               <p data-testid="node-detail-summary-state">
                 {detail.node.enrichment?.summary
                   ? detail.node.enrichment.summary
-                  : "not yet enriched"}
+                  : detail.node.core.structural_only
+                    ? "Structure only: no summary, no embedding"
+                    : "not yet enriched"}
               </p>
             </div>
             <div>

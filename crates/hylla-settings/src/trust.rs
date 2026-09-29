@@ -73,7 +73,9 @@ use libsql::{Row, Value};
 use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
+use crate::retry::{
+    count_returned_with_lock_retry, execute_with_lock_retry, query_first_row_with_lock_retry,
+};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -90,7 +92,7 @@ pub enum TrustKind {
 
 impl TrustKind {
     /// On-disk `kind` token.
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             TrustKind::Dir => "dir",
             TrustKind::Repo => "repo",
@@ -99,7 +101,7 @@ impl TrustKind {
 
     /// Reconstructs from the stored token; an unknown token = corruption (this
     /// crate + the DB `CHECK` are the sole writers).
-    fn from_stored(s: &str) -> Result<Self, SettingsError> {
+    pub(crate) fn from_stored(s: &str) -> Result<Self, SettingsError> {
         match s {
             "dir" => Ok(TrustKind::Dir),
             "repo" => Ok(TrustKind::Repo),
@@ -299,10 +301,12 @@ impl SettingsDb {
     pub async fn trust_revoke(&self, path: impl AsRef<Utf8Path>) -> Result<bool, SettingsError> {
         let canon = normalize_abs(path.as_ref())?;
         let params = vec![Value::Text(canon.to_string())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn()
-                    .execute("DELETE FROM trusted_paths WHERE path = ?1", params.clone())
+                self.conn().query(
+                    "DELETE FROM trusted_paths WHERE path = ?1 RETURNING path",
+                    params.clone(),
+                )
             },
             |_| std::future::ready(()),
         )
@@ -358,11 +362,12 @@ impl SettingsDb {
             Value::Text(canon.to_string()),
             Value::Text(artifact_id.to_string()),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "UPDATE trusted_paths SET artifact_id = ?2, bound_durable = 1
-                     WHERE path = ?1 AND decision = 'trusted'",
+                     WHERE path = ?1 AND decision = 'trusted'
+                     RETURNING path",
                     params.clone(),
                 )
             },
@@ -457,11 +462,12 @@ impl SettingsDb {
         let classify_params = vec![Value::Text(canon.to_string())];
         for _ in 0..RESERVE_ACQUIRE_MAX_ATTEMPTS {
             // TOFU bind: claim the still-unbound trusted root (atomic CAS).
-            let bound = execute_with_lock_retry(
+            let bound = count_returned_with_lock_retry(
                 || {
-                    self.conn().execute(
+                    self.conn().query(
                         "UPDATE trusted_paths SET artifact_id = ?2, reserve_refs = 1
-                         WHERE path = ?1 AND decision = 'trusted' AND artifact_id IS NULL",
+                         WHERE path = ?1 AND decision = 'trusted' AND artifact_id IS NULL
+                         RETURNING reserve_refs",
                         claim_params.clone(),
                     )
                 },
@@ -472,11 +478,12 @@ impl SettingsDb {
                 return Ok(Acquired { first: true });
             }
             // Same-artifact co-holder: bump the in-flight refcount (atomic RMW).
-            let bumped = execute_with_lock_retry(
+            let bumped = count_returned_with_lock_retry(
                 || {
-                    self.conn().execute(
+                    self.conn().query(
                         "UPDATE trusted_paths SET reserve_refs = reserve_refs + 1
-                         WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2",
+                         WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
+                         RETURNING reserve_refs",
                         claim_params.clone(),
                     )
                 },
@@ -584,12 +591,13 @@ impl SettingsDb {
             Value::Text(canon.to_string()),
             Value::Text(artifact_id.to_string()),
         ];
-        let dec = execute_with_lock_retry(
+        let dec = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "UPDATE trusted_paths SET reserve_refs = reserve_refs - 1
                      WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
-                       AND reserve_refs > 0",
+                       AND reserve_refs > 0
+                     RETURNING reserve_refs",
                     params.clone(),
                 )
             },
@@ -655,12 +663,13 @@ impl SettingsDb {
             Value::Text(canon.to_string()),
             Value::Text(artifact_id.to_string()),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "UPDATE trusted_paths SET bound_durable = 1, reserve_refs = reserve_refs - 1
                      WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
-                       AND reserve_refs > 0",
+                       AND reserve_refs > 0
+                     RETURNING reserve_refs",
                     params.clone(),
                 )
             },
@@ -873,7 +882,7 @@ fn normalize_abs(path: &Utf8Path) -> Result<Utf8PathBuf, SettingsError> {
 /// here so neither a trust nor a deny can ever anchor at root; `trust_revoke`
 /// intentionally does NOT (a root row can never be stored, so removing one is a
 /// harmless no-op and needn't fail loud).
-fn normalize_abs_gated(path: &Utf8Path) -> Result<Utf8PathBuf, SettingsError> {
+pub(crate) fn normalize_abs_gated(path: &Utf8Path) -> Result<Utf8PathBuf, SettingsError> {
     let canon = normalize_abs(path)?;
     // `parent()` is `None` only for the bare root (or a bare prefix); every
     // real trust anchor has at least one `Normal` component.
@@ -1701,15 +1710,10 @@ mod tests {
     /// unbind retries and still binds/bumps. Successful releases DO null the
     /// binding, so the retry path is genuinely exercised.
     ///
-    /// SCOPE NOTE: this asserts ONLY the acquire guarantee (the F2 finding). The
-    /// release leg deliberately TOLERATES [`SettingsError::TrustReleaseNotHeld`]:
-    /// the anonymous refcount's dec/unbind pair exhibits a SEPARATE anomaly under
-    /// true-parallel churn on a SHARED libsql connection (rows-affected read
-    /// across async await points can misreport a decrement that in fact applied),
-    /// out of scope for this finding and surfaced for follow-up. Tolerating it can
-    /// only leak refs UPWARD (turning later acquires into bumps) — it can never
-    /// manufacture a spurious ACQUIRE loss, so the acquire assertion stays
-    /// load-bearing.
+    /// Every release must also succeed and the count end at zero: the tasks
+    /// share ONE connection, so a count read from the connection after the
+    /// statement can be another task's, and a decrement that applied would read
+    /// as "holds no reservation".
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_same_artifact_acquire_never_spuriously_loses() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -1721,16 +1725,11 @@ mod tests {
             let d = db.clone();
             tasks.push(tokio::spawn(async move {
                 for _ in 0..1500 {
-                    // THE assertion: a genuinely trusted same-artifact acquire must
-                    // never fail (the pre-fix spurious TrustReserveLost).
                     if let Err(e) = d.trust_acquire_first_write("/r", "art-A").await {
                         panic!("spurious acquire loss on a trusted root: {e:?}");
                     }
-                    // Release drives the churn window; the separate refcount anomaly
-                    // (out of scope) is tolerated — never a spurious acquire loss.
-                    match d.trust_release_write("/r", "art-A").await {
-                        Ok(()) | Err(SettingsError::TrustReleaseNotHeld { .. }) => {}
-                        Err(e) => panic!("unexpected release error: {e:?}"),
+                    if let Err(e) = d.trust_release_write("/r", "art-A").await {
+                        panic!("a held reservation's release failed: {e:?}");
                     }
                 }
             }));
@@ -1743,6 +1742,51 @@ mod tests {
             db.trust_binding("/r/f").await.expect("binding"),
             TrustBinding::Trusted { .. }
         ));
+        let refs: Vec<i64> = db
+            .trust_list(None)
+            .await
+            .expect("list")
+            .items
+            .iter()
+            .map(|t| t.reserve_refs)
+            .collect();
+        assert_eq!(refs, [0], "balanced acquires and releases left refs behind");
+    }
+
+    /// The durable settle a landed edit makes, against other legs' statements
+    /// on the same connection: every settle of a held reservation succeeds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_settles_of_held_reservations_all_succeed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.trust_set("/s", TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .expect("set");
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let d = db.clone();
+            tasks.push(tokio::spawn(async move {
+                for _ in 0..1500 {
+                    d.trust_acquire_first_write("/s", "art-A")
+                        .await
+                        .expect("acquire a trusted root");
+                    if let Err(e) = d.trust_settle_durable("/s", "art-A").await {
+                        panic!("a held reservation's settle failed: {e:?}");
+                    }
+                }
+            }));
+        }
+        for t in tasks {
+            t.await.expect("join");
+        }
+        let refs: Vec<i64> = db
+            .trust_list(None)
+            .await
+            .expect("list")
+            .items
+            .iter()
+            .map(|t| t.reserve_refs)
+            .collect();
+        assert_eq!(refs, [0], "balanced acquires and settles left refs behind");
     }
 
     /// F2 crash-recovery (sol r3 finding 1 — NO boot auto-reap): a

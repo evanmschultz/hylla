@@ -9,7 +9,6 @@
 //! `to_string()`. [`McpError`] also converts into rmcp's wire-level
 //! [`rmcp::ErrorData`] so tool handlers can `?`-propagate it directly.
 
-use hylla_settings::TrustDecision;
 use thiserror::Error;
 
 /// Errors raised by the scope gate, the tool registry/view layer, or the
@@ -24,12 +23,13 @@ pub enum McpError {
     /// human `Trusted` fails LOUD here. `path` is the CANONICALIZED
     /// (symlink-resolved) real path checked — never the raw lexical input — so
     /// the message names exactly what was denied.
-    #[error("trust-required: repo path `{path}` is not trusted (decision: {decision:?})")]
+    #[error("trust-required: `{path}` {}", .reason.next_step())]
     UntrustedRepo {
-        /// The canonicalized real path that failed the trust gate.
+        /// The canonicalized real path that failed the trust gate, or
+        /// `artifact@branch` when the node names no path.
         path: String,
-        /// The recorded decision — `Denied` or `Unknown`, never `Trusted`.
-        decision: TrustDecision,
+        /// Why, which decides the step the message names.
+        reason: Untrusted,
     },
 
     /// A write op (`hylla_graph_edit*`) targeted a `kind` the caller's
@@ -162,7 +162,7 @@ pub enum McpError {
     /// language was DECLARED, never that the server is installed or spawns, so
     /// this refusal absent does NOT mean the GDD-IDE stack can format/lint/serve
     /// the target. Ingest applies the stronger, spawn-proven bar. Doc-class targets
-    /// (`.txt`, `LICENSE`, `.env`, `Dockerfile`, `Cargo.lock`, `.md` — the
+    /// (`.txt`, `LICENSE`, `.env.example`, `Dockerfile`, `Cargo.lock`, `.md` — the
     /// grammar-free whole-file Text fallback + Markdown) AND config grammars
     /// (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`, DL-60 fork 8) need NO server and are
     /// EXEMPT: they proceed in bage's whole-file/structural mode (G12 dogfood
@@ -180,6 +180,43 @@ pub enum McpError {
         /// The bage-resolved code language name the L1 registry is missing.
         language: String,
     },
+}
+
+/// Why a GDD target was refused. Each reason names the one step that changes
+/// it, so a refusal never tells an agent to wait for a question nobody asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untrusted {
+    /// The owner marked it not trusted; asking again would be noise.
+    Denied,
+    /// No decision yet, and this refusal left the owner a request in the app.
+    Asked,
+    /// Trusted when the call began, not when it wrote. A retry asks again.
+    LostDuringCall,
+    /// This server holds no settings.db, so trust can be neither read nor asked.
+    NoTrustStore,
+    /// Nothing names a folder for it here (a PDF or EPUB page, with no
+    /// checkout recorded), so there is nothing to ask the owner about.
+    NoFolderOnRecord,
+}
+
+impl Untrusted {
+    fn next_step(self) -> &'static str {
+        match self {
+            Self::Denied => "is marked not trusted. Change it in Hylla Settings > Trusted folders.",
+            Self::Asked => {
+                "has no trust decision yet. The owner is asked in the Hylla app; retry once it is trusted."
+            }
+            Self::LostDuringCall => {
+                "stopped being trusted during this call. Retry to ask the owner again."
+            }
+            Self::NoTrustStore => {
+                "cannot be checked: this server has no settings.db. Run it with one to edit files."
+            }
+            Self::NoFolderOnRecord => {
+                "has no folder on record here, so the owner cannot be asked. Ingest it on this machine, then retry."
+            }
+        }
+    }
 }
 
 impl From<McpError> for rmcp::ErrorData {
@@ -287,7 +324,7 @@ mod tests {
         let tags = [
             variant_tag(&McpError::UntrustedRepo {
                 path: "/x".into(),
-                decision: TrustDecision::Unknown,
+                reason: Untrusted::Asked,
             }),
             variant_tag(&McpError::OutOfScopeWrite { kind: "x".into() }),
             variant_tag(&McpError::ToolNotEnabled {
@@ -369,11 +406,44 @@ mod tests {
     fn untrusted_repo_carries_the_trust_required_tag() {
         let err = McpError::UntrustedRepo {
             path: "/w/proj".into(),
-            decision: TrustDecision::Unknown,
+            reason: Untrusted::Asked,
         };
         let data: rmcp::ErrorData = err.into();
         let payload = data.data.expect("error data must carry the variant tag");
         assert_eq!(payload["hylla_error"], "trust_required");
+    }
+
+    /// A refusal says what is true for its reason: only the arm that recorded a
+    /// request tells the agent the owner is asked.
+    #[test]
+    fn untrusted_repo_wording_follows_the_reason() {
+        let say = |reason| {
+            McpError::UntrustedRepo {
+                path: "/w/proj".into(),
+                reason,
+            }
+            .to_string()
+        };
+        assert_eq!(
+            say(Untrusted::Denied),
+            "trust-required: `/w/proj` is marked not trusted. Change it in Hylla Settings > Trusted folders."
+        );
+        assert_eq!(
+            say(Untrusted::Asked),
+            "trust-required: `/w/proj` has no trust decision yet. The owner is asked in the Hylla app; retry once it is trusted."
+        );
+        assert_eq!(
+            say(Untrusted::LostDuringCall),
+            "trust-required: `/w/proj` stopped being trusted during this call. Retry to ask the owner again."
+        );
+        assert_eq!(
+            say(Untrusted::NoTrustStore),
+            "trust-required: `/w/proj` cannot be checked: this server has no settings.db. Run it with one to edit files."
+        );
+        assert_eq!(
+            say(Untrusted::NoFolderOnRecord),
+            "trust-required: `/w/proj` has no folder on record here, so the owner cannot be asked. Ingest it on this machine, then retry."
+        );
     }
 
     /// L2: an `LspUnavailable` refusal converts to rmcp `invalid_params` carrying

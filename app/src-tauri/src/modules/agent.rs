@@ -59,11 +59,30 @@ const AGENTS: &[AgentSpec] = &[
     },
 ];
 
-// Substrings identifying a hook command as ours, across every form we've ever
-// emitted (legacy /dev/tty Claude, current TerminalSequence, Osc, Windows
-// helper). Used to prune our own groups before reinserting so installs are
-// idempotent and migrate older markers.
-const OWNED_MARKERS: [&str; 3] = ["notify;Terax;", "terax;notify", "__terax_notify"];
+/// The OSC 777 payload prefix the pty detector parses.
+pub(crate) const MARKER: &str = "notify;Hylla;";
+/// Set in every shell this app spawns; a hook outside one stays silent.
+pub(crate) const TERMINAL_ENV: &str = "HYLLA_TERMINAL";
+/// argv[1] of the Windows hook helper.
+pub(crate) const NOTIFY_ARG: &str = "__hylla_notify";
+
+/// Forms an older build installed under the forked name. Still recognised so
+/// an existing install is rewritten under the current marker, never orphaned:
+/// such a hook tests an env var no shell sets any more, so left alone it would
+/// go silent.
+pub(crate) const LEGACY_MARKERS: [&str; 3] = ["notify;Terax;", "terax;notify", "__terax_notify"];
+#[cfg(windows)]
+pub(crate) const LEGACY_NOTIFY_ARG: &str = "__terax_notify";
+/// The env var those legacy hooks test; no shell this app spawns sets it.
+#[cfg(test)]
+pub(crate) const LEGACY_TERMINAL_ENV: &str = "TERAX_TERMINAL";
+
+fn owns(command: &str) -> bool {
+    [MARKER, NOTIFY_ARG]
+        .iter()
+        .chain(LEGACY_MARKERS.iter())
+        .any(|m| command.contains(m))
+}
 
 fn find(agent: &str) -> Result<&'static AgentSpec, String> {
     AGENTS
@@ -72,11 +91,26 @@ fn find(agent: &str) -> Result<&'static AgentSpec, String> {
         .ok_or_else(|| format!("unknown agent {agent}"))
 }
 
+// tmux drops a bare OSC 777; DCS passthrough (inner ESCs doubled) reaches the
+// outer terminal under `allow-passthrough`. Claude's terminalSequence rejects
+// any non-OSC payload, so the hook writes the wrapped marker onto the pane's
+// tty itself, resolved by path because Claude hooks have no /dev/tty.
+const TMUX_PANE_TTY: &str = r#""$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')""#;
+
+fn tmux_branch(payload: &str) -> String {
+    format!(
+        r#"if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;{payload}\007\033\\' > {TMUX_PANE_TTY}; else"#
+    )
+}
+
 fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
     match spec.delivery {
-        Delivery::TerminalSequence => Ok(format!(
-            r#"[ -n "$TERAX_TERMINAL" ] && printf '{{"terminalSequence":"\\u001b]777;notify;Terax;{event}\\u0007"}}' || true"#
-        )),
+        Delivery::TerminalSequence => {
+            let tmux = tmux_branch(&format!("{MARKER}{event}"));
+            Ok(format!(
+                r#"if [ -n "${TERMINAL_ENV}" ]; then {tmux} printf '{{"terminalSequence":"\\u001b]777;{MARKER}{event}\\u0007"}}'; fi; fi; true"#
+            ))
+        }
         Delivery::Osc => osc_command(spec.agent, event),
     }
 }
@@ -84,8 +118,9 @@ fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
 // Marker to the tty, then `{}` on stdout: Codex/Gemini require a JSON no-op.
 #[cfg(unix)]
 fn osc_command(agent: &str, event: &str) -> Result<String, String> {
+    let tmux = tmux_branch(&format!("{MARKER}{agent};{event}"));
     Ok(format!(
-        r#"[ -n "$TERAX_TERMINAL" ] && printf '\033]777;notify;Terax;{agent};{event}\007' > /dev/tty; printf '{{}}'"#
+        r#"if [ -n "${TERMINAL_ENV}" ]; then {tmux} printf '\033]777;{MARKER}{agent};{event}\007' > /dev/tty; fi; fi; printf '{{}}'"#
     ))
 }
 
@@ -95,40 +130,68 @@ fn osc_command(agent: &str, event: &str) -> Result<String, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot resolve this app's executable for the {agent} hook: {e}"))?;
     Ok(format!(
-        r#""{}" __terax_notify {agent} {event}"#,
+        r#""{}" {NOTIFY_ARG} {agent} {event}"#,
         exe.display()
     ))
 }
 
-// The stable substring that proves a given (agent, event) hook is installed.
-// Kept in sync with hook_command so status reflects what enable writes.
-fn status_needle(spec: &AgentSpec, event: &str) -> String {
-    match spec.delivery {
-        Delivery::TerminalSequence => format!("notify;Terax;{event}"),
-        Delivery::Osc => {
-            #[cfg(unix)]
-            {
-                format!("notify;Terax;{};{event}", spec.agent)
-            }
-            #[cfg(windows)]
-            {
-                format!("__terax_notify {} {event}", spec.agent)
-            }
-        }
-    }
-}
-
-fn is_ours(group: &Value) -> bool {
+fn group_has(group: &Value, pred: impl Fn(&str) -> bool) -> bool {
     group
         .get("hooks")
         .and_then(Value::as_array)
         .is_some_and(|hs| {
-            hs.iter().any(|h| {
-                h.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| OWNED_MARKERS.iter().any(|m| c.contains(m)))
-            })
+            hs.iter()
+                .any(|h| h.get("command").and_then(Value::as_str).is_some_and(&pred))
         })
+}
+
+fn is_ours(group: &Value) -> bool {
+    group_has(group, owns)
+}
+
+fn is_legacy(group: &Value) -> bool {
+    group_has(group, |c| LEGACY_MARKERS.iter().any(|m| c.contains(m)))
+}
+
+/// Some(rewritten) when the config still carries a hook an older build
+/// installed; None when there is nothing of ours to carry forward. Only the
+/// events that carried one are rewritten: an event the user removed stays off.
+fn migrate_config(mut root: Value, spec: &AgentSpec) -> Result<Option<Value>, String> {
+    let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return Ok(None);
+    };
+    let mut rewritten = false;
+    for (event, marker) in spec.events {
+        let Some(arr) = hooks.get_mut(*event).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        if !arr.iter().any(is_legacy) {
+            continue;
+        }
+        // This runs unasked at startup, so it removes only the commands it
+        // installed: a user's command sharing a group with ours stays put.
+        arr.retain_mut(|group| {
+            let Some(hs) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = hs.len();
+            hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(owns));
+            before == hs.len() || !hs.is_empty()
+        });
+        arr.push(hook_group(spec, marker)?);
+        rewritten = true;
+    }
+    Ok(rewritten.then_some(root))
+}
+
+fn hook_group(spec: &AgentSpec, marker: &str) -> Result<Value, String> {
+    let mut group = json!({
+        "hooks": [ { "type": "command", "command": hook_command(spec, marker)? } ]
+    });
+    if spec.matcher {
+        group["matcher"] = json!("*");
+    }
+    Ok(group)
 }
 
 // A group with no hooks is inert cruft (e.g. left behind when someone deletes
@@ -158,13 +221,7 @@ fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Result<Value, String> {
         }
         let arr = arr.as_array_mut().unwrap();
         arr.retain(|group| !is_ours(group) && !is_empty_group(group));
-        let mut group = json!({
-            "hooks": [ { "type": "command", "command": hook_command(spec, marker)? } ]
-        });
-        if spec.matcher {
-            group["matcher"] = json!("*");
-        }
-        arr.push(group);
+        arr.push(hook_group(spec, marker)?);
     }
     Ok(root)
 }
@@ -188,41 +245,81 @@ fn settings_path(spec: &AgentSpec) -> Result<std::path::PathBuf, String> {
         .join(spec.file))
 }
 
+fn read_config(path: &std::path::Path) -> Result<Option<Value>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => existing_config(Some(&s), path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}
+
+fn write_config(path: &std::path::Path, root: &Value) -> Result<(), String> {
+    let out = serde_json::to_string_pretty(root).map_err(|e| e.to_string())?;
+    // A dotfiles-managed config is a symlink: renaming onto the link would
+    // replace it with a detached copy, so the write lands at its target. A
+    // dangling link errors here rather than being overwritten.
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let target = if is_link {
+        std::fs::canonicalize(path).map_err(|e| format!("resolve {}: {e}", path.display()))?
+    } else {
+        path.to_path_buf()
+    };
+    let path = target.as_path();
+    // Sibling temp file then rename: a crash mid-write cannot leave a
+    // truncated config.
+    let tmp = path.with_extension("hylla-tmp");
+    std::fs::write(&tmp, out).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        // The rename error is the one reported; a leftover temp file is harmless.
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename into {}: {e}", path.display())
+    })
+}
+
 #[tauri::command]
 pub fn agent_enable_hooks(agent: String) -> Result<(), String> {
     let spec = find(&agent)?;
     let path = settings_path(spec)?;
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let existing = read_config(&path)?.unwrap_or_else(|| json!({}));
+    write_config(&path, &merge_hooks(existing, spec)?)
+}
 
-    let existing = match std::fs::read_to_string(&path) {
-        Ok(s) => existing_config(Some(&s), &path)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(format!("read {}: {e}", path.display())),
+/// Rewrites, in the file at `path`, any hook an older build installed. The
+/// user enabled it once; the rename must not quietly switch it off.
+fn migrate_hooks_at(path: &std::path::Path, spec: &AgentSpec) -> Result<bool, String> {
+    let Some(existing) = read_config(path)? else {
+        return Ok(false);
     };
+    match migrate_config(existing, spec)? {
+        Some(rewritten) => write_config(path, &rewritten).map(|()| true),
+        None => Ok(false),
+    }
+}
 
-    let merged = merge_hooks(existing, spec)?;
-    let out = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
-
-    // Write to a sibling temp file then rename so a crash mid-write can't leave
-    // a truncated config.
-    let tmp = path.with_extension("terax-tmp");
-    std::fs::write(&tmp, out).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename into {}: {e}", path.display())
-    })?;
-    Ok(())
+/// Every agent whose config still carries an older build's hooks, rewritten.
+/// Returns one message per agent that could not be carried forward.
+pub fn migrate_legacy_hooks() -> Vec<String> {
+    AGENTS
+        .iter()
+        .filter_map(|spec| {
+            settings_path(spec)
+                .and_then(|p| migrate_hooks_at(&p, spec))
+                .err()
+                .map(|e| format!("{} hooks: {e}", spec.agent))
+        })
+        .collect()
 }
 
 // The raw OSC 777 bytes the detector parses. Kept in one place so the Windows
 // CONOUT$ path can't drift from what the Unix /dev/tty hook emits.
 #[cfg(any(windows, test))]
 fn conout_marker(agent: &str, event: &str) -> String {
-    format!("\x1b]777;notify;Terax;{agent};{event}\x07")
+    format!("\x1b]777;{MARKER}{agent};{event}\x07")
 }
 
-// Windows has no /dev/tty: the hook calls `terax.exe __terax_notify ...` and we
+// Windows has no /dev/tty: the hook runs this exe with NOTIFY_ARG and we
 // write the marker into the ConPTY console. GUI-subsystem release inherits no
 // console, so attach to the hook runner's first.
 #[cfg(windows)]
@@ -230,7 +327,7 @@ pub fn emit_conout_marker(agent: &str, event: &str) {
     use std::io::Write;
     use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
-    if std::env::var_os("TERAX_TERMINAL").is_none() {
+    if std::env::var_os(TERMINAL_ENV).is_none() {
         return;
     }
     unsafe {
@@ -256,9 +353,31 @@ pub fn agent_hooks_status(agent: String) -> bool {
     else {
         return false;
     };
-    spec.events
-        .iter()
-        .all(|(_, m)| content.contains(&status_needle(spec, m)))
+    hooks_current(spec, &content)
+}
+
+// Current = each event holds exactly the command enable writes today. Any older
+// form of ours (e.g. pre-tmux) reads as stale so the bell offers re-enable, and
+// another tool's hook can never vouch for ours.
+fn hooks_current(spec: &AgentSpec, content: &str) -> bool {
+    let Ok(root) = serde_json::from_str::<Value>(content) else {
+        return false;
+    };
+    spec.events.iter().all(|(event, marker)| {
+        let Ok(want) = hook_command(spec, marker) else {
+            return false;
+        };
+        root.get("hooks")
+            .and_then(|h| h.get(*event))
+            .and_then(Value::as_array)
+            .is_some_and(|groups| {
+                groups
+                    .iter()
+                    .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+                    .flatten()
+                    .any(|h| h.get("command").and_then(Value::as_str) == Some(want.as_str()))
+            })
+    })
 }
 
 #[cfg(test)]
@@ -286,9 +405,10 @@ mod tests {
         assert_eq!(hook_count(&out, "UserPromptSubmit"), 1);
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert_eq!(hook_count(&out, "Stop"), 1);
-        assert!(command(&out, "Notification", 0).contains("notify;Terax;attention"));
-        assert!(command(&out, "Stop", 0).contains("notify;Terax;finished"));
-        assert!(command(&out, "UserPromptSubmit", 0).contains("notify;Terax;working"));
+        assert!(command(&out, "Notification", 0).contains("notify;Hylla;attention"));
+        assert!(command(&out, "Stop", 0).contains("notify;Hylla;finished"));
+        assert!(command(&out, "UserPromptSubmit", 0).contains("notify;Hylla;working"));
+        assert!(command(&out, "Stop", 0).contains(r#"[ -n "$HYLLA_TERMINAL" ]"#));
         assert!(command(&out, "Stop", 0).contains("terminalSequence"));
         assert!(!command(&out, "Stop", 0).contains("/dev/tty"));
     }
@@ -308,8 +428,18 @@ mod tests {
         // Exactly the bytes pty/agent_detect parses (ESC ] 777 ; ... BEL).
         assert_eq!(
             conout_marker("gemini", "attention"),
-            "\u{1b}]777;notify;Terax;gemini;attention\u{7}"
+            "\u{1b}]777;notify;Hylla;gemini;attention\u{7}"
         );
+    }
+
+    #[test]
+    fn no_installed_hook_names_the_fork() {
+        for s in AGENTS {
+            let out = merge_hooks(json!({}), s).unwrap();
+            let text = out.to_string();
+            assert!(!carries_legacy(&text), "{}: {text}", s.agent);
+            assert!(hooks_current(s, &out.to_string()), "{}", s.agent);
+        }
     }
 
     #[cfg(unix)]
@@ -320,7 +450,8 @@ mod tests {
         assert_eq!(hook_count(&out, "PermissionRequest"), 1);
         assert_eq!(hook_count(&out, "Stop"), 1);
         let stop = command(&out, "Stop", 0);
-        assert!(stop.contains("notify;Terax;codex;finished"));
+        assert!(stop.contains("notify;Hylla;codex;finished"));
+        assert!(stop.contains(r#"[ -n "$HYLLA_TERMINAL" ]"#));
         assert!(stop.contains("> /dev/tty"));
         // Codex Stop rejects empty/non-JSON stdout; the hook must emit a no-op.
         assert!(stop.contains("printf '{}'"));
@@ -332,8 +463,8 @@ mod tests {
     fn gemini_uses_matcher_and_named_marker() {
         let out = merge_hooks(json!({}), spec("gemini")).unwrap();
         assert_eq!(out["hooks"]["BeforeAgent"][0]["matcher"], "*");
-        assert!(command(&out, "AfterAgent", 0).contains("notify;Terax;gemini;finished"));
-        assert!(command(&out, "Notification", 0).contains("notify;Terax;gemini;attention"));
+        assert!(command(&out, "AfterAgent", 0).contains("notify;Hylla;gemini;finished"));
+        assert!(command(&out, "Notification", 0).contains("notify;Hylla;gemini;attention"));
     }
 
     #[test]
@@ -343,7 +474,10 @@ mod tests {
                 "Notification": [
                     { "hooks": [ {
                         "type": "command",
-                        "command": "[ -n \"$TERAX_TERMINAL\" ] && printf '\\033]777;terax;notify\\033\\\\' > /dev/tty || true"
+                        "command": format!(
+                            "[ -n \"${LEGACY_TERMINAL_ENV}\" ] && printf '\\033]777;{}\\033\\\\' > /dev/tty || true",
+                            LEGACY_MARKERS[1]
+                        )
                     } ] }
                 ]
             }
@@ -352,6 +486,164 @@ mod tests {
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert!(command(&out, "Notification", 0).contains("terminalSequence"));
         assert!(!command(&out, "Notification", 0).contains("/dev/tty"));
+    }
+
+    /// Whether `text` still holds any spelling an older build installed.
+    fn carries_legacy(text: &str) -> bool {
+        LEGACY_MARKERS.iter().any(|m| text.contains(m)) || text.contains(LEGACY_TERMINAL_ENV)
+    }
+
+    /// Exactly what an older build wrote for Claude and Codex.
+    fn forked_install(agent: &str) -> Value {
+        let (env, marker) = (LEGACY_TERMINAL_ENV, LEGACY_MARKERS[0]);
+        let cmd = match agent {
+            "claude" => format!(
+                r#"[ -n "${env}" ] && printf '{{"terminalSequence":"\\u001b]777;{marker}finished\\u0007"}}' || true"#
+            ),
+            _ => format!(
+                r#"[ -n "${env}" ] && printf '\033]777;{marker}codex;finished\007' > /dev/tty; printf '{{}}'"#
+            ),
+        };
+        json!({
+            "permissions": { "allow": ["Bash"] },
+            "hooks": {
+                "Stop": [
+                    { "hooks": [ { "type": "command", "command": "say done" } ] },
+                    { "hooks": [ { "type": "command", "command": cmd } ] }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn a_forked_install_is_rewritten_not_dropped() {
+        for agent in ["claude", "codex"] {
+            let s = spec(agent);
+            let out = migrate_config(forked_install(agent), s)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{agent}: a forked install must be carried forward"));
+            let text = out.to_string();
+            assert!(!carries_legacy(&text), "{agent}: {text}");
+            assert_eq!(
+                command(&out, "Stop", 1),
+                hook_command(s, "finished").unwrap(),
+                "{agent}: {text}"
+            );
+            assert_eq!(out["permissions"]["allow"][0], "Bash");
+            assert_eq!(command(&out, "Stop", 0), "say done");
+            assert_eq!(hook_count(&out, "Stop"), 2);
+        }
+    }
+
+    #[test]
+    fn an_event_the_user_removed_stays_off() {
+        for agent in ["claude", "codex"] {
+            let out = migrate_config(forked_install(agent), spec(agent))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                out["hooks"].as_object().unwrap().keys().collect::<Vec<_>>(),
+                vec!["Stop"],
+                "{agent}: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_legacy_hook_under_an_event_we_do_not_install_is_left_and_not_rewritten() {
+        let config = json!({ "hooks": { "SessionStart": [ { "hooks": [ {
+            "command": format!(
+                "[ -n \"${LEGACY_TERMINAL_ENV}\" ] && printf '{}x'",
+                LEGACY_MARKERS[0]
+            )
+        } ] } ] } });
+        assert_eq!(migrate_config(config, spec("claude")).unwrap(), None);
+    }
+
+    #[test]
+    fn nothing_to_migrate_leaves_the_config_alone() {
+        let s = spec("claude");
+        let current = merge_hooks(json!({}), s).unwrap();
+        assert_eq!(migrate_config(current, s).unwrap(), None);
+        let foreign = json!({ "hooks": { "Stop": [ { "hooks": [ { "command": "say hi" } ] } ] } });
+        assert_eq!(migrate_config(foreign, s).unwrap(), None);
+        assert_eq!(migrate_config(json!({}), s).unwrap(), None);
+    }
+
+    #[test]
+    fn migration_on_disk_rewrites_once_and_keeps_foreign_hooks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("settings.json");
+        let s = spec("claude");
+
+        assert!(
+            !migrate_hooks_at(&path, s).unwrap(),
+            "absent file is a no-op"
+        );
+        assert!(!path.exists());
+
+        std::fs::write(&path, forked_install("claude").to_string()).unwrap();
+        assert!(migrate_hooks_at(&path, s).unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!carries_legacy(&text), "{text}");
+        assert!(text.contains("say done"));
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            command(&written, "Stop", 1),
+            hook_command(s, "finished").unwrap(),
+            "{text}"
+        );
+
+        assert!(
+            !migrate_hooks_at(&path, s).unwrap(),
+            "second pass has nothing to do"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn migration_refuses_to_clobber_an_unreadable_config() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("settings.json");
+        let unreadable = format!("{{ not json, {}", LEGACY_MARKERS[0]);
+        std::fs::write(&path, &unreadable).unwrap();
+        assert!(migrate_hooks_at(&path, spec("claude")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
+    }
+
+    /// A user who added their own command beside ours in one group keeps it:
+    /// the startup rewrite runs unasked, so it may drop only what it installed.
+    #[test]
+    fn migration_keeps_a_user_command_sharing_a_group_with_a_legacy_hook() {
+        let mut config = forked_install("claude");
+        let legacy = command(&config, "Stop", 1).to_string();
+        config["hooks"]["Stop"] = json!([ { "hooks": [
+            { "type": "command", "command": "say mine" },
+            { "type": "command", "command": legacy }
+        ] } ]);
+        let out = migrate_config(config, spec("claude")).unwrap().unwrap();
+        assert!(out.to_string().contains("say mine"), "{out}");
+    }
+
+    /// A dotfiles-managed config is a symlink; the rewrite must land in the
+    /// file it points at, never replace the link with a detached copy.
+    #[cfg(unix)]
+    #[test]
+    fn migration_writes_through_a_symlinked_config() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let real = dir.path().join("dotfiles-settings.json");
+        let link = dir.path().join("settings.json");
+        std::fs::write(&real, forked_install("claude").to_string()).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(migrate_hooks_at(&link, spec("claude")).unwrap());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link was replaced by a regular file"
+        );
+        assert!(!carries_legacy(&std::fs::read_to_string(&real).unwrap()));
     }
 
     #[test]
@@ -388,7 +680,289 @@ mod tests {
         });
         let out = merge_hooks(input, spec("claude")).unwrap();
         assert_eq!(hook_count(&out, "Notification"), 1);
-        assert!(command(&out, "Notification", 0).contains("notify;Terax;attention"));
+        assert!(command(&out, "Notification", 0).contains("notify;Hylla;attention"));
+    }
+
+    #[cfg(unix)]
+    const WRAPPED_CLAUDE: &[u8] = b"\x1bPtmux;\x1b\x1b]777;notify;Hylla;attention\x07\x1b\\";
+
+    // Runs a hook the way an agent would, with a fake `tmux` that answers
+    // only the exact pane-tty query and names `tty` as the pane's tty.
+    #[cfg(unix)]
+    const IN_TMUX: &[(&str, &str)] = &[("TMUX", "/tmp/tmux-0/default,1,0"), ("TMUX_PANE", "%7")];
+
+    #[cfg(unix)]
+    fn run_hook(cmd: &str, gate: bool, tmux_env: &[(&str, &str)]) -> (String, Vec<u8>) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tty = dir.path().join("tty");
+        std::fs::write(&tty, b"").unwrap();
+        let fake = dir.path().join("tmux");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n[ \"$*\" = 'display -p -t %7 #{{pane_tty}}' ] && echo '{}'\n",
+                tty.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = std::process::Command::new("/bin/sh");
+        c.arg("-c")
+            .arg(cmd)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()));
+        if gate {
+            c.env(TERMINAL_ENV, "1");
+        }
+        c.envs(tmux_env.iter().copied());
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            std::fs::read(&tty).unwrap(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_hook_outside_tmux_returns_bare_terminal_sequence() {
+        let cmd = hook_command(spec("claude"), "attention").unwrap();
+        let (stdout, tty) = run_hook(&cmd, true, &[]);
+        assert_eq!(
+            stdout,
+            r#"{"terminalSequence":"\u001b]777;notify;Hylla;attention\u0007"}"#
+        );
+        assert!(tty.is_empty());
+    }
+
+    // TMUX alone names no pane to write to, so the hook keeps the plain path.
+    #[cfg(unix)]
+    #[test]
+    fn claude_hook_with_tmux_but_no_pane_returns_bare_terminal_sequence() {
+        let cmd = hook_command(spec("claude"), "attention").unwrap();
+        let (stdout, tty) = run_hook(&cmd, true, &IN_TMUX[..1]);
+        assert_eq!(
+            stdout,
+            r#"{"terminalSequence":"\u001b]777;notify;Hylla;attention\u0007"}"#
+        );
+        assert!(tty.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_hook_in_tmux_writes_wrapped_marker_to_pane_tty() {
+        let cmd = hook_command(spec("claude"), "attention").unwrap();
+        let (stdout, tty) = run_hook(&cmd, true, IN_TMUX);
+        assert_eq!(stdout, "");
+        assert_eq!(tty, WRAPPED_CLAUDE);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_hook_in_tmux_writes_wrapped_marker_and_json_noop() {
+        let cmd = hook_command(spec("codex"), "finished").unwrap();
+        let (stdout, tty) = run_hook(&cmd, true, IN_TMUX);
+        assert_eq!(stdout, "{}");
+        assert_eq!(
+            tty,
+            b"\x1bPtmux;\x1b\x1b]777;notify;Hylla;codex;finished\x07\x1b\\"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hooks_stay_silent_without_the_gate_var() {
+        for (agent, event, noop) in [("claude", "attention", ""), ("codex", "finished", "{}")] {
+            let cmd = hook_command(spec(agent), event).unwrap();
+            for (in_tmux, env) in [(false, &[][..]), (true, IN_TMUX)] {
+                let (stdout, tty) = run_hook(&cmd, false, env);
+                assert_eq!(stdout, noop, "{agent} tmux={in_tmux}");
+                assert!(tty.is_empty(), "{agent} tmux={in_tmux}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_tmux_install_reads_as_stale() {
+        let legacy = json!({ "hooks": {
+            "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "[ -n \"$HYLLA_TERMINAL\" ] && printf '{\"terminalSequence\":\"\\\\u001b]777;notify;Hylla;working\\\\u0007\"}' || true" }] }],
+            "Notification": [{ "hooks": [{ "type": "command", "command": "[ -n \"$HYLLA_TERMINAL\" ] && printf '{\"terminalSequence\":\"\\\\u001b]777;notify;Hylla;attention\\\\u0007\"}' || true" }] }],
+            "Stop": [{ "hooks": [{ "type": "command", "command": "[ -n \"$HYLLA_TERMINAL\" ] && printf '{\"terminalSequence\":\"\\\\u001b]777;notify;Hylla;finished\\\\u0007\"}' || true" }] }]
+        }});
+        let s = spec("claude");
+        assert!(!hooks_current(s, &legacy.to_string()));
+        let mut foreign = legacy.clone();
+        foreign["hooks"]["Stop"][0]["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "type": "command", "command": "other-tool --tty '#{pane_tty}'" }));
+        assert!(
+            !hooks_current(s, &foreign.to_string()),
+            "another tool's pane_tty hook vouched for our stale install"
+        );
+        for agent in ["claude", "codex", "gemini"] {
+            let fresh = merge_hooks(json!({}), spec(agent)).unwrap();
+            assert!(hooks_current(spec(agent), &fresh.to_string()), "{agent}");
+        }
+        let fresh = merge_hooks(json!({}), s).unwrap();
+        assert!(!s.events.is_empty());
+        for (event, _) in s.events {
+            let stale = legacy["hooks"]
+                .get(*event)
+                .unwrap_or_else(|| panic!("no legacy hook for {event}"));
+            let mut partial = fresh.clone();
+            partial["hooks"][*event] = stale.clone();
+            assert!(
+                !hooks_current(s, &partial.to_string()),
+                "stale {event} read as a current install"
+            );
+        }
+        let merged = merge_hooks(legacy, s).unwrap();
+        assert!(hooks_current(
+            s,
+            &serde_json::to_string_pretty(&merged).unwrap()
+        ));
+    }
+
+    // Real tmux: a client attached through a PTY we own stands in for the
+    // outer terminal. A bare OSC written first is the control proving tmux
+    // drops it; the hook's wrapped marker must arrive unwrapped.
+    #[cfg(unix)]
+    #[test]
+    fn real_tmux_forwards_hook_marker_to_outer_terminal() {
+        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+        use std::io::Read;
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        if std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            eprintln!("SKIP real_tmux_forwards_hook_marker_to_outer_terminal: tmux not on PATH");
+            return;
+        }
+        let sock = format!("hylla-test-{}", std::process::id());
+        struct Server(String);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                // Only this test's socket; a failure leaves nothing to clean.
+                let _ = std::process::Command::new("tmux")
+                    .args(["-L", &self.0, "kill-server"])
+                    .output();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("tmux.conf");
+        std::fs::write(&conf, "set -g allow-passthrough all\n").unwrap();
+        let conf = conf.to_str().unwrap().to_string();
+        let tmux = |args: &[&str]| {
+            let out = std::process::Command::new("tmux")
+                .args(["-L", &sock, "-f", &conf])
+                .args(args)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "tmux {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let _server = Server(sock.clone());
+        tmux(&[
+            "new-session",
+            "-d",
+            "-s",
+            "t",
+            "-x",
+            "80",
+            "-y",
+            "24",
+            "sleep 60",
+        ]);
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut attach = CommandBuilder::new("tmux");
+        attach.args(["-L", &sock, "-f", &conf, "attach", "-t", "t"]);
+        attach.env("TERM", "xterm-256color");
+        attach.env_remove("TMUX");
+        attach.env_remove("TMUX_PANE");
+        let mut client = pair.slave.spawn_command(attach).unwrap();
+        drop(pair.slave);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let sink = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                sink.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while tmux(&["list-clients"]).trim().is_empty() {
+            assert!(Instant::now() < deadline, "tmux client never attached");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let control = dir.path().join("control.sh");
+        std::fs::write(
+            &control,
+            format!(
+                "printf '\\033]777;{MARKER}control\\007' > {TMUX_PANE_TTY}; tmux wait-for -S ctl\n"
+            ),
+        )
+        .unwrap();
+        let hook = dir.path().join("hook.sh");
+        std::fs::write(&hook, hook_command(spec("claude"), "attention").unwrap()).unwrap();
+        let gate = format!("{TERMINAL_ENV}=1");
+        tmux(&["new-window", &format!("sh {}; sleep 30", control.display())]);
+        tmux(&["wait-for", "ctl"]);
+        tmux(&[
+            "new-window",
+            "-e",
+            &gate,
+            &format!("sh {}; sleep 30", hook.display()),
+        ]);
+
+        let want: &[u8] = b"\x1b]777;notify;Hylla;attention\x07";
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            if seen.lock().unwrap().windows(want.len()).any(|w| w == want) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let bytes = seen.lock().unwrap().clone();
+        drop(_server);
+        // The client exits with its server; kill only covers a hung client.
+        let _ = client.kill();
+        assert!(
+            found,
+            "marker never reached the outer pty: {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let control_marker: &[u8] = b"notify;Hylla;control";
+        assert!(
+            !bytes
+                .windows(control_marker.len())
+                .any(|w| w == control_marker),
+            "tmux forwarded a bare OSC; the control no longer proves the wrap is needed"
+        );
     }
 
     #[test]

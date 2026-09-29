@@ -61,7 +61,15 @@
 //! a profile passes from the spawning environment, then [`ARTIFACT_TYPES_STEP`]
 //! the declared artifact-type registry, then [`ROUTE_EFFORT_STEP`]
 //! `agent_routes.effort`, the reasoning effort a route declares, then
-//! [`LAGOM_ASSET_NAMES_STEP`], route refs to lagom assets as names). Each
+//! [`LAGOM_ASSET_NAMES_STEP`], route refs to lagom assets as names, then
+//! [`LSP_STATUS_STEP`] `lsp_servers.experimental_capabilities`,
+//! `.ready_signals` and `.ready_failures`, the server status notifications a
+//! declaration watches to know when its server has finished loading, then
+//! [`TRUST_REQUESTS_STEP`] `trust_requests`, the paths a refused GDD leg asks
+//! the owner about, then [`NOTICES_STEP`] the shipped `notices` row into a file
+//! that predates it, then [`NEEDS_HUMAN_STEP`] `workflow_board_columns.needs_human`,
+//! the declared column property that makes a card entering it ask the
+//! developer). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -76,7 +84,20 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = LAGOM_ASSET_NAMES_STEP;
+pub const SCHEMA_VERSION: i64 = NEEDS_HUMAN_STEP;
+
+/// The version the step adding `workflow_board_columns.needs_human` stamps. ONE
+/// constant, so its place in the sequence moves in one place.
+pub(crate) const NEEDS_HUMAN_STEP: i64 = NOTICES_STEP + 1;
+
+/// The version the step writing the shipped `notices` row into an older file
+/// stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const NOTICES_STEP: i64 = TRUST_REQUESTS_STEP + 1;
+
+/// The version the step adding the declared status notifications to
+/// `lsp_servers` stamps. ONE constant, so its place in the sequence moves in
+/// one place.
+pub(crate) const LSP_STATUS_STEP: i64 = LAGOM_ASSET_NAMES_STEP + 1;
 
 /// The version the `harness_profiles.env_names` step stamps. Shipped; frozen.
 pub(crate) const PROFILE_ENV_NAMES_STEP: i64 = 36;
@@ -92,6 +113,10 @@ pub(crate) const ROUTE_EFFORT_STEP: i64 = ARTIFACT_TYPES_STEP + 1;
 /// route refs become names and the retired `lagom` row goes. ONE constant, so
 /// its place in the sequence moves in one place.
 pub(crate) const LAGOM_ASSET_NAMES_STEP: i64 = ROUTE_EFFORT_STEP + 1;
+
+/// The version the `trust_requests` table step stamps. ONE constant, so its
+/// place in the sequence moves in one place.
+pub(crate) const TRUST_REQUESTS_STEP: i64 = LSP_STATUS_STEP + 1;
 
 /// The version the `seeded_hash` step produces. The ONE place its number
 /// lives: the step arm, the DDL and the tests all derive from it.
@@ -1070,6 +1095,30 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`NOTICES_STEP`] write: the shipped `notices` row, never replacing one
+/// already there. `?1` the key, `?2` the shipped body, `?3` the timestamp.
+/// Self-idempotent. FROZEN once shipped.
+const DDL_NOTICES_DEFAULT: &str = r#"
+INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+ON CONFLICT(key) DO NOTHING
+"#;
+
+/// The [`NEEDS_HUMAN_STEP`] column: `workflow_board_columns.needs_human`, whether a
+/// board card entering the column asks the developer — a phone push and a question
+/// he can answer. `0` default: a column declared before it asked nobody. FROZEN once
+/// shipped.
+const DDL_NEEDS_HUMAN: &str = r#"
+ALTER TABLE workflow_board_columns ADD COLUMN needs_human INTEGER NOT NULL DEFAULT 0
+    CHECK (needs_human IN (0, 1));
+"#;
+
+/// The [`NEEDS_HUMAN_STEP`] seed: the shipped column that means "needs you" asks.
+/// A seeded default like the v18 rows, and the user may turn it off. FROZEN once
+/// shipped.
+const DDL_NEEDS_HUMAN_SEED: &str = r#"
+UPDATE workflow_board_columns SET needs_human = 1 WHERE name = 'waiting_on_human';
+"#;
+
 /// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
 /// existed gains the shipped value, written into the row where the panel and
 /// MCP show it. Without it every such row reads as corrupt and the link goes
@@ -1100,6 +1149,32 @@ ALTER TABLE harness_profiles ADD COLUMN env_names TEXT NOT NULL DEFAULT '[]'
 /// harness runs its own default. FROZEN once shipped.
 const DDL_ROUTE_EFFORT: &str = r#"
 ALTER TABLE agent_routes ADD COLUMN effort TEXT;
+"#;
+
+/// The first [`LSP_STATUS_STEP`] column: `lsp_servers.experimental_capabilities`,
+/// the `capabilities.experimental` member of `initialize` for the PRIMARY
+/// candidate. NULL omits it, the wire every earlier release sent. `json_valid`
+/// only: the shape is the server's. FROZEN once shipped.
+const DDL_LSP_EXPERIMENTAL: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN experimental_capabilities TEXT
+    CHECK (experimental_capabilities IS NULL OR json_valid(experimental_capabilities));
+"#;
+
+/// The second [`LSP_STATUS_STEP`] column: `lsp_servers.ready_signals`, the
+/// status notifications that must report "done loading" before readiness is
+/// probed. `'[]'` default: a row that predates it declared none, so readiness
+/// stays decided by probing alone. FROZEN once shipped.
+const DDL_LSP_READY_SIGNALS: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN ready_signals TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(ready_signals));
+"#;
+
+/// The third [`LSP_STATUS_STEP`] column: `lsp_servers.ready_failures`, the
+/// status notifications that fail readiness at once. `'[]'` default, as
+/// above. FROZEN once shipped.
+const DDL_LSP_READY_FAILURES: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN ready_failures TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(ready_failures));
 "#;
 
 /// The [`UUID_MINT_TOTAL_STEP`] step: every stored uuid mint — the column
@@ -1177,6 +1252,25 @@ CREATE TABLE IF NOT EXISTS artifact_type_default_prompt (
     prompt_group  TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
     uuid          TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
+/// The [`TRUST_REQUESTS_STEP`] table: one row per path a refused GDD leg asks
+/// the owner to decide. `path` is the canonical key, so asking twice keeps one
+/// row. A request grants nothing — decisions live in `trusted_paths` only.
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent. FROZEN once shipped.
+fn trust_requests_ddl() -> String {
+    // The total mint: `abs(random())` overflows on `i64::MIN` (see
+    // [`DDL_UUID_MINT_TOTAL`]).
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    format!(
+        "CREATE TABLE IF NOT EXISTS trust_requests (
+    path         TEXT PRIMARY KEY NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('dir', 'repo')),
+    requested_at TEXT NOT NULL,
+    uuid         TEXT NOT NULL UNIQUE DEFAULT {uuid}
 );
 "
     )
@@ -1738,12 +1832,21 @@ fn stamp_sql(version: i64) -> String {
     format!("PRAGMA user_version = {version}")
 }
 
+/// [`apply_step_on`] as one open of a file found at `from` runs it: a test that
+/// steps a file one version at a time stands for one open per version.
+#[cfg(test)]
+async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+    apply_step_on(tx, from, from == 0).await
+}
+
 /// Applies the ONE step that leaves `from`, inside the step's transaction.
+/// `fresh` is whether this open found the file at version 0, so no host has
+/// ever seeded it.
 ///
 /// Takes the transaction, never the connection: a step running in autocommit
 /// would commit its DDL ahead of the version stamp, and a step opening its own
 /// transaction would be a nested `BEGIN`, which is a driver error.
-async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), SettingsError> {
     match from {
         0 => {
             tx.execute_batch(DDL_V1).await.seal()?;
@@ -2046,6 +2149,54 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 crate::lagom_assets::delete_policy_root_row(tx).await?;
             }
         }
+        from if from == LSP_STATUS_STEP - 1 => {
+            // TABLE guard as on the `21` arm, then a per-column probe as on the `5` arm, so a
+            // file left with some of the three applied re-runs only the missing ones.
+            if table_exists(tx, "lsp_servers").await? {
+                for (column, ddl) in [
+                    ("experimental_capabilities", DDL_LSP_EXPERIMENTAL),
+                    ("ready_signals", DDL_LSP_READY_SIGNALS),
+                    ("ready_failures", DDL_LSP_READY_FAILURES),
+                ] {
+                    if !column_exists(tx, "lsp_servers", column).await? {
+                        tx.execute_batch(ddl).await.seal()?;
+                    }
+                }
+            }
+        }
+        from if from == TRUST_REQUESTS_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&trust_requests_ddl()).await.seal()?;
+        }
+        from if from == NOTICES_STEP - 1 => {
+            // An older file can hold no `notices` row even where its seed record says one was
+            // written, and the host seed never writes a recorded key twice, so every question
+            // push from it would be refused. A fresh file gets the row from the host seed, as
+            // every shipped default does. TABLE guard as on the `15` arm.
+            if !fresh && table_exists(tx, "settings").await? {
+                tx.execute(
+                    DDL_NOTICES_DEFAULT,
+                    [
+                        Value::Text(crate::NOTICES_KEY.to_owned()),
+                        Value::Text(crate::notices::shipped_notices_text()?),
+                        Value::Text(util::now_rfc3339()?),
+                    ],
+                )
+                .await
+                .seal()?;
+            }
+        }
+        from if from == NEEDS_HUMAN_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent. The seed
+            // rides the same guard, so a file that already has the column keeps the choice
+            // stored in it.
+            if table_exists(tx, "workflow_board_columns").await?
+                && !column_exists(tx, "workflow_board_columns", "needs_human").await?
+            {
+                tx.execute_batch(DDL_NEEDS_HUMAN).await.seal()?;
+                tx.execute_batch(DDL_NEEDS_HUMAN_SEED).await.seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -2114,7 +2265,7 @@ async fn migrate_with_stamp(
     let mut v = current;
     while v < SCHEMA_VERSION {
         let tx = begin_migration_tx(conn).await?;
-        apply_step(&tx, v).await?;
+        apply_step_on(&tx, v, current == 0).await?;
         tx.execute_batch(&stamp(v + 1)).await.seal()?;
         commit_migration_tx(tx).await?;
         if v == 9 {
@@ -5779,11 +5930,68 @@ mod tests {
                 ARTIFACT_TYPES_STEP,
                 ROUTE_EFFORT_STEP,
                 LAGOM_ASSET_NAMES_STEP,
+                LSP_STATUS_STEP,
+                TRUST_REQUESTS_STEP,
+                NOTICES_STEP,
+                NEEDS_HUMAN_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 39],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 43],
             "a shipped step number never moves; a new step appends"
         );
+    }
+
+    /// A file a released build left at the lsp-status step gains `trust_requests`,
+    /// and a raw insert there carries a uuid (DL-321) and a second request for
+    /// the same path is refused by the key rather than duplicated.
+    #[tokio::test]
+    async fn trust_requests_step_upgrades_a_shipped_file() {
+        assert_eq!(LSP_STATUS_STEP, 40, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..LSP_STATUS_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert!(
+            !column_exists(&early, "trust_requests", "path")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the table, or this test proves nothing"
+        );
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let insert = "INSERT INTO trust_requests (path, kind, requested_at) \
+                      VALUES ('/w/repo', 'repo', '2026-01-01T00:00:00Z')";
+        db.conn().execute(insert, ()).await.expect("insert");
+        let mut rows = db
+            .conn()
+            .query("SELECT uuid FROM trust_requests", ())
+            .await
+            .expect("select");
+        let uuid: String = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("one row")
+            .get(0)
+            .expect("uuid");
+        drop(rows);
+        assert_eq!(uuid.len(), 36, "a v4 uuid: {uuid}");
+        assert!(
+            db.conn().execute(insert, ()).await.is_err(),
+            "path is the key"
+        );
+        assert_every_uuid_mint_is_total(db.conn()).await;
     }
 
     /// A file a released build left at the artifact-types step gains
@@ -5845,6 +6053,73 @@ mod tests {
             .expect("get")
             .expect("the carried route survives the step");
         assert_eq!(route.effort, None);
+    }
+
+    /// A file a released build left at the lagom-assets step gains the three
+    /// status columns; the rust row that build seeded reads back declaring no
+    /// status notifications, and the next seed moves it to the shipped body
+    /// because it was never edited.
+    #[tokio::test]
+    async fn lsp_status_step_upgrades_a_shipped_rust_row() {
+        assert_eq!(
+            LAGOM_ASSET_NAMES_STEP, 39,
+            "a shipped step number never moves"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..LAGOM_ASSET_NAMES_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 39);
+        assert!(
+            !column_exists(&early, "lsp_servers", "ready_signals")
+                .await
+                .expect("probe"),
+            "a file the shipped build left at 39 carries no status columns"
+        );
+        early
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, root_markers, install_hint, \
+                 updated_at) VALUES ('rust', 'rust-analyzer', '[]', \
+                 '[\"Cargo.toml\",\"rust-project.json\"]', 'rustup component add rust-analyzer', \
+                 '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("the rust row the shipped build seeded");
+        early
+            .execute(
+                "INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at) \
+                 VALUES ('lsp_servers', 'rust', '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("its seed record, which carried no hash");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let carried = db.lsp_declaration("rust").await.expect("carried row reads");
+        let primary = &carried.candidates()[0];
+        assert!(
+            primary.experimental_capabilities.is_none()
+                && primary.ready_signals.is_empty()
+                && primary.ready_failures.is_empty(),
+            "a carried row declares nothing it did not: {primary:?}"
+        );
+        let report = db.seed_default_lsp_servers().await.expect("seed");
+        assert!(report.updated.contains(&"rust".to_owned()), "{report:?}");
+        let upgraded = db.lsp_declaration("rust").await.expect("rust");
+        assert_eq!(upgraded.candidates()[0].ready_signals.len(), 1);
     }
 
     /// Installed builds carry files stamped 36 by the `env_names` step, so the

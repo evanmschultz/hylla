@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { THEME_IMPORT_ACCEPT } from "@/modules/theme/themeFiles";
+import {
+  LEGACY_THEME_FILE_EXT,
+  THEME_IMPORT_ACCEPT,
+} from "@/modules/theme/themeFiles";
 import {
   act,
   cleanup,
@@ -117,9 +120,9 @@ describe("ThemesSection theme import", () => {
     const input = screen.getByLabelText<HTMLInputElement>("Import theme file");
     expect(input.getAttribute("accept")).toBe(THEME_IMPORT_ACCEPT);
     expect(THEME_IMPORT_ACCEPT.split(",")).toEqual(
-      expect.arrayContaining([".hylla-theme", ".terax-theme"]),
+      expect.arrayContaining([".hylla-theme", LEGACY_THEME_FILE_EXT]),
     );
-    expect(document.body.textContent).not.toContain(".terax-theme");
+    expect(document.body.textContent).not.toContain(LEGACY_THEME_FILE_EXT);
   });
 
   it("imports a .hylla-theme file through the real import handler", async () => {
@@ -133,9 +136,9 @@ describe("ThemesSection theme import", () => {
     expect(alerts.join("\n")).not.toContain("mine.hylla-theme");
   });
 
-  it("imports a legacy .terax-theme file through the real import handler", async () => {
+  it("imports a legacy theme file through the real import handler", async () => {
     render(<ThemesSection />);
-    await importThroughInput(themeFile("old.terax-theme", "old"));
+    await importThroughInput(themeFile(`old${LEGACY_THEME_FILE_EXT}`, "old"));
     expect(saveCustomTheme).toHaveBeenCalledWith(
       expect.objectContaining({ id: "old" }),
     );

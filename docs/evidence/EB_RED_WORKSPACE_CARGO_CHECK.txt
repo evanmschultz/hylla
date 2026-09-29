@@ -1,8 +1,0 @@
-# cargo check --workspace --all-targets --all-features
-# CARGO_TARGET_DIR=/private/tmp/hylla-gate, message-format short, grepped for errors
-# captured 2026-08-30T05:18:02Z, HEAD f47dd6b9, tree dirty per git status
-
-crates/hylla-ingest/src/content_runtime.rs:174:17: error[E0063]: missing field `batch` in initializer of `GuardConfig`: missing `batch`
-error: could not compile `hylla-ingest` (lib) due to 1 previous error
-
-[exited with code 0]

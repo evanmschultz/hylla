@@ -19,10 +19,18 @@ use crate::{
     LagomAsset, SealDriverError, SettingsDb, SettingsError,
     migrate::{begin_migration_tx, commit_migration_tx},
     retry::execute_with_lock_retry,
-    seed::{Conffile, ShippedSeedReport, canonical_hash, conffile_verdict},
+    seed::{
+        Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
+        record_shipped, shipped_row_id, unreadable,
+    },
     util,
     util::Listing,
 };
+
+/// An [`AgentRouteRow::upstream_command`] of exactly this token names the Hylla binary of the host
+/// starting the run, filled in by that host. A desktop-only install has no `hylla` on `PATH`, so a
+/// route that meant "this Hylla" by the bare name would not start there.
+pub const HYLLA_PLACEHOLDER: &str = "{hylla}";
 
 /// The shipped default routes: ordinary rows the user edits or removes like any other. A default
 /// ships so a fresh install can run its own summaries; nothing reads this file after seeding.
@@ -251,6 +259,56 @@ impl SettingsDb {
         commit_migration_tx(tx).await?;
         report.absorb(ROUTE_SEED_SET, routes);
         Ok(report)
+    }
+
+    /// Every shipped route whose stored row is not this release's declaration. A route the user
+    /// retired is not listed: retiring it was their choice.
+    pub(crate) async fn routes_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for route in shipped_agent_routes()? {
+            let shipped = route_declared_json(&route);
+            let yours = match self.routes_get(&route.agent_type).await {
+                Ok(Some(stored)) => route_declared_json(&stored),
+                Ok(None) => continue,
+                Err(e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_))) => unreadable(&e),
+                Err(e) => return Err(e),
+            };
+            if canonical_hash(&yours)? != canonical_hash(&shipped)? {
+                out.push(ShippedDifference::new(
+                    ROUTE_SEED_SET,
+                    &route.agent_type,
+                    yours,
+                    shipped,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes this release's route `agent_type` over the stored row, bringing back one the user
+    /// retired, and records it as shipped so the next release moves it again.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped route has this key; a backend refusal when
+    /// the profile it names was deleted; seed, timestamp or driver failures.
+    pub async fn routes_reset_to_shipped(&self, agent_type: &str) -> Result<(), SettingsError> {
+        let route = shipped_agent_routes()?
+            .into_iter()
+            .find(|r| r.agent_type == agent_type)
+            .ok_or_else(|| SettingsError::NotShipped {
+                id: shipped_row_id(ROUTE_SEED_SET, agent_type),
+            })?;
+        let hash = canonical_hash(&route_declared_json(&route))?;
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        tx.execute(ROUTE_UPSERT_SQL, route_params(&route, &now)?)
+            .await
+            .seal()?;
+        record_shipped(&tx, ROUTE_SEED_SET, agent_type, &hash, &now).await?;
+        commit_migration_tx(tx).await?;
+        Ok(())
     }
 
     /// Lists routes ordered by `agent_type` (drain / reported-truncation per

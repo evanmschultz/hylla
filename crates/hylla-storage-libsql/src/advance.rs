@@ -329,6 +329,11 @@ struct AdvancePlan {
     /// never NULLed by a structural edit. `None`/ignored for an in-place
     /// advance, which leaves the `veracity` column untouched.
     carried_veracity: Option<f64>,
+    /// The prior row's structural-only label, carried onto a first-edit
+    /// successor: an edit embeds nothing, so a node a structural-only ingest
+    /// wrote stays labelled. An OPEN carries the fresh node's own label, or its
+    /// artifact's when the artifact is labelled.
+    carried_structural_only: bool,
 }
 
 /// CAS read leg for ONE op (advance OR close): reads its single open row under
@@ -407,7 +412,8 @@ async fn validate_and_plan(
             "SELECT version_start, locator_json, enrichment_json, veracity,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
-                    CAST(content AS BLOB) AS content
+                    CAST(content AS BLOB) AS content,
+                    structural_only
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
@@ -429,6 +435,7 @@ async fn validate_and_plan(
     let open_name = crate::text::blob_text(&row, 5, "name")?
         .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?;
     let open_content: Option<String> = crate::text::blob_text(&row, 6, "content")?;
+    let carried_structural_only = crate::reads::structural_only_from(row.get(7)?)?;
 
     // Exactly-one-open-row is the crate's identity invariant; a second open row
     // is corrupt lineage, surfaced loudly rather than advancing an arbitrary
@@ -495,6 +502,7 @@ async fn validate_and_plan(
         open_start,
         carried_enrichment,
         carried_veracity,
+        carried_structural_only,
     })
 }
 
@@ -604,6 +612,26 @@ async fn validate_and_plan_open(
         ));
     }
 
+    // A fresh row has no predecessor to inherit a label from, but it lands in an
+    // artifact whose metadata may say it holds no embeddings (DL-320 item 4).
+    // An open embeds nothing, so it takes that label: otherwise a create or
+    // move-dest would leave an unlabelled node inside a labelled artifact.
+    let artifact_structural_only = if scope_kind == "artifact" {
+        let mut rows = tx
+            .query(
+                "SELECT structural_only FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
+                (artifact_id, branch),
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => crate::reads::structural_only_from(row.get(0)?)?,
+            // No metadata yet: nothing labels the artifact.
+            None => false,
+        }
+    } else {
+        false
+    };
+
     Ok(AdvancePlan {
         new_snapshot: open_at,
         // An open closes no committed row and mints no history close — it is
@@ -622,6 +650,7 @@ async fn validate_and_plan_open(
         // The fresh node's OWN veracity (f32→f64 widen), not carried — a create
         // has no predecessor row to inherit an external-fact weight from.
         carried_veracity: o.node.core.veracity.map(f64::from),
+        carried_structural_only: o.node.core.structural_only || artifact_structural_only,
     })
 }
 
@@ -663,17 +692,20 @@ async fn insert_working_row(
     // committed weight on every first edit.
     let enrichment_json = plan.carried_enrichment.clone();
     let veracity = plan.carried_veracity;
+    let split_label_json = crate::reads::split_label_json(node.core.split_label.as_ref())?;
+    let structural_only = i64::from(plan.carried_structural_only || node.core.structural_only);
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
-             enrichment_status, review_due, review_pass, content, veracity)
+             enrichment_status, review_due, review_pass, content, veracity,
+             split_label_json, structural_only)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
              json_extract(?10, '$.status'),
              json_extract(?10, '$.review_due'),
              json_extract(?10, '$.review_pass'),
-             ?11, ?12)",
-        (
+             ?11, ?12, ?13, ?14)",
+        libsql::params![
             scope_kind,
             artifact_id,
             branch,
@@ -686,7 +718,9 @@ async fn insert_working_row(
             enrichment_json,
             node.core.content.clone(),
             veracity,
-        ),
+            split_label_json,
+            structural_only,
+        ],
     )
     .await
     .map_err(|e| {
@@ -1544,6 +1578,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
@@ -1920,6 +1956,56 @@ mod tests {
             Snapshot::new(1),
             "the clamp precludes the value-1 fake-committed successor"
         );
+    }
+
+    /// A working row a GDD edit mints keeps the `plain-text` label its node
+    /// carries (DL-386 item 2), on the first-edit successor and on a fresh
+    /// open alike: without it a size-cut node would read as structural until
+    /// the next ingest.
+    #[tokio::test]
+    async fn a_working_row_keeps_its_split_label() {
+        let (store, a) = fresh().await;
+        let label = hylla_model::SplitLabel {
+            label: "plain-text".into(),
+            splitter_version: 1,
+            size_chars: 40,
+        };
+        let labelled = |segment: &str, snapshot: i64, name: &str| {
+            let mut node = located_node(&a, segment, snapshot, name, REGION_A);
+            node.core.split_label = Some(label.clone());
+            node
+        };
+        store
+            .apply(changeset(
+                &a,
+                labelled("n", Snapshot::committed(1).unwrap().value(), "committed"),
+            ))
+            .await
+            .expect("seed a labelled committed row");
+
+        let report = store
+            .advance_working(WorkingAdvance {
+                node: labelled("n", 0, "edit"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit");
+        assert!(report.first_edit);
+        store
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                node: labelled("fresh", Snapshot::working(1, 1).unwrap().value(), "fresh"),
+            })])
+            .await
+            .expect("open a fresh working row");
+
+        let scope = Scope::Artifact(a.clone());
+        for segment in ["n", "fresh"] {
+            let id = NodeIdBuilder::new(&a).segment(segment).build();
+            let got = store.get_node(&scope, &id).await.expect("open row");
+            assert!(got.version.version_start.is_working(), "{segment}");
+            assert_eq!(got.core.split_label.as_ref(), Some(&label), "{segment}");
+        }
     }
 
     /// CORPUS-ADV (DL-71 M2): a FIRST-EDIT advance MINTS a working row, so a
@@ -2340,6 +2426,48 @@ mod tests {
             Some(0.5),
             "in-place advance leaves veracity intact"
         );
+    }
+
+    /// DL-320 item 4: an edit embeds nothing, so a node a structural-only
+    /// ingest wrote stays labelled through the first edit and an in-place
+    /// advance, although the edit node itself carries no label. The control is
+    /// an unlabelled sibling edited the same way, which stays unlabelled.
+    #[tokio::test]
+    async fn a_structural_only_label_survives_first_edit_then_in_place_advance() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        let scope = Scope::Artifact(a.clone());
+        for (segment, labelled) in [("labelled", true), ("plain", false)] {
+            let mut seed = located_node(&a, segment, committed, "committed", REGION_A);
+            seed.core.structural_only = labelled;
+            store
+                .apply(changeset(&a, seed))
+                .await
+                .expect("apply committed node");
+            let id = NodeIdBuilder::new(&a).segment(segment).build();
+
+            let first = store
+                .advance_working(WorkingAdvance {
+                    node: located_node(&a, segment, 0, "edit1", REGION_A),
+                    expected_snapshot: Snapshot::committed(2).unwrap(),
+                    expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+                })
+                .await
+                .expect("first edit");
+            let head = store.get_node(&scope, &id).await.expect("head");
+            assert_eq!(head.core.structural_only, labelled, "{segment} first edit");
+
+            store
+                .advance_working(WorkingAdvance {
+                    node: located_node(&a, segment, 0, "edit2", REGION_A),
+                    expected_snapshot: first.new_snapshot,
+                    expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+                })
+                .await
+                .expect("in-place advance");
+            let head = store.get_node(&scope, &id).await.expect("head");
+            assert_eq!(head.core.structural_only, labelled, "{segment} in place");
+        }
     }
 
     /// A mixed fold — 1 committed first-touch + 2 already-working siblings —
@@ -2849,6 +2977,47 @@ mod tests {
                 Some("n-new".to_string()),
             )),
         );
+    }
+
+    /// DL-320 item 4, DL-328: a GDD create or move-dest inside an artifact
+    /// labelled structural-only embeds nothing either, so the fresh row takes
+    /// the artifact's label even though the caller's node carries none. The
+    /// control is an unlabelled artifact, whose fresh row stays unlabelled.
+    #[tokio::test]
+    async fn an_open_inside_a_structural_only_artifact_is_labelled() {
+        for labelled in [true, false] {
+            let (store, a) = fresh().await;
+            store
+                .upsert_artifact(
+                    &a,
+                    &hylla_storage::traits::ArtifactMeta {
+                        display_name: "fixture".into(),
+                        latest_version: Snapshot::committed(1).unwrap(),
+                        split_label: None,
+                        structural_only: labelled,
+                    },
+                )
+                .await
+                .expect("artifact metadata");
+            store
+                .advance_working_set(vec![open_op(
+                    &a,
+                    "n",
+                    Snapshot::working(1, 1).unwrap(),
+                    REGION_A,
+                )])
+                .await
+                .expect("open a fresh working row");
+            let id = NodeIdBuilder::new(&a).segment("n").build();
+            let head = store
+                .get_node(&Scope::Artifact(a.clone()), &id)
+                .await
+                .expect("head");
+            assert_eq!(
+                head.core.structural_only, labelled,
+                "artifact label {labelled}"
+            );
+        }
     }
 
     /// OPEN over an identity that ALREADY has an open row is a typed
@@ -3837,6 +4006,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,

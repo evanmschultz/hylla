@@ -5,7 +5,7 @@ import { RemoteError } from "@/lib/remote/rpcClient";
  * The phone's declared redial schedule, seeded from
  * `mobile/src-tauri/defaults/phone-link.json` into the phone store and the
  * user's to edit there. Nothing here compiles a default: a store without them
- * names the missing key and the phone stops redialling on its own.
+ * says which setting is missing and the phone stops redialling on its own.
  */
 export const RETRY_KEYS = {
   firstMs: "link.retry_first_ms",
@@ -15,6 +15,18 @@ export const RETRY_KEYS = {
 
 /** How long a link that looks up may take to answer before it counts as gone. */
 export const ALIVE_KEY = "link.alive_check_ms";
+
+/**
+ * Each key as the phone's copy names it. A key name is not something a reader
+ * can act on, and the phone has no screen that sets these, so the words say
+ * what the setting is rather than where it is stored.
+ */
+export const SETTING_WORDS: Record<string, string> = {
+  [RETRY_KEYS.firstMs]: "the wait before the first retry",
+  [RETRY_KEYS.maxMs]: "the longest wait between retries",
+  [RETRY_KEYS.attempts]: "the number of retries",
+  [ALIVE_KEY]: "the time a link check may take",
+};
 
 export type RetryPolicy = {
   /** Wait before the first redial after a drop. */
@@ -47,11 +59,12 @@ type Bound = { ok: true; value: number } | { ok: false; problem: string };
 
 function positiveWhole(get: (key: string) => unknown, key: string): Bound {
   const v = get(key);
+  const words = SETTING_WORDS[key];
   if (v === undefined || v === null) {
-    return { ok: false, problem: `\`${key}\` is not set` };
+    return { ok: false, problem: `${words} is not set` };
   }
   if (typeof v !== "number" || !Number.isSafeInteger(v) || v <= 0) {
-    return { ok: false, problem: `\`${key}\` must be a whole number above 0` };
+    return { ok: false, problem: `${words} is not a whole number above 0` };
   }
   return { ok: true, value: v };
 }
@@ -80,7 +93,7 @@ export function readRetryPolicy(
   if (whole.maxMs < whole.firstMs) {
     return {
       ok: false,
-      problem: `\`${RETRY_KEYS.maxMs}\` is below \`${RETRY_KEYS.firstMs}\``,
+      problem: `${SETTING_WORDS[RETRY_KEYS.maxMs]} is shorter than ${SETTING_WORDS[RETRY_KEYS.firstMs]}`,
     };
   }
   return { ok: true, policy: whole };

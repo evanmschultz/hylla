@@ -18,12 +18,31 @@ type AgentStoreState = {
   setStatus: (leafId: number, status: AgentStatus) => void;
   finish: (leafId: number) => void;
   setLocalAgent: (state: LocalAgentState) => void;
-  pushNotification: (n: Omit<AgentNotification, "id" | "at" | "read">) => void;
+  /**
+   * True the first time a waiting session asks for the person, and false for
+   * every repeat until its state changes: one wait is one notice.
+   */
+  claimAttention: (leafId: number) => boolean;
+  /** The wait ended without a status change (a turn finished). */
+  releaseAttention: (leafId: number) => void;
+  /** `read`: the person was already looking at what it is about. */
+  pushNotification: (
+    n: Omit<AgentNotification, "id" | "at" | "read"> & { read?: boolean },
+  ) => void;
   markAllRead: () => void;
   clearNotifications: () => void;
 };
 
-export const useAgentStore = create<AgentStoreState>((set) => ({
+function withAttention(
+  sessions: Record<number, AgentSession>,
+  leafId: number,
+  noticed: boolean,
+): Record<number, AgentSession> {
+  const prev = sessions[leafId];
+  return { ...sessions, [leafId]: { ...prev, attentionNoticed: noticed } };
+}
+
+export const useAgentStore = create<AgentStoreState>((set, get) => ({
   sessions: {},
   localAgent: null,
   notifications: [],
@@ -60,10 +79,23 @@ export const useAgentStore = create<AgentStoreState>((set) => ({
             status,
             lastActivityAt: now,
             attentionSince: status === "waiting" ? now : null,
+            attentionNoticed: false,
           },
         },
       };
     }),
+
+  claimAttention: (leafId) => {
+    const s = get().sessions[leafId];
+    if (s?.status !== "waiting" || s.attentionNoticed) return false;
+    set((st) => ({ sessions: withAttention(st.sessions, leafId, true) }));
+    return true;
+  },
+
+  releaseAttention: (leafId) => {
+    if (!get().sessions[leafId]?.attentionNoticed) return;
+    set((st) => ({ sessions: withAttention(st.sessions, leafId, false) }));
+  },
 
   finish: (leafId) =>
     set((s) => {
@@ -86,7 +118,7 @@ export const useAgentStore = create<AgentStoreState>((set) => ({
   pushNotification: (n) =>
     set((s) => ({
       notifications: [
-        { ...n, id: `n${++notifSeq}`, at: Date.now(), read: false },
+        { ...n, id: `n${++notifSeq}`, at: Date.now(), read: n.read ?? false },
         ...s.notifications,
       ].slice(0, MAX_NOTIFICATIONS),
     })),

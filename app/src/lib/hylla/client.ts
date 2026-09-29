@@ -50,6 +50,7 @@ import type {
   Scope,
   SearchHit,
   SearchQuery,
+  ShippedDifference,
   StorableTrustDecision,
   TrustDecision,
   TrustDecisionEnvelope,
@@ -57,6 +58,7 @@ import type {
   TrustKind,
   TrustListing,
   TrustListWire,
+  TrustRequest,
   TrustRowWire,
   WorkbenchLayout,
   WorkflowEventName,
@@ -112,6 +114,20 @@ function parseStorableDecision(raw: unknown): StorableTrustDecision {
     );
   }
   return decision;
+}
+
+/**
+ * A list read that arrives as anything but an array is a typed `decode` error.
+ * `httpRequest` maps an empty body to `null`, and an IPC bridge can answer
+ * `null` for a command it does not know, so without this the caller's first
+ * `.find` is a bare TypeError naming nothing.
+ */
+function expectList<T>(what: string, raw: unknown): T[] {
+  if (Array.isArray(raw)) return raw as T[];
+  throw new HyllaClientError(
+    "decode",
+    `${what} came back as ${JSON.stringify(raw) ?? String(raw)}, not a list`,
+  );
 }
 
 /** Narrows a raw trust-kind wire token to {@link TrustKind}, fail-loud on else. */
@@ -311,8 +327,12 @@ export interface HyllaClient {
   graphStats(scope: Scope | null): Promise<GraphStats>;
   /** Cheap O(1) live-growth poll marker (F1) — poll this, refetch view when it moves. */
   graphHead(scope: Scope | null): Promise<GraphHead>;
-  /** Runs a code-only ingest SYNCHRONOUSLY; resolves only once the batch has landed. */
-  ingestStart(request: IngestRequest): Promise<IngestSummary>;
+  /**
+   * Runs a code-only ingest SYNCHRONOUSLY; resolves only once the batch has
+   * landed. `waitMs` is the declared `ingest.wait` ({@link IngestChoices}),
+   * required because an ingest outlasts a read's deadline.
+   */
+  ingestStart(request: IngestRequest, waitMs: number): Promise<IngestSummary>;
   /** Every artifact type and prompt set an ingest may declare. */
   ingestChoices(): Promise<IngestChoices>;
   /** Saves (or clears) the user's prompt set for one type. */
@@ -341,6 +361,15 @@ export interface HyllaClient {
    * loud when it cuts rows (never a silent cap).
    */
   trustList(limit?: number): Promise<TrustListing>;
+  /**
+   * Removes the decision stored for exactly `path` — the owner's undo. `true`
+   * when one existed; the path is back to no decision.
+   */
+  trustRevoke(path: string): Promise<boolean>;
+  /** Paths a GDD leg refused that still wait on the owner's decision. */
+  trustRequests(): Promise<TrustRequest[]>;
+  /** Drops the request for `path` once answered; `true` when one was pending. */
+  trustRequestClear(path: string): Promise<boolean>;
   /** Every harness profile, name-ordered + fully drained (both enum tokens re-validated). */
   harnessList(): Promise<HarnessProfile[]>;
   /**
@@ -352,6 +381,10 @@ export interface HyllaClient {
   harnessUpsert(profile: HarnessProfile): Promise<void>;
   /** Deletes the profile called `name` (idempotent from the FE's view). */
   harnessDelete(name: string): Promise<void>;
+  /** Every seeded row that differs from what this release ships, both sides. */
+  shippedDifferences(): Promise<ShippedDifference[]>;
+  /** Puts the shipped default back into row `id` (`<set>/<key>`). */
+  shippedReset(id: string): Promise<void>;
   /**
    * EVERY group's prompt templates, `(prompt_group, node_type, action)`-ordered
    * + fully drained (SPEC §14.3).
@@ -522,11 +555,14 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/graph_head", { query: scopeToQuery(scope) });
   }
 
-  async ingestStart(request: IngestRequest): Promise<IngestSummary> {
+  async ingestStart(
+    request: IngestRequest,
+    waitMs: number,
+  ): Promise<IngestSummary> {
     const t = this.transport;
     return t.kind === "tauri"
-      ? tauriInvoke("hylla_ingest_start", { request })
-      : httpRequest(t.baseUrl, "/ingest", { body: request });
+      ? tauriInvoke("hylla_ingest_start", { request }, waitMs)
+      : httpRequest(t.baseUrl, "/ingest", { body: request, timeoutMs: waitMs });
   }
 
   async ingestChoices(): Promise<IngestChoices> {
@@ -618,6 +654,54 @@ class HyllaTransportClient implements HyllaClient {
     return { items, truncated: false };
   }
 
+  async trustRevoke(path: string): Promise<boolean> {
+    const t = this.transport;
+    const removed =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_trust_revoke", { path })
+        : await httpRequest<unknown>(t.baseUrl, "/trust_revoke", {
+            body: { path },
+          });
+    if (typeof removed !== "boolean") {
+      throw new HyllaClientError(
+        "decode",
+        `trust revoke came back as ${JSON.stringify(removed)}, not true/false`,
+      );
+    }
+    return removed;
+  }
+
+  async trustRequests(): Promise<TrustRequest[]> {
+    const t = this.transport;
+    const rows =
+      t.kind === "tauri"
+        ? await tauriInvoke<{ path: string; kind: string }[]>(
+            "hylla_trust_requests",
+          )
+        : await httpRequest<{ path: string; kind: string }[]>(
+            t.baseUrl,
+            "/trust_requests",
+          );
+    if (!Array.isArray(rows)) {
+      throw new HyllaClientError(
+        "decode",
+        `trust requests came back as ${JSON.stringify(rows)}, not a list`,
+      );
+    }
+    return rows.map((r) => ({ path: r.path, kind: parseTrustKind(r.kind) }));
+  }
+
+  async trustRequestClear(path: string): Promise<boolean> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      return tauriInvoke<boolean>("hylla_trust_request_clear", { path });
+    }
+    return httpRequest<boolean>(t.baseUrl, "/trust_requests", {
+      method: "DELETE",
+      query: { path },
+    });
+  }
+
   async harnessList(): Promise<HarnessProfile[]> {
     const t = this.transport;
     const rows =
@@ -653,6 +737,22 @@ class HyllaTransportClient implements HyllaClient {
       method: "DELETE",
       query: { name },
     });
+  }
+
+  async shippedDifferences(): Promise<ShippedDifference[]> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<ShippedDifference[]>("hylla_shipped_differences")
+      : httpRequest<ShippedDifference[]>(t.baseUrl, "/shipped_differences");
+  }
+
+  async shippedReset(id: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      await tauriInvoke("hylla_shipped_reset", { id });
+      return;
+    }
+    await httpRequest<null>(t.baseUrl, "/shipped_reset", { body: { id } });
   }
 
   async promptList(): Promise<PromptTemplate[]> {
@@ -718,9 +818,12 @@ class HyllaTransportClient implements HyllaClient {
     const t = this.transport;
     // Wire shape is fixed; the byte-exact `setting` payload passes straight
     // through — the backend already validated it on write, so no re-narrow on read.
-    return t.kind === "tauri"
-      ? tauriInvoke<ModelSettingWire[]>("hylla_model_settings_list")
-      : httpRequest<ModelSettingWire[]>(t.baseUrl, "/model_settings");
+    return expectList(
+      "model settings",
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_model_settings_list")
+        : await httpRequest<unknown>(t.baseUrl, "/model_settings"),
+    );
   }
 
   async modelSettingsUpsert(setting: ModelSettingWire): Promise<void> {
@@ -771,9 +874,12 @@ class HyllaTransportClient implements HyllaClient {
 
   async providerSettingsList(): Promise<ProviderSettingWire[]> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke<ProviderSettingWire[]>("hylla_provider_settings_list")
-      : httpRequest<ProviderSettingWire[]>(t.baseUrl, "/provider_settings");
+    return expectList(
+      "provider settings",
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_provider_settings_list")
+        : await httpRequest<unknown>(t.baseUrl, "/provider_settings"),
+    );
   }
 
   async providerSettingsUpsert(setting: ProviderSettingWire): Promise<void> {

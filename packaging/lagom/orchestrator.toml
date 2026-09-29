@@ -57,7 +57,11 @@ description = "Full detail for a single node (read-only)."
 
 [tools.hylla_graph_nav]
 presence = "keep"
-description = "Multi-hop graph navigation (read-only)."
+description = "Neighbourhood of one node in its artifact: nodes and edges, by direction and edge kind; no pin = latest (read-only)."
+
+[tools.hylla_query]
+presence = "keep"
+description = "One query mixing keyword, vector and graph parts under declared weights (read-only)."
 
 [tools.hylla_imports_find]
 presence = "keep"

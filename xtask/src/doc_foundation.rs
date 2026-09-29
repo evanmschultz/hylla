@@ -1,4 +1,5 @@
-//! Gate: the normative docs state the founding ingest model as DL-348 rules it,
+//! Gate: the normative docs (HYLLA.md and its §10 detail file, SPEC, plan)
+//! state the founding ingest model as DL-348 rules it,
 //! credit where it comes from, and carry none of the wording it superseded.
 //!
 //! WHY: HYLLA.md summarizes rulings, and a summary loses clauses silently while
@@ -20,10 +21,12 @@ const HYLLA: &str = "HYLLA.md";
 const SPEC: &str = "SPEC.md";
 const PLAN: &str = "docs/MVP_EXECUTION_PLAN.md";
 const LOG: &str = "docs/MVP_DECISIONS_LOG.md";
+/// HYLLA.md §10's crate table, moved to the constitution's detail tier.
+const CRATES: &str = "docs/constitution/crates.md";
 
 /// Every file a clause may name; a clause naming another file is a gate defect
 /// caught by `every_clause_names_a_loaded_file`.
-const FILES: [&str; 4] = [HYLLA, SPEC, PLAN, LOG];
+const FILES: [&str; 5] = [HYLLA, SPEC, PLAN, LOG, CRATES];
 
 /// One pinned sentence fragment: `text` must (or must not) occur in `file`,
 /// and `record` names the ruling that decides it.
@@ -150,23 +153,24 @@ const REQUIRED: &[Clause] = &[
         "Persistence split — FOUR databases",
     ),
     c(HYLLA, "DL-348 item 18", "`work.db` (the WORK graph"),
-    // HYLLA §4 and §10.
+    // HYLLA §4.
     c(
         HYLLA,
         "DL-348 item 11",
         "A fork touching the SCOPE of a ruled requirement is NEVER the orchestrator's to rule",
     ),
+    // §10's crate table, which HYLLA.md §10 points at.
     c(
-        HYLLA,
+        CRATES,
         "DL-348 item 2",
         "`level` IS DEPENDENCY LEVEL, NEVER NESTING (DL-348 item 2)",
     ),
     c(
-        HYLLA,
+        CRATES,
         "DL-348 item 3",
         "A CHANGE RE-SUMMARISES EVERY DEPENDANT UP TO THE ARTIFACT",
     ),
-    c(HYLLA, "DL-348 item 18", "hylla-work,\"work.db store"),
+    c(CRATES, "DL-348 item 18", "hylla-work,\"work.db store"),
     // SPEC.
     c(
         SPEC,
@@ -282,6 +286,22 @@ const FORBIDDEN: &[Clause] = &[
     ),
     c(
         HYLLA,
+        "DL-348 item 18",
+        "(third db, distinct from corpus + settings)",
+    ),
+    // The §10 table's superseded wording, wherever the table lives.
+    c(
+        CRATES,
+        "DL-348 item 2",
+        "`level` MUST remain agent-facing presentation",
+    ),
+    c(
+        CRATES,
+        "DL-348 items 1-3",
+        "The dependency set is {containment, imports}",
+    ),
+    c(
+        CRATES,
         "DL-348 item 18",
         "(third db, distinct from corpus + settings)",
     ),
@@ -406,7 +426,7 @@ mod tests {
     }
 
     fn real_docs() -> BTreeMap<&'static str, String> {
-        load(&root()).expect("the four normative docs load")
+        load(&root()).expect("the normative docs load")
     }
 
     /// The live docs satisfy the gate, so drift turns the ordinary test run red.

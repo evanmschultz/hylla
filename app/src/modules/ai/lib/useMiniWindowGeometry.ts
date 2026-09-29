@@ -1,3 +1,4 @@
+import { LOCAL_KEYS, readLocal } from "@/lib/storageNames";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import {
   applyDrag,
@@ -9,7 +10,7 @@ import {
   type Viewport,
 } from "./miniWindowGeometry";
 
-const STORE_KEY = "terax-ui-mini-window-geom";
+const STORE_KEY = LOCAL_KEYS.miniWindowGeometry;
 
 const viewport = (): Viewport => ({
   vw: window.innerWidth,
@@ -18,7 +19,7 @@ const viewport = (): Viewport => ({
 
 function loadGeom(): Geom | null {
   try {
-    const raw = window.localStorage.getItem(STORE_KEY);
+    const raw = readLocal(STORE_KEY);
     if (!raw) return null;
     const p = JSON.parse(raw) as Partial<Geom>;
     if (

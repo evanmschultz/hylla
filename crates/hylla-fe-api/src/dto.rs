@@ -154,6 +154,21 @@ pub enum FeError {
     /// zero nodes published.
     #[error(transparent)]
     TypeDoesNotCover(hylla_ingest::TypeDoesNotCover),
+    /// Files a text route reached are not what the route says: not UTF-8, a
+    /// `.jsonl` line that is not one JSON value, or a character longer than
+    /// the declared size. Caller's to fix, the file or the ignore list; zero
+    /// nodes published.
+    #[error(transparent)]
+    TextRoute(hylla_ingest::TextRouteRefusal),
+    /// The plain-text split was declared with no split size. Caller's to fix;
+    /// zero nodes published.
+    #[error(transparent)]
+    PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize),
+    /// An over-size unit cannot be split at the declared size: a `_N` id
+    /// another node already carries, or one character longer than the size.
+    /// Caller's to fix, the size or a name; zero nodes published.
+    #[error(transparent)]
+    Split(hylla_ingest::SplitError),
     /// A declared ignore pattern is not gitignore syntax.
     #[error(transparent)]
     CallIgnore(#[from] hylla_ingest::CallIgnoreError),
@@ -178,6 +193,13 @@ pub enum FeError {
     /// The skip-list row could not be read at all. Raised before any write.
     #[error("read the declared ingest skip list: {0}")]
     SkipListRead(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The declared `ingest.wait` is malformed or out of range: the operator's
+    /// to fix, and the message names the key.
+    #[error("read the declared ingest wait: {0}")]
+    IngestWaitDeclaration(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The `ingest.wait` row could not be read at all.
+    #[error("read the declared ingest wait: {0}")]
+    IngestWaitRead(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The profile this artifact is summarized under cannot serve it — an
     /// undeclared profile, or one holding no body at a coordinate the taxonomy
     /// requires. Raised BEFORE any write, because a body discovered missing
@@ -278,6 +300,27 @@ pub enum FeError {
         "vector mode needs a content-embedding declaration; this host has none, so the query cannot be embedded"
     )]
     VectorModeUndeclaredEmbedding,
+    /// Vector retrieval over an artifact whose latest ingest was
+    /// structural-only (DL-320 item 4). It holds no embeddings, so an empty
+    /// answer would read as "nothing matches" when nothing COULD match.
+    #[error(
+        "`{artifact}` was ingested structural-only: it has no embeddings, so vector search cannot answer. Use keyword search, or ingest it again with embeddings."
+    )]
+    StructuralOnlyArtifact {
+        /// The artifact@branch that was asked.
+        artifact: String,
+    },
+    /// Vector retrieval over the whole corpus while it holds structural-only
+    /// artifacts (DL-320 item 4). Answering from the embedded ones alone would
+    /// leave these out with no sign; the caller scopes the search instead.
+    #[error(
+        "vector search over the whole corpus cannot reach {}: ingested structural-only, so no embeddings. Scope the search to one artifact, use keyword search, or ingest them again with embeddings.",
+        artifacts.join(", ")
+    )]
+    StructuralOnlyInCorpus {
+        /// Every structural-only artifact@branch in the corpus.
+        artifacts: Vec<String>,
+    },
     /// Embedding the query text failed; branch on the wrapped variant.
     #[error(transparent)]
     QueryEmbedding(#[from] hylla_llm::LlmError),
@@ -714,6 +757,9 @@ pub struct IngestChoices {
     pub artifact_types: Vec<ArtifactTypeChoice>,
     /// Every prompt set, ascending.
     pub prompt_sets: Vec<PromptSetChoice>,
+    /// How long the app waits for one ingest to answer, ms — the declared
+    /// `ingest.wait`. An ingest outlasts a read's deadline, so it gets its own.
+    pub wait_timeout_ms: u64,
 }
 
 /// Saves (or clears) the user's prompt set for one type.

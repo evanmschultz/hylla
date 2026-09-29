@@ -56,7 +56,7 @@ const LOCAL_PREFIXES = [
 // listener never hears them, and the desktop's same-named events are not the phone's state.
 const PHONE_EMITTED_EVENTS: ReadonlySet<string> = new Set([
   "store://change",
-  "terax://prefs-changed",
+  "hylla://prefs-changed",
   "hylla://question-link",
 ]);
 const LISTEN_COMMANDS = new Set([
@@ -79,9 +79,126 @@ const disconnected: Invoker = (cmd) =>
 
 let remote: Invoker = disconnected;
 
-/** Installs the paired-link invoker; `null` returns to refusing every desktop command. */
+/**
+ * A desktop listener lives on one connection, and the desktop drops it when
+ * that connection ends. The phone's own id stays put, so a caller's `unlisten`
+ * still names it after the link is rebuilt under a new desktop id.
+ */
+type DesktopListener = {
+  args: InvokeArgs & { event: string };
+  /** The id on the current link; null until that link has answered. */
+  remoteId: number | null;
+};
+
+const desktopListeners = new Map<number, DesktopListener>();
+let nextListenerId = 1;
+let linkGeneration = 0;
+
+/**
+ * A command that failed because the link is away, not because the desktop
+ * answered no: the next link is what answers it.
+ */
+function isLinkDrop(e: unknown): boolean {
+  if (e instanceof RemoteNotConnected) return true;
+  const err = e as { name?: unknown; kind?: unknown } | null;
+  return err?.name === "RemoteError" && err.kind === "disconnected";
+}
+
+/**
+ * A command that failed with the link itself: away, or ended because the
+ * desktop broke the protocol. Either way the link's own close carries the
+ * reason to the link dot, so the command's caller has nothing to add, and the
+ * phone redials, so the next link is what answers it.
+ */
+export function isLinkFailure(e: unknown): boolean {
+  if (isLinkDrop(e)) return true;
+  const err = e as { name?: unknown; kind?: unknown } | null;
+  return err?.name === "RemoteError" && err.kind === "protocol";
+}
+
+/**
+ * A command that failed before it left the phone, so the desktop never ran
+ * it. A link that dropped under a command already sent is NOT this: the
+ * desktop may have run it.
+ */
+export function neverSent(e: unknown): boolean {
+  if (e instanceof RemoteNotConnected) return true;
+  const err = e as { name?: unknown; unsent?: unknown } | null;
+  return err?.name === "RemoteError" && err.unsent === true;
+}
+
+function register(id: number, entry: DesktopListener): Promise<void> {
+  const via = remote;
+  const generation = linkGeneration;
+  return via<number>("plugin:event|listen", entry.args).then((remoteId) => {
+    if (generation === linkGeneration && desktopListeners.get(id) === entry) {
+      entry.remoteId = remoteId;
+      return;
+    }
+    // Unlistened or relinked meanwhile: this desktop listener serves nobody.
+    via("plugin:event|unlisten", {
+      event: entry.args.event,
+      eventId: remoteId,
+    }).catch(() => {});
+  });
+}
+
+function listenOnDesktop(args: DesktopListener["args"]): Promise<number> {
+  const id = nextListenerId++;
+  const entry: DesktopListener = { args, remoteId: null };
+  desktopListeners.set(id, entry);
+  if (remote === disconnected) return Promise.resolve(id);
+  return register(id, entry).then(
+    () => id,
+    (e: unknown) => {
+      // A link the desktop ended by breaking the protocol is redialled like a
+      // dropped one, and the next link's re-registration answers this listen.
+      if (isLinkFailure(e)) return id;
+      desktopListeners.delete(id);
+      throw e;
+    },
+  );
+}
+
+function unlistenOnDesktop(
+  cmd: string,
+  args: InvokeArgs & { eventId?: unknown },
+): Promise<void> {
+  const entry =
+    typeof args.eventId === "number"
+      ? desktopListeners.get(args.eventId)
+      : undefined;
+  if (entry === undefined) return remote<void>(cmd, args);
+  desktopListeners.delete(args.eventId as number);
+  // Not yet on this link: an in-flight registration unlistens itself.
+  if (entry.remoteId === null) return Promise.resolve();
+  return remote<void>(cmd, { ...args, eventId: entry.remoteId });
+}
+
+/**
+ * Installs the paired-link invoker; `null` returns to refusing every desktop
+ * command. Every desktop listener is registered again on a new link.
+ */
 export function setRemoteInvoker(invoker: Invoker | null): void {
   remote = invoker ?? disconnected;
+  linkGeneration++;
+  for (const entry of desktopListeners.values()) entry.remoteId = null;
+  if (invoker === null) return;
+  for (const [id, entry] of desktopListeners) {
+    register(id, entry).catch((e: unknown) => {
+      if (isLinkFailure(e)) return;
+      desktopListeners.delete(id);
+      console.error(
+        `desktop listener for ${entry.args.event} was refused on the new link`,
+        e,
+      );
+    });
+  }
+}
+
+/** Forgets every desktop listener, as a fresh page starts. */
+export function forgetDesktopListeners(): void {
+  desktopListeners.clear();
 }
 
 /** A desktop command the phone must never send, whatever reaches for it. */
@@ -95,9 +212,12 @@ export class PhoneRefused extends Error {
   }
 }
 
-// The desktop entry's boot reap: from the phone it would end every desktop terminal.
+// The desktop page's own reload lifecycle: from the phone each would cut or end
+// the desktop's terminals.
 const NEVER_SENT = new Map([
-  ["pty_close_all", "it closes every terminal on the desktop"],
+  ["pty_detach_all", "it cuts every desktop terminal off its window"],
+  ["pty_reap_unclaimed", "it closes desktop terminals"],
+  ["pty_reattach", "it takes a desktop terminal from its window"],
 ]);
 // Hylla's AI runs as harness agents; the API chat's keys and streams never cross the phone link.
 const NEVER_SENT_PREFIXES = [
@@ -120,5 +240,12 @@ export function route<T>(
 ): Promise<T> {
   const why = refusal(cmd);
   if (why !== undefined) return Promise.reject(new PhoneRefused(cmd, why));
-  return (isPhoneLocal(cmd, args) ? local : remote)<T>(cmd, args, options);
+  if (isPhoneLocal(cmd, args)) return local<T>(cmd, args, options);
+  if (cmd === "plugin:event|listen") {
+    return listenOnDesktop(args as DesktopListener["args"]) as Promise<T>;
+  }
+  if (cmd === "plugin:event|unlisten") {
+    return unlistenOnDesktop(cmd, args as InvokeArgs) as Promise<T>;
+  }
+  return remote<T>(cmd, args, options);
 }

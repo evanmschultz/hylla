@@ -16,12 +16,28 @@ import {
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 
 /** Opens a fresh link to a desktop session; absent where no desktop is paired. */
-export type ReattachDesktopSession = (sessionId: number) => RemoteTarget | null;
+export type ReattachDesktopSession = (
+  sessionId: number,
+  shellPid?: number,
+) => RemoteTarget | null;
 
 const FEATURE_TITLE: Record<FeatureKind, string> = VIEW_NAME;
 
+/** The shell a leaf is bound to now, or null. */
+export type PtyOf = (leafId: number) => number | null;
+
 export type SerializedNode =
-  | { kind: "leaf"; cwd?: string; active?: boolean }
+  /**
+   * `pty` lets a reload find the leaf's running shell; a relaunch finds none.
+   * `launch` is the user's command for the new shell a relaunch gives it.
+   */
+  | {
+      kind: "leaf";
+      cwd?: string;
+      active?: boolean;
+      pty?: number;
+      launch?: string;
+    }
   | { kind: "split"; dir: SplitDir; children: SerializedNode[] };
 
 export type SerializedTab =
@@ -35,8 +51,16 @@ export type SerializedTab =
   | { kind: "preview"; url: string }
   | { kind: "markdown"; path: string }
   | { kind: "feature"; feature: FeatureKind }
-  /** Only the session id: the link it rode is gone after a relaunch. */
-  | { kind: "desktop-session"; sessionId: number; customTitle?: string };
+  /**
+   * The session id and the shell behind it: the link it rode is gone after a
+   * relaunch, and the desktop reuses ids across its own relaunches.
+   */
+  | {
+      kind: "desktop-session";
+      sessionId: number;
+      shellPid?: number;
+      customTitle?: string;
+    };
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -51,18 +75,26 @@ function titleFromUrl(url: string): string {
   }
 }
 
-function serializeNode(node: PaneNode, activeLeafId: number): SerializedNode {
+function serializeNode(
+  node: PaneNode,
+  activeLeafId: number,
+  ptyOf: PtyOf,
+): SerializedNode {
   if (isLeaf(node)) {
+    // A leaf not yet shown still holds the shell it was restored with.
+    const pty = ptyOf(node.id) ?? node.pty;
     return {
       kind: "leaf",
       ...(node.cwd !== undefined && { cwd: node.cwd }),
       ...(node.id === activeLeafId && { active: true }),
+      ...(pty !== undefined && { pty }),
+      ...(node.launch !== undefined && { launch: node.launch }),
     };
   }
   return {
     kind: "split",
     dir: node.dir,
-    children: node.children.map((c) => serializeNode(c, activeLeafId)),
+    children: node.children.map((c) => serializeNode(c, activeLeafId, ptyOf)),
   };
 }
 
@@ -81,7 +113,7 @@ export function isSerializableTab(tab: Tab): boolean {
   }
 }
 
-function serializeTab(tab: Tab): SerializedTab | null {
+function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
   if (!isSerializableTab(tab)) return null;
   switch (tab.kind) {
     case "terminal":
@@ -90,6 +122,9 @@ function serializeTab(tab: Tab): SerializedTab | null {
         return {
           kind: "desktop-session",
           sessionId: tab.remote.sessionId,
+          ...(tab.remote.shellPid !== undefined && {
+            shellPid: tab.remote.shellPid,
+          }),
           ...(tab.customTitle !== undefined && {
             customTitle: tab.customTitle,
           }),
@@ -97,7 +132,7 @@ function serializeTab(tab: Tab): SerializedTab | null {
       }
       return {
         kind: "terminal",
-        tree: serializeNode(tab.paneTree, tab.activeLeafId),
+        tree: serializeNode(tab.paneTree, tab.activeLeafId, ptyOf),
         ...(tab.blocks && { blocks: true }),
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
       };
@@ -115,10 +150,13 @@ function serializeTab(tab: Tab): SerializedTab | null {
   }
 }
 
-export function serializeTabs(tabs: Tab[]): SerializedTab[] {
+export function serializeTabs(
+  tabs: Tab[],
+  ptyOf: PtyOf = () => null,
+): SerializedTab[] {
   const out: SerializedTab[] = [];
   for (const tab of tabs) {
-    const s = serializeTab(tab);
+    const s = serializeTab(tab, ptyOf);
     if (s) out.push(s);
   }
   return out;
@@ -142,6 +180,10 @@ function hydrateNode(
       kind: "leaf",
       id,
       ...(node.cwd !== undefined && { cwd: node.cwd }),
+      ...(typeof node.pty === "number" && { pty: node.pty }),
+      // Kept as stored, whatever it holds: the shell refuses a bad one out loud
+      // (useTerminalSession), where dropping it here would lose it silently.
+      ...(node.launch !== undefined && { launch: node.launch }),
     };
   }
   const children = node.children.map((c) => hydrateNode(c, allocId, acc));
@@ -177,7 +219,10 @@ function hydrateTab(
   switch (s.kind) {
     case "desktop-session": {
       if (typeof s.sessionId !== "number") return null;
-      const remote = reattach?.(s.sessionId);
+      const remote = reattach?.(
+        s.sessionId,
+        typeof s.shellPid === "number" ? s.shellPid : undefined,
+      );
       if (!remote) return null;
       const leafId = allocId();
       const title = s.customTitle ?? `desktop ${s.sessionId}`;

@@ -71,6 +71,7 @@ import {
   ThemeMutationSerialQueue,
   TransactionError,
 } from "./ThemesSection";
+import { LEGACY_THEME_FILE_EXT } from "@/modules/theme/themeFileExt";
 
 function sliderAttributes(markup: string): string {
   return markup.match(/<span\b([^>]*\brole="slider"[^>]*)>/)?.[1] ?? "";
@@ -274,9 +275,11 @@ describe("file import bounds", () => {
     ).toThrow("exceeds the 2 MiB");
   });
 
-  it("reads dropped .hylla-theme and legacy .terax-theme files as JSON", () => {
+  it("reads dropped current and legacy theme files as JSON", () => {
     expect(inferredMimeType("mine.hylla-theme")).toBe("application/json");
-    expect(inferredMimeType("old.terax-theme")).toBe("application/json");
+    expect(inferredMimeType(`old${LEGACY_THEME_FILE_EXT}`)).toBe(
+      "application/json",
+    );
   });
 
   it("accepts only one bounded background image per transaction", () => {

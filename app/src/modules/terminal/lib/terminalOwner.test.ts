@@ -232,4 +232,37 @@ describe("the ownership cursor", () => {
       ["terminal_take", { id: PTY }],
     ]);
   });
+
+  /** An owner event lost to a dropped link must not leave the blur up. */
+  it("draws the take's own answer, with no owner event", async () => {
+    phoneBuild = true;
+    const { seen, stop, owner } = await watching();
+    owner.rememberMyConnection(7);
+    emit({ payload: word(null) });
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "terminal_take" ? word(7) : null,
+    );
+
+    await owner.takeTerminal(PTY);
+
+    expect(drawn(seen)).toEqual({ held: "me" });
+    stop();
+  });
+
+  it("reads the owner again when the link comes back", async () => {
+    phoneBuild = true;
+    const { seen, stop, owner } = await watching();
+    const link = await import("@/lib/remote/linkStatus");
+    owner.rememberMyConnection(7);
+    emit({ payload: word(null) });
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "terminal_owner" ? word(7) : null,
+    );
+
+    link.setLinkStatus("lost");
+    link.setLinkStatus("live");
+
+    await vi.waitFor(() => expect(drawn(seen)).toEqual({ held: "me" }));
+    stop();
+  });
 });

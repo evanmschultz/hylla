@@ -8,19 +8,16 @@ const disk = vi.hoisted(() => ({
   }) => void)[],
 }));
 
-vi.mock("@tauri-apps/plugin-store", () => ({
-  LazyStore: class {
+vi.mock("@/lib/appStore", () => ({
+  appStore: () => ({
     async set(key: string, value: unknown) {
       disk.written.push([key, value]);
-    }
-    async save() {}
+    },
+    async save() {},
     async entries() {
       return disk.entries;
-    }
-    async onChange() {
-      return () => {};
-    }
-  },
+    },
+  }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   emit: async () => {},

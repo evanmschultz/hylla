@@ -17,6 +17,13 @@
       "Bash(git push -f:*)",
       "Bash(git push --force-with-lease:*)",
       "Bash(git reset --hard:*)",
+      "Bash(lldb:*)",
+      "Bash(xcrun lldb:*)",
+      "Bash(gdb:*)",
+      "Bash(rust-lldb:*)",
+      "Bash(rust-gdb:*)",
+      "Bash(*/lldb:*)",
+      "Bash(*/debugserver:*)",
       "DesignSync",
       "NotebookEdit",
       "PushNotification",
@@ -27,8 +34,29 @@
   "hooks": {
     "PreToolUse": [
       {
+        "matcher": "mcp__hylla_board__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/board_write_guard.py\""
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/secret_guard.py\""
+          },
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/board_write_guard.py\""
+          },
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/lane_mint_guard.py\""
+          },
           {
             "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent_gate.py\""
@@ -36,10 +64,6 @@
           {
             "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/commit_fmt_guard.py\""
-          },
-          {
-            "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/cascade_records_guard.py\""
           },
           {
             "type": "command",

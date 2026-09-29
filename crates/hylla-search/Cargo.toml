@@ -11,19 +11,23 @@ authors.workspace = true
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
+# Topological community detection over the weighted projection (DL-309).
+mapeq = { path = "../mapeq" }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
+# Parses the shipped community edge-weight definition.
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 # corpus-concept sentinel single-source (U2); dev-only — fixtures mint via the canonical fn
 hylla-concept = { path = "../hylla-concept" }
+# Their edge labels are read by the shipped community-weight coverage test.
+hylla-checks = { path = "../hylla-checks" }
+hylla-deps = { path = "../hylla-deps" }
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 hylla-test-support = { path = "../hylla-test-support" }
-tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 
 [lints]

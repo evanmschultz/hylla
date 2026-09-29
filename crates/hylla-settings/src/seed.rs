@@ -118,6 +118,68 @@ pub(crate) async fn update_record(
     Ok(())
 }
 
+/// Records `key` of `set` as holding the shipped body `hash`, whether or not it was seeded
+/// before, so every later seed reads the row as unedited and moves it with the next release.
+pub(crate) async fn record_shipped(
+    tx: &Transaction,
+    set: &str,
+    key: &str,
+    hash: &str,
+    now: &str,
+) -> Result<(), SettingsError> {
+    match seed_record(tx, set, key).await? {
+        Some(_) => update_record(tx, set, key, hash, now).await,
+        None => insert_record(tx, set, key, Some(hash), now).await,
+    }
+}
+
+/// The one name a seeded row goes by in a seed report, a WARN line, a review and a reset.
+pub fn shipped_row_id(set: &str, key: &str) -> String {
+    format!("{set}/{key}")
+}
+
+/// The line every host logs at WARN for a row kept as the user's edit: what happened, then the
+/// two commands that act on it, so no host words it differently.
+pub fn kept_edit_warning(id: &str) -> String {
+    format!(
+        "{id} keeps your edit; this release ships a different default. \
+         Compare: `hylla settings review`. Take the default: `hylla settings reset {id}`"
+    )
+}
+
+/// One seeded row whose stored body is not the body this release ships.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ShippedDifference {
+    /// `<set>/<key>`, as [`shipped_row_id`] spells it.
+    pub id: String,
+    /// The table the row lives in.
+    pub set: String,
+    /// The row's key within `set`.
+    pub key: String,
+    /// What the row holds now. A row no declaration admits reads as
+    /// `{"unreadable": <reason>}`, so one bad row cannot hide the rest.
+    pub yours: Json,
+    /// What this release ships for the row.
+    pub shipped: Json,
+}
+
+impl ShippedDifference {
+    pub(crate) fn new(set: &str, key: &str, yours: Json, shipped: Json) -> Self {
+        Self {
+            id: shipped_row_id(set, key),
+            set: set.to_owned(),
+            key: key.to_owned(),
+            yours,
+            shipped,
+        }
+    }
+}
+
+/// The stored side of a difference for a row that failed to read.
+pub(crate) fn unreadable(e: &SettingsError) -> Json {
+    serde_json::json!({ "unreadable": e.to_string() })
+}
+
 /// What the dpkg conffile rule decided for one shipped key. The caller writes the row; the
 /// record is already written by [`conffile_verdict`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +260,11 @@ pub struct ShippedSeedReport {
 }
 
 impl ShippedSeedReport {
+    /// Rows written: inserted plus moved to a newer shipped body.
+    pub fn written(&self) -> usize {
+        self.inserted.len() + self.updated.len()
+    }
+
     /// Files `key` under `verdict`.
     pub(crate) fn note(&mut self, key: String, verdict: Conffile) {
         match verdict {

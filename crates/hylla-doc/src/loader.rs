@@ -125,6 +125,7 @@ pub trait DocLoader {
 /// `pdfium-render` 0.9.2.
 pub struct PdfiumDocLoader {
     pdfium: Pdfium,
+    caps: PdfGateCaps,
 }
 
 impl PdfiumDocLoader {
@@ -136,7 +137,8 @@ impl PdfiumDocLoader {
     /// Takes an explicit `lib_dir` rather than reading an environment
     /// variable itself — `hylla-config` is the sole reader of `std::env`
     /// in this workspace; a caller (or a test) resolves the directory and
-    /// passes it in.
+    /// passes it in. `caps` are the operator's declared gate caps
+    /// ([`PdfGateCaps::from_declared`]); every load is screened under them.
     ///
     /// `Pdfium::new` sets a process-global `OnceCell`, so this succeeds at most
     /// once per process: on a second call `Pdfium::bind_to_library` sees the
@@ -152,12 +154,19 @@ impl PdfiumDocLoader {
     /// `lib_dir` (typically `PdfiumError::LoadLibraryError`), or if this
     /// process already bound the library. See
     /// [`PDFIUM_MAC_ARM64_DOWNLOAD_URL`] for where to fetch the library.
-    pub fn bind_at(lib_dir: &Utf8Path) -> Result<Self, DocLoadError> {
+    pub fn bind_at(lib_dir: &Utf8Path, caps: PdfGateCaps) -> Result<Self, DocLoadError> {
         let library_path = Pdfium::pdfium_platform_library_name_at_path(lib_dir.as_std_path());
         let bindings = Pdfium::bind_to_library(library_path)?;
         Ok(Self {
             pdfium: Pdfium::new(bindings),
+            caps,
         })
+    }
+
+    /// The gate caps every load is screened under.
+    #[must_use]
+    pub fn caps(&self) -> &PdfGateCaps {
+        &self.caps
     }
 }
 
@@ -182,7 +191,7 @@ impl DocLoader for PdfiumDocLoader {
         // + text are collected as owned `Vec<u8>`/`String` first, and only THEN
         // (after the document is dropped) do the per-page blob-store `.await`s run.
         let config = render_config();
-        let screened = screen_then_parse(bytes, &PdfGateCaps::default(), blobs, |b| {
+        let screened = screen_then_parse(bytes, &self.caps, blobs, |b| {
             self.pdfium.load_pdf_from_byte_vec(b, None)
         })
         .await?;
@@ -336,7 +345,8 @@ pub(crate) mod tests {
             }
         };
         Some(LOADER.get_or_init(|| {
-            PdfiumDocLoader::bind_at(&lib_dir).expect("bind native pdfium library")
+            PdfiumDocLoader::bind_at(&lib_dir, crate::gate::shipped_caps())
+                .expect("bind native pdfium library")
         }))
     }
 

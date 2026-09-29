@@ -1,5 +1,9 @@
 import type { Tab } from "@/modules/tabs";
-import { useCallback, useEffect, useRef } from "react";
+import {
+  ptyIdForLeaf,
+  subscribeAnyPtyId,
+} from "@/modules/terminal/lib/useTerminalSession";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isSerializableTab, serializeTabs } from "./serialize";
 import { saveState } from "./store";
 import { useSpaces } from "./useSpaces";
@@ -48,7 +52,7 @@ export function useSpacePersistence({
     }
 
     for (const [spaceId, group] of groups) {
-      const serialized = serializeTabs(group);
+      const serialized = serializeTabs(group, ptyIdForLeaf);
       const prev = last.current.get(spaceId);
       let activeTabIndex = prev?.activeTabIndex ?? 0;
       if (spaceId === snap.activeSpaceId) {
@@ -70,8 +74,13 @@ export function useSpacePersistence({
     }
   }, []);
 
+  // A leaf binding a shell changes no tab, yet a reload needs it saved.
+  const [bindings, setBindings] = useState(0);
+  useEffect(() => subscribeAnyPtyId(() => setBindings((n) => n + 1)), []);
+
   useEffect(() => {
     if (!enabled) return;
+    void bindings;
     const snap: Snapshot = { tabs, activeId, activeSpaceId };
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
@@ -81,7 +90,7 @@ export function useSpacePersistence({
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [tabs, activeId, activeSpaceId, enabled, flush]);
+  }, [tabs, activeId, activeSpaceId, enabled, flush, bindings]);
 
   useEffect(() => {
     if (!enabled) return;

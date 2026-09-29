@@ -51,7 +51,12 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
   for (const selector of selectors) builder = builder.include(selector);
   const a11y = await builder.analyze();
   expect(
-    a11y.violations.map((v) => `${v.id}: ${v.help}`),
+    a11y.violations.map(
+      (v) =>
+        `${v.id}: ${v.help} :: ${v.nodes
+          .map((n) => `${n.target.join(" ")} -> ${n.failureSummary}`)
+          .join(" | ")}`,
+    ),
     `no axe violation in ${selectors.join(", ")}`,
   ).toEqual([]);
 }
@@ -59,11 +64,11 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
 const FORM = '[aria-label="Ingest a repository"]';
 
 test.describe("ingest refuses what it cannot parse", () => {
-  // Made and removed per worker, beside the hooks that trust and untrust it:
-  // a module-level tree would outlive its own removal within one worker.
+  // Made and removed per worker: a module-level tree would outlive its own
+  // removal within one worker.
   let juliaRepo: StandaloneRepo;
 
-  test.beforeAll(async ({ request }) => {
+  test.beforeAll(() => {
     juliaRepo = makeStandaloneRepo("ingest-refuse-julia");
     writeFileSync(join(juliaRepo.path, "solver.jl"), "solve(x) = x + 1\n");
     // Left out before routing, so named rather than parsed.
@@ -75,18 +80,9 @@ test.describe("ingest refuses what it cannot parse", () => {
       join(juliaRepo.path, "Cargo.lock"),
       'version = 3\n\n[[package]]\nname = "hylla_e2e_ingest_refuse_julia"\nversion = "0.1.0"\n',
     );
-    const seed = await request.post(`http://${BACKEND}/trust_set`, {
-      data: { path: juliaRepo.path, kind: "repo", decision: "trusted" },
-    });
-    expect(seed.ok(), `trust seed failed: ${seed.status()}`).toBe(true);
   });
 
-  test.afterAll(async ({ request }) => {
-    await request
-      .post(`http://${BACKEND}/trust_set`, {
-        data: { path: juliaRepo.path, kind: "repo", decision: "denied" },
-      })
-      .catch(() => undefined);
+  test.afterAll(() => {
     juliaRepo.remove();
   });
 
@@ -182,6 +178,10 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(alert.getByTestId("ingest-error-heading")).toHaveText([
       "Not read: 2 files.",
       "Read another way: 1 file.",
+    ]);
+    // The plain-text opt-in (DL-386) heads nothing, so it is a plain line.
+    await expect(alert.getByTestId("ingest-error-line")).toHaveText([
+      "Or split the unsupported text files as plain text, a weaker result: declare plain_text on this call.",
     ]);
     await expect(alert.locator("li", { hasText: /^Not read/ })).toHaveCount(0);
     await expect(

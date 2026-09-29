@@ -480,6 +480,7 @@ mod tests {
             initialization_options: None,
             experimental_capabilities: None,
             ready_failures: Vec::new(),
+            ready_signals: Vec::new(),
             stderr_tail_bytes: 16 * 1024,
         }
     }

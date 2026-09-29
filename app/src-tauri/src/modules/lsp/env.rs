@@ -45,44 +45,76 @@ pub fn resolve_binary(command: &str) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn capture_login_env() -> Option<HashMap<String, String>> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let mut cmd = std::process::Command::new(&shell);
+    cmd.args(["-l", "-c", "/usr/bin/env -0"]);
+    parse_env0(&capture_stdout(&mut cmd, None)?)
+}
+
+/// What `cmd` prints up to its end, or up to and including `until` when given, or `None` when it
+/// cannot start or outlives the timeout: a shell whose startup files wait on something must not
+/// hang whoever asked. `until` ends the read without waiting for the pipe to close, because a
+/// background job an interactive shell's startup files launch keeps it open for its whole life.
+#[cfg(unix)]
+pub(crate) fn capture_stdout(
+    cmd: &mut std::process::Command,
+    until: Option<&'static [u8]>,
+) -> Option<Vec<u8>> {
     use shared_child::SharedChild;
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::mpsc;
     use std::sync::Arc;
 
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut cmd = Command::new(&shell);
-    cmd.args(["-l", "-c", "/usr/bin/env -0"])
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let child = Arc::new(SharedChild::spawn(&mut cmd).ok()?);
+    let child = Arc::new(SharedChild::spawn(cmd).ok()?);
     let mut stdout = child.take_stdout()?;
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
-        .name("terax-lsp-env-capture".into())
+        .name("hylla-lsp-env-capture".into())
         .spawn(move || {
             let mut buf = Vec::with_capacity(8 * 1024);
-            let _ = stdout.read_to_end(&mut buf);
+            let mut chunk = [0u8; 8 * 1024];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+                if until.is_some_and(|end| buf.windows(end.len()).any(|w| w == end)) {
+                    break;
+                }
+            }
             let _ = tx.send(buf);
         })
         .ok()?;
 
     let bytes = match rx.recv_timeout(CAPTURE_TIMEOUT) {
         Ok(b) => {
+            if until.is_some() {
+                // WHY: the shell may still be running its logout files; what was asked is read.
+                let _ = child.kill();
+            }
             let _ = child.wait();
             b
         }
         Err(_) => {
-            log::warn!("lsp: login shell env capture timed out after {CAPTURE_TIMEOUT:?}");
+            log::warn!("shell env capture timed out after {CAPTURE_TIMEOUT:?}");
             let _ = child.kill();
             let _ = child.wait();
             return None;
         }
     };
+    Some(bytes)
+}
 
+/// `env -0` output as a map; `None` when it holds no variable.
+#[cfg(unix)]
+pub(crate) fn parse_env0(bytes: &[u8]) -> Option<HashMap<String, String>> {
     let env: HashMap<String, String> = bytes
         .split(|&b| b == 0)
         .filter(|chunk| !chunk.is_empty())
@@ -115,6 +147,6 @@ mod tests {
     fn resolve_binary_rejects_empty_and_missing() {
         assert!(resolve_binary("").is_none());
         assert!(resolve_binary("   ").is_none());
-        assert!(resolve_binary("terax-definitely-not-a-real-binary").is_none());
+        assert!(resolve_binary("hylla-definitely-not-a-real-binary").is_none());
     }
 }

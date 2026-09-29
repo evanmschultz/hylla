@@ -1364,7 +1364,7 @@ mod working_band_isolation {
             id: node.core.id.to_string(),
             artifact_id: art().artifact_id.to_string(),
             branch: art().branch.to_string(),
-            version_pin: pin.into(),
+            version_pin: Some(pin.into()),
             version_range: None,
         }
     }
@@ -1444,7 +1444,7 @@ mod working_band_isolation {
             .resolve_authority(
                 art().artifact_id.to_string(),
                 art().branch.to_string(),
-                &pin,
+                Some(&pin),
                 None,
             )
             .await
@@ -1467,7 +1467,7 @@ mod working_band_isolation {
             .resolve_authority(
                 art().artifact_id.to_string(),
                 art().branch.to_string(),
-                "snapshot:7",
+                Some("snapshot:7"),
                 None,
             )
             .await

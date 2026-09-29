@@ -155,7 +155,15 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_graph_nav",
-        summary: "Multi-hop, cross-artifact graph navigation with scope tunneling.",
+        summary: "One-call multi-hop neighbourhood: nodes and the edges between them, by direction and edge kind, with scope tunneling.",
+        category: ToolCategory::Read,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_query",
+        summary: "One query mixing keyword, vector and graph parts under declared weights; every part returned, every cut reported.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -273,6 +281,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Orch-only: reads the declared enrichment claim policy; absent means claims refuse.",
         category: ToolCategory::Settings,
         mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_query_get",
+        summary: "Orch-only: lists every hylla_query weight and bound, shipped default or changed.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_query_set",
+        summary: "Orch-only: declares or resets one hylla_query weight or bound, refusing an out-of-domain value.",
+        category: ToolCategory::Settings,
+        mutating: true,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -555,7 +579,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -567,7 +591,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // is no delete.
     ToolSpec {
         wire_name: "hylla_card_move",
-        summary: "Orch-only: moves a board card to a declared column. Refuses an undeclared column.",
+        summary: "Orch-only: moves a board card to a declared column. Refuses an undeclared column. Entering a column declared needs_human makes the card ask the developer, once while that question is open.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -595,6 +619,25 @@ pub const REGISTRY: &[ToolSpec] = &[
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Batches do each item's single-tool work under that tool's checks. The
+    // board batch carries board-state writes, so it is `Sm` like them; the card
+    // batch writes only onto the pinned card as the pinned agent, so it is `Wc`.
+    ToolSpec {
+        wire_name: "hylla_board_batch",
+        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_batch",
+        summary: "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
         planned: false,
     },
     ToolSpec {
@@ -818,9 +861,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   ingested source. Ingest only trusted code. \
                   Every call names artifact_type and prompt_profile. A file Hylla cannot \
                   parse refuses the whole ingest before any write; leave it out with ignore. \
-                  Hylla does not check language project-config files such as tsconfig.json: \
-                  a malformed one neither fails this call nor appears in its result, and the \
-                  language server's own complaint about it is not relayed.",
+                  Mode structural writes NO embeddings and NO summaries: vector search \
+                  cannot find its nodes, and every node and the artifact say \
+                  structural_only: true. Hylla does not check language project-config files \
+                  such as tsconfig.json: a malformed one neither fails this call nor appears in \
+                  its result, and the language server's own complaint about it is not relayed.",
         category: ToolCategory::Ingest,
         mutating: true,
         authority: AuthorityClass::P,
@@ -1048,6 +1093,8 @@ mod tests {
             "hylla_settings_model_list",
             "hylla_settings_enrichment_claim_policy_set",
             "hylla_settings_enrichment_claim_policy_get",
+            "hylla_settings_query_get",
+            "hylla_settings_query_set",
             "hylla_admin_prompt_upsert",
             "hylla_admin_prompt_get",
             "hylla_admin_prompt_list",
@@ -1082,6 +1129,7 @@ mod tests {
             "hylla_card_archive",
             "hylla_card_unarchive",
             "hylla_question_ask",
+            "hylla_board_batch",
             "hylla_question_answer",
             "hylla_workflow_run",
             "hylla_workflow_resume",
@@ -1133,10 +1181,14 @@ mod tests {
             .filter(|t| t.authority == AuthorityClass::Wc && !t.planned)
             .map(|t| t.wire_name)
             .collect();
-        let expected: std::collections::BTreeSet<&str> =
-            ["hylla_card_comment", "hylla_card_ask", "hylla_card_outcome"]
-                .into_iter()
-                .collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "hylla_card_comment",
+            "hylla_card_ask",
+            "hylla_card_outcome",
+            "hylla_card_batch",
+        ]
+        .into_iter()
+        .collect();
         assert_eq!(wc, expected, "Wc card-write surface drifted");
     }
 
@@ -1169,6 +1221,7 @@ mod tests {
             ("hylla_search", R),
             ("hylla_node_full", R),
             ("hylla_graph_nav", R),
+            ("hylla_query", R),
             ("hylla_imports_find", R),
             ("hylla_god_nodes", R),
             ("hylla_shortest_path", R),
@@ -1182,6 +1235,8 @@ mod tests {
             ("hylla_settings_model_list", Sm),
             ("hylla_settings_enrichment_claim_policy_set", Sm),
             ("hylla_settings_enrichment_claim_policy_get", Sm),
+            ("hylla_settings_query_get", Sm),
+            ("hylla_settings_query_set", Sm),
             ("hylla_admin_prompt_upsert", Sm),
             ("hylla_admin_prompt_get", Sm),
             ("hylla_admin_prompt_list", Sm),
@@ -1220,6 +1275,8 @@ mod tests {
             ("hylla_card_archive", Sm),
             ("hylla_card_unarchive", Sm),
             ("hylla_question_ask", Sm),
+            ("hylla_board_batch", Sm),
+            ("hylla_card_batch", Wc),
             ("hylla_question_answer", Sm),
             ("hylla_workflow_run", Sm),
             ("hylla_workflow_resume", Sm),

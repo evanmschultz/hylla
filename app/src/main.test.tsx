@@ -8,14 +8,19 @@ import "./styles/globals.css";
 import "@/lib/pageMenuGuard";
 import "@/lib/platform";
 
-const seen = vi.hoisted(() => ({ menuBlockedAtReap: null as boolean | null }));
+const seen = vi.hoisted(() => ({
+  menuBlockedAtDetach: null as boolean | null,
+  calls: [] as string[],
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
-    if (cmd === "pty_close_all") {
-      seen.menuBlockedAtReap = !document.body.dispatchEvent(
+    seen.calls.push(cmd);
+    if (cmd === "pty_detach_all") {
+      seen.menuBlockedAtDetach = !document.body.dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
       );
+      return [4, 7];
     }
     return null;
   }),
@@ -29,15 +34,20 @@ vi.mock("react-dom/client", () => ({
   default: { createRoot: () => ({ render: () => {} }) },
 }));
 
-// The main window's entry is the only one that reaps shells on load.
-it("the main entry blocks the page menu before it reaps shells", async () => {
+// The main window's entry is the only one that owns desktop shells on load.
+it("a load detaches live shells for reattach and never kills them", async () => {
   const root = document.createElement("div");
   root.id = "root";
   document.body.append(root);
 
   await import("@/main");
+  const { liveAtBoot } = await import("@/modules/terminal/lib/reattach");
 
-  expect(seen.menuBlockedAtReap).toBe(true);
+  expect(seen.calls).toContain("pty_detach_all");
+  expect(seen.calls).not.toContain("pty_reap_unclaimed");
+  expect(seen.calls).not.toContain("pty_close");
+  expect([...liveAtBoot()]).toEqual([4, 7]);
+  expect(seen.menuBlockedAtDetach).toBe(true);
   const deep = document.createElement("span");
   root.append(deep);
   expect(

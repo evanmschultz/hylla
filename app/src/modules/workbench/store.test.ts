@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
 import type { HyllaClient, WorkbenchLayout } from "@/lib/hylla";
+import {
+  LEGACY_SIDEBAR_LAYOUT_KEY,
+  LEGACY_SIDEBAR_WIDTH_KEY,
+} from "@/modules/sidebar/layout";
 import type { SidebarLayout } from "@/modules/sidebar/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TABS_VIEW } from "./mainViews";
@@ -148,8 +152,8 @@ describe("workbench store", () => {
   });
 
   it("imports the old localStorage layout once, removing it only after the row is saved", async () => {
-    window.localStorage.setItem("terax.sidebar.width", "300");
-    window.localStorage.setItem("terax.sidebar.layout", "{}");
+    window.localStorage.setItem(LEGACY_SIDEBAR_WIDTH_KEY.primary, "300");
+    window.localStorage.setItem(LEGACY_SIDEBAR_LAYOUT_KEY, "{}");
     const s = await load();
     const { client, set } = fakeClient();
     await s.initWorkbench({ persist: true, client });
@@ -158,15 +162,17 @@ describe("workbench store", () => {
 
     await s.importLegacyLayout();
     expect(set).toHaveBeenCalledTimes(1);
-    expect(window.localStorage.getItem("terax.sidebar.width")).toBeNull();
-    expect(window.localStorage.getItem("terax.sidebar.layout")).toBeNull();
+    expect(
+      window.localStorage.getItem(LEGACY_SIDEBAR_WIDTH_KEY.primary),
+    ).toBeNull();
+    expect(window.localStorage.getItem(LEGACY_SIDEBAR_LAYOUT_KEY)).toBeNull();
 
     await s.importLegacyLayout();
     expect(set).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the old keys when the import cannot be saved", async () => {
-    window.localStorage.setItem("terax.sidebar.width", "300");
+    window.localStorage.setItem(LEGACY_SIDEBAR_WIDTH_KEY.primary, "300");
     const s = await load();
     const { client } = fakeClient({
       uiLayoutSet: vi.fn(async () => {
@@ -176,18 +182,69 @@ describe("workbench store", () => {
     await s.initWorkbench({ persist: true, client });
     s.seedSidebar(SIDEBAR);
     await s.importLegacyLayout();
-    expect(window.localStorage.getItem("terax.sidebar.width")).toBe("300");
+    expect(window.localStorage.getItem(LEGACY_SIDEBAR_WIDTH_KEY.primary)).toBe(
+      "300",
+    );
     expect(toastError).toHaveBeenCalledWith("Layout not saved", {
       description: "locked",
     });
   });
 
   it("a saved row wins: nothing is imported over it", async () => {
-    window.localStorage.setItem("terax.sidebar.width", "300");
+    window.localStorage.setItem(LEGACY_SIDEBAR_WIDTH_KEY.primary, "300");
     const s = await load();
     const { client } = fakeClient({ uiLayoutGet: vi.fn(async () => ROW) });
     await s.initWorkbench({ persist: true, client });
     expect(s.workbenchBoot().hadLegacy).toBe(false);
+  });
+
+  it("a panel size read from the row is served and written back with it", async () => {
+    vi.useFakeTimers();
+    const s = await load();
+    const { client, set } = fakeClient({
+      uiLayoutGet: vi.fn(async () => ({
+        ...ROW,
+        sizes: { primary: 300, "kanban.answer.height": 180 },
+      })),
+    });
+    await s.initWorkbench({ persist: true, client });
+    expect(s.uiSize("kanban.answer.height")).toBe(180);
+    expect(s.uiSize("kanban.card-sheet.width")).toBeUndefined();
+
+    // The sheet was never opened this session: its size must survive a
+    // write the sidebar makes.
+    s.seedSidebar(SIDEBAR);
+    s.saveSize("primary", 320);
+    await vi.advanceTimersByTimeAsync(s.SAVE_QUIET_MS);
+    expect(set).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sizes: { primary: 320, "kanban.answer.height": 180 },
+      }),
+    );
+
+    s.saveUiSize("kanban.card-sheet.width", 612.6);
+    await vi.advanceTimersByTimeAsync(s.SAVE_QUIET_MS);
+    expect(set).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sizes: {
+          primary: 320,
+          "kanban.answer.height": 180,
+          "kanban.card-sheet.width": 613,
+        },
+      }),
+    );
+    expect(s.uiSize("kanban.card-sheet.width")).toBe(613);
+  });
+
+  it("where nothing persists, a chosen size still lasts the session", async () => {
+    vi.useFakeTimers();
+    const s = await load();
+    const { client, set } = fakeClient();
+    await s.initWorkbench({ persist: false, client });
+    s.saveUiSize("kanban.answer.height", 200);
+    await vi.advanceTimersByTimeAsync(s.SAVE_QUIET_MS);
+    expect(s.uiSize("kanban.answer.height")).toBe(200);
+    expect(set).not.toHaveBeenCalled();
   });
 
   it("the phone neither reads nor writes a desktop layout", async () => {

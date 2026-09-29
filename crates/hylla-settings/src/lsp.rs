@@ -8,7 +8,8 @@
 //! sentinels. Hylla ships SEEDED, EDITABLE defaults
 //! ([`SettingsDb::seed_default_lsp_servers`], data in `seed/lsp_servers.json`),
 //! never a compiled table: a seeded row is an ordinary row the user may edit or
-//! remove, and re-seeding never overwrites one.
+//! remove. Re-seeding follows the conffile rule: an unedited row takes a newer
+//! shipped body, an edited or removed one is left as the user left it.
 //!
 //! Each `(language)` maps to an [`LspDeclaration`]: ORDERED candidates (the
 //! primary is `command`/`args`/`install_hint`, the rest `fallbacks`), each with
@@ -24,8 +25,12 @@ use libsql::{Row, Value};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::execute_with_lock_retry;
-use crate::seed::{SeedRow, seed_set};
+use crate::seed::{
+    Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
+    record_shipped, shipped_row_id, unreadable,
+};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -55,9 +60,9 @@ pub struct LspServer {
     pub install_hint: Option<String>,
 }
 
-/// One way to launch a language server, how to install it when absent, and the
-/// two `initialize` members that are the server's own rather than a timing
-/// bound.
+/// One way to launch a language server, how to install it when absent, the
+/// `initialize` members that are the server's own rather than a timing bound,
+/// and the status notifications that say whether it has finished loading.
 ///
 /// Per CANDIDATE, not per language: a language's candidates are DIFFERENT
 /// executables — `tsc --lsp` and `typescript-language-server` both serve
@@ -92,6 +97,49 @@ pub struct LspCandidate {
     /// from the start, so such a server needs `false`.
     #[serde(default = "send_process_id_default")]
     pub send_process_id: bool,
+    /// The `capabilities.experimental` member of `initialize`, handed to the
+    /// server VERBATIM; `None` omits it. A server sends its status
+    /// notifications only when asked here, so a ready signal or failure rule on
+    /// such a notification needs its opt-in declared alongside it.
+    #[serde(default)]
+    pub experimental_capabilities: Option<serde_json::Value>,
+    /// Status notifications that mean "done loading". Readiness is not
+    /// probed until the latest of each matches, because a probe alone passes
+    /// while a server is still loading and then answers empty.
+    #[serde(default)]
+    pub ready_signals: Vec<LspReadySignal>,
+    /// Status notifications that mean "not functional and done trying":
+    /// readiness fails at once while the latest one matches.
+    #[serde(default)]
+    pub ready_failures: Vec<LspReadyFailure>,
+}
+
+/// A server status notification whose LATEST params must match `when` before
+/// readiness is probed. The method and shape are the server's own extension,
+/// so Hylla names no server and no method.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspReadySignal {
+    /// The notification method to watch.
+    pub method: String,
+    /// Members the params must carry, compared recursively: an object matches
+    /// when every member named matches; any other value must be equal.
+    pub when: serde_json::Value,
+}
+
+/// A server status notification that, while it is the LATEST and matches
+/// `when`, fails readiness at once with the server's own message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspReadyFailure {
+    /// The notification method to watch.
+    pub method: String,
+    /// Members the params must carry, matched as [`LspReadySignal::when`] is.
+    pub when: serde_json::Value,
+    /// RFC 6901 pointer to the server's message inside the params; `None`
+    /// reports the whole params.
+    #[serde(default)]
+    pub message_pointer: Option<String>,
 }
 
 /// A declaration silent about the pid keeps the wire behaviour every Hylla
@@ -102,7 +150,7 @@ const fn send_process_id_default() -> bool {
 
 impl LspCandidate {
     /// A candidate launched by `command` with `args`, declaring the handshake
-    /// members Hylla has always sent.
+    /// members Hylla has always sent and no status notifications.
     pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             command: command.into(),
@@ -110,6 +158,9 @@ impl LspCandidate {
             install_hint: None,
             initialization_options: None,
             send_process_id: send_process_id_default(),
+            experimental_capabilities: None,
+            ready_signals: Vec::new(),
+            ready_failures: Vec::new(),
         }
     }
 }
@@ -130,6 +181,25 @@ pub enum InvalidLspDeclaration {
     /// spelled `None`, so an empty string can only be a mistake.
     #[error("lsp declaration for `{language}`: candidate {position} has an empty install hint")]
     EmptyInstallHint { language: String, position: usize },
+    /// Candidate `position` declares a ready signal or failure rule with an
+    /// empty method, which no notification can ever carry: a signal would hold
+    /// readiness until its deadline, a rule would never fire.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} watches a status notification \
+         with an empty method"
+    )]
+    EmptyStatusMethod { language: String, position: usize },
+    /// Candidate `position` declares a failure message pointer that is not an
+    /// RFC 6901 pointer, so it could never find the message.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} has message pointer {pointer:?}, \
+         which is not an RFC 6901 pointer (it must be empty or start with `/`)"
+    )]
+    InvalidMessagePointer {
+        language: String,
+        position: usize,
+        pointer: String,
+    },
 }
 
 /// A language's full server declaration: ordered candidates, tried first to
@@ -167,6 +237,25 @@ impl LspDeclaration {
             if c.install_hint.as_deref() == Some("") {
                 return Err(InvalidLspDeclaration::EmptyInstallHint { language, position });
             }
+            let methods = c.ready_signals.iter().map(|s| s.method.as_str());
+            if methods
+                .chain(c.ready_failures.iter().map(|f| f.method.as_str()))
+                .any(str::is_empty)
+            {
+                return Err(InvalidLspDeclaration::EmptyStatusMethod { language, position });
+            }
+            if let Some(pointer) = c
+                .ready_failures
+                .iter()
+                .filter_map(|f| f.message_pointer.as_deref())
+                .find(|p| !p.is_empty() && !p.starts_with('/'))
+            {
+                return Err(InvalidLspDeclaration::InvalidMessagePointer {
+                    language,
+                    position,
+                    pointer: pointer.to_owned(),
+                });
+            }
         }
         Ok(Self {
             language,
@@ -195,6 +284,9 @@ impl LspDeclaration {
 /// the same bytes a reviewer reads — nothing about a server is compiled logic.
 const SEED_LSP_SERVERS: &str = include_str!("../seed/lsp_servers.json");
 
+/// The `shipped_seed_rows` set the shipped declarations are recorded under.
+pub(crate) const LSP_SEED_SET: &str = "lsp_servers";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SeedLsp {
@@ -202,24 +294,97 @@ struct SeedLsp {
     candidates: Vec<LspCandidate>,
     #[serde(default)]
     root_markers: Option<Vec<String>>,
+    /// What earlier releases wrote for this language, so a row still holding
+    /// one is known unedited although no hash was recorded when it was written.
+    #[serde(default)]
+    previously_shipped: Vec<SeedBody>,
+}
+
+/// One earlier shipped body of a language's declaration.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedBody {
+    candidates: Vec<LspCandidate>,
+    #[serde(default)]
+    root_markers: Option<Vec<String>>,
+}
+
+/// A shipped declaration plus the conffile hashes of its earlier bodies.
+struct ShippedLsp {
+    decl: LspDeclaration,
+    previously_shipped: Vec<String>,
 }
 
 /// Parses and validates the shipped seed; a malformed seed is a build defect
 /// surfaced as a typed error, never a partially applied seed.
-fn seed_declarations() -> Result<Vec<LspDeclaration>, SettingsError> {
+fn seed_declarations() -> Result<Vec<ShippedLsp>, SettingsError> {
     let seeds: Vec<SeedLsp> = serde_json::from_str(SEED_LSP_SERVERS)?;
+    let valid = |language: &str, candidates, root_markers| {
+        LspDeclaration::new(language, candidates, root_markers)
+            .map_err(|e| SettingsError::CorruptRow(format!("shipped lsp seed: {e}")))
+    };
     seeds
         .into_iter()
         .map(|s| {
-            LspDeclaration::new(&s.language, s.candidates, s.root_markers)
-                .map_err(|e| SettingsError::CorruptRow(format!("shipped lsp seed: {e}")))
+            let previously_shipped = s
+                .previously_shipped
+                .into_iter()
+                .map(|b| {
+                    canonical_hash(&declared_json(&valid(
+                        &s.language,
+                        b.candidates,
+                        b.root_markers,
+                    )?))
+                })
+                .collect::<Result<Vec<_>, SettingsError>>()?;
+            Ok(ShippedLsp {
+                decl: valid(&s.language, s.candidates, s.root_markers)?,
+                previously_shipped,
+            })
         })
         .collect()
 }
 
+/// The declared body the conffile hash covers: every candidate with every
+/// member, and the root markers — everything but the key and the timestamp.
+fn declared_json(decl: &LspDeclaration) -> serde_json::Value {
+    serde_json::json!({
+        "candidates": decl.candidates,
+        "root_markers": decl.root_markers,
+    })
+}
+
+/// The conffile hash of the stored declaration for `language`, if a row
+/// exists. A row no declaration admits hashes as no shipped body can, so it is
+/// kept as an edit and the read path still refuses it by name; a driver
+/// failure propagates.
+async fn current_declaration_hash(
+    tx: &libsql::Transaction,
+    language: &str,
+) -> Result<Option<String>, SettingsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {DECLARATION_SELECT} FROM lsp_servers WHERE language = ?1"),
+            [Value::Text(language.to_owned())],
+        )
+        .await
+        .seal()?;
+    let Some(row) = rows.next().await.seal()? else {
+        return Ok(None);
+    };
+    match row_to_declaration(&row) {
+        Ok(stored) => Ok(Some(canonical_hash(&declared_json(&stored))?)),
+        Err(SettingsError::CorruptRow(_) | SettingsError::Json(_)) => {
+            Ok(Some("unreadable".to_owned()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Binds a declaration's columns in `(language, command, args, root_markers,
 /// install_hint, fallbacks, initialization_options, send_process_id,
-/// updated_at)` order.
+/// experimental_capabilities, ready_signals, ready_failures, updated_at)`
+/// order.
 ///
 /// Only the PRIMARY candidate's handshake members take columns; every fallback
 /// carries its own inside the `fallbacks` JSON, so a fallback is declared on
@@ -233,9 +398,11 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
         Some(m) => Value::Text(serde_json::to_string(m)?),
         None => Value::Null,
     };
-    let initialization_options = match &primary.initialization_options {
-        Some(v) => Value::Text(serde_json::to_string(v)?),
-        None => Value::Null,
+    let json_or_null = |v: &Option<serde_json::Value>| -> Result<Value, SettingsError> {
+        Ok(match v {
+            Some(v) => Value::Text(serde_json::to_string(v)?),
+            None => Value::Null,
+        })
     };
     Ok(vec![
         Value::Text(decl.language.clone()),
@@ -247,18 +414,35 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
             .clone()
             .map_or(Value::Null, Value::Text),
         Value::Text(serde_json::to_string(rest)?),
-        initialization_options,
+        json_or_null(&primary.initialization_options)?,
         Value::Integer(i64::from(primary.send_process_id)),
+        json_or_null(&primary.experimental_capabilities)?,
+        Value::Text(serde_json::to_string(&primary.ready_signals)?),
+        Value::Text(serde_json::to_string(&primary.ready_failures)?),
         Value::Text(now),
     ])
 }
 
-const DECLARATION_COLUMNS: &str = "language, command, args, root_markers, install_hint, fallbacks, \
-     initialization_options, send_process_id, updated_at";
-
 /// The columns a full declaration reads back, in [`row_to_declaration`] order.
 const DECLARATION_SELECT: &str = "language, command, args, root_markers, install_hint, fallbacks, \
-     initialization_options, send_process_id";
+     initialization_options, send_process_id, experimental_capabilities, ready_signals, \
+     ready_failures";
+
+/// Upserts a whole declaration from [`declaration_params`].
+const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, args, root_markers, \
+     install_hint, fallbacks, initialization_options, send_process_id, experimental_capabilities, \
+     ready_signals, ready_failures, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+     ON CONFLICT(language) DO UPDATE SET
+        command = excluded.command, args = excluded.args,
+        root_markers = excluded.root_markers,
+        install_hint = excluded.install_hint, fallbacks = excluded.fallbacks,
+        initialization_options = excluded.initialization_options,
+        send_process_id = excluded.send_process_id,
+        experimental_capabilities = excluded.experimental_capabilities,
+        ready_signals = excluded.ready_signals,
+        ready_failures = excluded.ready_failures,
+        updated_at = excluded.updated_at";
 
 impl SettingsDb {
     /// Registers (upsert on `language`) a full declaration: primary plus
@@ -268,56 +452,117 @@ impl SettingsDb {
     /// JSON-serialization, timestamp, or driver failures.
     pub async fn lsp_declare(&self, decl: &LspDeclaration) -> Result<(), SettingsError> {
         let params = declaration_params(decl, util::now_rfc3339()?)?;
-        let sql = format!(
-            "INSERT INTO lsp_servers ({DECLARATION_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(language) DO UPDATE SET
-                command = excluded.command, args = excluded.args,
-                root_markers = excluded.root_markers,
-                install_hint = excluded.install_hint, fallbacks = excluded.fallbacks,
-                initialization_options = excluded.initialization_options,
-                send_process_id = excluded.send_process_id,
-                updated_at = excluded.updated_at"
-        );
         execute_with_lock_retry(
-            || self.conn().execute(&sql, params.clone()),
+            || self.conn().execute(DECLARATION_UPSERT, params.clone()),
             |_| std::future::ready(()),
         )
         .await?;
         Ok(())
     }
 
-    /// Writes every shipped server declaration never seeded before. A row the
-    /// user edited or removed stays as the user left it; a language a newer
-    /// seed adds is inserted. Returns the count inserted.
+    /// Seeds the shipped server declarations under the dpkg conffile rule, in
+    /// ONE transaction.
+    ///
+    /// A language never seeded is inserted. A row still holding what a seed
+    /// wrote — or what an older release shipped, listed as
+    /// `previously_shipped` — was never edited, so a changed shipped
+    /// declaration replaces it; without that, an install that predates a
+    /// shipped fix keeps the broken default forever. A row the user edited is
+    /// KEPT and named in [`ShippedSeedReport::edited_kept`]. A seeded language
+    /// the user removed stays removed.
     ///
     /// # Errors
     /// A malformed shipped seed ([`SettingsError::CorruptRow`] /
     /// [`SettingsError::Json`]), timestamp, or driver failures.
-    pub async fn seed_default_lsp_servers(&self) -> Result<usize, SettingsError> {
+    pub async fn seed_default_lsp_servers(&self) -> Result<ShippedSeedReport, SettingsError> {
         self.seed_lsp_servers_from(seed_declarations()?).await
     }
 
     async fn seed_lsp_servers_from(
         &self,
-        seed: Vec<LspDeclaration>,
-    ) -> Result<usize, SettingsError> {
+        seed: Vec<ShippedLsp>,
+    ) -> Result<ShippedSeedReport, SettingsError> {
         let now = util::now_rfc3339()?;
-        let sql = format!(
-            "INSERT INTO lsp_servers ({DECLARATION_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(language) DO NOTHING"
-        );
-        let rows = seed
-            .iter()
-            .map(|decl| {
-                Ok(SeedRow {
-                    key: decl.language.clone(),
-                    params: declaration_params(decl, now.clone())?,
-                })
-            })
-            .collect::<Result<Vec<_>, SettingsError>>()?;
-        seed_set(self.conn(), "lsp_servers", &sql, rows, &now).await
+        let tx = begin_migration_tx(self.conn()).await?;
+        let mut report = ShippedSeedReport::default();
+        for ShippedLsp {
+            decl,
+            previously_shipped,
+        } in seed
+        {
+            let shipped = canonical_hash(&declared_json(&decl))?;
+            let current = current_declaration_hash(&tx, decl.language()).await?;
+            let verdict = conffile_verdict(
+                &tx,
+                LSP_SEED_SET,
+                decl.language(),
+                &shipped,
+                &previously_shipped,
+                current.as_deref(),
+                &now,
+            )
+            .await?;
+            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                tx.execute(DECLARATION_UPSERT, declaration_params(&decl, now.clone())?)
+                    .await
+                    .seal()?;
+            }
+            report.note(decl.language, verdict);
+        }
+        commit_migration_tx(tx).await?;
+        Ok(report)
+    }
+
+    /// Every shipped language whose stored row is not this release's declaration. A language
+    /// the user removed is not listed: removing it was their choice.
+    pub(crate) async fn lsp_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for ShippedLsp { decl, .. } in seed_declarations()? {
+            let shipped = declared_json(&decl);
+            let yours = match self.lsp_declaration(decl.language()).await {
+                Ok(stored) => declared_json(&stored),
+                Err(SettingsError::LspNotRegistered { .. }) => continue,
+                Err(e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_))) => unreadable(&e),
+                Err(e) => return Err(e),
+            };
+            if canonical_hash(&yours)? != canonical_hash(&shipped)? {
+                out.push(ShippedDifference::new(
+                    LSP_SEED_SET,
+                    decl.language(),
+                    yours,
+                    shipped,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes this release's declaration for `language` over the stored row, bringing back one
+    /// the user removed, and records it as shipped so the next release moves it again.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped declaration names `language`; seed,
+    /// timestamp or driver failures.
+    pub async fn lsp_reset_to_shipped(&self, language: &str) -> Result<(), SettingsError> {
+        let key = language.to_ascii_lowercase();
+        let decl = seed_declarations()?
+            .into_iter()
+            .map(|s| s.decl)
+            .find(|d| d.language() == key)
+            .ok_or_else(|| SettingsError::NotShipped {
+                id: shipped_row_id(LSP_SEED_SET, &key),
+            })?;
+        let hash = canonical_hash(&declared_json(&decl))?;
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        tx.execute(DECLARATION_UPSERT, declaration_params(&decl, now.clone())?)
+            .await
+            .seal()?;
+        record_shipped(&tx, LSP_SEED_SET, &key, &hash, &now).await?;
+        commit_migration_tx(tx).await?;
+        Ok(())
     }
 
     /// Fetches the full declaration for `language`.
@@ -366,9 +611,9 @@ impl SettingsDb {
     /// REPLACES the whole declaration with this single server and its own
     /// `install_hint`: stored fallbacks are cleared, because they described a
     /// different server and would point a user at the wrong install. The
-    /// handshake members reset with them — `initializationOptions` is shaped by
-    /// the server it was written for, so carrying it onto a different
-    /// executable would hand that server a blob nobody declared for it. Use
+    /// handshake members and status notifications reset with them — each is
+    /// shaped by the server it was written for, so carrying it onto a different
+    /// executable would hand that server a declaration nobody made for it. Use
     /// [`SettingsDb::lsp_declare`] to keep candidates, hints and handshake
     /// declarations.
     ///
@@ -416,6 +661,8 @@ impl SettingsDb {
                     root_markers = excluded.root_markers,
                     install_hint = excluded.install_hint, fallbacks = '[]',
                     initialization_options = NULL, send_process_id = 1,
+                    experimental_capabilities = NULL, ready_signals = '[]',
+                    ready_failures = '[]',
                     updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -522,6 +769,9 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
     let fallbacks: Vec<LspCandidate> = serde_json::from_str(&fallbacks_json)?;
     let initialization_options: Option<String> = row.get(6).seal()?;
     let send_process_id: i64 = row.get(7).seal()?;
+    let experimental_capabilities: Option<String> = row.get(8).seal()?;
+    let ready_signals: String = row.get(9).seal()?;
+    let ready_failures: String = row.get(10).seal()?;
     let mut candidates = Vec::with_capacity(1 + fallbacks.len());
     candidates.push(LspCandidate {
         command: server.command,
@@ -531,6 +781,11 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
             .map(|s| serde_json::from_str(&s))
             .transpose()?,
         send_process_id: send_process_id != 0,
+        experimental_capabilities: experimental_capabilities
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
+        ready_signals: serde_json::from_str(&ready_signals)?,
+        ready_failures: serde_json::from_str(&ready_failures)?,
     });
     candidates.extend(fallbacks);
     LspDeclaration::new(&server.language, candidates, server.root_markers)
@@ -562,8 +817,8 @@ mod tests {
     async fn each_code_language_declares_command_and_install_hint() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         assert_eq!(
-            db.seed_default_lsp_servers().await.expect("seed"),
-            CODE_LANGUAGES.len()
+            db.seed_default_lsp_servers().await.expect("seed").inserted,
+            CODE_LANGUAGES
         );
         let listing = db.lsp_declarations(None).await.expect("list");
         let langs: Vec<&str> = listing.items.iter().map(LspDeclaration::language).collect();
@@ -657,8 +912,137 @@ mod tests {
         )
         .expect("valid");
         db.lsp_declare(&edited).await.expect("edit");
-        assert_eq!(db.seed_default_lsp_servers().await.expect("re-seed"), 0);
+        let report = db.seed_default_lsp_servers().await.expect("re-seed");
+        assert_eq!(report.written(), 0);
+        assert_eq!(report.edited_kept, ["rust"]);
         assert_eq!(db.lsp_declaration("rust").await.expect("get"), edited);
+    }
+
+    /// The shipped rust-analyzer row asks for its status notifications and
+    /// waits on them: without the wait a probe passes mid-load and the server
+    /// answers empty. Every other shipped row declares none.
+    #[tokio::test]
+    async fn rust_analyzer_waits_for_its_own_quiescent_status() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        let rust = db.lsp_declaration("rust").await.expect("rust");
+        let [primary] = rust.candidates() else {
+            panic!("one rust candidate: {rust:?}");
+        };
+        assert_eq!(
+            primary.experimental_capabilities,
+            Some(serde_json::json!({"serverStatusNotification": true}))
+        );
+        assert_eq!(
+            primary.ready_signals,
+            [LspReadySignal {
+                method: "experimental/serverStatus".into(),
+                when: serde_json::json!({"quiescent": true}),
+            }]
+        );
+        assert_eq!(
+            primary.ready_failures,
+            [LspReadyFailure {
+                method: "experimental/serverStatus".into(),
+                when: serde_json::json!({"health": "error", "quiescent": true}),
+                message_pointer: Some("/message".into()),
+            }]
+        );
+        for decl in db.lsp_declarations(None).await.expect("list").items {
+            if decl.language() == "rust" {
+                continue;
+            }
+            for c in decl.candidates() {
+                assert!(
+                    c.experimental_capabilities.is_none()
+                        && c.ready_signals.is_empty()
+                        && c.ready_failures.is_empty(),
+                    "{} declares status notifications nobody measured",
+                    decl.language()
+                );
+            }
+        }
+    }
+
+    /// A rust row an earlier release wrote — with or without root markers —
+    /// is unedited, so a re-seed moves it to the shipped body; the same row
+    /// with one member changed is the user's and stays as it is.
+    #[tokio::test]
+    async fn an_unedited_earlier_rust_row_takes_the_status_declaration() {
+        let earlier = |markers: Option<Vec<String>>| {
+            LspDeclaration::new(
+                "rust",
+                vec![LspCandidate {
+                    install_hint: Some("rustup component add rust-analyzer".into()),
+                    ..LspCandidate::new("rust-analyzer", vec![])
+                }],
+                markers,
+            )
+            .expect("valid")
+        };
+        let shipped = || async {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            db.seed_default_lsp_servers().await.expect("seed");
+            db.lsp_declaration("rust").await.expect("rust")
+        };
+        let shipped = shipped().await;
+        for markers in [
+            Some(vec!["Cargo.toml".into(), "rust-project.json".into()]),
+            None,
+        ] {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            db.lsp_declare(&earlier(markers.clone()))
+                .await
+                .expect("earlier row");
+            let report = db.seed_default_lsp_servers().await.expect("seed");
+            assert_eq!(report.updated, ["rust"], "{markers:?}");
+            assert_eq!(db.lsp_declaration("rust").await.expect("rust"), shipped);
+
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let mut edited = earlier(markers.clone());
+            edited.candidates[0].args = vec!["--log-file".into()];
+            db.lsp_declare(&edited).await.expect("edited row");
+            let report = db.seed_default_lsp_servers().await.expect("seed");
+            assert_eq!(report.edited_kept, ["rust"], "{markers:?}");
+            assert_eq!(db.lsp_declaration("rust").await.expect("rust"), edited);
+        }
+    }
+
+    /// The status declaration round-trips through the store on the primary AND
+    /// on a fallback, and `lsp_set` — a different server — clears it.
+    #[tokio::test]
+    async fn status_notifications_round_trip_and_reset_with_the_server() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let candidate = |command: &str| LspCandidate {
+            experimental_capabilities: Some(serde_json::json!({"statusNotification": 1})),
+            ready_signals: vec![LspReadySignal {
+                method: "x/status".into(),
+                when: serde_json::json!({"state": "idle"}),
+            }],
+            ready_failures: vec![LspReadyFailure {
+                method: "x/status".into(),
+                when: serde_json::json!({"state": "dead"}),
+                message_pointer: None,
+            }],
+            ..LspCandidate::new(command, vec![])
+        };
+        let decl = LspDeclaration::new("zig", vec![candidate("zls"), candidate("zls-old")], None)
+            .expect("valid");
+        db.lsp_declare(&decl).await.expect("declare");
+        assert_eq!(db.lsp_declaration("zig").await.expect("read"), decl);
+        db.lsp_set(&LspServer {
+            language: "zig".into(),
+            command: "other".into(),
+            args: vec![],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("set");
+        assert_eq!(
+            db.lsp_declaration("zig").await.expect("read").candidates(),
+            [LspCandidate::new("other", vec![])]
+        );
     }
 
     /// A removed shipped server stays removed across a reopen and re-seed:
@@ -673,11 +1057,50 @@ mod tests {
         assert!(db.lsp_remove("rust").await.expect("rm"));
         drop(db);
         let db = SettingsDb::open(&path).await.expect("reopen");
-        assert_eq!(db.seed_default_lsp_servers().await.expect("re-seed"), 0);
+        assert_eq!(
+            db.seed_default_lsp_servers()
+                .await
+                .expect("re-seed")
+                .written(),
+            0
+        );
         assert!(matches!(
             db.lsp_get("rust").await,
             Err(SettingsError::LspNotRegistered { .. })
         ));
+    }
+
+    /// A reset row follows the NEXT release too: the reset records the shipped hash, so a
+    /// changed shipped body replaces it instead of reading it as the user's edit.
+    #[tokio::test]
+    async fn a_reset_row_moves_with_the_next_release() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_set(&LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+            install_hint: None,
+        })
+        .await
+        .expect("a row from before any seed");
+        let kept = db.seed_default_lsp_servers().await.expect("seed");
+        assert_eq!(kept.edited_kept, ["rust"]);
+
+        db.lsp_reset_to_shipped("rust").await.expect("reset");
+        let next: Vec<ShippedLsp> = seed_declarations()
+            .expect("seed")
+            .into_iter()
+            .map(|mut s| {
+                if s.decl.language() == "rust" {
+                    s.decl.candidates[0].args = vec!["--next-release".into()];
+                }
+                s
+            })
+            .collect();
+        let report = db.seed_lsp_servers_from(next).await.expect("next release");
+        assert_eq!(report.updated, ["rust"], "{report:?}");
+        assert!(report.edited_kept.is_empty(), "{report:?}");
     }
 
     /// A language a newer seed adds is inserted on upgrade; one removed under
@@ -685,14 +1108,16 @@ mod tests {
     #[tokio::test]
     async fn new_seed_server_appears_on_upgrade() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        let older: Vec<LspDeclaration> = seed_declarations()
+        let older: Vec<ShippedLsp> = seed_declarations()
             .expect("seed")
             .into_iter()
-            .filter(|d| d.language() != "go")
+            .filter(|s| s.decl.language() != "go")
             .collect();
         db.seed_lsp_servers_from(older).await.expect("older seed");
         assert!(db.lsp_remove("rust").await.expect("rm"));
-        assert_eq!(db.seed_default_lsp_servers().await.expect("upgrade"), 1);
+        let report = db.seed_default_lsp_servers().await.expect("upgrade");
+        assert_eq!(report.inserted, ["go"]);
+        assert_eq!(report.written(), 1);
         assert_eq!(db.lsp_get("go").await.expect("go").command, "gopls");
         assert!(matches!(
             db.lsp_get("rust").await,
@@ -771,6 +1196,46 @@ mod tests {
                 position: 0
             })
         );
+        let signal = LspCandidate {
+            ready_signals: vec![LspReadySignal {
+                method: String::new(),
+                when: serde_json::json!({}),
+            }],
+            ..c("gopls", None)
+        };
+        assert_eq!(
+            LspDeclaration::new("go", vec![c("gopls", None), signal], None),
+            Err(InvalidLspDeclaration::EmptyStatusMethod {
+                language: "go".into(),
+                position: 1
+            })
+        );
+        let failure = |method: &str, pointer: &str| LspCandidate {
+            ready_failures: vec![LspReadyFailure {
+                method: method.into(),
+                when: serde_json::json!({}),
+                message_pointer: Some(pointer.into()),
+            }],
+            ..c("gopls", None)
+        };
+        assert_eq!(
+            LspDeclaration::new("go", vec![failure("", "/m")], None),
+            Err(InvalidLspDeclaration::EmptyStatusMethod {
+                language: "go".into(),
+                position: 0
+            })
+        );
+        assert_eq!(
+            LspDeclaration::new("go", vec![failure("s", "message")], None),
+            Err(InvalidLspDeclaration::InvalidMessagePointer {
+                language: "go".into(),
+                position: 0,
+                pointer: "message".into()
+            })
+        );
+        for pointer in ["", "/message"] {
+            assert!(LspDeclaration::new("go", vec![failure("s", pointer)], None).is_ok());
+        }
     }
 
     /// A stored row with an empty command reads as a corrupt row, never as a

@@ -88,6 +88,106 @@ describe("isTauriRuntime leg selection", () => {
   });
 });
 
+/**
+ * An ingest answers only when it is done, so it waits the declared
+ * `ingest.wait`, never the read deadline — on both legs.
+ */
+describe("ingestStart waits the declared time (offline)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(invoke).mockReset();
+    vi.useRealTimers();
+  });
+
+  const REQUEST = {
+    repo: "/work/r",
+    artifact: { artifact_id: "r", branch: "main" },
+    version: "0.0.0",
+    artifact_type: "code",
+    prompt_profile: "default",
+    ignore: [],
+  };
+  const SUMMARY = { nodes_written: 7 };
+
+  /** A fetch that answers `/ingest` only after `delayMs`, honouring abort. */
+  function slowFetch(delayMs: number) {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const t = setTimeout(
+            () => resolve(new Response(JSON.stringify(SUMMARY))),
+            delayMs,
+          );
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(t);
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        }),
+    );
+  }
+
+  it("HTTP: an ingest slower than the read deadline still lands", async () => {
+    vi.useFakeTimers();
+    slowFetch(HTTP_TIMEOUT_MS * 3);
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: DEFAULT_FE_API_URL },
+    });
+    const p = client.ingestStart(REQUEST as never, HTTP_TIMEOUT_MS * 6);
+    await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS * 3);
+    await expect(p).resolves.toEqual(SUMMARY);
+  });
+
+  it("HTTP: the declared wait fires, typed with the wait it gave up at", async () => {
+    vi.useFakeTimers();
+    slowFetch(60_000);
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: DEFAULT_FE_API_URL },
+    });
+    const p = client.ingestStart(REQUEST as never, 2_000);
+    const assertion = expect(p).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "network",
+      timeoutMs: 2_000,
+      message: "request to /ingest timed out after 2000ms",
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await assertion;
+  });
+
+  it("IPC: the declared wait replaces the read deadline", async () => {
+    vi.useFakeTimers();
+    vi.mocked(invoke).mockReturnValue(
+      new Promise((resolve) =>
+        setTimeout(() => resolve(SUMMARY), HTTP_TIMEOUT_MS * 3),
+      ),
+    );
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const landed = client.ingestStart(REQUEST as never, HTTP_TIMEOUT_MS * 6);
+    await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS * 3);
+    await expect(landed).resolves.toEqual(SUMMARY);
+
+    vi.mocked(invoke).mockReturnValue(new Promise<never>(() => {}));
+    const stuck = client.ingestStart(REQUEST as never, 2_000);
+    const assertion = expect(stuck).rejects.toMatchObject({
+      kind: "tauri",
+      timeoutMs: 2_000,
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await assertion;
+  });
+
+  it("a read keeps the read deadline and marks its timeout", async () => {
+    vi.useFakeTimers();
+    slowFetch(60_000);
+    const p = httpRequest(DEFAULT_FE_API_URL, "/graph_head");
+    const assertion = expect(p).rejects.toMatchObject({
+      timeoutMs: HTTP_TIMEOUT_MS,
+    });
+    await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+    await assertion;
+  });
+});
+
 describe("httpRequest transport primitive (offline)", () => {
   afterEach(() => vi.restoreAllMocks());
 

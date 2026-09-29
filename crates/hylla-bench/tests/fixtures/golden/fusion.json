@@ -1,0 +1,31 @@
+{
+  "name": "golden-fusion-keyword-graph",
+  "corpus": {
+    "root": "corpus",
+    "files": [
+      { "path": "cache.txt", "sha256": "8166051ba104d06fc43d4b0e0eb33bb080aa02429821efa9ebf32f3eb8e2aca7" },
+      { "path": "codegen.txt", "sha256": "bbfdbaebea1fc2ccbbf984a952604d51b63893a8976e147b40c4c779d774e30c" },
+      { "path": "errors.txt", "sha256": "107ae8781aad450071b991379d32bfaad79715e6b7033b7ae4960020141cbf83" },
+      { "path": "lexer.txt", "sha256": "2e7bac4482b2258415a287a10c06f8ee947145eebd3de6b0cfb4de5026060ad8" },
+      { "path": "main.txt", "sha256": "fe53096d07b7fdacd02c8aa4668d854016b2fb72a536a00a9678038d66685370" },
+      { "path": "parser.txt", "sha256": "985115216bbd59e41e058f48f86a5f72f461fa8123c97199fe3b7c06ac845624" },
+      { "path": "typecheck.txt", "sha256": "92b627e2716a3982dfa4a1cc5e6bdabfa7f43e13dccc3199a5bfbfc55e543bae" }
+    ]
+  },
+  "queries": "queries.tsv",
+  "qrels": "qrels.txt",
+  "retriever": {
+    "kind": "hylla-fusion",
+    "fusion": {
+      "keyword_weight": 1.0,
+      "graph_weight": 0.5,
+      "graph_hop_decay": 0.5,
+      "graph": { "direction": "both", "max_hops": 1, "max_nodes": 20, "seed_count": 1 },
+      "links": "links.tsv",
+      "links_sha256": "4df046a84134853c6081107f0aff9a733a24d612322211e5d5ae298e3a419d81"
+    }
+  },
+  "depth": 10,
+  "metrics": ["ndcg@10", "recall@10", "mrr@10"],
+  "models": []
+}

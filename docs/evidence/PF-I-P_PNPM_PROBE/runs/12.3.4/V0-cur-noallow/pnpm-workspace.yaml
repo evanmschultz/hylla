@@ -1,6 +1,0 @@
-minimumReleaseAge: 4320
-minimumReleaseAgeStrict: true
-overrides:
-  react-grab: 0.1.48
-  react-doctor: 0.8.1
-  deslop-js: 0.8.1

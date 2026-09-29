@@ -22,6 +22,7 @@ import {
 import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { findLeafLaunch, isLeaf } from "@/modules/terminal/lib/panes";
 import {
   Cancel01Icon,
   Clock01Icon,
@@ -36,6 +37,7 @@ import {
   KanbanIcon,
   PencilEdit02Icon,
   PlusSignIcon,
+  ReloadIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -47,8 +49,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { LaunchCommandDialog } from "./LaunchCommandDialog";
 import { labelFor } from "./lib/tabLabel";
-import type { EditorTab, Tab } from "./lib/useTabs";
+import type { EditorTab, Tab, TerminalTab } from "./lib/useTabs";
 
 type Props = {
   tabs: Tab[];
@@ -65,6 +68,8 @@ type Props = {
   onPin: (id: number) => void;
   /** Set a terminal tab's custom label; empty string resets to default. */
   onRename: (id: number, title: string) => void;
+  /** Set or clear the command a terminal tab runs after a restart. */
+  onSetLaunch?: (id: number, command: string | undefined) => void;
   /** Move a dragged tab to a new position (insertion gap index 0..tabs.length). */
   onReorder: (fromId: number, toGapIndex: number) => void;
   onOverrideLanguage?: (id: number, lang: string | null) => void;
@@ -84,16 +89,19 @@ export function TabBar({
   onClose,
   onPin,
   onRename,
+  onSetLaunch,
   onReorder,
   onOverrideLanguage,
   compact,
 }: Props) {
-  // `compact` is terax's narrow-header sizing; the pinned button and leading
+  // `compact` is the narrow-header sizing; the pinned button and leading
   // marker are phone chrome and never reach a narrow desktop window.
   const phoneStrip = Boolean(compact) && isPhoneBuild();
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLFieldSetElement>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [launchTabId, setLaunchTabId] = useState<number | null>(null);
+  const launchTab = tabs.filter(launchable).find((t) => t.id === launchTabId);
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dropGap, setDropGap] = useState<number | null>(null);
   const [showAllLanguages, setShowAllLanguages] = useState(false);
@@ -530,7 +538,7 @@ export function TabBar({
                 }}
                 className={cn(
                   "group relative z-[1] flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-transparent text-xs transition-colors",
-                  isNew && "terax-tab-in",
+                  isNew && "hylla-tab-in",
                   isActive
                     ? "text-foreground dark:text-foreground"
                     : "text-muted-foreground hover:text-foreground/80 dark:text-muted-foreground",
@@ -685,6 +693,19 @@ export function TabBar({
                       />
                       <span className="flex-1">Rename</span>
                     </ContextMenuItem>
+                    {onSetLaunch && launchable(t) && (
+                      <ContextMenuItem
+                        className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                        onSelect={() => setLaunchTabId(t.id)}
+                      >
+                        <HugeiconsIcon
+                          icon={ReloadIcon}
+                          size={13}
+                          strokeWidth={1.75}
+                        />
+                        <span className="flex-1">Run on restart…</span>
+                      </ContextMenuItem>
+                    )}
                     {tabs.length > 1 && (
                       <>
                         <ContextMenuSeparator />
@@ -720,6 +741,17 @@ export function TabBar({
         </fieldset>
         {phoneStrip ? null : newTabMenu}
       </div>
+      {launchTab && onSetLaunch && (
+        <LaunchCommandDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setLaunchTabId(null);
+          }}
+          current={findLeafLaunch(launchTab.paneTree, launchTab.activeLeafId)}
+          split={!isLeaf(launchTab.paneTree)}
+          onSave={(command) => onSetLaunch(launchTab.id, command)}
+        />
+      )}
     </div>
   );
 
@@ -730,6 +762,14 @@ export function TabBar({
     </>
   ) : (
     strip
+  );
+}
+
+// Only a desktop shell that is saved can come back after a restart: a private
+// tab is never saved, a mirrored one is the desktop's, and the phone holds none.
+function launchable(tab: Tab): tab is TerminalTab {
+  return (
+    tab.kind === "terminal" && !tab.private && !tab.remote && !isPhoneBuild()
   );
 }
 

@@ -102,11 +102,94 @@ pub enum Delivery {
     Resync(Replay),
 }
 
-struct Ring {
-    chunks: VecDeque<Arc<[u8]>>,
-    bytes: usize,
+/// The newest output, byte for byte, up to a byte bound. Not synchronised:
+/// every holder wraps it in the lock that orders its publishes against its
+/// snapshots.
+pub struct ReplayRing {
+    bytes: VecDeque<u8>,
     cap: usize,
     truncated: bool,
+}
+
+/// Longest line-start search at the front of a truncated replay. A cut lands
+/// mid-line; skipping to the next line feed drops at most this much, one
+/// ordinary terminal line with its colour codes, never a large share of the
+/// ring however long the cut line runs.
+const LINE_START_WINDOW: usize = 1024;
+
+/// A UTF-8 character carries at most three continuation bytes.
+const UTF8_CONTINUATION_MAX: usize = 3;
+
+impl ReplayRing {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            bytes: VecDeque::new(),
+            cap,
+            truncated: false,
+        }
+    }
+
+    /// Afterwards the ring holds exactly the newest `min(written, cap)` bytes.
+    pub fn push(&mut self, chunk: &[u8]) {
+        if self.bytes.len() + chunk.len() > self.cap {
+            self.truncated = true;
+        }
+        if chunk.len() >= self.cap {
+            self.bytes.clear();
+            self.bytes.extend(&chunk[chunk.len() - self.cap..]);
+            return;
+        }
+        let excess = (self.bytes.len() + chunk.len()).saturating_sub(self.cap);
+        self.bytes.drain(..excess);
+        self.bytes.extend(chunk);
+    }
+
+    /// Starts from a replay another holder kept. A replay that holder had
+    /// already cut stays marked cut, so the next snapshot opens at a clean
+    /// start and says older output is gone.
+    pub fn seed(&mut self, replay: &[u8], truncated: bool) {
+        self.push(replay);
+        self.truncated |= truncated;
+    }
+
+    /// A truncated replay opens at [`clean_start`]; an untruncated one is
+    /// everything written, as written.
+    pub fn snapshot(&self) -> Replay {
+        let (front, back) = self.bytes.as_slices();
+        let mut bytes = Vec::with_capacity(self.bytes.len());
+        bytes.extend_from_slice(front);
+        bytes.extend_from_slice(back);
+        if self.truncated {
+            let start = clean_start(&bytes);
+            bytes.drain(..start);
+        }
+        Replay {
+            bytes,
+            truncated: self.truncated,
+        }
+    }
+}
+
+/// Where a replay cut at an arbitrary byte begins. First choice: just past a
+/// line feed within the first `min(LINE_START_WINDOW, len / 16)` bytes, so it
+/// opens on a line start and drops at most 1/16 of what is kept even in a
+/// small ring. Else the first UTF-8 lead byte within reach, so no character is
+/// split. Else the raw start. The window is shorter than `kept`, so a replay
+/// of written bytes is never empty.
+fn clean_start(kept: &[u8]) -> usize {
+    let window = LINE_START_WINDOW.min(kept.len() / 16);
+    if let Some(lf) = kept[..window].iter().position(|&b| b == b'\n') {
+        return lf + 1;
+    }
+    let continuation = |b: u8| b & 0xC0 == 0x80;
+    kept.iter()
+        .take(UTF8_CONTINUATION_MAX + 1)
+        .position(|&b| !continuation(b))
+        .unwrap_or(0)
+}
+
+struct Ring {
+    replay: ReplayRing,
     tx: broadcast::Sender<Arc<[u8]>>,
 }
 
@@ -114,15 +197,7 @@ impl Ring {
     // Snapshot and subscribe under the caller's lock: a concurrent publish
     // lands wholly in the snapshot or wholly in the receiver.
     fn attach(&self) -> (Replay, broadcast::Receiver<Arc<[u8]>>) {
-        let mut bytes = Vec::with_capacity(self.bytes);
-        for chunk in &self.chunks {
-            bytes.extend_from_slice(chunk);
-        }
-        let replay = Replay {
-            bytes,
-            truncated: self.truncated,
-        };
-        (replay, self.tx.subscribe())
+        (self.replay.snapshot(), self.tx.subscribe())
     }
 }
 
@@ -141,10 +216,7 @@ impl Fanout {
         let (tx, _) = broadcast::channel(limits.broadcast_chunks);
         Self {
             ring: Arc::new(Mutex::new(Ring {
-                chunks: VecDeque::new(),
-                bytes: 0,
-                cap: limits.ring_bytes,
-                truncated: false,
+                replay: ReplayRing::new(limits.ring_bytes),
                 tx,
             })),
         }
@@ -158,18 +230,15 @@ impl Fanout {
         }
         let chunk: Arc<[u8]> = Arc::from(chunk);
         let mut ring = lock(&self.ring);
-        ring.bytes += chunk.len();
-        ring.chunks.push_back(chunk.clone());
-        // Whole-chunk eviction: slicing a chunk could split an escape sequence.
-        while ring.bytes > ring.cap {
-            let Some(old) = ring.chunks.pop_front() else {
-                break;
-            };
-            ring.bytes -= old.len();
-            ring.truncated = true;
-        }
+        ring.replay.push(&chunk);
         // Err only means nobody is attached; the ring already holds the bytes.
         let _ = ring.tx.send(chunk);
+    }
+
+    /// Fills the ring from a replay before any viewer can attach; nothing is
+    /// broadcast, since nobody has seen the bytes live.
+    pub fn seed(&self, replay: &[u8], truncated: bool) {
+        lock(&self.ring).replay.seed(replay, truncated);
     }
 
     pub fn attach(&self) -> (Replay, Subscriber) {
@@ -206,10 +275,232 @@ impl Subscriber {
     }
 }
 
+/// The replay the doc comments promise, derived from every byte written and
+/// never from the ring's state or constants, so a drifted constant disagrees.
+#[cfg(test)]
+pub(crate) mod model {
+    use super::Replay;
+
+    pub(crate) fn replay(written: &[u8], cap: usize) -> Replay {
+        let kept = &written[written.len().saturating_sub(cap)..];
+        if written.len() <= cap {
+            return Replay {
+                bytes: kept.to_vec(),
+                truncated: false,
+            };
+        }
+        let line_window = std::cmp::min(1024, kept.len() / 16);
+        let start = match (0..line_window).find(|&i| kept[i] == b'\n') {
+            Some(lf) => lf + 1,
+            None => (0..4)
+                .take_while(|&i| i < kept.len())
+                .find(|&i| !(0x80..=0xBF).contains(&kept[i]))
+                .unwrap_or(0),
+        };
+        Replay {
+            bytes: kept[start..].to_vec(),
+            truncated: true,
+        }
+    }
+
+    /// Stated bounds any replay must meet, independent of the exact start.
+    pub(crate) fn assert_bounds(got: &Replay, written: &[u8], cap: usize, at: &str) {
+        let kept = written.len().min(cap);
+        assert!(got.bytes.len() <= cap, "{at}: over cap");
+        assert_eq!(got.bytes.is_empty(), written.is_empty(), "{at}: emptiness");
+        assert!(written.ends_with(&got.bytes), "{at}: not a suffix");
+        let dropped = kept - got.bytes.len();
+        let allowed = (kept / 16).clamp(3, 1024);
+        assert!(dropped <= allowed, "{at}: dropped {dropped} > {allowed}");
+    }
+
+    /// SplitMix64: fixed seed, identical sequence on every run.
+    pub(crate) struct Seeded(u64);
+
+    impl Seeded {
+        pub(crate) fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        pub(crate) fn below(&mut self, bound: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % bound as u64) as usize
+        }
+
+        /// Chunk lengths that sit on the ring's edges as often as between them.
+        pub(crate) fn chunk_len(&mut self, cap: usize) -> usize {
+            match self.below(8) {
+                0 => 0,
+                1 => 1,
+                2 => cap - 1,
+                3 => cap,
+                4 => cap + 1,
+                _ => self.below(3 * cap + 1),
+            }
+        }
+
+        /// Bytes weighted toward what moves the start: line feeds (one in
+        /// `lf_one_in`, none when 0), UTF-8 lead and continuation bytes, ESC.
+        pub(crate) fn bytes(&mut self, len: usize, lf_one_in: usize) -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    if lf_one_in != 0 && self.below(lf_one_in) == 0 {
+                        return b'\n';
+                    }
+                    match self.below(5) {
+                        0 => 0x80 + self.below(0x40) as u8,
+                        1 => 0xC2 + self.below(0x33) as u8,
+                        2 => 0x1B,
+                        _ => b'a' + self.below(26) as u8,
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// Line-feed densities from dense text to one line longer than the window.
+    pub(crate) const LF_DENSITIES: [usize; 5] = [0, 8, 64, 1500, 6000];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hylla_config::Layer;
+
+    const MIB: usize = 1024 * 1024;
+
+    /// Every ring size class: tiny, the `len / 16` range, the 16 KiB floor
+    /// where both terms meet, the 1 KiB range above 32 KiB, and the default.
+    const MODEL_CAPS: [usize; 20] = [
+        1,
+        2,
+        3,
+        4,
+        5,
+        15,
+        16,
+        17,
+        31,
+        32,
+        33,
+        64,
+        1023,
+        1024,
+        16 * 1024,
+        16 * 1024 + 1,
+        17 * 1024,
+        32 * 1024,
+        64 * 1024,
+        MIB,
+    ];
+
+    fn pushes_for(cap: usize) -> usize {
+        match cap {
+            c if c >= MIB => 6,
+            c if c >= 16 * 1024 => 14,
+            _ => 40,
+        }
+    }
+
+    #[test]
+    fn ring_and_fanout_replays_match_the_model_after_every_push() {
+        let rt = runtime();
+        let mut rng = model::Seeded::new(0x5EED_0001);
+        for cap in MODEL_CAPS {
+            for lf in model::LF_DENSITIES {
+                let mut ring = ReplayRing::new(cap);
+                // One slot: two publishes lag the subscriber into a resync.
+                let fanout = Fanout::new(limits(cap, 1));
+                let (_, mut sub) = fanout.attach();
+                let mut unread = 0;
+                let mut written = Vec::new();
+                for step in 0..pushes_for(cap) {
+                    let len = rng.chunk_len(cap);
+                    let chunk = rng.bytes(len, lf);
+                    ring.push(&chunk);
+                    fanout.publish(&chunk);
+                    unread += usize::from(!chunk.is_empty());
+                    written.extend_from_slice(&chunk);
+                    let at = format!("cap {cap} lf 1/{lf} step {step}");
+                    let want = model::replay(&written, cap);
+                    let got = ring.snapshot();
+                    model::assert_bounds(&got, &written, cap, &at);
+                    assert_eq!(got, want, "ring {at}");
+                    assert_eq!(fanout.attach().0, want, "fanout attach {at}");
+                    if unread >= 2 {
+                        let resync = rt.block_on(sub.recv());
+                        assert_eq!(resync, Some(Delivery::Resync(want)), "lag {at}");
+                        unread = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    fn both_replays(cap: usize, written: &[u8]) -> (Replay, Replay) {
+        let mut ring = ReplayRing::new(cap);
+        ring.push(written);
+        let fanout = Fanout::new(limits(cap, 8));
+        fanout.publish(written);
+        (ring.snapshot(), fanout.attach().0)
+    }
+
+    /// `written` overflows `cap` by a few bytes so the kept tail is `body`.
+    fn tail_with_lf_at(cap: usize, lf: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut body = vec![b'x'; cap];
+        body[lf] = b'\n';
+        ([&b"older"[..], &body].concat(), body)
+    }
+
+    #[test]
+    fn large_rings_look_for_a_line_start_in_the_first_kib_only() {
+        for cap in [32 * 1024, 64 * 1024, MIB] {
+            let (written, body) = tail_with_lf_at(cap, 1023);
+            let taken = model::replay(&written, cap);
+            assert_eq!(taken.bytes, body[1024..], "cap {cap}: lf at 1023 taken");
+            assert_eq!(both_replays(cap, &written), (taken.clone(), taken));
+
+            let (written, body) = tail_with_lf_at(cap, 1024);
+            let ignored = model::replay(&written, cap);
+            assert_eq!(ignored.bytes, body, "cap {cap}: lf at 1024 ignored");
+            assert_eq!(both_replays(cap, &written), (ignored.clone(), ignored));
+        }
+    }
+
+    #[test]
+    fn small_rings_look_for_a_line_start_in_the_first_sixteenth_only() {
+        for cap in [64, 320, 4096] {
+            let edge = cap / 16;
+            let (written, body) = tail_with_lf_at(cap, edge - 1);
+            let taken = model::replay(&written, cap);
+            assert_eq!(taken.bytes, body[edge..], "cap {cap}: lf at {}", edge - 1);
+            assert_eq!(both_replays(cap, &written), (taken.clone(), taken));
+
+            let (written, body) = tail_with_lf_at(cap, edge);
+            let ignored = model::replay(&written, cap);
+            assert_eq!(ignored.bytes, body, "cap {cap}: lf at {edge}");
+            assert_eq!(both_replays(cap, &written), (ignored.clone(), ignored));
+        }
+    }
+
+    #[test]
+    fn a_four_byte_character_cut_at_every_offset_replays_valid_utf8() {
+        let caps = (16..=80).chain((0..4).map(|k| 32 * 1024 + k));
+        for cap in caps {
+            let written = "\u{1F600}".repeat(cap / 4 + 2).into_bytes();
+            let (ring, fanout) = both_replays(cap, &written);
+            assert!(
+                std::str::from_utf8(&ring.bytes).is_ok(),
+                "cap {cap}: split character"
+            );
+            model::assert_bounds(&ring, &written, cap, &format!("cap {cap}"));
+            assert_eq!(ring, model::replay(&written, cap), "cap {cap}");
+            assert_eq!(fanout, ring, "cap {cap}");
+        }
+    }
 
     fn limits(ring_bytes: usize, broadcast_chunks: usize) -> FanoutLimits {
         FanoutLimits {
@@ -264,6 +555,147 @@ mod tests {
                 truncated: true
             }
         );
+    }
+
+    /// One flush can carry up to the pending cap; `line` repeats past it.
+    fn burst(total: usize, line: &[u8]) -> Vec<u8> {
+        line.iter().copied().cycle().take(total).collect()
+    }
+
+    #[test]
+    fn fanout_burst_larger_than_the_ring_keeps_its_newest_bytes_from_a_line_start() {
+        let cap = 16 * 1024;
+        let fanout = Fanout::new(limits(cap, 8));
+        fanout.publish(b"older");
+        let line = b"\x1b[31mred\x1b[0m line \xc3\xa9\n";
+        let big = burst(4 * 1024 * 1024, line);
+        fanout.publish(&big);
+        let (replay, _sub) = fanout.attach();
+        assert!(replay.truncated);
+        assert!(!replay.bytes.is_empty() && replay.bytes.len() <= cap);
+        assert!(big.ends_with(&replay.bytes));
+        assert!(
+            replay.bytes.starts_with(b"\x1b[31mred"),
+            "cut at a line start"
+        );
+        assert!(
+            cap - replay.bytes.len() < line.len(),
+            "at most one line lost"
+        );
+    }
+
+    fn pushed(cap: usize, chunks: &[&[u8]]) -> Replay {
+        let mut ring = ReplayRing::new(cap);
+        for chunk in chunks {
+            ring.push(chunk);
+        }
+        ring.snapshot()
+    }
+
+    #[test]
+    fn ring_burst_then_prompt_keeps_the_prompt_and_the_bursts_newest_bytes() {
+        let cap = 16 * 1024;
+        let line = b"\x1b[31mred\x1b[0m line \xc3\xa9\n";
+        let big = burst(4 * 1024 * 1024, line);
+        let prompt = b"\x1b[1;32muser@host\x1b[0m:\x1b[34m~/src\x1b[0m$ ";
+        let got = pushed(cap, &[&big, prompt]);
+        let written = [&big[..], &prompt[..]].concat();
+        assert!(got.truncated);
+        assert!(written.ends_with(&got.bytes));
+        assert!(got.bytes.len() <= cap && cap - got.bytes.len() < line.len());
+        assert!(got.bytes.starts_with(b"\x1b[31mred"), "cut at a line start");
+    }
+
+    #[test]
+    fn ring_full_plus_one_byte_drops_only_the_oldest_byte() {
+        let got = pushed(16, &[b"0123456789abcdef", b"!"]);
+        assert_eq!(
+            (got.bytes.as_slice(), got.truncated),
+            (&b"123456789abcdef!"[..], true)
+        );
+    }
+
+    #[test]
+    fn ring_exact_capacity_push_into_an_empty_ring_is_whole_and_not_truncated() {
+        // Opens on a line feed a truncated replay would skip.
+        let chunk = [&b"\n"[..], &b"line\n".repeat(8)].concat();
+        let got = pushed(chunk.len(), &[&chunk]);
+        assert_eq!((got.bytes.as_slice(), got.truncated), (&chunk[..], false));
+    }
+
+    #[test]
+    fn ring_line_longer_than_the_ring_ending_in_a_line_feed_is_not_replayed_empty() {
+        for cap in [16, 64, 16 * 1024] {
+            let line = [vec![b'x'; 3 * cap], vec![b'\n']].concat();
+            let got = pushed(cap, &[&line]);
+            assert!(got.truncated);
+            assert_eq!(got.bytes, line[line.len() - cap..], "cap {cap}");
+        }
+    }
+
+    #[test]
+    fn ring_long_line_then_prompt_keeps_nearly_the_whole_ring() {
+        let cap = 16 * 1024;
+        let got = pushed(cap, &[&vec![b'x'; 100_000], b"\n$ "]);
+        assert!(got.truncated);
+        assert_eq!(got.bytes.len(), cap);
+        assert!(got.bytes.ends_with(b"x\n$ "));
+    }
+
+    #[test]
+    fn ring_holds_exactly_the_newest_bytes_after_any_push_sequence() {
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move |bound: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % bound
+        };
+        for cap in [1, 7, 64, 4096] {
+            let mut ring = ReplayRing::new(cap);
+            let mut written = Vec::new();
+            for step in 0..400 {
+                let len = next(cap * 3 + 2);
+                let chunk: Vec<u8> = (0..len).map(|_| next(256) as u8).collect();
+                ring.push(&chunk);
+                written.extend_from_slice(&chunk);
+                let keep = written.len().min(cap);
+                assert_eq!(ring.bytes.len(), keep, "cap {cap} step {step}");
+                assert!(
+                    ring.bytes.iter().eq(written[written.len() - keep..].iter()),
+                    "cap {cap} step {step}"
+                );
+                assert_eq!(ring.truncated, written.len() > cap, "cap {cap} step {step}");
+                let replay = ring.snapshot();
+                assert!(replay.bytes.len() <= cap);
+                assert_eq!(replay.bytes.is_empty(), written.is_empty());
+                if !replay.truncated {
+                    assert_eq!(replay.bytes, written, "cap {cap} step {step}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ring_tail_without_a_line_feed_never_splits_a_character() {
+        let mut ring = ReplayRing::new(5);
+        // "éééé" is 8 bytes; the last 5 start mid-character.
+        ring.push("éééé".as_bytes());
+        let got = ring.snapshot();
+        assert_eq!(
+            (got.bytes.as_slice(), got.truncated),
+            ("éé".as_bytes(), true)
+        );
+    }
+
+    #[test]
+    fn ring_tail_of_bare_continuation_bytes_is_still_kept() {
+        let mut ring = ReplayRing::new(3);
+        ring.push(&[0x80u8; 10]);
+        assert_eq!(ring.snapshot().bytes, vec![0x80; 3]);
+        // No character is that long, so the search stops rather than skip it.
+        let got = pushed(8, &[&[0x80u8; 20], b"ab"]);
+        assert_eq!(got.bytes, [&[0x80u8; 6][..], b"ab"].concat());
     }
 
     #[test]

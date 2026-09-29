@@ -226,12 +226,140 @@ pub async fn hylla_trust_list(
     trust_list_impl(state.settings(), limit).await
 }
 
+/// Tauri-free core of [`hylla_trust_revoke`].
+async fn trust_revoke_impl(settings: &SettingsDb, path: String) -> Result<bool, String> {
+    settings
+        .trust_revoke(Utf8PathBuf::from(path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Removes the decision stored for exactly `path`; `true` when one existed.
+/// The owner's undo for a trust or deny made in the app — the path is back to
+/// no decision, so the next refused GDD leg asks again.
+#[tauri::command]
+pub async fn hylla_trust_revoke(
+    state: State<'_, HyllaState>,
+    path: String,
+) -> Result<bool, String> {
+    trust_revoke_impl(state.settings(), path).await
+}
+
+/// One pending trust request for the wire.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct TrustRequestWire {
+    /// Canonical-absolute path the owner is asked to trust.
+    pub path: String,
+    /// `dir` / `repo`.
+    pub kind: String,
+}
+
+/// Tauri-free core of [`hylla_trust_requests`].
+async fn trust_requests_impl(settings: &SettingsDb) -> Result<Vec<TrustRequestWire>, String> {
+    Ok(settings
+        .trust_requests_pending()
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|r| TrustRequestWire {
+            path: r.path.into_string(),
+            kind: kind_to_wire(r.kind).to_string(),
+        })
+        .collect())
+}
+
+/// The paths a GDD leg refused that no decision covers yet: what the app asks
+/// the owner about. Recorded by whichever process refused.
+#[tauri::command]
+pub async fn hylla_trust_requests(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<TrustRequestWire>, String> {
+    trust_requests_impl(state.settings()).await
+}
+
+/// Tauri-free core of [`hylla_trust_request_clear`].
+async fn trust_request_clear_impl(settings: &SettingsDb, path: String) -> Result<bool, String> {
+    settings
+        .trust_request_clear(Utf8PathBuf::from(path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Drops the request for `path` once the owner answered; `true` when one was
+/// pending.
+#[tauri::command]
+pub async fn hylla_trust_request_clear(
+    state: State<'_, HyllaState>,
+    path: String,
+) -> Result<bool, String> {
+    trust_request_clear_impl(state.settings(), path).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A refused path reaches the app's list, and an answer takes it off.
+    #[tokio::test]
+    async fn a_request_is_listed_until_cleared_or_decided() {
+        let db = db().await;
+        db.trust_request_record("/w/repo", TrustKind::Repo)
+            .await
+            .expect("record");
+        db.trust_request_record("/w/other", TrustKind::Dir)
+            .await
+            .expect("record");
+        assert_eq!(
+            trust_requests_impl(&db).await.expect("list"),
+            vec![
+                TrustRequestWire {
+                    path: "/w/other".into(),
+                    kind: "dir".into()
+                },
+                TrustRequestWire {
+                    path: "/w/repo".into(),
+                    kind: "repo".into()
+                },
+            ]
+        );
+        assert!(trust_request_clear_impl(&db, "/w/repo".into())
+            .await
+            .expect("clear"));
+        trust_set_impl(&db, "/w/other".into(), "dir".into(), "trusted".into())
+            .await
+            .expect("set");
+        assert!(trust_requests_impl(&db).await.expect("list").is_empty());
+    }
+
     async fn db() -> SettingsDb {
         SettingsDb::open_in_memory().await.expect("open settings")
+    }
+
+    /// A denial made in the app is undone in the app: revoke drops the row, the
+    /// path reads `unknown`, and a request recorded before it is asked again.
+    #[tokio::test]
+    async fn revoke_undoes_a_denial_and_the_request_returns() {
+        let db = db().await;
+        db.trust_request_record("/w/repo", TrustKind::Repo)
+            .await
+            .expect("record");
+        trust_set_impl(&db, "/w/repo".into(), "repo".into(), "denied".into())
+            .await
+            .expect("deny");
+        assert!(trust_requests_impl(&db).await.expect("list").is_empty());
+
+        assert!(trust_revoke_impl(&db, "/w/repo".into())
+            .await
+            .expect("revoke"));
+        assert!(!trust_revoke_impl(&db, "/w/repo".into())
+            .await
+            .expect("second revoke"));
+        assert_eq!(
+            trust_check_impl(&db, "/w/repo".into()).await.expect("chk"),
+            "unknown"
+        );
+        assert_eq!(trust_requests_impl(&db).await.expect("list").len(), 1);
+        assert!(trust_revoke_impl(&db, "rel".into()).await.is_err());
     }
 
     /// Acceptance (1): a trusted `dir` covers a descendant (`trusted`), and a

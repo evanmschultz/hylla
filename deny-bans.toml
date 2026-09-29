@@ -1,0 +1,48 @@
+# Duplicate crates in the workspace (root Cargo.toml).
+# Two versions of one crate fail the lint tier (DL-401) unless the older one is listed here
+# with why it exists and what holds it.
+#
+# Exact `name@version`, one graph per file: a lock move re-surfaces the duplicate for a fresh
+# reason, and an entry this graph no longer needs fails `cargo xtask duplicate-deps`, so the
+# list cannot outlive its reasons. Advisories, licences and sources stay in the root deny.toml.
+
+[graph]
+all-features = true
+
+[bans]
+multiple-versions = "deny"
+skip = [
+    { crate = "base64@0.22.1", reason = "base64 has three live generations; bage (owned) alone is on 0.23; held here by hyper-util 0.1.20, reqwest 0.13.4, rmcp 2.1.0, tiktoken-rs 0.12.0" },
+    { crate = "bitflags@1.3.2", reason = "bitflags 1 is still used by lsp-types 0.97 (bage), png 0.17, portable-pty and webkit2gtk; held here by fluent-uri 0.1.4, lsp-types 0.97.0" },
+    { crate = "block-buffer@0.10.4", reason = "RustCrypto digest 0.10 generation; held here by digest 0.10.7" },
+    { crate = "chacha20@0.9.1", reason = "RustCrypto cipher 0.4 generation (snow); held here by chacha20poly1305 0.10.1" },
+    { crate = "cipher@0.4.4", reason = "RustCrypto cipher 0.4 generation (snow's chacha20poly1305 and aes-gcm); held here by aes 0.8.4, aes-gcm 0.10.3, chacha20 0.9.1, chacha20poly1305 0.10.1 and 1 more" },
+    { crate = "cpufeatures@0.2.17", reason = "RustCrypto 0.10 generation; held here by aes 0.8.4, chacha20 0.9.1, curve25519-dalek 4.1.3, poly1305 0.8.0 and 3 more" },
+    { crate = "crypto-common@0.1.7", reason = "RustCrypto digest 0.10 generation; held here by aead 0.5.2, cipher 0.4.4, digest 0.10.7, universal-hash 0.5.1" },
+    { crate = "digest@0.10.7", reason = "RustCrypto is mid-move from the digest 0.10 generation to 0.11; held here by blake2 0.10.6, sha1 0.10.7, sha1-checked 0.10.0, sha2 0.10.9" },
+    { crate = "foldhash@0.1.5", reason = "follows hashbrown 0.15; held here by hashbrown 0.15.5" },
+    { crate = "getrandom@0.2.17", reason = "getrandom 0.2/0.3/0.4 generations have not converged; held here by rand_core 0.6.4, redox_users 0.5.2" },
+    { crate = "getrandom@0.3.4", reason = "getrandom 0.2/0.3/0.4 generations have not converged; held here by rand_core 0.9.5, snow 0.10.0" },
+    { crate = "hashbrown@0.14.5", reason = "hashbrown has four live generations, each held by one crate family; held here by dashmap 6.2.1" },
+    { crate = "hashbrown@0.15.5", reason = "hashbrown has four live generations, each held by one crate family; held here by petgraph 0.8.3" },
+    { crate = "hashbrown@0.16.1", reason = "hashbrown has four live generations, each held by one crate family; held here by clru 0.6.3" },
+    { crate = "inout@0.1.4", reason = "RustCrypto cipher 0.4 generation; held here by cipher 0.4.4" },
+    { crate = "itertools@0.14.0", reason = "rav1e (image's AVIF encoder) is on itertools 0.14; held here by rav1e 0.8.1" },
+    { crate = "linux-raw-sys@0.4.15", reason = "build time only: rustix 0.38 under bindgen 0.66; held here by rustix 0.38.44" },
+    { crate = "nom@7.1.3", reason = "build time only: cexpr under bindgen 0.66; held here by cexpr 0.6.0" },
+    { crate = "pastey@0.1.1", reason = "build time only: av-scenechange (image's AVIF path) is on 0.1; rmcp on 0.2; held here by av-scenechange 0.14.1" },
+    { crate = "r-efi@5.3.0", reason = "UEFI target only; follows getrandom 0.3; held here by getrandom 0.3.4" },
+    { crate = "rand@0.9.4", reason = "rand 0.9 and 0.10 generations have not converged; held here by rav1e 0.8.1, tungstenite 0.29.0" },
+    { crate = "rand_core@0.9.5", reason = "follows rand 0.9; held here by rand 0.9.4, rand_chacha 0.9.0" },
+    { crate = "rustc-hash@1.1.0", reason = "build time only: bindgen 0.66 in libsql-ffi's build script; held here by bindgen 0.66.1" },
+    { crate = "rustix@0.38.44", reason = "build time only: which 4 under bindgen 0.66; held here by which 4.4.2" },
+    { crate = "shlex@1.3.0", reason = "build time only: bindgen 0.66; held here by bindgen 0.66.1" },
+    { crate = "syn@1.0.109", reason = "build time only: proc macros are spread across syn 1, 2 and 3; held here by schemafy_lib 0.6.0" },
+    { crate = "syn@2.0.118", reason = "build time only: proc macros are spread across syn 1, 2 and 3; held here by arg_enum_proc_macro 0.3.4, async-trait 0.1.89, bindgen 0.66.1, curve25519-dalek-derive 0.1.1 and 33 more" },
+    { crate = "thiserror@1.0.69", reason = "thiserror 1 is still used by libsql 0.9, jni 0.21 and gtk-rs 0.18; held here by libsql 0.9.30" },
+    { crate = "thiserror-impl@1.0.69", reason = "follows thiserror 1; held here by thiserror 1.0.69" },
+    { crate = "weezl@0.1.12", reason = "image's gif and tiff decoders are on weezl 0.1; lopdf on 0.2; held here by gif 0.14.2, tiff 0.11.3" },
+    { crate = "windows-sys@0.52.0", reason = "Windows only: windows-sys releases faster than its dependants move; held here by rustix 0.38.44" },
+    { crate = "zerocopy@0.7.35", reason = "libsql-sys 0.9.30 pins zerocopy 0.7; held here by libsql-sys 0.9.30" },
+    { crate = "zerocopy-derive@0.7.35", reason = "follows zerocopy 0.7 (libsql-sys); held here by zerocopy 0.7.35" },
+]

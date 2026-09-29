@@ -73,7 +73,8 @@ pub use git::{
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
-    DetectedServer, LanguageServerMissing, LanguageServers, ServerCandidate, UnrunnableServer,
+    DetectedServer, LanguageServerMissing, LanguageServers, ReadyFailure, ReadySignal,
+    ServerCandidate, UnrunnableServer,
 };
 pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
 pub use lsp::session::{
@@ -90,7 +91,8 @@ pub use refutation::{
 };
 pub use report::{
     ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
-    IngestReport, ReExportGap, ReExportGapReason, SkipReason, SkippedFile, UnservedLanguage,
+    IngestReport, PlainTextReport, ReExportGap, ReExportGapReason, STRUCTURAL_ONLY_WARNING,
+    SkipReason, SkippedFile, StructuralOnlyReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
@@ -101,8 +103,8 @@ pub use runner::{
 };
 pub use source::{GitSource, SourceError, SourceTree};
 pub use split::{
-    SplitIdCollision, SplitReport, SplitSize, SplitSizeError, SplitUnit, split_oversized_content,
-    split_oversized_units,
+    ClusterOverSize, SplitError, SplitIdCollision, SplitReport, SplitSize, SplitSizeError,
+    SplitUnit, split_oversized_content, split_oversized_units,
 };
 pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
@@ -110,9 +112,10 @@ pub use surfaces::lockfile::{
     LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
 };
 pub use unparseable::{
-    ArtifactTypeCover, TypeDoesNotCover, UncoveredKind, Unparseable, UnparseableFormat,
-    UnparseableReason,
+    ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, TextRouteRefusal,
+    TypeDoesNotCover, UncoveredKind, Unparseable, UnparseableFormat, UnparseableReason,
 };
 pub use walker::{
     Walk, WalkError, WalkedFile, walk, walk_declared, walk_source, walk_source_declared,
+    walk_source_routed,
 };

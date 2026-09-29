@@ -20,6 +20,7 @@ pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
 pub use hylla_prompt as prompt_profile;
+pub mod query_settings;
 pub mod registry;
 pub mod scope;
 pub mod skills_content;
@@ -81,8 +82,12 @@ pub mod tools {
     /// `hylla_ingest` — the privileged, `full`-tier-only ingest tool.
     pub mod ingest;
     /// Cross-node traversal/reverse-lookup tools: `hylla_graph_nav`
-    /// (bounded, scope-tunneling multi-hop nav) and `hylla_imports_find`.
+    /// (one-call multi-hop subgraph, scope-tunneling) and `hylla_imports_find`.
     pub mod link;
+    /// `hylla_query` — one query mixing keyword, vector and graph parts under
+    /// declared weights — plus the orch-only `hylla_settings_query_get` /
+    /// `hylla_settings_query_set` that declare its defaults.
+    pub mod query;
     /// `hylla_node_full` — full detail for a single node.
     pub mod read;
     /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
@@ -111,7 +116,7 @@ pub use authority::{
     AuthorityBinding, AuthorityParseError, ShadowSessionIdentity, VersionPin, VersionRange,
 };
 pub use authority_gate::{BoundedRead, resolve_bounded_read};
-pub use error::McpError;
+pub use error::{McpError, Untrusted};
 pub use registry::AuthorityClass;
 pub use scope::ScopeBinding;
 pub use tools::card::{CardPin, CardPinError};
@@ -148,6 +153,17 @@ impl TrustGate {
         canonical: &camino::Utf8Path,
     ) -> Result<hylla_settings::TrustBinding, hylla_settings::SettingsError> {
         self.db.trust_binding(canonical).await
+    }
+
+    /// Leaves `path` for the owner to decide in the app. A headless agent
+    /// cannot grant itself trust; without this its refusal reaches no human.
+    pub(crate) async fn request(
+        &self,
+        path: &camino::Utf8Path,
+    ) -> Result<(), hylla_settings::SettingsError> {
+        self.db
+            .trust_request_record(path, hylla_settings::TrustKind::Repo)
+            .await
     }
 
     /// The checkout `(artifact_id, branch)` was ingested from, or `None` when
@@ -385,6 +401,10 @@ pub struct HyllaServer {
     /// its data root; this server owns no second reading of the cascade.
     /// `None` = undeclared, and an ingest needing a session refuses by name.
     lsp_workspace_root: Option<camino::Utf8PathBuf>,
+    /// Where an ingest that names no `blob_root` stores blobs. The HOST
+    /// resolves it from its data root, like `lsp_workspace_root`. `None` = such
+    /// an ingest refuses by name rather than writing under the working dir.
+    blob_root: Option<camino::Utf8PathBuf>,
     /// Which nodes are summary targets, read from the declared unit rules.
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
@@ -594,13 +614,17 @@ impl HyllaServer {
         .with_pairing_units(crate::testing::pairing_units())
     }
 
-    /// Builds a server whose GDD edit-session WAL lives at the durable
-    /// `wal_dir` (the config-resolved `gdd.wal_dir` home in production). The
-    /// directory need not exist yet — bage creates it lazily on first WAL
-    /// append and [`recover_gdd`](Self::recover_gdd) tolerates its absence.
-    /// The caller owns startup recovery: call `recover_gdd` once before
-    /// serving so any intent a prior crashed process left dangling is
-    /// converged first.
+    /// Builds a server whose GDD edit-session WAL lives at `wal_dir`, a
+    /// directory this server alone writes and recovers. The directory need not
+    /// exist yet — bage creates it lazily on first WAL append and
+    /// [`recover_gdd`](Self::recover_gdd) tolerates its absence. The caller
+    /// owns startup recovery: call `recover_gdd` once before serving so any
+    /// intent a prior crashed process left dangling is converged first.
+    ///
+    /// A WAL root other processes also use (the config-resolved `gdd.wal_dir`
+    /// home of `hylla serve`) takes
+    /// [`claiming_gdd_wal`](Self::claiming_gdd_wal) instead: recovery here
+    /// replays every intent in `wal_dir`, a live writer's included.
     ///
     /// `content_embedding` is a REQUIRED parameter, not a builder step: a
     /// builder would have to leave the field absent between construction and the
@@ -612,15 +636,52 @@ impl HyllaServer {
         wal_dir: impl Into<std::path::PathBuf>,
         content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
     ) -> Self {
+        Self::over_coordinator(
+            scope,
+            storage,
+            hylla_gdd::Coordinator::new(wal_dir.into()),
+            content_embedding,
+        )
+    }
+
+    /// Builds a server whose GDD edit-session WAL is its own locked directory
+    /// under `wal_root`, a root every serve on the same data dir shares.
+    /// [`recover_gdd`](Self::recover_gdd) then replays only the logs of
+    /// processes that are gone, never a live one's.
+    ///
+    /// # Errors
+    /// [`hylla_gdd::CoordinatorError::WalHome`] when the directory cannot be
+    /// claimed.
+    pub fn claiming_gdd_wal(
+        scope: ScopeBinding,
+        storage: std::sync::Arc<dyn hylla_storage::Storage>,
+        wal_root: impl Into<std::path::PathBuf>,
+        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    ) -> Result<Self, hylla_gdd::CoordinatorError> {
+        Ok(Self::over_coordinator(
+            scope,
+            storage,
+            hylla_gdd::Coordinator::claim(wal_root)?,
+            content_embedding,
+        ))
+    }
+
+    fn over_coordinator(
+        scope: ScopeBinding,
+        storage: std::sync::Arc<dyn hylla_storage::Storage>,
+        gdd: hylla_gdd::Coordinator,
+        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    ) -> Self {
         Self {
             scope: std::sync::Arc::new(scope),
             storage,
-            gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
+            gdd: std::sync::Arc::new(gdd),
             trust: None,
             audit: None,
             live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             settings: None,
             lsp_workspace_root: None,
+            blob_root: None,
             eligibility: None,
             pairing_units: None,
             work: None,
@@ -752,6 +813,14 @@ impl HyllaServer {
     #[must_use]
     pub fn with_lsp_workspace_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
         self.lsp_workspace_root = Some(root.into());
+        self
+    }
+
+    /// Takes the host's resolved blob root, used when an ingest call names
+    /// none, so blobs land under the data dir and never the working dir.
+    #[must_use]
+    pub fn with_blob_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
+        self.blob_root = Some(root.into());
         self
     }
 
@@ -926,7 +995,9 @@ impl HyllaServer {
     /// on a clean/empty home, so it is always safe to call once on startup.
     /// A path recovery left as found fails it with
     /// [`hylla_gdd::CoordinatorError::RecoverLeftPaths`], the only record of it.
-    pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
+    /// A replayed log that had to be kept comes back in the [`hylla_gdd::Recovery`]
+    /// for the caller to show.
+    pub fn recover_gdd(&self) -> Result<hylla_gdd::Recovery, hylla_gdd::CoordinatorError> {
         self.gdd.recover()
     }
 
@@ -985,6 +1056,7 @@ impl HyllaServer {
             + Self::read_tool_router()
             + Self::analytics_tool_router()
             + Self::link_tool_router()
+            + Self::query_tool_router()
             + Self::enrich_tool_router()
             + Self::concepts_tool_router()
             + Self::skill_tool_router()
@@ -3812,6 +3884,7 @@ mod tests {
             ("tools/gdd.rs", include_str!("tools/gdd.rs")),
             ("tools/ingest.rs", include_str!("tools/ingest.rs")),
             ("tools/link.rs", include_str!("tools/link.rs")),
+            ("tools/query.rs", include_str!("tools/query.rs")),
             ("tools/read.rs", include_str!("tools/read.rs")),
             ("tools/resolve.rs", include_str!("tools/resolve.rs")),
             ("tools/search.rs", include_str!("tools/search.rs")),
@@ -3875,10 +3948,10 @@ mod tests {
 /// Three legs:
 ///   1. [`tests_conformance::every_live_read_tool_is_routed_and_mandates_the_authority_contract`]
 ///      — SCHEMA leg (generic, straight off the live combined router): every
-///      live `R`/`RProjection` entry IS routed AND its wire schema mandates the
-///      `artifact_id`+`branch`+`version_pin` triple (missing-authority →
-///      deserialization rejection) with `additionalProperties:false` (unknown
-///      extra field → rejection).
+///      live `R`/`RProjection` entry IS routed AND its wire schema mandates
+///      `artifact_id`+`branch` (missing-authority → deserialization rejection),
+///      offers an OPTIONAL `version_pin` (absent = latest, DL-257), and sets
+///      `additionalProperties:false` (unknown extra field → rejection).
 ///   2. [`tests_conformance::bound_server_refuses_every_read_class_off_scope_with_zero_graph_data`]
 ///      — BEHAVIORAL leg (real in-memory libsql, two branches, secret content
 ///      on `dev`, server bound to `main`): for EACH swept name the shared
@@ -3959,6 +4032,8 @@ mod tests_conformance {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
@@ -4026,7 +4101,7 @@ mod tests_conformance {
         what: &str,
     ) -> McpError {
         match server
-            .resolve_authority(artifact_id.to_string(), branch.to_string(), pin, None)
+            .resolve_authority(artifact_id.to_string(), branch.to_string(), Some(pin), None)
             .await
         {
             Ok(_) => panic!("{name}: {what} must be refused, but resolve_authority succeeded"),
@@ -4089,21 +4164,34 @@ mod tests_conformance {
                  extra wire field is rejected, not silently ignored"
             );
 
-            // AC1a: the authority triple is schema-mandatory, so a request that
-            // omits any of it fails deserialization before any handler/storage.
+            // AC1a: the artifact and branch are schema-mandatory, so a request that
+            // omits either fails deserialization before any handler/storage.
             let required = schema
                 .get("required")
                 .and_then(Value::as_array)
                 .unwrap_or_else(|| {
                     panic!("{name} schema has no `required` array — authority is not mandatory")
                 });
-            for field in ["artifact_id", "branch", "version_pin"] {
+            let requires = |field: &str| required.iter().any(|v| v.as_str() == Some(field));
+            for field in ["artifact_id", "branch"] {
                 assert!(
-                    required.iter().any(|v| v.as_str() == Some(field)),
+                    requires(field),
                     "{name} must make `{field}` mandatory (schema `required`) so a \
                      missing-authority call is rejected at deserialization"
                 );
             }
+            // DL-257: the pin is offered and optional — absent means latest.
+            assert!(
+                schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|props| props.contains_key("version_pin")),
+                "{name} must offer `version_pin`"
+            );
+            assert!(
+                !requires("version_pin"),
+                "{name} must not require `version_pin`: a query with no pin asks for the latest"
+            );
         }
     }
 
@@ -4196,7 +4284,7 @@ mod tests_conformance {
                 .resolve_authority(
                     main.artifact_id.to_string(),
                     "main".into(),
-                    "snapshot:1000000",
+                    Some("snapshot:1000000"),
                     None,
                 )
                 .await
@@ -4243,5 +4331,81 @@ mod tests_conformance {
             );
             assert_tagged_and_leak_free(name, err, "authority-missing", &secrets);
         }
+    }
+
+    /// DL-257 at the shared funnel: unbound, an absent pin resolves to HEAD
+    /// exactly as `@LATEST` does. A bound spawn whose ceiling sits behind HEAD
+    /// reads its ceiling, and an explicit `@LATEST` past it still refuses.
+    #[tokio::test]
+    async fn an_absent_pin_is_the_latest_the_caller_may_read() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let main = main_ref();
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+        for (seg, snap) in [("one.rs", one), ("two.rs", two)] {
+            storage
+                .apply(changeset(
+                    Scope::Artifact(main.clone()),
+                    vec![plain_node(&main, seg, "code.Function", seg, snap)],
+                ))
+                .await
+                .expect("apply band");
+        }
+        let storage = Arc::new(storage);
+
+        let unbound = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let absent = unbound
+            .resolve_authority(main.artifact_id.to_string(), "main".into(), None, None)
+            .await
+            .expect("an absent pin resolves");
+        let latest = unbound
+            .resolve_authority(
+                main.artifact_id.to_string(),
+                "main".into(),
+                Some("@LATEST"),
+                None,
+            )
+            .await
+            .expect("@LATEST resolves");
+        assert_eq!(absent, latest);
+        assert_eq!(absent.at, SnapshotPredicate::At(two));
+
+        let binding = AuthorityBinding {
+            artifact: main.clone(),
+            version_pin: VersionPin::Snapshot(one),
+            version_range: None,
+            identity: None,
+        };
+        let bound = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            storage,
+        );
+        let at_ceiling = bound
+            .resolve_authority(main.artifact_id.to_string(), "main".into(), None, None)
+            .await
+            .expect("an absent pin on a bound spawn reads its ceiling");
+        assert_eq!(at_ceiling.at, SnapshotPredicate::At(one));
+
+        let err = match bound
+            .resolve_authority(
+                main.artifact_id.to_string(),
+                "main".into(),
+                Some("@LATEST"),
+                None,
+            )
+            .await
+        {
+            Err(ToolError::Scope(err)) => err,
+            other => panic!("an explicit @LATEST past the ceiling must refuse, got {other:?}"),
+        };
+        assert_eq!(
+            err,
+            McpError::SnapshotBoundExceeded {
+                requested: two.value(),
+                ceiling: one.value(),
+            }
+        );
+        assert_tagged_and_leak_free("explicit @LATEST", err, "snapshot-bound-exceeded", &[]);
     }
 }

@@ -11,7 +11,8 @@
 //! lineage record, [`DDL_V3`]) + v4 (pins each admission's graph scope,
 //! [`DDL_V4`]) + v5 (records the deny declaration a run applied, [`DDL_V5`]) +
 //! v6 (a `uuid` on every row of every table, [`DDL_V6`]) + v7 (why a failed run
-//! stopped, [`DDL_V7`]).
+//! stopped, [`DDL_V7`]) + v8 (each finished workflow run's audit report,
+//! [`DDL_V8`]).
 //! Each future change appends a `DDL_V{n}` step
 //! keyed on the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`];
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
@@ -22,7 +23,7 @@ use libsql::{Connection, TransactionBehavior};
 use crate::{AuditError, error::SealDriverError};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// The v1 DDL (all four audit tables) applied as one `execute_batch`. [`migrate`]
 /// runs it and its `user_version` stamp in one transaction; every `CREATE` is
@@ -402,7 +403,66 @@ ALTER TABLE runs ADD COLUMN failure_detail TEXT;
 const V7_COLUMN_PRESENT: &str =
     "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'failure_detail'";
 
-/// The tables [`DDL_V6`] rebuilds, which is every table audit.db has.
+/// v8, the columns: `runs.workflow_run_id` names the WORKFLOW run that spawned an
+/// agent (`workflow_id` names only the definition every run of it shares), and
+/// `runs.output_bytes` the size of the answer it returned. Together they are what
+/// an end-of-run audit reads its agents and their shares from.
+///
+/// NULLABLE WITH NO DEFAULT: a row written before the columns existed recorded
+/// neither, and a live MCP session has neither.
+///
+/// `gc_log.pruned_workflow_audits` journals how many reports a pass removed. Its
+/// zero default is TRUE for every older pass: no report existed before this step.
+macro_rules! v8_columns_ddl {
+    () => {
+        r#"
+ALTER TABLE runs ADD COLUMN workflow_run_id TEXT;
+ALTER TABLE runs ADD COLUMN output_bytes INTEGER;
+ALTER TABLE gc_log ADD COLUMN pruned_workflow_audits INTEGER NOT NULL DEFAULT 0;
+"#
+    };
+}
+
+/// v8, the table: `workflow_audits` — the end-of-run audit report of one
+/// finished workflow run, keyed by that run. See [`crate::WorkflowAudit`] in
+/// `model.rs`.
+///
+/// `report_json` is stored VERBATIM, never parsed here; the `json_valid` CHECK
+/// refuses malformed text at the storage layer. The row carries a `uuid` like
+/// every other audit row. `CREATE TABLE IF NOT EXISTS`, so it replays harmlessly.
+macro_rules! v8_table_ddl {
+    () => {
+        concat!(
+            r#"
+CREATE TABLE IF NOT EXISTS workflow_audits (
+    workflow_run_id TEXT PRIMARY KEY NOT NULL,
+    workflow_id     TEXT NOT NULL,
+    created_ms      INTEGER NOT NULL,
+    report_json     TEXT NOT NULL CHECK (json_valid(report_json)),
+    uuid            TEXT NOT NULL UNIQUE "#,
+            uuid_v4_default!(),
+            r#"
+);
+"#
+        )
+    };
+}
+
+/// v8: the columns, then the table. `ALTER TABLE ADD COLUMN` is not
+/// self-idempotent, like [`DDL_V5`], so the step is guarded by
+/// [`V8_COLUMN_PRESENT`]; once the columns exist only [`DDL_V8_TABLE`] runs.
+///
+/// FROZEN once released, like [`DDL_V1`].
+const DDL_V8: &str = concat!(v8_columns_ddl!(), v8_table_ddl!());
+
+/// The table half of [`DDL_V8`], for a replay after the columns landed.
+const DDL_V8_TABLE: &str = v8_table_ddl!();
+
+/// Whether [`DDL_V8`]'s columns are already present.
+const V8_COLUMN_PRESENT: &str =
+    "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'workflow_run_id'";
+
+/// The tables [`DDL_V6`] rebuilds, which is every table audit.db had at v6.
 const V6_TABLES: [&str; 5] = [
     "runs",
     "tool_calls",
@@ -514,7 +574,9 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
             5 => in_open_tx(DDL_V6)?,
             6 if column_present(&tx, V7_COLUMN_PRESENT).await? => "",
             6 => DDL_V7,
-            // Unreachable while SCHEMA_VERSION == 7: every gap has a step above.
+            7 if column_present(&tx, V8_COLUMN_PRESENT).await? => DDL_V8_TABLE,
+            7 => DDL_V8,
+            // Unreachable while SCHEMA_VERSION == 8: every gap has a step above.
             other => {
                 return Err(AuditError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -1152,6 +1214,8 @@ mod tests {
             transcript_xxh64: "xh".to_owned(),
             applied_deny_json: None,
             failure_detail: None,
+            workflow_run_id: Some(format!("{tag}-wf")),
+            output_bytes: Some(3),
         };
         let call = |seq| crate::ToolCallRecord {
             seq,
@@ -1181,6 +1245,14 @@ mod tests {
             .await
             .expect("promote_if_absent");
         db.gc(crate::Retention::Forever, 30).await.expect("gc");
+        db.record_workflow_audit(&crate::WorkflowAudit {
+            workflow_run_id: format!("{tag}-wf"),
+            workflow_id: "wf".to_owned(),
+            created_ms: 50,
+            report_json: "{}".to_owned(),
+        })
+        .await
+        .expect("workflow audit");
         db.record_admission(&crate::AdmissionRecord {
             workflow_run_id: format!("{tag}-wf"),
             root_workflow_run_id: format!("{tag}-wf"),
@@ -1215,7 +1287,8 @@ mod tests {
                 "gc_log",
                 "runs",
                 "tool_calls",
-                "workflow_admissions"
+                "workflow_admissions",
+                "workflow_audits"
             ]
         );
         assert_every_row_carries_a_unique_uuid(&conn).await;
@@ -1240,6 +1313,16 @@ mod tests {
             scalar_i64(&conn, "PRAGMA user_version").await,
             SCHEMA_VERSION
         );
+        // A table a later step added arrives empty, and the oracle below reads a
+        // uuid out of every table, so it gets one row of its own.
+        db.record_workflow_audit(&crate::WorkflowAudit {
+            workflow_run_id: "after-upgrade".to_owned(),
+            workflow_id: "wf".to_owned(),
+            created_ms: 50,
+            report_json: "{}".to_owned(),
+        })
+        .await
+        .expect("workflow audit");
         assert_every_row_carries_a_unique_uuid(&conn).await;
 
         // The upgrade kept every row and every value, not just the count.
@@ -1341,6 +1424,80 @@ mod tests {
         assert_eq!(
             scalar_i64(&conn, "PRAGMA user_version").await,
             SCHEMA_VERSION
+        );
+    }
+
+    /// A v7 file gains the two `runs` columns, NULL on its old rows, and
+    /// `workflow_audits`; a crash between the v8 step and its stamp re-enters
+    /// without losing a report already written.
+    #[tokio::test]
+    async fn a_v7_file_gains_workflow_audits_and_the_step_replays_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v5(&conn).await;
+        populate_v5(&conn).await;
+        conn.execute_batch(in_open_tx(DDL_V6).expect("v6 body"))
+            .await
+            .expect("v6");
+        conn.execute_batch(DDL_V7).await.expect("v7");
+        conn.execute_batch("PRAGMA user_version = 7")
+            .await
+            .expect("stamp");
+        let runs = scalar_i64(&conn, "SELECT count(run_id) FROM runs").await;
+        assert!(runs > 0, "the upgrade must range over real rows");
+        assert!(
+            !user_tables(&conn)
+                .await
+                .contains(&"workflow_audits".to_owned())
+        );
+
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(run_id) FROM runs \
+                 WHERE workflow_run_id IS NULL AND output_bytes IS NULL"
+            )
+            .await,
+            runs,
+            "a run written before v8 recorded neither, and says so"
+        );
+        let passes = scalar_i64(&conn, "SELECT count(gc_id) FROM gc_log").await;
+        assert!(passes > 0, "the upgrade must range over a journaled pass");
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(gc_id) FROM gc_log WHERE pruned_workflow_audits = 0"
+            )
+            .await,
+            passes,
+            "a pass journaled before v8 removed no report, because none existed"
+        );
+        conn.execute_batch(
+            "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
+             VALUES ('wf-run', 'wf', 1, '{}')",
+        )
+        .await
+        .expect("the new table takes a report");
+        conn.execute_batch(
+            "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
+             VALUES ('wf-bad', 'wf', 1, 'not json')",
+        )
+        .await
+        .expect_err("the report column holds JSON only");
+
+        conn.execute_batch("PRAGMA user_version = 7")
+            .await
+            .expect("rewind");
+        migrate(&conn).await.expect("replayed v8 step");
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(workflow_run_id) FROM workflow_audits").await,
+            1,
+            "a replayed step keeps the report already written"
         );
     }
 

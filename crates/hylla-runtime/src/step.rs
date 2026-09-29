@@ -33,7 +33,7 @@ use crate::node_dispatch::{Drive, run_for_each};
 use crate::routes::{DeclaredRoute, RouteDriver, RouteInputs, SpawnInputs};
 use crate::run::with_resolved_api_key;
 use crate::serve_binding::RunServe;
-use crate::upstream::{UpstreamCommand, probe_upstream_tools};
+use crate::upstream::{UpstreamCommand, probe_upstream_tools, upstream_run_dir};
 use crate::work_projection::card_key;
 
 /// Why a step's declared prompt key could not be rendered.
@@ -217,11 +217,15 @@ pub async fn declared_routes(
 ///
 /// # Errors
 /// [`RuntimeError::Config`] naming a refused NAME or a variable the environment does not hold;
-/// [`RuntimeError::UpstreamRunBinding`] for a route naming a flag the run binds.
+/// [`RuntimeError::UpstreamRunBinding`] for a route naming a flag the run binds;
+/// [`RuntimeError::HostUpstreamNotServe`] for a `{hylla}` upstream not starting with `serve`.
 fn declared_upstream(
     row: &AgentRouteRow,
     serve: &RunServe,
 ) -> Result<UpstreamCommand, RuntimeError> {
+    // Before any variable is read: a shape refusal must not be masked by an unset one.
+    let command =
+        serve.upstream_program(&row.agent_type, &row.upstream_command, &row.upstream_args)?;
     // A process environment, never a file, so the secrets ride it by value.
     let mut server_env = serve.server_env();
     server_env.extend(serve.server_secrets()?);
@@ -244,11 +248,7 @@ fn declared_upstream(
     env.extend(server_env);
     let mut args = row.upstream_args.clone();
     serve.bind_args(&row.agent_type, &mut args)?;
-    Ok(UpstreamCommand {
-        command: row.upstream_command.clone(),
-        args,
-        env,
-    })
+    Ok(UpstreamCommand { command, args, env })
 }
 
 /// Probes the live upstream of every route the definition's steps name, yielding each route's
@@ -261,19 +261,24 @@ fn declared_upstream(
 /// BLOCKING, bounded by `ceiling` per route: the probe is a synchronous stdio exchange and runs
 /// once per route before any step is scheduled.
 ///
+/// Every probed server runs in a RunDir minted under `run_root`, never in this process's working
+/// dir; each route's driver carries `run_root` so the server it drives gets one too.
+///
 /// No declaration carries a GDD write identity or rendered usage skills yet, so neither is bound
 /// or seeded; a route whose ceiling keeps a write tool is refused server-side for want of the
 /// identity, loudly, rather than served one nobody declared.
 ///
 /// # Errors
 /// [`RuntimeError::UnroutedStep`], [`RuntimeError::Config`] naming an unset upstream variable,
-/// [`RuntimeError::Settings`] on the route read, [`RuntimeError::UpstreamProbe`] naming the
-/// declared program whose probe failed.
+/// [`RuntimeError::Settings`] on the route read, [`RuntimeError::UpstreamRunDir`] when the probes'
+/// RunDir cannot be made, [`RuntimeError::UpstreamProbe`] naming the declared program whose probe
+/// failed.
 pub async fn probe_route_inputs(
     db: &SettingsDb,
     definition: &WorkflowDefinition,
     ceiling: Duration,
     serve: &RunServe,
+    run_root: &str,
 ) -> Result<HashMap<String, RouteInputs>, RuntimeError> {
     let upstreams = declared_routes(db, definition)
         .await?
@@ -281,15 +286,24 @@ pub async fn probe_route_inputs(
         .map(|(kind, row)| Ok((kind, declared_upstream(&row, serve)?)))
         .collect::<Result<Vec<_>, RuntimeError>>()?;
     let mut inputs = HashMap::new();
+    if upstreams.is_empty() {
+        return Ok(inputs);
+    }
+    let probe_dir = upstream_run_dir(run_root).await?;
     for (kind, upstream) in upstreams {
-        let pin_tools = probe_upstream_tools(&upstream, ceiling)?;
+        let pin_tools =
+            probe_upstream_tools(&upstream, probe_dir.workspace().as_std_path(), ceiling)?;
         inputs.insert(
             kind,
             RouteInputs {
                 pin_tools,
                 bind_gdd_identity: false,
                 extra_seed_files: Vec::new(),
-                driver: Some(RouteDriver { upstream, ceiling }),
+                driver: Some(RouteDriver {
+                    upstream,
+                    ceiling,
+                    run_root: run_root.to_owned(),
+                }),
             },
         );
     }
@@ -422,6 +436,14 @@ impl StepSpawner {
         });
         route.profile = profile;
         route.card_id = Some(card_key(&req.run_id, &req.step_key));
+        route.upstream.command = self
+            .serve
+            .upstream_program(
+                &req.agent_type,
+                &route.upstream.command,
+                &route.upstream.args,
+            )
+            .map_err(|err| err.to_string())?;
         self.serve
             .bind_args(&req.agent_type, &mut route.upstream.args)
             .map_err(|err| err.to_string())?;
@@ -479,7 +501,7 @@ mod tests {
             profile_name: "claude".into(),
             model: "m".into(),
             base_policy_ref: "summary".into(),
-            upstream_command: "hylla".into(),
+            upstream_command: hylla_settings::HYLLA_PLACEHOLDER.into(),
             upstream_args: vec!["serve".into()],
             upstream_env_names: Vec::new(),
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
@@ -489,8 +511,10 @@ mod tests {
         let serve = RunServe::new(
             "/scratch/root",
             Some(ProfileName::parse("math-books").expect("profile")),
+            hylla_harness::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         );
         let upstream = declared_upstream(&row, &serve).expect("bound");
+        assert_eq!(upstream.command, "/opt/hylla/bin/hylla");
         assert_eq!(
             upstream.env,
             [(

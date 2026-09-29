@@ -59,7 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::HyllaServer;
 use crate::authority::ShadowSessionIdentity;
 use crate::authority_gate::enforce_write_authority;
-use crate::error::McpError;
+use crate::error::{McpError, Untrusted};
 
 // S5 — the gated-write INVENTORY LOCK is now DERIVED from exhaustive no-wildcard
 // enums, NOT a hand-maintained string array: every GDD WRITE leg MUST route
@@ -703,6 +703,18 @@ pub(crate) enum GddToolError {
         /// Which rule it broke.
         reason: &'static str,
     },
+    /// The leg names an env file (`.env`, any `*.env` or any `.env.*`),
+    /// directly or through a symlink (DL-405, DL-408). Its bytes may be
+    /// secrets: a GDD write folds what it writes into the graph and a GDD read
+    /// hands them to the caller, so no leg reads or writes one. Refused before
+    /// any read or write. `.env.example` is not barred.
+    #[error(
+        "{path:?} is an env file (`.env`, `*.env` or `.env.*`), which GDD never reads or writes: it may hold secrets. Only `.env.example` is allowed. Nothing was read or written"
+    )]
+    EnvPath {
+        /// The path as the caller sent it, or as the node's locator names it.
+        path: String,
+    },
     /// A root-relative caller path resolves, through a symlink, to a file outside
     /// the artifact's recorded checkout. The trust table alone cannot catch
     /// this when the symlink target is ALSO trusted.
@@ -1174,6 +1186,7 @@ impl From<CoordinatorError> for GddToolError {
             CoordinatorError::Drift { path } => GddToolError::Drift { path },
             CoordinatorError::Exists { path } => GddToolError::Exists { path },
             CoordinatorError::NotFound { path } => GddToolError::NotFound { path },
+            CoordinatorError::NeverIngested { path } => GddToolError::EnvPath { path },
             ref e @ CoordinatorError::LandedWalNotCleared { ref path, .. } => {
                 GddToolError::PostEditWalDangling {
                     path: path.clone(),
@@ -1185,7 +1198,8 @@ impl From<CoordinatorError> for GddToolError {
             | CoordinatorError::LeftBehind { .. }
             | CoordinatorError::RecoverLeftPaths { .. }
             | CoordinatorError::PostEditRead { .. }
-            | CoordinatorError::PostEditDrift { .. }) => GddToolError::Session(other.to_string()),
+            | CoordinatorError::PostEditDrift { .. }
+            | CoordinatorError::WalHome(_)) => GddToolError::Session(other.to_string()),
         }
     }
 }
@@ -1215,10 +1229,12 @@ fn applied_landed_disk(applied: &Result<AppliedEdit, CoordinatorError>) -> bool 
         }),
         CoordinatorError::Resolve(_)
         | CoordinatorError::RecoverLeftPaths { .. }
+        | CoordinatorError::WalHome(_)
         | CoordinatorError::RegionConflict { .. }
         | CoordinatorError::Drift { .. }
         | CoordinatorError::Exists { .. }
         | CoordinatorError::NotFound { .. }
+        | CoordinatorError::NeverIngested { .. }
         | CoordinatorError::Session(_) => false,
     }
 }
@@ -1275,6 +1291,10 @@ impl From<GddToolError> for rmcp::ErrorData {
             e @ GddToolError::PathEscapesArtifactRoot { .. } => rmcp::ErrorData::invalid_params(
                 e.to_string(),
                 Some(serde_json::json!({ "hylla_error": "path_escapes_artifact_root" })),
+            ),
+            e @ GddToolError::EnvPath { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "env_path_refused" })),
             ),
             // D7/D8 caller-fault (a rival session's write) → `invalid_params` with a
             // stable machine tag, mirroring the trust-binding-mismatch contract.
@@ -2097,18 +2117,17 @@ impl HyllaServer {
     /// TOFU-eligible, or already bound to it). Fails CLOSED — absent gate, no
     /// `Trusted` row, or every trusted root bound to a RIVAL artifact all refuse
     /// with the located arm's typed `UntrustedRepo` (`trust_required` wire tag).
+    /// A refusal asks the owner about the artifact's recorded checkout, as the
+    /// located arm does; with no checkout on record there is nothing to ask.
     ///
     /// WEAKER THAN THE LOCATED ARM, deliberately: artifact-granular, never
     /// path-granular, because the node names no path to be granular about.
     async fn artifact_trust_gate(&self, artifact: &ArtifactRef) -> Result<(), GddToolError> {
-        let refuse = || {
-            GddToolError::Scope(McpError::UntrustedRepo {
-                path: format!("{}@{}", artifact.artifact_id, artifact.branch),
-                decision: TrustDecision::Unknown,
-            })
-        };
+        let refuse =
+            |path: String, reason| GddToolError::Scope(McpError::UntrustedRepo { path, reason });
+        let named = || format!("{}@{}", artifact.artifact_id, artifact.branch);
         let Some(gate) = self.trust() else {
-            return Err(refuse());
+            return Err(refuse(named(), Untrusted::NoTrustStore));
         };
         let usable = gate
             .db
@@ -2122,7 +2141,33 @@ impl HyllaServer {
                         .artifact_id
                         .is_none_or(|bound| bound == artifact.artifact_id.as_str())
             });
-        if usable { Ok(()) } else { Err(refuse()) }
+        if usable {
+            return Ok(());
+        }
+        let Some(root) = gate
+            .artifact_root(artifact.artifact_id.as_str(), artifact.branch.as_str())
+            .await?
+        else {
+            return Err(refuse(named(), Untrusted::NoFolderOnRecord));
+        };
+        let requested = artifact.artifact_id.as_str();
+        match gate.binding(&root).await? {
+            TrustBinding::Unknown => {
+                gate.request(&root).await?;
+                Err(refuse(root.into_string(), Untrusted::Asked))
+            }
+            TrustBinding::Denied => Err(refuse(root.into_string(), Untrusted::Denied)),
+            TrustBinding::Trusted {
+                root,
+                bound_artifact: Some(bound),
+            } if bound != requested => Err(GddToolError::TrustBindingMismatch {
+                root: root.into_string(),
+                bound_artifact: bound,
+                requested_artifact: requested.to_string(),
+            }),
+            // Trusted for this artifact between the list read and now.
+            TrustBinding::Trusted { .. } => Ok(()),
+        }
     }
 
     /// The checkout `artifact`'s root-relative path ids resolve against, as
@@ -2181,10 +2226,12 @@ impl HyllaServer {
         raw: &str,
     ) -> Result<LegPath, GddToolError> {
         let rel = root_relative(raw)?;
+        refuse_env_path(raw, rel.as_str())?;
         let root = self.artifact_workdir(artifact).await?;
         let disk = root.join(&rel);
         let root_canon = canonicalize_for_trust(root.as_str())?;
         let resolved = canonicalize_for_trust(disk.as_str())?;
+        refuse_env_path(raw, resolved.as_str())?;
         if !resolved.starts_with(&root_canon) {
             return Err(GddToolError::PathEscapesArtifactRoot {
                 path: raw.to_string(),
@@ -2532,12 +2579,20 @@ impl HyllaServer {
             });
         };
 
+        // An env file's bytes may be secrets, and this read hands them to the
+        // caller: refused as the graph names it and as the disk resolves it,
+        // so a symlink cannot read one under another name (DL-408).
+        refuse_env_path(locator.file_path.as_str(), locator.file_path.as_str())?;
         // Same resolution as the write legs: the graph's path is root-relative
         // (DL-348 item 4), and a read that resolved it against `cwd` would show
         // an agent bytes no edit could land in.
         let disk_path = self.locate_on_disk(&artifact, &locator.file_path).await?;
         let plan = self.trust_gate(disk_path.as_str(), &artifact).await?;
         let path = plan.target_path().unwrap_or(disk_path.as_str()).to_string();
+        refuse_env_path(
+            locator.file_path.as_str(),
+            canonicalize_for_trust(&path)?.as_str(),
+        )?;
         let bytes = std::fs::read(&path).map_err(|source| GddToolError::ReadFailed {
             path: path.clone(),
             source,
@@ -2627,6 +2682,11 @@ impl HyllaServer {
         // gating the relative string would canonicalize it against this
         // process's `cwd` — a directory that has nothing to do with the artifact.
         let disk_path = self.locate_on_disk(&artifact, &locator.file_path).await?;
+        refuse_env_path(locator.file_path.as_str(), locator.file_path.as_str())?;
+        refuse_env_path(
+            locator.file_path.as_str(),
+            canonicalize_for_trust(disk_path.as_str())?.as_str(),
+        )?;
 
         // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE the coordinator
         // touches disk. Canonicalizes the node's real file path first, so a
@@ -2866,6 +2926,8 @@ impl HyllaServer {
                     veracity: None,
                     embedding_rejected: false,
                     external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
                 },
                 version: SnapshotWindow::open(start),
                 enrichment: None,
@@ -3166,6 +3228,8 @@ impl HyllaServer {
                     veracity: None,
                     embedding_rejected: false,
                     external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
                 },
                 version: SnapshotWindow::open(next),
                 enrichment: None,
@@ -3230,6 +3294,10 @@ impl HyllaServer {
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
+        // DL-405, DL-408: a node named for an env file would carry what the
+        // caller sends as that file's content into the graph.
+        refuse_env_path(&params.segment, &params.segment)?;
+        refuse_env_path(&params.name, &params.name)?;
         // U4 finding 6: hold the SHARED edit guard BEFORE `enforce_write_session`
         // derives the band — a racing commit must not promote N->N+1 between the
         // band read and this write (mirrors `run_graph_edit`, which takes the guard
@@ -3285,6 +3353,8 @@ impl HyllaServer {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(start),
             enrichment: None,
@@ -3655,6 +3725,17 @@ impl HyllaServer {
         let node_id = super::search::parse_node_id(params.node_id.as_str());
         let node = self.storage().get_node(&scope, &node_id).await?;
         self.scope().check_write(node.core.kind.as_str())?;
+        // DL-405, DL-408: neither a new name nor the target itself may be an
+        // env file.
+        for named in params
+            .name
+            .iter()
+            .map(String::as_str)
+            .chain([node.core.name.as_str()])
+            .chain(node.core.locator.iter().map(|l| l.file_path.as_str()))
+        {
+            refuse_env_path(named, named)?;
+        }
 
         // A located target ALSO gates its real file path (the :341 idiom); its
         // trust DECISION runs here alongside `repo_path`'s.
@@ -3885,7 +3966,7 @@ impl HyllaServer {
         let Some(gate) = self.trust() else {
             return Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: canonical.into_string(),
-                decision: TrustDecision::Unknown,
+                reason: Untrusted::NoTrustStore,
             }));
         };
         // F3(c): corpus sentinel is binding-exempt (single-sourced vs the U2 ns).
@@ -3918,12 +3999,22 @@ impl HyllaServer {
             }),
             TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: canonical.into_string(),
-                decision: TrustDecision::Denied,
+                reason: Untrusted::Denied,
             })),
-            TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
-                path: canonical.into_string(),
-                decision: TrustDecision::Unknown,
-            })),
+            // No decision yet: ask the owner. The artifact's checkout is what
+            // gets asked about when the target lies in it, so one answer covers
+            // every file an agent edits there.
+            TrustBinding::Unknown => {
+                let root = gate
+                    .artifact_root(artifact.artifact_id.as_str(), artifact.branch.as_str())
+                    .await?
+                    .filter(|root| canonical.starts_with(root));
+                gate.request(root.as_deref().unwrap_or(&canonical)).await?;
+                Err(GddToolError::Scope(McpError::UntrustedRepo {
+                    path: canonical.into_string(),
+                    reason: Untrusted::Asked,
+                }))
+            }
         }
     }
 
@@ -3936,7 +4027,7 @@ impl HyllaServer {
     /// itself takes no reserve).
     ///
     /// DOC + CONFIG TARGETS ARE EXEMPT ([`grammar_class`] ≠ [`GrammarClass::Code`]):
-    /// prose whole-file (`Markdown`/`Text` — `.txt`, `LICENSE`, `.env`,
+    /// prose whole-file (`Markdown`/`Text` — `.txt`, `LICENSE`, `.env.example`,
     /// `Dockerfile`, `Cargo.lock`, unregistered extensions) AND data/build-manifest
     /// grammars (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) parse+edit through bage with
     /// NO language server, so they PASS unconditionally. LSP-gating config grammars
@@ -4093,13 +4184,13 @@ impl HyllaServer {
                         // rival: re-read the effective TARGET decision to report
                         // Denied vs Unknown.
                         _ => {
-                            let decision = match gate.binding(&target).await? {
-                                TrustBinding::Denied => TrustDecision::Denied,
-                                _ => TrustDecision::Unknown,
+                            let reason = match gate.binding(&target).await? {
+                                TrustBinding::Denied => Untrusted::Denied,
+                                _ => Untrusted::LostDuringCall,
                             };
                             Err(GddToolError::Scope(McpError::UntrustedRepo {
                                 path: target.into_string(),
-                                decision,
+                                reason,
                             }))
                         }
                     },
@@ -4167,11 +4258,11 @@ impl HyllaServer {
             }),
             TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: path.to_string(),
-                decision: TrustDecision::Denied,
+                reason: Untrusted::Denied,
             })),
             TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: path.to_string(),
-                decision: TrustDecision::Unknown,
+                reason: Untrusted::LostDuringCall,
             })),
         }
     }
@@ -4206,7 +4297,7 @@ impl HyllaServer {
             Err(hylla_settings::SettingsError::TrustReserveLost { .. }) => {
                 Err(GddToolError::Scope(McpError::UntrustedRepo {
                     path: path.to_string(),
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::LostDuringCall,
                 }))
             }
             Err(e) => Err(e.into()),
@@ -4230,11 +4321,11 @@ impl HyllaServer {
             TrustBinding::Trusted { .. } => Ok(TofuReservation::Nothing),
             TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: target.as_str().to_string(),
-                decision: TrustDecision::Denied,
+                reason: Untrusted::Denied,
             })),
             TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: target.as_str().to_string(),
-                decision: TrustDecision::Unknown,
+                reason: Untrusted::LostDuringCall,
             })),
         }
     }
@@ -4539,6 +4630,12 @@ impl HyllaServer {
         let (band, session_paths) = self
             .session_working_paths(&artifact, &scope, &params.repo_path)
             .await?;
+        // DL-405, DL-408: no leg writes an env file, so one here came from
+        // outside GDD;
+        // committing it would still stage it into git and the promoted graph.
+        for sp in &session_paths {
+            refuse_env_path(sp.rel().as_str(), sp.rel().as_str())?;
+        }
         // D5c: NO file paths does NOT mean nothing to commit — a mode-2-only
         // session leaves open working-band GRAPH rows (locator-less nodes /
         // edges) with no file leg. That promotes HASHLESS (below). Only a TRULY
@@ -5314,6 +5411,19 @@ struct LegPath {
     rel: String,
     /// The recorded checkout joined to `rel`: what bage and the trust gate touch.
     disk: String,
+}
+
+/// Refuses a leg whose target, as `checked` names it, is an env file
+/// (DL-405, DL-408). Called on the path as named AND as the filesystem
+/// resolves it, so a symlink cannot carry a read or write to an env file
+/// under another name.
+fn refuse_env_path(named: &str, checked: &str) -> Result<(), GddToolError> {
+    if hylla_model::is_never_ingested(Utf8Path::new(checked)) {
+        return Err(GddToolError::EnvPath {
+            path: named.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Refuses any caller path that is absolute, climbs with `..`, or names the root
@@ -6319,6 +6429,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -6784,6 +6896,443 @@ mod tests {
         assert_eq!(tag["hylla_error"], "path_not_root_relative");
     }
 
+    /// Every file leg refuses an env path (DL-405, DL-408) — `.env`, `*.env`
+    /// or `.env.*`, named directly, in another case, or reached through a
+    /// symlink — before anything is written: no file, no graph row.
+    /// `.env.example` is created.
+    #[tokio::test]
+    async fn tools_gdd_file_legs_refuse_a_env_path_and_write_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.go"), SRC).unwrap();
+        std::fs::write(dir.path().join(".env"), "KEY=secret\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join(".env"), dir.path().join("vars.go")).unwrap();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+        record_root(&server, &artifact, dir.path()).await;
+
+        let mut legs = vec![
+            GraphEditLeg::CreateFile {
+                path: "svc/.env".into(),
+                content: "KEY=secret\n".into(),
+            },
+            GraphEditLeg::CreateFile {
+                path: ".ENV".into(),
+                content: "KEY=secret\n".into(),
+            },
+            GraphEditLeg::CreateFile {
+                path: "prod.env".into(),
+                content: "KEY=secret\n".into(),
+            },
+            GraphEditLeg::CreateFile {
+                path: "svc/app.ENV".into(),
+                content: "KEY=secret\n".into(),
+            },
+            GraphEditLeg::CreateFile {
+                path: ".env.local".into(),
+                content: "KEY=secret\n".into(),
+            },
+            GraphEditLeg::CreateFile {
+                path: "svc/.ENV.Production".into(),
+                content: "KEY=secret\n".into(),
+            },
+            GraphEditLeg::MoveFile {
+                from: "main.go".into(),
+                to: ".env.staging".into(),
+                expected_raw_hash: RAW_HASH.into(),
+            },
+            GraphEditLeg::DeleteFile {
+                path: ".env".into(),
+                expected_raw_hash: RAW_HASH.into(),
+            },
+            GraphEditLeg::MoveFile {
+                from: "main.go".into(),
+                to: ".env".into(),
+                expected_raw_hash: RAW_HASH.into(),
+            },
+            GraphEditLeg::MoveFile {
+                from: ".env".into(),
+                to: "public.go".into(),
+                expected_raw_hash: RAW_HASH.into(),
+            },
+        ];
+        if cfg!(unix) {
+            legs.push(GraphEditLeg::DeleteFile {
+                path: "vars.go".into(),
+                expected_raw_hash: RAW_HASH.into(),
+            });
+        }
+        for leg in legs {
+            let described = format!("{leg:?}");
+            let err = server
+                .run_graph_edit(params(&artifact, leg))
+                .await
+                .expect_err("a .env leg must refuse");
+            assert!(
+                matches!(err, GddToolError::EnvPath { .. }),
+                "{described}: expected EnvPath, got {err:?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".env")).unwrap(),
+            "KEY=secret\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("main.go")).unwrap(),
+            SRC
+        );
+        assert!(!dir.path().join("svc").exists(), "nothing created");
+        assert!(!dir.path().join("prod.env").exists(), "nothing created");
+        assert!(!dir.path().join(".env.local").exists(), "nothing created");
+        assert!(!dir.path().join(".env.staging").exists(), "nothing moved");
+        assert!(!dir.path().join("public.go").exists(), "nothing moved");
+        assert!(scope_is_empty(&server, &scope).await, "no row staged");
+        let tag = rmcp::ErrorData::from(GddToolError::EnvPath {
+            path: ".env".into(),
+        });
+        assert_eq!(tag.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            tag.data.expect("machine tag")["hylla_error"],
+            "env_path_refused"
+        );
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: ".env.example".into(),
+                    content: "KEY=\n".into(),
+                },
+            ))
+            .await
+            .expect("an env template is not barred");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".env.example")).unwrap(),
+            "KEY=\n"
+        );
+    }
+
+    /// Each graph leg's env-file guard, driven by a case only that guard can
+    /// catch: removing any one of them lets its case through or fail as
+    /// something other than [`GddToolError::EnvPath`].
+    mod env_guards {
+        use pretty_assertions::assert_eq;
+
+        use super::*;
+
+        fn expect_env(result: Result<impl std::fmt::Debug, GddToolError>, case: &str) {
+            match result {
+                Err(GddToolError::EnvPath { .. }) => {}
+                other => panic!("{case}: expected EnvPath, got {other:?}"),
+            }
+        }
+
+        fn add_node(dir: &tempfile::TempDir, segment: &str, name: &str) -> GraphEditAddNodeParams {
+            GraphEditAddNodeParams {
+                name: name.into(),
+                ..cr_add_node(&repo(dir), artifact().artifact_id.as_str(), segment)
+            }
+        }
+
+        fn update(
+            dir: &tempfile::TempDir,
+            id: &NodeId,
+            name: Option<&str>,
+        ) -> GraphEditUpdateMetadataParams {
+            GraphEditUpdateMetadataParams {
+                repo_path: repo(dir),
+                corpus: false,
+                artifact_id: Some(artifact().artifact_id.to_string()),
+                branch: Some(artifact().branch.to_string()),
+                node_id: id.to_string(),
+                name: name.map(Into::into),
+                content: Some("v2".into()),
+            }
+        }
+
+        /// A committed node named `name`, located at `path` when one is given.
+        async fn seed(
+            server: &HyllaServer,
+            segment: &str,
+            name: &str,
+            path: Option<&str>,
+        ) -> NodeId {
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            let id = NodeIdBuilder::new(&artifact).segment(segment).build();
+            let mut n = node(
+                id.clone(),
+                scope.clone(),
+                path.unwrap_or("unused"),
+                "doc.Note",
+            );
+            n.core.name = name.into();
+            if path.is_none() {
+                n.core.locator = None;
+            }
+            server
+                .storage()
+                .apply(ChangeSet {
+                    scope,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![n],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("seed node");
+            id
+        }
+
+        /// `add_node` checks the segment and the name apart: each case names a
+        /// `*.env` in one of them only.
+        #[tokio::test]
+        async fn tools_gdd_add_node_refuses_an_env_segment_or_name() {
+            let (server, dir) = mode2_server().await;
+            let scope = Scope::Artifact(artifact());
+            expect_env(
+                server.run_add_node(add_node(&dir, ".env", "notes")).await,
+                "segment .env",
+            );
+            expect_env(
+                server
+                    .run_add_node(add_node(&dir, "notes", "prod.env"))
+                    .await,
+                "name prod.env",
+            );
+            expect_env(
+                server
+                    .run_add_node(add_node(&dir, ".env.local", "notes"))
+                    .await,
+                "segment .env.local",
+            );
+            expect_env(
+                server
+                    .run_add_node(add_node(&dir, "notes", ".ENV.Production"))
+                    .await,
+                "name .ENV.Production",
+            );
+            assert!(scope_is_empty(&server, &scope).await, "no row minted");
+        }
+
+        /// `update_metadata` checks the new name, the target's own name and the
+        /// target's file: each case puts a `*.env` in one of them only.
+        #[tokio::test]
+        async fn tools_gdd_update_metadata_refuses_an_env_name_target_or_file() {
+            let (server, dir) = mode2_server().await;
+            let plain = seed(&server, "notes", "notes", None).await;
+            expect_env(
+                server
+                    .run_update_metadata(update(&dir, &plain, Some(".env")))
+                    .await,
+                "new name .env",
+            );
+            expect_env(
+                server
+                    .run_update_metadata(update(&dir, &plain, Some(".env.local")))
+                    .await,
+                "new name .env.local",
+            );
+            let named = seed(&server, "named", "app.ENV", None).await;
+            expect_env(
+                server.run_update_metadata(update(&dir, &named, None)).await,
+                "target named app.ENV",
+            );
+            let file = dir.path().join("cfg").join("prod.env");
+            let located = seed(&server, "located", "located", Some(file.to_str().unwrap())).await;
+            expect_env(
+                server
+                    .run_update_metadata(update(&dir, &located, None))
+                    .await,
+                "target in prod.env",
+            );
+            let file = dir.path().join("cfg").join(".env.production");
+            let dotted = seed(&server, "dotted", "dotted", Some(file.to_str().unwrap())).await;
+            expect_env(
+                server
+                    .run_update_metadata(update(&dir, &dotted, None))
+                    .await,
+                "target in .env.production",
+            );
+            let scope = Scope::Artifact(artifact());
+            for id in [&plain, &named, &located, &dotted] {
+                let row = server.storage().get_node(&scope, id).await.expect("row");
+                assert!(
+                    row.version.version_start == Snapshot::new(1) && row.core.content.is_none(),
+                    "{id} was advanced"
+                );
+            }
+        }
+
+        /// `edit_region` checks the locator's path as the graph holds it: here
+        /// its directory is gone, so only that check can name the env file.
+        #[tokio::test]
+        async fn tools_gdd_edit_region_refuses_a_locator_naming_an_env_file() {
+            for file in ["gone/.env", "gone/.env.local"] {
+                let dir = tempfile::tempdir().unwrap();
+                let artifact = artifact();
+                let scope = Scope::Artifact(artifact.clone());
+                let id = NodeIdBuilder::new(&artifact)
+                    .segment(format!("{file}/KEY"))
+                    .build();
+                let server = server_with(
+                    node(id.clone(), scope, file, "code.Function"),
+                    Scope::Artifact(artifact.clone()),
+                    ScopeBinding::unrestricted(),
+                )
+                .await;
+                record_root(&server, &artifact, dir.path()).await;
+                expect_env(
+                    server
+                        .run_graph_edit(params(
+                            &artifact,
+                            GraphEditLeg::EditRegion {
+                                node_id: id.to_string(),
+                                new_text: "KEY=leaked".into(),
+                            },
+                        ))
+                        .await,
+                    &format!("locator {file}"),
+                );
+            }
+        }
+
+        /// `edit_region` also checks where the locator resolves: a node whose
+        /// file is a symlink to `.env` is refused, and the `.env` is untouched.
+        /// The coordinator sees only the link's own name, so nothing else
+        /// catches it.
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn tools_gdd_edit_region_refuses_a_file_that_resolves_to_an_env_file() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(".env"), SRC).unwrap();
+            std::os::unix::fs::symlink(dir.path().join(".env"), dir.path().join("vars.go"))
+                .unwrap();
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            let id = NodeIdBuilder::new(&artifact).segment("vars.go/a").build();
+            let server = server_with(
+                node(id.clone(), scope.clone(), "vars.go", "code.Function"),
+                scope,
+                ScopeBinding::unrestricted(),
+            )
+            .await;
+            record_root(&server, &artifact, dir.path()).await;
+            expect_env(
+                server
+                    .run_graph_edit(params(
+                        &artifact,
+                        GraphEditLeg::EditRegion {
+                            node_id: id.to_string(),
+                            new_text: "func a() { return }".into(),
+                        },
+                    ))
+                    .await,
+                "vars.go -> .env",
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(".env")).unwrap(),
+                SRC,
+                "the .env is as found"
+            );
+        }
+
+        /// `gdd_read` checks the locator's path as named and as it resolves:
+        /// each case puts an env file in one of them only, so each check is
+        /// the only one that can refuse it. Neither hands back the bytes.
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn tools_gdd_read_refuses_an_env_file_named_or_resolved() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("real.go"), SRC).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("real.go"), dir.path().join(".env.local"))
+                .unwrap();
+            std::fs::write(dir.path().join(".env.production"), SRC).unwrap();
+            std::os::unix::fs::symlink(
+                dir.path().join(".env.production"),
+                dir.path().join("vars.go"),
+            )
+            .unwrap();
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            for (file, case) in [
+                (".env.local", "named .env.local"),
+                ("vars.go", "vars.go -> .env.production"),
+            ] {
+                let path = dir.path().join(file);
+                let id = NodeIdBuilder::new(&artifact)
+                    .segment(format!("{file}/a"))
+                    .build();
+                let server = server_with(
+                    node(
+                        id.clone(),
+                        scope.clone(),
+                        path.to_str().unwrap(),
+                        "code.Function",
+                    ),
+                    scope.clone(),
+                    ScopeBinding::unrestricted(),
+                )
+                .await;
+                expect_env(
+                    server
+                        .run_gdd_read(read_params(&artifact, &id.to_string()))
+                        .await,
+                    case,
+                );
+            }
+        }
+
+        /// `gdd_commit` checks every session path: a working row over a
+        /// `*.env` that reached the band from outside GDD is never staged or
+        /// promoted.
+        #[tokio::test]
+        async fn tools_gdd_commit_refuses_a_session_path_naming_an_env_file() {
+            for name in ["prod.env", ".env.production"] {
+                commit_refuses_a_session_path(name).await;
+            }
+        }
+
+        async fn commit_refuses_a_session_path(name: &str) {
+            let (server, dir, artifact, _id) = commit_fixture().await;
+            let scope = Scope::Artifact(artifact.clone());
+            let env = dir.path().join(name);
+            std::fs::write(&env, "KEY=secret\n").unwrap();
+            let env_id = NodeIdBuilder::new(&artifact).segment(name).build();
+            let mut env_node = node(
+                env_id.clone(),
+                scope.clone(),
+                env.to_str().unwrap(),
+                "doc.Note",
+            );
+            env_node.version = SnapshotWindow::open(Snapshot::working(1, 1).unwrap());
+            server
+                .storage()
+                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: env_node })])
+                .await
+                .expect("a working row from outside GDD");
+
+            expect_env(
+                server
+                    .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+                    .await,
+                &format!("session path {name}"),
+            );
+            let row = server.storage().get_node(&scope, &env_id).await.unwrap();
+            assert!(row.version.version_start.is_working(), "nothing promoted");
+            assert!(
+                server
+                    .storage()
+                    .snapshot_versions(&artifact)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|m| m.git_hash.is_none()),
+                "no git commit recorded"
+            );
+        }
+    }
+
     /// A lexically clean relative path that leaves the root through a symlink
     /// is refused, even though the symlink target is itself TRUSTED — the trust
     /// table cannot see this escape, only the root check can.
@@ -6951,12 +7500,94 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
             "{err:?}"
         );
+    }
+
+    /// An untrusted leg leaves the owner a request for the artifact's
+    /// checkout — the whole tree, not the one file — and a decision made
+    /// anywhere takes it off the pending list.
+    #[tokio::test]
+    async fn an_untrusted_leg_asks_the_owner_about_the_artifact_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let path = root.join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), path.as_str(), "code.Function");
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        db.artifact_root_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            &root,
+        )
+        .await
+        .expect("record the checkout");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(TrustGate::new(db.clone()));
+
+        assert!(db.trust_requests_pending().await.unwrap().is_empty());
+        server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("untrusted read must refuse");
+        let pending: Vec<_> = db
+            .trust_requests_pending()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(pending, vec![root.clone()]);
+
+        db.trust_set(&root, TrustKind::Repo, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        assert!(db.trust_requests_pending().await.unwrap().is_empty());
+    }
+
+    /// With no recorded checkout the request names the refused path itself.
+    #[tokio::test]
+    async fn an_untrusted_leg_outside_any_checkout_asks_about_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let canonical = Utf8PathBuf::from_path_buf(std::fs::canonicalize(&path).unwrap()).unwrap();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(
+            id.clone(),
+            scope.clone(),
+            path.to_str().unwrap(),
+            "code.Function",
+        );
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(TrustGate::new(db.clone()));
+
+        server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("untrusted read must refuse");
+        let pending: Vec<_> = db
+            .trust_requests_pending()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(pending, vec![canonical]);
     }
 
     /// DL-79 head-band unify (fork A) at the MCP LAYER: after `promote_working`
@@ -7829,6 +8460,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "A".into(),
                     latest_version: Snapshot::committed(2).unwrap(),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -8242,7 +8875,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::NoFolderOnRecord,
                     ..
                 })
             ),
@@ -8256,6 +8889,101 @@ mod tests {
             .await
             .expect("trusted whole-file read");
         assert_eq!(ok.text, SRC);
+    }
+
+    /// A locator-less refusal tells the truth about who is asked: with the
+    /// artifact's checkout on record the owner gets a request for it and the
+    /// message says so; a denial of that checkout names the settings undo; a
+    /// server with no settings.db says trust cannot be checked.
+    #[tokio::test]
+    async fn a_locator_less_refusal_asks_about_the_recorded_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("book.pdf").build();
+        let page = || {
+            let mut n = node(id.clone(), scope.clone(), "unused", "file.Source");
+            n.core.locator = None;
+            n.core.content = Some(SRC.to_string());
+            n
+        };
+
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        db.artifact_root_set(
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            &root,
+        )
+        .await
+        .expect("record the checkout");
+        let server = server_with(page(), scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(TrustGate::new(db.clone()));
+        let err = server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("no trusted folder — refused");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "trust-required: `{root}` has no trust decision yet. The owner is asked in the Hylla app; retry once it is trusted."
+            )
+        );
+        let pending: Vec<_> = db
+            .trust_requests_pending()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(pending, vec![root.clone()]);
+
+        db.trust_set(&root, TrustKind::Repo, TrustDecision::Denied)
+            .await
+            .unwrap();
+        let err = server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("denied checkout — refused");
+        assert!(
+            matches!(
+                &err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    reason: Untrusted::Denied,
+                    path,
+                }) if path == root.as_str()
+            ),
+            "{err}"
+        );
+        assert!(db.trust_requests_pending().await.unwrap().is_empty());
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![page()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        let storeless = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let err = storeless
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("no settings.db — refused");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    reason: Untrusted::NoTrustStore,
+                    ..
+                })
+            ),
+            "{err}"
+        );
     }
 
     /// sol F5 (CR ACCEPTANCE (a), PRODUCTION SHAPE): a BOUND serve that crashes
@@ -9417,7 +10145,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
@@ -9899,7 +10627,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
@@ -10781,6 +11509,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "fixture".into(),
                     latest_version: Snapshot::committed(1).unwrap(),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -11503,6 +12233,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "fixture".into(),
                     latest_version: Snapshot::committed(1).unwrap(),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -11702,6 +12434,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "fixture".into(),
                     latest_version: Snapshot::committed(11).unwrap(),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -11782,6 +12516,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -11998,6 +12734,8 @@ mod tests {
                     veracity: None,
                     embedding_rejected: false,
                     external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
                 },
                 // Committed seed (band-0 legacy value 1 == `Snapshot::new(1)`);
                 // `apply` accepts it, and the first edit close+mints working(1,1).
@@ -12102,6 +12840,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             // Committed seed (band-0 legacy value 1 == `Snapshot::new(1)`); `apply`
             // accepts it. The fold first-edits the impl to working(1,1) and closes
@@ -12403,7 +13143,7 @@ mod tests {
     /// The load-bearing refusal: with a trust gate that trusts NOTHING (empty
     /// table → `Unknown`), EVERY gdd leg — edit_region, create_file,
     /// delete_file, move_file — refuses with the typed
-    /// `McpError::UntrustedRepo{decision: Unknown}` and writes NOTHING to disk.
+    /// `McpError::UntrustedRepo{reason: Asked}` and writes NOTHING to disk.
     /// A headless agent cannot self-grant, so `Unknown` is a hard refuse.
     #[tokio::test]
     async fn tools_gdd_untrusted_repo_refuses_every_leg_and_writes_nothing() {
@@ -12452,7 +13192,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
@@ -12560,7 +13300,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Denied,
+                    reason: Untrusted::Denied,
                     ..
                 })
             ),
@@ -13178,7 +13918,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Denied,
+                    reason: Untrusted::Denied,
                     ..
                 })
             ),
@@ -13455,7 +14195,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Denied,
+                    reason: Untrusted::Denied,
                     ..
                 })
             ),
@@ -13678,7 +14418,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Denied,
+                    reason: Untrusted::Denied,
                     ..
                 })
             ),
@@ -13777,6 +14517,8 @@ mod tests {
                         veracity: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
+                        split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::new(1)),
                     enrichment: None,
@@ -14194,6 +14936,8 @@ mod tests {
                             veracity: None,
                             embedding_rejected: false,
                             external_calls: Vec::new(),
+                            split_label: None,
+                            structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::new(1)),
                         enrichment: None,
@@ -14209,6 +14953,8 @@ mod tests {
                             veracity: None,
                             embedding_rejected: false,
                             external_calls: Vec::new(),
+                            split_label: None,
+                            structural_only: false,
                         },
                         version: SnapshotWindow::open(Snapshot::new(1)),
                         enrichment: None,
@@ -15077,7 +15823,7 @@ mod tests {
             matches!(
                 err,
                 GddToolError::Scope(McpError::UntrustedRepo {
-                    decision: TrustDecision::Unknown,
+                    reason: Untrusted::Asked,
                     ..
                 })
             ),
@@ -15267,7 +16013,7 @@ mod tests {
             id: node.to_string(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
-            version_pin: format!("snapshot:{}", snap.value()),
+            version_pin: Some(format!("snapshot:{}", snap.value())),
             version_range: None,
         };
         let at2 = server

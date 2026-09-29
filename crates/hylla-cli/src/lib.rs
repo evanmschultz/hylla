@@ -7,4 +7,5 @@
 
 pub mod cmd;
 pub mod failure;
+pub mod host;
 pub mod report;

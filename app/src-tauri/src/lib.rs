@@ -1,6 +1,10 @@
+pub mod app_store;
+pub mod cli_install;
 pub mod desktop_settings;
 pub mod hylla;
+pub mod instance;
 pub mod modules;
+pub mod notices;
 pub mod pair_approval;
 pub mod phone_link;
 pub mod refusal;
@@ -8,7 +12,7 @@ pub mod settings_cmds;
 pub mod settings_groups;
 pub mod trust;
 
-use modules::{agent, fs, git, history, lsp, net, pty, remote, secrets, shell, theme, workspace};
+use modules::{agent, fs, git, history, lsp, pty, remote, shell, theme, workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -56,7 +60,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
             // emit() serializes via JSON — no string-escape footgun, unlike
             // eval() with format!(). Frontend listens via Tauri event API.
-            let _ = window.emit("terax:settings-tab", t);
+            let _ = window.emit("hylla:settings-tab", t);
         }
         return Ok(());
     }
@@ -460,7 +464,13 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         }
         let mut slot = self.server.lock().await;
         slot.applied = Some(Applied::Row(link.cloned().map(Box::new)));
-        slot.server = None;
+        // A link still on is served again at once, so a phone on it is told
+        // to dial back; one turned off is refused, as it always was.
+        if let Some(running) = slot.server.take() {
+            if link.is_some_and(|l| l.enabled) {
+                running.stop_to_restart();
+            }
+        }
         slot.recheck = None;
         slot.refused = None;
         slot.listened = false;
@@ -1207,6 +1217,10 @@ async fn remote_paused<R: tauri::Runtime>(
 const LOG_REFUSAL_FILE: &str = "log-refusal.txt";
 const SETTINGS_REFUSAL_FILE: &str = "desktop-settings-refusal.txt";
 const STARTUP_REFUSAL_FILE: &str = "startup-refusal.txt";
+const INSTANCE_REFUSAL_FILE: &str = "instance-refusal.txt";
+
+/// This app's claim on its data directory, held until the process exits.
+static INSTANCE: std::sync::OnceLock<instance::Claim> = std::sync::OnceLock::new();
 
 /// Only the environment can say where the data directory is: the desktop
 /// settings file lives inside it.
@@ -1231,7 +1245,8 @@ fn refuse_launch(rendered: &str, file: &str) -> ! {
 
 /// stderr and the refusal file; returns the dialog's text and mode. A malformed
 /// dialog declaration is reported beside the refusal and never hides it: the
-/// native dialog still shows, since only it reaches a Finder launch.
+/// native dialog still shows, since only it reaches a Finder launch, except in
+/// a test process, where nobody is there to dismiss it.
 fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode) {
     let delivered = hylla_config::resolve_data_dirs(&locating_cascade(), None)
         .map_err(|why| why.to_string())
@@ -1247,7 +1262,7 @@ fn announce_refusal(rendered: &str, file: &str) -> (String, refusal::DialogMode)
         Ok(mode) => (rendered.to_owned(), mode),
         Err(why) => {
             eprintln!("{why}");
-            (format!("{rendered}\n\n{why}"), refusal::DialogMode::Native)
+            (format!("{rendered}\n\n{why}"), refusal::fallback_mode())
         }
     }
 }
@@ -1334,12 +1349,26 @@ fn deliver_refusal(rendered: &str, data_root: &Path, file: &str) -> std::io::Res
     Ok(path)
 }
 
+/// Names each row the startup seed kept as the user's edit, at WARN. Called once the log plugin
+/// is up, since the seed runs before it.
+fn log_kept_edits(rows: &[String]) {
+    for row in rows {
+        log::warn!("hylla: {}", hylla_settings::kept_edit_warning(row));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
     {
         let args: Vec<String> = std::env::args().collect();
-        if args.get(1).map(String::as_str) == Some("__terax_notify") {
+        // An older build's hook may still invoke this exe under the old argument
+        // until startup rewrites it; treating that as a launch would open a window
+        // per agent event.
+        if args
+            .get(1)
+            .is_some_and(|a| a == agent::NOTIFY_ARG || a == agent::LEGACY_NOTIFY_ARG)
+        {
             if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
                 agent::emit_conout_marker(agent, event);
             }
@@ -1361,6 +1390,17 @@ pub fn run() {
         refuse_launch(&refusal.to_string(), LOG_REFUSAL_FILE);
     }
 
+    // Before anything reads or writes the data directory: a second app on it
+    // would take the first one's terminals and share its databases.
+    let data_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
+        Ok(dirs) => dirs.root.path,
+        Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
+    };
+    let claim = match instance::claim(data_root.as_std_path()) {
+        Ok(claim) => claim,
+        Err(refusal) => refuse_launch(&refusal, INSTANCE_REFUSAL_FILE),
+    };
+
     let desktop = match desktop_settings::DesktopSettings::load(&locating_cascade()) {
         Ok(desktop) => desktop,
         Err(refusal) => refuse_launch(&refusal.to_string(), SETTINGS_REFUSAL_FILE),
@@ -1377,15 +1417,29 @@ pub fn run() {
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
 
-    let hylla_state = match hylla::init_state(&desktop) {
+    let hylla_state = match hylla::init_state(&desktop, &claim) {
         Ok(state) => state,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
     let remote_settings = hylla_state.settings().clone();
+    let kept_edits = hylla_state.kept_edits().to_vec();
     let remote_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
         Ok(dirs) => dirs.root.path,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
+    pty::ids::install(remote_root.as_std_path());
+    // Not a refusal: the app runs without it, and each terminal says why it
+    // cannot open.
+    #[cfg(unix)]
+    pty::daemon::install(
+        &claim,
+        remote_root.as_std_path(),
+        tauri::async_runtime::block_on(hylla_state.settings().terminal_sessions())
+            .map_err(|e| e.to_string()),
+    );
+    if INSTANCE.set(claim).is_err() {
+        log::error!("hylla: the data directory was claimed twice; the first claim is kept");
+    }
 
     let builder = tauri::Builder::default();
     // Serves W3C WebDriver over HTTP against the real WKWebView, which is the
@@ -1417,9 +1471,20 @@ pub fn run() {
                 .level_for("tungstenite", tauri_plugin_log::log::LevelFilter::Debug)
                 .build(),
         )
+        // After the log plugin, so what it moved is logged.
+        .plugin(app_store::plugin(remote_settings.clone()))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            // Here, not in the seed: the seed runs before the log plugin exists.
+            log_kept_edits(&kept_edits);
+            // Not a refusal: the hooks live in the agents' own config files, and
+            // one that stays unconverted shows as off in the notifications panel,
+            // where enabling it again rewrites it.
+            for failure in agent::migrate_legacy_hooks() {
+                log::error!("agent notifications: {failure}");
+            }
+            notices::install(_app.handle());
             // productName is the one source: the dev overlay renames the build, a
             // compiled title would not follow it.
             if let Some(main) = _app.get_webview_window("main") {
@@ -1474,7 +1539,6 @@ pub fn run() {
         .manage(phone_link::FanoutBounds::default())
         .manage(pair_approval::PairingPanels::default())
         .manage(shell::ShellState::default())
-        .manage(secrets::SecretsState::default())
         .manage(fs::watch::FsWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -1490,7 +1554,7 @@ pub fn run() {
         })
         .manage(LaunchDir(Mutex::new(cli_dir)))
         // Hylla graph backend: one real libsql-backed `FeApi`, built once,
-        // alongside terax's own managed states. Additive — terax untouched.
+        // alongside the shell's own managed states, which it leaves alone.
         .manage(hylla_state)
         .manage(desktop)
         .invoke_handler(hylla_invoke_handler())
@@ -1511,6 +1575,9 @@ pub fn run() {
                     if let Some(state) = app.try_state::<lsp::LspState>() {
                         state.kill_all();
                     }
+                    // Desktop terminals live in the session daemon and outlive
+                    // the quit; the next launch reattaches them.
+                    pty::quit_sessions();
                     if LAUNCH_REFUSED.load(Ordering::SeqCst) {
                         exit_refused(app);
                     }
@@ -1554,8 +1621,13 @@ fn announce_terminal_owner<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
 
 /// The command surface the shipped app registers, in one named place rather
 /// than inline in the builder. `Wry` and not a runtime parameter: commands
-/// inherited from terax take a concrete `AppHandle`, which pins the whole list
+/// of the vendored shell take a concrete `AppHandle`, which pins the whole list
 /// to the real runtime and is why no mock-runtime test can drive it.
+///
+/// The in-app AI chat's commands (`secrets_*`, `ai_http_*`, `lm_ping`) are
+/// left out: the chat is off in every build, and while the app declares no ACL
+/// manifest this list IS the allowlist, so a hidden button alone would leave
+/// the keychain and a direct model call one `invoke` away.
 fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
 {
     tauri::generate_handler![
@@ -1563,7 +1635,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_write,
         pty::pty_resize,
         pty::pty_close,
-        pty::pty_close_all,
+        pty::pty_detach_all,
+        pty::pty_service_notice,
+        pty::pty_reattach,
+        pty::pty_idle,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
         pty::pty_shell_name,
@@ -1646,13 +1721,6 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         remote_paused,
         agent::agent_enable_hooks,
         agent::agent_hooks_status,
-        secrets::secrets_get,
-        secrets::secrets_set,
-        secrets::secrets_delete,
-        secrets::secrets_get_all,
-        net::lm_ping,
-        net::ai_http_request,
-        net::ai_http_stream,
         history::history_suggest,
         history::history_commands,
         history::history_record,
@@ -1672,6 +1740,9 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         trust::hylla_trust_check,
         trust::hylla_trust_set,
         trust::hylla_trust_list,
+        trust::hylla_trust_revoke,
+        trust::hylla_trust_requests,
+        trust::hylla_trust_request_clear,
         settings_cmds::hylla_harness_list,
         settings_cmds::hylla_harness_upsert,
         settings_cmds::hylla_harness_delete,
@@ -1689,6 +1760,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_provider_settings_list,
         settings_cmds::hylla_provider_settings_upsert,
         settings_cmds::hylla_provider_settings_delete,
+        app_store::hylla_app_store_entries,
+        app_store::hylla_app_store_get,
+        app_store::hylla_app_store_set,
+        app_store::hylla_app_store_delete,
         settings_cmds::hylla_ui_layout_get,
         settings_cmds::hylla_ui_layout_set,
         settings_cmds::hylla_ui_layout_reset,
@@ -1699,8 +1774,16 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_workflow_get,
         settings_cmds::hylla_routes_set,
         settings_cmds::hylla_routes_list,
+        settings_cmds::hylla_shipped_differences,
+        settings_cmds::hylla_shipped_reset,
         settings_cmds::hylla_enrichment_claim_policy_get,
         settings_cmds::hylla_enrichment_claim_policy_set,
+        cli_install::hylla_cli_status,
+        cli_install::hylla_cli_install,
+        notices::hylla_notices_get,
+        notices::hylla_notices_set,
+        notices::hylla_notice_post,
+        notices::hylla_system_notice,
     ]
 }
 
@@ -2182,6 +2265,28 @@ mod remote_host_tests {
             ),
             "{missing}\n{zero}\n{garbage}"
         );
+    }
+
+    /// Every kept edit reaches the log at WARN with the command that takes the default.
+    #[test]
+    fn each_kept_edit_is_logged_at_warn() {
+        remote::log_capture::install();
+        let _ = remote::log_capture::take();
+        let rows = [
+            "lsp_servers/rust".to_owned(),
+            "workflow_composites/judge".to_owned(),
+        ];
+        log_kept_edits(&rows);
+        let logged = remote::log_capture::take();
+        for row in &rows {
+            let line = hylla_settings::kept_edit_warning(row);
+            assert!(
+                logged
+                    .iter()
+                    .any(|l| l.starts_with("WARN") && l.contains(&line)),
+                "{row} not logged: {logged:?}"
+            );
+        }
     }
 
     /// Current-thread, so the watcher's log lines land on this test's thread
@@ -2873,6 +2978,30 @@ mod phone_link_host_tests {
         watcher.abort();
 
         assert_eq!((ended, released), (rejected(), true));
+    }
+
+    /// Allowing the whole app saves the settings right after the owner lets a
+    /// phone in. The listener restarts under it; the phone is still paired, so
+    /// it is told to dial again, never that it was refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saving_with_the_link_on_tells_a_connected_phone_to_dial_again() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
+        let mut phone = paired_phone(&host).await;
+
+        host.save_settings(link(true, port, 7200))
+            .await
+            .expect("saved");
+        let ended = closed_within(&mut phone, CLOSE_BOUND).await;
+
+        assert_eq!(
+            (ended, state(&host.view().await)),
+            (
+                Some((4010, "desktop_restarting".to_owned())),
+                "on".to_owned()
+            )
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
