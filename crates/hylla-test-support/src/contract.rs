@@ -5137,7 +5137,7 @@ where
 }
 
 /// Port invariant (H4 — empty-key uniform at the port): `reconcile_working_band`
-/// is an ingest-entry ArtifactRef-keyed sweep OUTSIDE any `ChangeSet::validate`
+/// is an ArtifactRef-keyed sweep OUTSIDE any `ChangeSet::validate`
 /// path. The empty-field guard is HOISTED into the trait DEFAULT (was
 /// libsql-local), so BOTH the real adapter AND the port double reject a phantom
 /// key with the typed [`StorageError::Validation`] / [`NodeError::InvalidScope`]

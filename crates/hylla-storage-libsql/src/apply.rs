@@ -1042,19 +1042,19 @@ fn reject_working_frontier(
 
 /// Rejects a [`ChangeSet`] (the GENERAL, non-GDD write unit) whose any
 /// node/edge `version_start` OR `version_end` lands in a GDD working band — the
-/// systemic guard that closes the raw-`+1` mint class (F1): such a row is
-/// exactly what the next ingest's `reconcile_working_band` mutates, so
-/// accepting it is silent data loss. Working-band writes are legitimate ONLY
+/// systemic guard that closes the raw-`+1` mint class (F1): such a row reads
+/// as an open edit session, which blocks every later ingest and which an
+/// abandon deletes, so accepting it is data loss. Working-band writes are legitimate ONLY
 /// through `advance_working`/`promote_working` (the GDD leg), never `apply`.
 /// Checked BEFORE any write, so a rejection guarantees zero writes.
 ///
 /// Both window ends are scanned (K1, runtime-proven probe5): a committed
 /// `version_start` closed INTO the working band (`version_end % SCALE != 0`) is
-/// NOT the row `reconcile_working_band` deletes — it is the row reconcile
+/// NOT the row a working-band sweep deletes — it is the row the sweep
 /// RESURRECTS (`UPDATE ... SET version_end = NULL`, [`crate::reconcile`]). A
 /// `VeracityWrite` batch carrying an unnamed sibling closed at a working-band
-/// `version_end` thus passed the old `version_start`-only scan (`Ok`), then the
-/// next ingest re-opened the closed window — a phantom resurrection the CAS
+/// `version_end` thus passed the old `version_start`-only scan (`Ok`), then an
+/// abandon re-opened the closed window — a phantom resurrection the CAS
 /// exists to forbid. Scanning `version_end` too rejects it LOUD, zero writes.
 ///
 /// Applied to `apply_cas` ONLY under [`CasIntent::VeracityWrite`] (a committed
@@ -1144,8 +1144,8 @@ fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), LibsqlError> {
 ///   at a working end the sweep can reopen; the committed start subverts that).
 /// - `sol_d` RESURRECTION: the same-PK `ON CONFLICT (…, version_start) DO UPDATE
 ///   SET version_end` upsert lets a caller row REWRITE a CLOSED committed deletion's
-///   `version_end` into the working band → later-truth EVIDENCE DESTROYED → the
-///   next [`crate::reconcile::reconcile_working_band`] resurrects the
+///   `version_end` into the working band → later-truth EVIDENCE DESTROYED → a
+///   later working-band sweep or abandon resurrects the
 ///   committed-deleted identity (the guard defeated by evidence destruction, not
 ///   predicate bypass).
 ///
@@ -3157,7 +3157,7 @@ async fn cas_gate(
             // (1) TARGET: exactly one committed open row (open_cas_row raises
             //     CasDrift for missing OR duplicate), never a live working row —
             //     an in-place enrichment write onto a GDD working overlay would
-            //     be swept by the next `reconcile_working_band`.
+            //     be lost when the session is abandoned.
             let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id).await?;
             reject_working_clobber(
                 expect.node_id.as_str(),

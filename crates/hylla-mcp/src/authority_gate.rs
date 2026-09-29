@@ -1430,6 +1430,30 @@ mod working_band_isolation {
         assert_eq!(still_there.core.name.as_str(), OVERLAY_SEGMENT);
     }
 
+    /// A pin that passes the gate because it IS committed, set above the
+    /// session's band (`committed(2)` over an overlay at `working(1,1)`), must
+    /// still not reach the overlay: the overlay's window `[SCALE+1, ∞)` covers
+    /// that point, so only the read's own committed-point filter keeps it out.
+    /// Control: the committed row answers at the same pin.
+    #[tokio::test]
+    async fn committed_pin_above_the_working_band_reaches_no_overlay() {
+        let (storage, committed, overlay) = overlay_corpus().await;
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let above = format!("snapshot:{}", Snapshot::committed(2).unwrap().value());
+
+        let reached = server.run_node_full(params(&overlay, &above)).await;
+        assert!(
+            reached.is_err(),
+            "a committed pin reached another session's overlay: {reached:?}"
+        );
+
+        let out = server
+            .run_node_full(params(&committed, &above))
+            .await
+            .expect("the committed row answers at the same pin");
+        assert_eq!(out.name, COMMITTED_SEGMENT);
+    }
+
     /// GUARD: the link tools inherit the refusal through the SAME funnel — this
     /// is the one call `run_graph_nav`/`run_imports_find` make with their own
     /// `params.version_pin`. Driven at the funnel because both link bodies are

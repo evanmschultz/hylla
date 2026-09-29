@@ -169,6 +169,16 @@ impl LibsqlStorage {
             // check below proves `expected_base` names current published truth.
         }
 
+        // Ahead of the epoch check: an edit that landed after the caller read
+        // the epoch also moved it, and the caller must hear about the open edit
+        // session, which it can act on, not an epoch number.
+        if let Some((rows, band)) = working_rows(&tx, &request.artifact).await? {
+            return Err(LibsqlError::IngestWorkingStateDrift {
+                artifact: request.artifact,
+                rows,
+                band,
+            });
+        }
         require_mutation_epoch(&tx, &request.artifact, request.expected_mutation_epoch).await?;
         let actual_head = head_in_transaction(&tx, &request.artifact).await?;
         let expected_head = request.expected_base.map(Snapshot::value);
@@ -180,14 +190,6 @@ impl LibsqlStorage {
             });
         }
         reject_unpublished_committed_state(&tx, &request.artifact, expected_head).await?;
-
-        let working_rows = working_row_count(&tx, &request.artifact).await?;
-        if working_rows != 0 {
-            return Err(LibsqlError::IngestWorkingStateDrift {
-                artifact: request.artifact,
-                rows: working_rows,
-            });
-        }
 
         // Finalize would refuse this hash after the candidate rows had landed;
         // refusing here rolls the whole candidate back instead.
@@ -799,7 +801,13 @@ async fn head_in_transaction(
     Ok(head)
 }
 
-async fn working_row_count(tx: &Transaction, artifact: &ArtifactRef) -> Result<u64, LibsqlError> {
+/// The GDD working rows `artifact` holds, and the committed band they sit in,
+/// or `None` when it holds none. A row counts when EITHER end carries a
+/// working stamp: a delete-only session leaves only closes behind.
+async fn working_rows(
+    tx: &Transaction,
+    artifact: &ArtifactRef,
+) -> Result<Option<(u64, i64)>, LibsqlError> {
     let mut rows = tx
         .query(
             "SELECT
@@ -823,6 +831,27 @@ async fn working_row_count(tx: &Transaction, artifact: &ArtifactRef) -> Result<u
                           (version_end IS NOT NULL
                            AND version_end >= ?3 AND version_end % ?3 != 0)
                       )
+                ),
+                (
+                    SELECT MAX(v) FROM (
+                        SELECT version_start AS v FROM nodes
+                         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                           AND version_start >= ?3 AND version_start % ?3 != 0
+                        UNION ALL
+                        SELECT version_end FROM nodes
+                         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                           AND version_end IS NOT NULL
+                           AND version_end >= ?3 AND version_end % ?3 != 0
+                        UNION ALL
+                        SELECT version_start FROM edges
+                         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                           AND version_start >= ?3 AND version_start % ?3 != 0
+                        UNION ALL
+                        SELECT version_end FROM edges
+                         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                           AND version_end IS NOT NULL
+                           AND version_end >= ?3 AND version_end % ?3 != 0
+                    )
                 )",
             (
                 artifact.artifact_id.as_str(),
@@ -836,14 +865,23 @@ async fn working_row_count(tx: &Transaction, artifact: &ArtifactRef) -> Result<u
         .await?
         .ok_or_else(|| corrupt(artifact, "working-row aggregate yielded no row"))?;
     let raw: i64 = row.get(0)?;
+    let max_working: Option<i64> = row.get(1)?;
     if rows.next().await?.is_some() {
         return Err(corrupt(
             artifact,
             "working-row aggregate yielded multiple rows",
         ));
     }
-    u64::try_from(raw)
-        .map_err(|_| corrupt(artifact, format!("working-row count is negative: {raw}")))
+    let count = u64::try_from(raw)
+        .map_err(|_| corrupt(artifact, format!("working-row count is negative: {raw}")))?;
+    match (count, max_working) {
+        (0, _) => Ok(None),
+        (count, Some(max)) => Ok(Some((count, Snapshot::new(max).band()))),
+        (_, None) => Err(corrupt(
+            artifact,
+            "working rows counted but no working stamp found",
+        )),
+    }
 }
 
 async fn store_applied_checkpoint(
@@ -2667,8 +2705,71 @@ mod tests {
         assert_eq!(row_count(&storage, "nodes").await, 1);
     }
 
+    /// A candidate over working rows refuses with the session's band and
+    /// writes nothing, even when its pinned epoch is ALSO stale: an edit that
+    /// lands mid-ingest moves the epoch too, and the caller must hear about
+    /// the open session, not the epoch.
     #[tokio::test]
-    async fn working_rows_appearing_after_reconcile_block_candidate_without_writes() {
+    async fn working_rows_refuse_candidate_ahead_of_a_stale_epoch() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let candidate = Snapshot::committed(1).expect("c1");
+        let working = Snapshot::working(1, 3).expect("working");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes (
+                    scope_kind, artifact_id, branch, node_id, kind, name,
+                    version_start, embedding_rejected
+                 ) VALUES ('artifact', ?1, ?2, 'open-edit', 'code.Function',
+                           'open-edit', ?3, 0)",
+                (
+                    artifact().artifact_id.to_string(),
+                    artifact().branch.to_string(),
+                    working.value(),
+                ),
+            )
+            .await
+            .expect("open working row");
+
+        let refused = Storage::apply_ingest_candidate(
+            &storage,
+            at_epoch(
+                candidate_request(
+                    None,
+                    candidate,
+                    vec![eligible_node("candidate", candidate)],
+                    Vec::new(),
+                    digest('5'),
+                    digest('6'),
+                ),
+                99,
+            ),
+        )
+        .await;
+        assert!(
+            matches!(
+                refused,
+                Err(StorageError::IngestWorkingStateDrift {
+                    rows: 1,
+                    band: 1,
+                    ..
+                })
+            ),
+            "expected the open session, got {refused:?}"
+        );
+        assert_eq!(row_count(&storage, "nodes").await, 1, "nothing written");
+        assert!(
+            storage
+                .ingest_checkpoint(&artifact())
+                .await
+                .expect("checkpoint read")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn working_rows_block_candidate_without_writes() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("c1");
