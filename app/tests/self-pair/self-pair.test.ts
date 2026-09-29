@@ -65,7 +65,6 @@ describe("self-pair.sh", () => {
         PATH: `${bin}:${process.env.PATH}`,
         SELFPAIR_ROOT: join(root, "work"),
         SELFPAIR_TARGET: join(root, "target"),
-        APPLE_DEVELOPMENT_TEAM: "ZZ9TESTTEAM",
       },
     });
     expect(run.status).not.toBe(0);

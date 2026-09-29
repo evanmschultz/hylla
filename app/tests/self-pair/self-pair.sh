@@ -2,8 +2,9 @@
 # Pair a phone to a desktop that BOTH belong to this agent: its own desktop dev
 # build, its own simulator, its own ports, its own data dir.
 #
-#   SELFPAIR_ROOT=/scratch/dir SELFPAIR_TARGET=/scratch/cargo-target \
-#   APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX self-pair.sh <agent-tag>
+#   SELFPAIR_ROOT=/scratch/dir SELFPAIR_TARGET=/scratch/cargo-target self-pair.sh <agent-tag>
+#
+# The signed phone build finds the Apple team itself (mobile/scripts/apple-team.sh).
 #
 # Why it exists: the phone app shows the pair screen and NOTHING else until it
 # is paired, so no agent could see the terminal, the header or the modifier bar.
@@ -18,7 +19,6 @@ set -euo pipefail
 tag=${1:?usage: self-pair.sh <agent-tag>}
 root=${SELFPAIR_ROOT:?declare a scratch root outside the repo}
 target=${SELFPAIR_TARGET:?declare a cargo target dir}
-team=${APPLE_DEVELOPMENT_TEAM:?a signed build needs a team id; an unsigned app cannot reach the Keychain}
 # The runtime the phone app runs on. iOS 27 refuses to launch it: the Tauri iOS
 # template has not adopted the UIScene life cycle, which that SDK requires.
 runtime=${SELFPAIR_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-4}
@@ -62,7 +62,7 @@ say "building the phone app"
 #    A bundle on disk is never evidence the build ran: the signed build refuses
 #    up front on a dirty gen/apple, leaving a previous build's app in place, so
 #    swallowing its status pairs against stale bytes and calls it a pass.
-(cd "$repo/mobile" && APPLE_DEVELOPMENT_TEAM="$team" pnpm ios:build:sim:dev:signed) ||
+(cd "$repo/mobile" && pnpm ios:build:sim:dev:signed) ||
   { echo "self-pair: the signed phone build failed or refused; not pairing against a previous build" >&2; exit 1; }
 [[ -d "$app" ]] || { echo "self-pair: no app bundle at $app" >&2; exit 1; }
 codesign --verify --strict "$app"
