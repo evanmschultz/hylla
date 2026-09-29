@@ -60,6 +60,24 @@ It ships with a **firing control**: a test strips one real button's accessible n
 the same assertion go red naming `button-name`, restores it, and watches it go green. A
 scanner nobody has watched fail might be checking nothing.
 
+`a11y-settings.spec.ts` and `a11y-phone.spec.ts` hold the other surfaces to the whole-page
+claim — every WCAG A/AA rule plus 2.2 target size, in light AND dark:
+
+- **Settings**: every tab, every pairing state, the Allow/Deny prompt, and a Tab walk.
+- **Phone**: pair, refused, connecting, locked, link lost and unreadable, at 375 and 430
+  wide. The spec starts its own `vite --mode mobile`, so the phone build is what is judged.
+- Native answers no devserver route serves (the phone link, the lock) come from typed
+  fixtures in `a11y-ipc.ts`: these judge RENDERING, never native behaviour.
+
+**Axe judges contrast only on screen.** Below the fold it says "incomplete" and passes. So
+`judgePage` (`a11y-scan.ts`) grows the viewport to the whole page first and fails on any
+contrast axe could not judge. A control plants a grey line below the fold and watches the
+verdict miss it unrevealed and catch it revealed. Lone symbol glyphs (ⓘ, ⌘) are the one
+thing axe never judges; they are listed, not passed.
+
+Hosted CI runs none of this. It runs the jsdom tier, `src/a11y-surfaces.test.tsx` — names,
+roles and ARIA wiring for the same surfaces — through `frontend-unit`.
+
 What axe can and cannot see:
 
 - **Sees** — contrast, missing names and roles, broken markup. Roughly a quarter of WCAG.

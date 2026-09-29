@@ -95,6 +95,8 @@ export function PairScreen({
     await pair(trimmed);
   }
 
+  // The live region wraps the heading rather than replacing its role: a heading
+  // given `role="status"` stops being a heading to a screen reader.
   if (waiting) {
     return (
       <main className="flex flex-1 flex-col justify-center gap-5 p-6">
@@ -104,15 +106,17 @@ export function PairScreen({
               aria-hidden="true"
               className="size-8 animate-spin rounded-full border-2 border-muted border-t-foreground motion-reduce:animate-none"
             />
-            <h1 role="status" className="text-2xl font-semibold">
-              Connecting…
-            </h1>
+            <div role="status">
+              <h1 className="text-2xl font-semibold">Connecting…</h1>
+            </div>
           </>
         ) : (
           <>
-            <h1 role="status" className="text-2xl font-semibold">
-              Approve on your computer
-            </h1>
+            <div role="status">
+              <h1 className="text-2xl font-semibold">
+                Approve on your computer
+              </h1>
+            </div>
             <p className="text-base">Allow it only if the computer shows:</p>
             <p
               data-testid="pair-match-code"

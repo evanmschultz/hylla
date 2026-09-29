@@ -20,7 +20,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { type JSX, lazy, Suspense, useEffect, useState } from "react";
+import { type JSX, lazy, Suspense, useEffect, useId, useState } from "react";
 import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
@@ -151,6 +151,17 @@ export function SettingsApp({
   );
   const init = usePreferencesStore((s) => s.init);
   const ActiveSection = VISIBLE_TABS.find((t) => t.id === active)?.component;
+  // One panel whose content follows the tab: every tab controls it, and it is
+  // named by the tab showing. Radix would point each tab at a panel of its own
+  // that this window never mounts.
+  const ids = useId();
+  const panelId = `${ids}-panel`;
+  const tabId = (tab: SettingsTab) => `${ids}-tab-${tab}`;
+  const panel = (
+    <div role="tabpanel" id={panelId} aria-labelledby={tabId(active)}>
+      {ActiveSection && <ActiveSection />}
+    </div>
+  );
 
   useEffect(() => {
     void init();
@@ -200,6 +211,8 @@ export function SettingsApp({
                 <TabsTrigger
                   key={t.id}
                   value={t.id}
+                  id={tabId(t.id)}
+                  aria-controls={panelId}
                   data-settings-tab={t.id}
                   className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[12px]"
                 >
@@ -212,7 +225,7 @@ export function SettingsApp({
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
           <ShippedDefaultsNotice />
-          {ActiveSection && <ActiveSection />}
+          {panel}
         </main>
       </div>
     );
@@ -239,6 +252,8 @@ export function SettingsApp({
               <TabsTrigger
                 key={t.id}
                 value={t.id}
+                id={tabId(t.id)}
+                aria-controls={panelId}
                 data-settings-tab={t.id}
                 className="h-6 shrink-0 grow-0 gap-1.5 px-2.5 text-[11.5px]"
               >
@@ -254,7 +269,7 @@ export function SettingsApp({
       <main className="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div className="mx-auto w-full max-w-160">
           <ShippedDefaultsNotice />
-          {ActiveSection && <ActiveSection />}
+          {panel}
         </div>
       </main>
     </div>

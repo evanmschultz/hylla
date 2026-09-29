@@ -1567,7 +1567,11 @@ export function ThemesSection() {
             value={editorThemePref}
             onValueChange={(v) => void setEditorTheme(v as EditorThemePref)}
           >
-            <SelectTrigger size="sm" className="h-8 w-44 text-[12px]">
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-44 text-[12px]"
+              aria-label="Editor theme"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1665,7 +1669,7 @@ export function ThemesSection() {
         >
           <span className="flex flex-col items-center">
             <span>Drop an image here or choose a file</span>
-            <span className="text-[10px] opacity-80">
+            <span className="text-[10px]">
               Stored locally; inactive until selected.
             </span>
           </span>

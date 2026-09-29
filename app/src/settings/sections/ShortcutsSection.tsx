@@ -114,9 +114,9 @@ export function ShortcutsSection() {
 
           return (
             <div key={group} className="flex flex-col gap-3">
-              <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+              <h2 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                 {group}
-              </h3>
+              </h2>
               <div className="flex flex-col divide-y divide-border/40 rounded-lg border border-border/60 bg-card/40 overflow-hidden">
                 {items.map((s) => (
                   <ShortcutRow

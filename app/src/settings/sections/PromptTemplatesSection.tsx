@@ -398,7 +398,7 @@ export function PromptTemplatesSection() {
                   Edit
                 </Button>
                 <Button
-                  variant="destructive"
+                  variant="outline"
                   size="xs"
                   disabled={busy}
                   data-testid={`prompt-delete-${testId}`}

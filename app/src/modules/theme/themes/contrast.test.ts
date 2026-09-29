@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { buttonVariants } from "@/components/ui/button";
+import { tabsTriggerClasses } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 import type { ThemeColors } from "../types";
 import { listBuiltinThemes } from "./index";
 
@@ -64,10 +67,121 @@ function oklchHex(css: string): string {
     .join("")}`;
 }
 
+/** `top` at `alpha` drawn over an opaque `under`, per sRGB channel as a browser composites. */
+function over(top: string, alpha: number, under: string): string {
+  const rgb = (hex: string) => {
+    const n = Number.parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+  };
+  const [t, u] = [rgb(top), rgb(under)];
+  return `#${t
+    .map((c, i) =>
+      Math.round(alpha * c + (1 - alpha) * u[i])
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")}`;
+}
+
 function contrast(a: string, b: string): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 }
+
+type Mode = "light" | "dark";
+
+/** The variants a theme mode turns on: `dark:` classes apply in dark only. */
+function modeVariants(mode: Mode): string[] {
+  return mode === "dark" ? ["dark"] : [];
+}
+
+/** One theme colour at an alpha, from a class like `bg-destructive/30`. */
+type Paint = { key: string; alpha: number };
+
+const COLOUR_CLASS = /^(bg|text|border)-([a-z-]+?)(?:\/(\d+))?$/;
+
+/**
+ * The fill, label and border colour a class list draws when exactly the
+ * variants in `on` hold, as the stylesheet resolves them: a class applies
+ * when EVERY variant it carries is on, and one carrying more of them beats
+ * one carrying fewer. A class with any other variant (`focus-visible:`,
+ * `aria-invalid:`, a group variant) does not apply to the state asked about.
+ */
+function resolveColours(
+  classes: readonly string[],
+  on: ReadonlySet<string>,
+  colors: ThemeColors,
+): { bg?: Paint; text?: Paint; border?: Paint } {
+  const best: Record<string, { paint: Paint; weight: number }> = {};
+  for (const c of classes) {
+    const parts = c.split(":");
+    const utility = parts.pop() ?? "";
+    if (!parts.every((v) => on.has(v))) continue;
+    const m = COLOUR_CLASS.exec(utility);
+    if (!m) continue;
+    const key = m[2].replace(/-([a-z])/g, (_, x: string) => x.toUpperCase());
+    if (m[2] !== "transparent" && !(key in colors)) continue;
+    const paint = { key, alpha: m[3] ? Number(m[3]) / 100 : 1 };
+    const held = best[m[1]];
+    if (held === undefined || parts.length >= held.weight) {
+      best[m[1]] = { paint, weight: parts.length };
+    }
+  }
+  return {
+    bg: best.bg?.paint,
+    text: best.text?.paint,
+    border: best.border?.paint,
+  };
+}
+
+/** A paint as drawn over `under` (opaque); a paint with no `under` must be opaque. */
+function paint(p: Paint, colors: ThemeColors, under?: string): string {
+  if (p.key === "transparent") {
+    if (under === undefined) throw new Error("transparent over nothing");
+    return under;
+  }
+  const hex = colors[p.key as keyof ThemeColors] ?? "";
+  if (p.alpha === 1) return hex;
+  if (under === undefined) throw new Error(`${p.key}/${p.alpha} over nothing`);
+  return over(hex, p.alpha, under);
+}
+
+describe("the class resolver the button and tab checks read", () => {
+  const colors = {
+    destructive: "#ff0000",
+    destructiveForeground: "#ffffff",
+  } as unknown as ThemeColors;
+  const classes = [
+    "bg-destructive",
+    "text-destructive-foreground",
+    "dark:text-destructive",
+    "hover:bg-destructive/90",
+    "dark:hover:bg-transparent",
+    "focus-visible:bg-transparent",
+  ];
+
+  it("applies a dark: class in dark and never in light", () => {
+    expect(resolveColours(classes, new Set(), colors).text?.key).toBe(
+      "destructiveForeground",
+    );
+    expect(resolveColours(classes, new Set(["dark"]), colors).text?.key).toBe(
+      "destructive",
+    );
+  });
+
+  it("stacks dark: and hover: in either order, and ignores other states", () => {
+    const on = new Set(["dark", "hover"]);
+    expect(resolveColours(classes, on, colors).bg?.key).toBe("transparent");
+    expect(
+      resolveColours(["bg-destructive", "hover:dark:bg-transparent"], on, colors)
+        .bg?.key,
+    ).toBe("transparent");
+    expect(resolveColours(classes, new Set(["hover"]), colors).bg).toEqual({
+      key: "destructive",
+      alpha: 0.9,
+    });
+  });
+});
 
 describe("shipped theme contrast", () => {
   it("measures a known pair", () => {
@@ -104,7 +218,7 @@ describe("shipped theme contrast", () => {
   const cases = listBuiltinThemes().flatMap((theme) =>
     (["light", "dark"] as const).flatMap((mode) => {
       const colors = theme.variants[mode]?.colors;
-      return colors ? [{ id: `${theme.id} ${mode}`, colors }] : [];
+      return colors ? [{ id: `${theme.id} ${mode}`, mode, colors }] : [];
     }),
   );
 
@@ -153,5 +267,123 @@ describe("shipped theme contrast", () => {
       r >= AA_BODY,
       `${destructiveForeground} on ${destructive} ${r.toFixed(2)}:1`,
     ).toBe(true);
+  });
+
+  /**
+   * THE DESTRUCTIVE BUTTON, read off the class string `Button` really renders
+   * and measured in every theme, at rest and hovered. Every Delete, Revoke and
+   * Remove draws this pair, so a variant that paints red TEXT on the page
+   * inherits the text debt below in every one of those themes.
+   *
+   * A fill with an alpha is composited over every surface the button may sit
+   * on, the way the browser draws `color-mix(in oklab, <c> N%, transparent)`.
+   */
+  it.each(cases)("$id: the destructive button's label clears AA at rest and hovered", ({
+    mode,
+    colors,
+  }) => {
+    const classes = cn(buttonVariants({ variant: "destructive" })).split(/\s+/);
+    const failures = (["rest", "hover"] as const).flatMap((state) => {
+      const on = new Set([...modeVariants(mode), ...(state === "hover" ? ["hover"] : [])]);
+      const { text, bg: fill } = resolveColours(classes, on, colors);
+      if (text === undefined) return [`${state}: no label colour`];
+      const fg = paint(text, colors);
+      return SURFACES.flatMap((s) => {
+        const surface = colors[s];
+        if (!surface) return [];
+        const bg = fill === undefined ? surface : paint(fill, colors, surface);
+        const r = contrast(fg, bg);
+        return r < AA_BODY
+          ? [`${state} on ${s}: ${fg} on ${bg} ${r.toFixed(2)}:1`]
+          : [];
+      });
+    });
+    expect(failures).toEqual([]);
+  });
+
+  /**
+   * The open settings tab is marked by its border, which must stand out from
+   * the strip at 3:1 (WCAG 1.4.11) in every theme. The strip is the settings
+   * header's stack (`SettingsApp.tsx`): `bg-muted/40` on `bg-card/60` on
+   * `bg-background`. The open tab's fill is drawn over the strip and its
+   * border over that fill.
+   */
+  it.each(cases)("$id: the open tab's border stands out from the strip at 3:1", ({
+    mode,
+    colors,
+  }) => {
+    const strip = over(
+      colors.muted,
+      0.4,
+      over(colors.card, 0.6, colors.background),
+    );
+    const on = new Set([...modeVariants(mode), "data-active"]);
+    const classes = cn(...tabsTriggerClasses).split(/\s+/);
+    const { bg, border } = resolveColours(classes, on, colors);
+    expect(border, "the open tab draws a border").toBeDefined();
+    const fill = bg === undefined ? strip : paint(bg, colors, strip);
+    const edge = paint(border ?? { key: "transparent", alpha: 0 }, colors, fill);
+    const r = contrast(edge, strip);
+    expect(r, `${edge} on strip ${strip} ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(3);
+  });
+
+  /**
+   * Destructive is TEXT as well as a fill: every error line is drawn in it,
+   * straight on the surface.
+   *
+   * MEASURED DEBT, pinned rather than hidden: these variants' red clears AA on
+   * none or only some of their surfaces. Fixing one means choosing a new red
+   * for that palette, which is a design call. The list may only SHRINK — a
+   * variant that now passes fails here until it is removed, and a variant not
+   * listed must pass outright.
+   */
+  const DESTRUCTIVE_TEXT_DEBT = new Set([
+    "catppuccin light",
+    "claude dark",
+    "kanagawa light",
+    "kanagawa dark",
+    "kanagawa-dragon dark",
+    "rose-pine light",
+    "everforest light",
+    "everforest dark",
+    "nord light",
+    "nord dark",
+    "gruvbox dark",
+    "dracula dark",
+    "solarized light",
+    "solarized dark",
+    "tide light",
+    "tide dark",
+    "sage light",
+    "caffeine light",
+    "caffeine dark",
+  ]);
+
+  it.each(
+    cases,
+  )("$id: destructive text clears AA on every surface, or is pinned debt", ({
+    id,
+    colors,
+  }) => {
+    const fg = colors.destructive ?? "";
+    const failures = SURFACES.flatMap((s) => {
+      const bg = colors[s];
+      if (!bg) return [];
+      const r = contrast(fg, bg);
+      return r < AA_BODY ? [`${fg} on ${s} ${bg} ${r.toFixed(2)}:1`] : [];
+    });
+    if (DESTRUCTIVE_TEXT_DEBT.has(id)) {
+      expect(
+        failures.length,
+        `${id} now clears AA: remove it from DESTRUCTIVE_TEXT_DEBT`,
+      ).toBeGreaterThan(0);
+    } else {
+      expect(failures).toEqual([]);
+    }
+  });
+
+  it("names only variants that exist in the debt list", () => {
+    const ids = new Set(cases.map((c) => c.id));
+    expect([...DESTRUCTIVE_TEXT_DEBT].filter((id) => !ids.has(id))).toEqual([]);
   });
 });

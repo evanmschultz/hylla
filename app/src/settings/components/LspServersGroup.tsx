@@ -114,6 +114,7 @@ function ServerRow({
           </button>
         ) : null}
         <Switch
+          aria-label={`Use ${server.name}`}
           checked={enabled}
           onCheckedChange={(v) =>
             void setLspActivation(server.id, v ? "enabled" : "dismissed")

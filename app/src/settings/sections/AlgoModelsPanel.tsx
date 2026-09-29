@@ -340,7 +340,7 @@ export function AlgoModelsPanel() {
                 Edit
               </Button>
               <Button
-                variant="destructive"
+                variant="outline"
                 size="xs"
                 disabled={busy}
                 data-testid={`algo-delete-${r.algo_id}`}
