@@ -6,8 +6,10 @@
 //! install that never changed it. Every value a query ran with is reported with
 //! where it came from, so a caller can tell a shipped default from a declaration.
 //!
-//! **DECLARED DEFAULTS, NOT TUNED VALUES.** No golden query set has measured these
-//! numbers (DL-374 item 4); `hylla-bench`'s golden harness is where that happens.
+//! **DECLARED DEFAULTS, MEASURED BUT NOT TUNED.** `hylla-bench`'s golden harness
+//! measures the leg weights and hop decay against judged queries (DL-374 item 4,
+//! `docs/evidence/benchmarks/golden-fusion/`). On its one 40-query set no grid point
+//! beat them on queries it was not chosen on, and a set that small cannot tune them.
 
 use std::num::NonZeroU32;
 

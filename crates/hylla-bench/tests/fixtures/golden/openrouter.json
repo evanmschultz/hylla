@@ -1,0 +1,48 @@
+{
+  "name": "golden-fusion/openrouter-shipped-defaults",
+  "corpus": {
+    "root": "repo",
+    "files": [
+      { "path": "minic/__init__.py", "sha256": "a4caf9e58a0b97a10d9065db34829d911a33e2b0f63939e65c4bc5bf75885c29" },
+      { "path": "minic/cache.py", "sha256": "a5dc36a3c1305fd4be0c3a79a6fc53c0fd8bd0c08cc552d426c091a97ed7d378" },
+      { "path": "minic/codegen.py", "sha256": "6b2281e94abc71e4fe157f12ef449876617b9ec94a79299ce8775efeab0ab462" },
+      { "path": "minic/config.py", "sha256": "df5aa90a64dbd472651aeefc5a84dfc6218abaa0bce4deecaafd270ed7058947" },
+      { "path": "minic/driver.py", "sha256": "7cd6a199e4c6bbd3048b40175dd3832663ccd41d76e8979f2ee9a547332d0d22" },
+      { "path": "minic/errors.py", "sha256": "a248117abfa14c2daafa94949f0400a4713174b66f3a903f2fa75f6ccb4903a3" },
+      { "path": "minic/lexer.py", "sha256": "c087cc802c2f96bc3da5f1e88cb268022d21f6f7688305a08b6965c38ef4f3e0" },
+      { "path": "minic/optimizer.py", "sha256": "01ecaf779120e673a7690d6d7ed89fcd681d343824516f251740cb6e540c622d" },
+      { "path": "minic/parser.py", "sha256": "791279d6396e71fc0006b545bd6103a9df3e7c94104a5aa8e23c50752424b875" },
+      { "path": "minic/symbols.py", "sha256": "fc1c1247bd099853f6f8ce70ea06aa4207d1580dd8ae8a81305949881401dd00" },
+      { "path": "minic/syntax.py", "sha256": "30698c00d231d4bd9ef03dd50c0023b6b1e7fc0220875d312bd98b4e73c0fdee" },
+      { "path": "minic/tokens.py", "sha256": "09819f85672bb79475aa004ec943e8f0df1ef472eb62f358afa871e773ceecd4" },
+      { "path": "minic/typecheck.py", "sha256": "24fb3a714db429d2427febbb253c8a432faf340c8dea7a2f62911f599a24440a" },
+      { "path": "minic/vm.py", "sha256": "47e5aa8d390de0ceb02bda3a48ce18155420205a266815d93ec70301f60993de" }
+    ]
+  },
+  "queries": "queries.tsv",
+  "qrels": "qrels.txt",
+  "retriever": {
+    "kind": "hylla-fusion",
+    "fusion": {
+      "keyword_weight": 1.0,
+      "vector_weight": 1.0,
+      "graph_weight": 0.5,
+      "graph_hop_decay": 0.5,
+      "k": 20,
+      "graph": { "direction": "out", "max_hops": 1, "max_nodes": 200, "seed_count": 5 },
+      "vector": {},
+      "ingest": {
+        "artifact_id": "bench.hylla.local/golden-minic",
+        "artifact_type": "code",
+        "prompt_set": "default",
+        "mode": "embeddings",
+        "route": "openrouter.route.toml",
+        "route_sha256": "76afd2903db31fd0d5796d6f8db53d056cf508ff15fcd8e1c497d76e953d881f"
+      }
+    }
+  },
+  "depth": 5,
+  "metrics": ["ndcg@5", "recall@5", "mrr@5"],
+  "models": [{ "role": "embedding", "id": "openrouter/openai/text-embedding-3-small" }],
+  "embedding_dimension": 1536
+}
