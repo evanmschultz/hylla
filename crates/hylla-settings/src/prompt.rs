@@ -108,7 +108,8 @@ impl SettingsDb {
     /// # Errors
     /// [`SettingsError::BlankPromptTemplate`] for a body that instructs nothing;
     /// [`SettingsError::UnknownPromptGroup`] when `group` is not a component;
-    /// [`SettingsError::PromptBodyOverlap`] when a NEW body would give a stored
+    /// [`SettingsError::PromptBodyOverlap`] when a NEW body — one `group` holds
+    /// neither as a row nor as a standing shipped body — would give a stored
     /// profile naming `group` two bodies for `(node_type, action)`; timestamp
     /// formatting or driver failures.
     pub async fn prompt_upsert(
@@ -134,8 +135,11 @@ impl SettingsDb {
         // Rewriting a body the component already holds gives no profile a new
         // holder, so only a NEW body is judged. Judging an edit too would lock
         // a user out of their own body whenever a release's shipped body
-        // brought in a clash they cannot delete.
-        let clashes = if body_present(&tx, group, node_type, action).await? {
+        // brought in a clash they cannot delete. A standing shipped body is
+        // held exactly as a row is: ingest serves it at this coordinate.
+        let held = layer.body(group, node_type, action).is_some()
+            || body_present(&tx, group, node_type, action).await?;
+        let clashes = if held {
             Vec::new()
         } else {
             body_clashes(&tx, &layer, group, node_type, action).await?

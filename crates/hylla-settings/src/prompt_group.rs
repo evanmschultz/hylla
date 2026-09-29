@@ -204,7 +204,7 @@ impl SettingsDb {
             .execute(
                 "INSERT INTO prompt_groups (name, description, updated_at)
                  VALUES (?1, ?2, ?3)
-                 ON CONFLICT(name) DO UPDATE SET description = excluded.description",
+                 ON CONFLICT(name) DO NOTHING",
                 [
                     Value::Text(name.as_str().to_string()),
                     Value::Text(description.as_str().to_string()),

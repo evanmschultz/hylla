@@ -14,10 +14,11 @@
  * THE PROFILE AXIS IS CARRIED BY EVERY MUTATION, not just displayed: the list
  * spans every group, so a key identified by only two of its three axes could
  * address a row in another profile — silently overwriting a row the user was
- * not looking at. The backend refuses a write naming no profile. Profile names are USER-NAMED with no fixed vocabulary
- * (HYLLA.md §1), so the field is free text and this UI offers no vocabulary of
- * its own: a profile is found again by typing its name, exactly as it was
- * declared.
+ * not looking at. The backend refuses a write naming no profile, and a write
+ * into a profile that does not exist. Profile names are USER-NAMED with no
+ * fixed vocabulary (HYLLA.md §1), so the field is free text and this UI offers
+ * no vocabulary of its own: a profile is found again by typing its name,
+ * exactly as it was declared.
  *
  * SOURCE BADGE (DL-10 M0 loud-shadow): the devserver/Tauri `/prompt` surface
  * returns the SETTINGS layer only, so every listed row is badged `Settings`.

@@ -403,7 +403,7 @@ pub(crate) async fn component_present(
     layer: &ShippedPromptLayer,
     name: &ProfileName,
 ) -> Result<bool, SettingsError> {
-    Ok((layer.components.contains(name) && false) || group_present(tx, name).await?)
+    Ok(layer.components.contains(name) || group_present(tx, name).await?)
 }
 
 async fn group_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
@@ -1071,37 +1071,102 @@ mod tests {
         assert_eq!((fixed.components_inserted, fixed.profiles_inserted), (1, 1));
     }
 
+    /// A shipped body a release could not seed, because it clashes in a user's
+    /// profile, still stands beneath the rows and is served by ingest, so its
+    /// component HOLDS that coordinate. Editing it writes a row in its place and
+    /// gives no profile a new holder: it is allowed. The control is the same
+    /// write from a component that holds nothing there, still refused. The
+    /// profile itself still holds two bodies for the kind, so an update keeping
+    /// both components is refused, and dropping one is allowed.
     #[tokio::test]
-    async fn zz_review_probe_shipped_only_body_edit_lockout() {
+    async fn an_edit_of_a_standing_shipped_body_is_never_refused_as_a_clash() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_prompt_defaults(
             &[component("docs", Vec::new()), component("rust", Vec::new())],
             &[],
         )
         .await
-        .expect("first");
-        db.profile_create(&[], &name("p"), &describe("p"), &[name("rust"), name("docs")])
+        .expect("first release ships empty components");
+        db.group_create_described(&[], &name("mine"), &describe("my prompts"))
             .await
-            .expect("profile");
+            .expect("user component");
+        let both = [name("rust"), name("docs")];
+        db.profile_create(&[], &name("p"), &describe("p"), &both)
+            .await
+            .expect("user profile");
+        db.profile_create(
+            &[],
+            &name("q"),
+            &describe("q"),
+            &[name("mine"), name("docs")],
+        )
+        .await
+        .expect("second user profile");
         let next = [
             component("docs", vec![body("code.function", "docs fn")]),
             component("rust", vec![body("code.function", "rust fn")]),
         ];
-        db.seed_prompt_defaults(&next, &[]).await.expect("seed");
-        let layer = db.prompt_shipped_layer(&next).await.expect("layer");
-        eprintln!("PROBE layer bodies = {:?}", layer.bodies.len());
-        let edit = db
-            .prompt_upsert(&next, &name("rust"), "code.function", "summarize", "my rust")
-            .await;
-        eprintln!("PROBE edit of shipped-only rust body = {edit:?}");
-        let del = db
-            .prompt_delete(&name("rust"), "code.function", "summarize")
-            .await;
-        eprintln!("PROBE delete of shipped-only rust body = {del:?}");
-        let upd = db
-            .profile_update(&next, &name("p"), &describe("new text"), &[name("rust"), name("docs")])
-            .await;
-        eprintln!("PROBE description-only profile update = {:?}", upd.map(|_| ()));
-        panic!("probe done");
+        let report = db.seed_prompt_defaults(&next, &[]).await.expect("seed");
+        assert_eq!(report.bodies_inserted, 0, "{report:?}");
+        assert!(
+            db.prompt_get(&name("rust"), "code.function", "summarize")
+                .await
+                .is_err(),
+            "the skipped body has no row"
+        );
+        assert_eq!(
+            db.prompt_shipped_layer(&next).await.expect("layer").body(
+                &name("rust"),
+                "code.function",
+                "summarize"
+            ),
+            Some("rust fn"),
+            "the skipped body stands beneath the rows"
+        );
+
+        db.prompt_upsert(
+            &next,
+            &name("rust"),
+            "code.function",
+            "summarize",
+            "my rust",
+        )
+        .await
+        .expect("editing the body rust already holds adds no holder");
+        assert_eq!(
+            db.prompt_get(&name("rust"), "code.function", "summarize")
+                .await
+                .expect("the edit is a row")
+                .template,
+            "my rust"
+        );
+
+        match db
+            .prompt_upsert(&next, &name("mine"), "code.function", "summarize", "mine")
+            .await
+        {
+            Err(SettingsError::PromptBodyOverlap { clashes, .. }) => assert_eq!(
+                clashes,
+                vec![ProfileClash {
+                    profile: name("q"),
+                    components: vec![name("mine"), name("docs")],
+                }]
+            ),
+            other => panic!("a new body beside a standing shipped one must refuse, got {other:?}"),
+        }
+
+        match db
+            .profile_update(&next, &name("p"), &describe("new text"), &both)
+            .await
+        {
+            Err(PromptProfileError::OverlappingBodies { overlaps, .. }) => {
+                assert_eq!(overlaps.len(), 1, "{overlaps:?}");
+                assert_eq!(overlaps[0].components, both.to_vec());
+            }
+            other => panic!("the clash still stands in `p`, got {other:?}"),
+        }
+        db.profile_update(&next, &name("p"), &describe("new text"), &[name("rust")])
+            .await
+            .expect("dropping one holder resolves the clash");
     }
 }
