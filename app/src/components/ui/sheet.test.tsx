@@ -1,77 +1,100 @@
 // @vitest-environment jsdom
 
-import { goBack } from "@/lib/back";
-import { loadAppDesign } from "@/styles/tailwindDesign";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { goBack, useBackSwipe } from "@/lib/back";
+import { isBackSwipe } from "@/mobile/backSwipe";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Sheet, SheetContent, SheetTitle } from "./sheet";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+});
 
-function sheet(side: "right" | "bottom", onOpenChange = vi.fn()) {
+/** The phone shell's one back swipe listener, as `MobileShell` installs it. */
+function PhoneBackSwipe() {
+  useBackSwipe(true);
+  return null;
+}
+
+function panel(
+  side: "right" | "bottom",
+  onOpenChange: (o: boolean) => void = vi.fn(),
+  { phoneShell = false }: { phoneShell?: boolean } = {},
+) {
   render(
-    <Sheet open onOpenChange={onOpenChange}>
-      <SheetContent side={side} aria-describedby={undefined}>
-        <SheetTitle>Card</SheetTitle>
-      </SheetContent>
-    </Sheet>,
+    <>
+      {phoneShell ? <PhoneBackSwipe /> : null}
+      <Sheet open onOpenChange={onOpenChange}>
+        <SheetContent side={side} aria-describedby={undefined}>
+          <SheetTitle>Question</SheetTitle>
+        </SheetContent>
+      </Sheet>
+    </>,
   );
   return onOpenChange;
 }
 
-describe("a sheet's way out", () => {
-  let css: (token: string) => string;
-  beforeAll(async () => {
-    const design = await loadAppDesign();
-    css = (token) => design.candidatesToCss([token])[0] ?? "";
-  }, 60_000);
+const swipe = (from: number, to: number, y = 300) => {
+  const at = [{ clientX: from, clientY: y }];
+  fireEvent.touchStart(document, { touches: at, changedTouches: at });
+  fireEvent.touchEnd(document, {
+    touches: [],
+    changedTouches: [{ clientX: to, clientY: y + 10 }],
+  });
+};
 
-  /** The CSS every class on `el` compiles to, token by token. */
-  const compiled = (el: Element) => [...el.classList].map((t) => [t, css(t)]);
-
-  it("keeps the close button below the phone's status bar, at a finger's size", () => {
-    sheet("right");
+describe("sheet on the phone build", () => {
+  /**
+   * A panel that reaches the top of the screen drew its close under the iOS
+   * status bar, where a tap hits the clock instead.
+   */
+  it("puts its close below the status bar, at a 44 pt target", () => {
+    vi.stubEnv("MODE", "mobile");
+    panel("right");
     const close = screen.getByRole("button", { name: "Close" });
-    const rules = compiled(close);
-    // Its top clears the status bar on a side sheet, which starts at the
-    // screen's top edge.
-    expect(
-      rules.some(
-        ([t, c]) =>
-          !t.includes(":") && /top:.*safe-area-inset-top/.test(c ?? ""),
-      ),
-      JSON.stringify(rules),
-    ).toBe(true);
-    // 44 by 44 points wherever the pointer is a finger.
-    const coarse = rules.filter(([, c]) => /pointer:\s*coarse/.test(c ?? ""));
-    expect(coarse.map(([, c]) => c).join("\n")).toMatch(
-      /width: calc\(var\(--spacing\) \* 11\)/,
+    expect(close.className).toContain(
+      "top-[calc(env(safe-area-inset-top)+1rem)]",
     );
-    const content = screen.getByRole("dialog");
-    expect(
-      compiled(content).some(([t, c]) =>
-        t.startsWith("data-[side=right]:")
-          ? /padding-top:.*safe-area-inset-top/.test(c ?? "")
-          : false,
-      ),
-    ).toBe(true);
+    expect(close.className).toMatch(/\bsize-11\b/);
+    expect(screen.getByRole("dialog").className).toContain(
+      "data-[side=right]:pt-[env(safe-area-inset-top)]",
+    );
   });
 
   it("a bottom sheet's close stays at its own top, not the screen's", () => {
-    sheet("bottom");
+    vi.stubEnv("MODE", "mobile");
+    panel("bottom");
     const close = screen.getByRole("button", { name: "Close" });
-    expect(
-      compiled(close).some(
-        ([t, c]) =>
-          t.startsWith("in-data-[side=bottom]:") && /top:/.test(c ?? ""),
-      ),
-    ).toBe(true);
+    expect(close.className).toMatch(/(^|\s)top-4(\s|$)/);
+    expect(close.className).not.toContain("safe-area-inset-top");
+  });
+
+  it("closes on the back swipe from the left edge, once per swipe", () => {
+    vi.stubEnv("MODE", "mobile");
+    const onOpenChange = panel("right", vi.fn(), { phoneShell: true });
+
+    swipe(200, 320);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    swipe(4, 140);
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("sheet on the desktop build", () => {
+  it("keeps its compact close and takes no swipe", () => {
+    const onOpenChange = panel("right");
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close.className).not.toMatch(/\bsize-11\b/);
+    swipe(4, 140);
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });
 
 describe("back on a sheet", () => {
   it("closes it by the same path as its close button", () => {
-    const onOpenChange = sheet("right");
+    const onOpenChange = panel("right");
     expect(goBack()).toBe(true);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
@@ -85,5 +108,14 @@ describe("back on a sheet", () => {
       </Sheet>,
     );
     expect(goBack()).toBe(false);
+  });
+});
+
+describe("isBackSwipe", () => {
+  it("needs the left edge, the travel, and more across than down", () => {
+    expect(isBackSwipe({ x: 4, y: 0 }, { x: 100, y: 10 })).toBe(true);
+    expect(isBackSwipe({ x: 60, y: 0 }, { x: 200, y: 0 })).toBe(false);
+    expect(isBackSwipe({ x: 4, y: 0 }, { x: 40, y: 0 })).toBe(false);
+    expect(isBackSwipe({ x: 4, y: 0 }, { x: 80, y: 200 })).toBe(false);
   });
 });

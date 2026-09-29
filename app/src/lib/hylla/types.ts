@@ -104,6 +104,11 @@ export interface NodeCore {
   locator: Locator | null;
   /** Raw text for content not reconstructible from a locator; else `null`. */
   content: string | null;
+  /**
+   * `true` when a structure-only ingest wrote this node: it has no summary
+   * and no embedding (DL-320 item 4). Absent on the wire otherwise.
+   */
+  structural_only?: boolean;
 }
 
 /** Full graph node — `hylla_model::Node`. `enrichment` `null` pre-enrichment. */
@@ -299,6 +304,11 @@ export interface GraphStats {
 export interface ArtifactMeta {
   display_name: string;
   latest_version: Snapshot;
+  /**
+   * `true` when the latest ingest was structure-only: no summaries and no
+   * embeddings anywhere in it (DL-320 item 4). Absent on the wire otherwise.
+   */
+  structural_only?: boolean;
 }
 
 /** One artifact-picker row — `hylla_fe_api::ArtifactSummary`. */
@@ -925,6 +935,13 @@ export interface CardAnswerOutcome {
   run_status: string | null;
 }
 
+/** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
+export interface CardDeleteOutcome {
+  card_id: string;
+  /** The card and every node of its thread. */
+  nodes_closed: number;
+}
+
 /**
  * What the developer presents to start one declared workflow — mirror of
  * `hylla_fe_api::WorkflowStartRequest`.
@@ -980,6 +997,8 @@ export interface KanbanFreeCard {
   body: string;
   /** Files attached to the card itself, in id order. */
   attachments?: KanbanAttachment[];
+  /** The card version this read saw; a new one on every change to the card. */
+  version: string;
   comments: KanbanEntry[];
   questions: KanbanQuestion[];
   outcomes: KanbanEntry[];
@@ -1015,6 +1034,7 @@ export interface WorkbenchLayout {
   active: { primary: string | null; secondary: string | null };
   /** Main-area views folded to their edge; a subset of `regions.main`. */
   minimized: string[];
-  /** Sidebar widths in px, by sidebar id. */
+  /** Sizes the user chose, in px, by name: sidebar widths by sidebar id, and
+   * panel and box sizes by a dotted key such as `kanban.card-sheet.width`. */
   sizes: Record<string, number>;
 }

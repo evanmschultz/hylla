@@ -1,0 +1,36 @@
+{
+  "id": "concepts",
+  "name": "extract concepts from every container, then judge every queued analogy pair",
+  "schema_version": 3,
+  "graph": {
+    "nodes": [
+      {
+        "kind": "agent",
+        "id": "extract",
+        "agent_type": "concept-extract",
+        "prompt": { "group": "workflow", "node_type": "concept", "action": "extract" },
+        "inputs": {},
+        "for_each": {
+          "feed_tool": "hylla_concept_extract_feed",
+          "context_tool": "hylla_concept_extract_context",
+          "bind": "node_id",
+          "retry": { "max_retries": 2, "on_exhausted": "fail_step" }
+        }
+      },
+      {
+        "kind": "agent",
+        "id": "judge",
+        "agent_type": "concept-judge",
+        "prompt": { "group": "workflow", "node_type": "concept", "action": "judge" },
+        "inputs": {},
+        "for_each": {
+          "feed_tool": "hylla_concept_verdict_ready",
+          "context_tool": "hylla_concept_verdict_context",
+          "bind": "node_id",
+          "retry": { "max_retries": 2, "on_exhausted": "fail_step" }
+        }
+      }
+    ],
+    "edges": [{ "from": "extract", "to": "judge" }]
+  }
+}

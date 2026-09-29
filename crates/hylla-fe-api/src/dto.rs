@@ -56,8 +56,8 @@ pub enum FeError {
     /// The ingest SNAPSHOT is not COMMITTED — not a NON-NEGATIVE integer
     /// multiple of [`hylla_model::Snapshot::SCALE`]. Covers BOTH non-committed
     /// shapes, parity with `hylla_ingest::pipeline`'s gate (DL-66 / M-D1b):
-    /// a WORKING sub-sequence (`value % SCALE != 0` — the residue
-    /// `reconcile_working_band` sweeps) AND a NEGATIVE multiple of SCALE
+    /// a WORKING sub-sequence (`value % SCALE != 0` — a GDD edit session's
+    /// shape) AND a NEGATIVE multiple of SCALE
     /// (e.g. `Snapshot::new(-SCALE)` — `is_working()` is FALSE for it, yet it is
     /// not a committed band; `apply`'s working-band reject gives it NO
     /// protection, so it would land rows then silently fail to advance the
@@ -154,6 +154,25 @@ pub enum FeError {
     /// zero nodes published.
     #[error(transparent)]
     TypeDoesNotCover(hylla_ingest::TypeDoesNotCover),
+    /// The ingest would split at a size the declared type does not declare.
+    /// Caller's to fix, the type or the size; zero nodes published.
+    #[error(transparent)]
+    TypeSplitMismatch(hylla_ingest::TypeSplitMismatch),
+    /// Files a text route reached are not what the route says: not UTF-8, a
+    /// `.jsonl` line that is not one JSON value, or a character longer than
+    /// the declared size. Caller's to fix, the file or the ignore list; zero
+    /// nodes published.
+    #[error(transparent)]
+    TextRoute(hylla_ingest::TextRouteRefusal),
+    /// The plain-text split was declared with no split size. Caller's to fix;
+    /// zero nodes published.
+    #[error(transparent)]
+    PlainTextNeedsSplitSize(hylla_ingest::PlainTextNeedsSplitSize),
+    /// An over-size unit cannot be split at the declared size: a `_N` id
+    /// another node already carries, or one character longer than the size.
+    /// Caller's to fix, the size or a name; zero nodes published.
+    #[error(transparent)]
+    Split(hylla_ingest::SplitError),
     /// A declared ignore pattern is not gitignore syntax.
     #[error(transparent)]
     CallIgnore(#[from] hylla_ingest::CallIgnoreError),
@@ -285,6 +304,27 @@ pub enum FeError {
         "vector mode needs a content-embedding declaration; this host has none, so the query cannot be embedded"
     )]
     VectorModeUndeclaredEmbedding,
+    /// Vector retrieval over an artifact whose latest ingest was
+    /// structural-only (DL-320 item 4). It holds no embeddings, so an empty
+    /// answer would read as "nothing matches" when nothing COULD match.
+    #[error(
+        "`{artifact}` was ingested structural-only: it has no embeddings, so vector search cannot answer. Use keyword search, or ingest it again with embeddings."
+    )]
+    StructuralOnlyArtifact {
+        /// The artifact@branch that was asked.
+        artifact: String,
+    },
+    /// Vector retrieval over the whole corpus while it holds structural-only
+    /// artifacts (DL-320 item 4). Answering from the embedded ones alone would
+    /// leave these out with no sign; the caller scopes the search instead.
+    #[error(
+        "vector search over the whole corpus cannot reach {}: ingested structural-only, so no embeddings. Scope the search to one artifact, use keyword search, or ingest them again with embeddings.",
+        artifacts.join(", ")
+    )]
+    StructuralOnlyInCorpus {
+        /// Every structural-only artifact@branch in the corpus.
+        artifacts: Vec<String>,
+    },
     /// Embedding the query text failed; branch on the wrapped variant.
     #[error(transparent)]
     QueryEmbedding(#[from] hylla_llm::LlmError),
@@ -901,6 +941,8 @@ pub struct KanbanFreeCard {
     /// Files attached to the card itself, in id order.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
+    /// The card version this read saw; a new one on every change to the card.
+    pub version: String,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.
@@ -1031,6 +1073,30 @@ pub struct CardAnswerOutcome {
     pub step_key: Option<String>,
     /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
     pub run_status: Option<String>,
+}
+
+/// The developer deletes one board card with its thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardDeleteRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown, as [`KanbanFreeCard::version`].
+    /// A card changed since — moved, retitled, archived — is refused.
+    pub card_version: String,
+    /// Every thread node id the person was shown: questions, their answers,
+    /// comments and outcomes. A thread that has changed since is refused, so
+    /// nothing is deleted unseen.
+    pub thread: Vec<String>,
+}
+
+/// What a delete closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardDeleteOutcome {
+    /// Work-graph node id of the deleted card.
+    pub card_id: String,
+    /// How many nodes closed: the card and every node of its thread.
+    pub nodes_closed: usize,
 }
 
 /// What the developer presents to start one DECLARED workflow at one corpus scope.

@@ -24,10 +24,13 @@ use libsql::{Row, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
-use crate::prompt_profile::{profiles_naming, stored_description};
-use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
+use crate::prompt_profile::{commit, profiles_naming, stored_description};
+use crate::prompt_seed::shipped_layer_on;
+use crate::retry::{
+    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
+};
 use crate::util::{self, Listing, list_drained};
-use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
+use crate::{ComponentSeed, Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 /// Why a prompt-group registry call failed.
 ///
@@ -105,6 +108,24 @@ impl From<SettingsError> for GroupDeleteError {
     }
 }
 
+/// Why a group create was refused or failed.
+///
+/// Its own type for the same reason as [`GroupDeleteError`]: a taken name is a
+/// create-only outcome.
+#[derive(Debug, Error)]
+pub enum GroupCreateError {
+    /// A group of this name already exists (DL-383 item 2). Refused rather
+    /// than merged, so a create never rewrites what someone else declared.
+    #[error("a prompt component named {:?} already exists", name.as_str())]
+    AlreadyExists {
+        /// The name the create used.
+        name: ProfileName,
+    },
+    /// Storage, reconstruction or contention failure.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+}
+
 /// One `prompt_groups` row: a group (component) the user declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptGroup {
@@ -120,66 +141,92 @@ pub struct PromptGroup {
 impl SettingsDb {
     /// Registers `name` as a group, stamping `updated_at = now()`.
     ///
-    /// Idempotent: re-creating an existing group refreshes the stamp rather than
-    /// failing, so a surface that cannot tell whether it already created the
-    /// group is not forced to guess. The name reaches storage exactly as
-    /// [`ProfileName`] normalized it, which is the same key every template write
-    /// binds — one user-visible group is one stored key.
+    /// The name reaches storage exactly as [`ProfileName`] normalized it, which
+    /// is the same key every template write binds — one user-visible group is
+    /// one stored key. A new row carries no description, and a listing marks it
+    /// missing.
+    ///
+    /// It judges the name against the rows alone. Every surface a user writes
+    /// through uses [`Self::group_create_described`], which also refuses the
+    /// name of a shipped component standing beneath the rows.
     ///
     /// # Errors
-    /// Timestamp formatting, contention past the budget, or driver failures.
-    ///
-    /// A new row carries no description, and a listing marks it missing; a
-    /// re-create keeps whatever description the row already has.
-    pub async fn group_create(&self, name: &ProfileName) -> Result<(), SettingsError> {
+    /// [`GroupCreateError::AlreadyExists`] when the name is taken; timestamp
+    /// formatting, contention past the budget, or driver failures.
+    pub async fn group_create(&self, name: &ProfileName) -> Result<(), GroupCreateError> {
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
         let params = vec![Value::Text(name.as_str().to_string()), Value::Text(now)];
-        execute_with_lock_retry(
+        let inserted = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "INSERT INTO prompt_groups (name, updated_at)
                      VALUES (?1, ?2)
-                     ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at",
+                     ON CONFLICT(name) DO NOTHING
+                     RETURNING name",
                     params.clone(),
                 )
             },
             |_| std::future::ready(()),
         )
         .await?;
-        Ok(())
+        created(name, inserted)
     }
 
-    /// Registers `name` with `description`, or replaces the description of an
-    /// existing group. Templates filed under the group are untouched.
+    /// Registers `name` with `description`. Names are unique, checked here
+    /// (DL-383 item 2): a taken name is refused and its description kept.
+    ///
+    /// `shipped` is the shipped prompt definitions standing beneath the rows: a
+    /// shipped component with no row is a taken name too, since a body write
+    /// and ingest both find it existing. The check and the insert share one
+    /// `IMMEDIATE` transaction.
     ///
     /// # Errors
-    /// Timestamp formatting, contention past the budget, or driver failures.
+    /// [`GroupCreateError::AlreadyExists`] when the name is taken; timestamp
+    /// formatting, contention past the budget, or driver failures.
     pub async fn group_create_described(
         &self,
+        shipped: &[ComponentSeed],
         name: &ProfileName,
         description: &Description,
-    ) -> Result<(), SettingsError> {
+    ) -> Result<(), GroupCreateError> {
         let now = util::now_rfc3339()?;
-        let params = vec![
-            Value::Text(name.as_str().to_string()),
-            Value::Text(description.as_str().to_string()),
-            Value::Text(now),
-        ];
-        execute_with_lock_retry(
-            || {
-                self.conn().execute(
-                    "INSERT INTO prompt_groups (name, description, updated_at)
-                     VALUES (?1, ?2, ?3)
-                     ON CONFLICT(name) DO UPDATE SET
-                        description = excluded.description, updated_at = excluded.updated_at",
-                    params.clone(),
-                )
-            },
-            |_| std::future::ready(()),
-        )
+        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
+            std::future::ready(())
+        })
         .await?;
+        if shipped_layer_on(&tx, shipped)
+            .await?
+            .components
+            .contains(name)
+        {
+            return Err(GroupCreateError::AlreadyExists { name: name.clone() });
+        }
+        // The inserted row is counted from RETURNING, not the connection's
+        // count: the handle is shared, so another task's statement can replace
+        // that count between this step and the read.
+        let mut returned = tx
+            .query(
+                "INSERT INTO prompt_groups (name, description, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(name) DO NOTHING
+                 RETURNING name",
+                [
+                    Value::Text(name.as_str().to_string()),
+                    Value::Text(description.as_str().to_string()),
+                    Value::Text(now),
+                ],
+            )
+            .await
+            .seal()?;
+        let mut inserted = 0;
+        while returned.next().await.seal()?.is_some() {
+            inserted += 1;
+        }
+        // A refusal drops the transaction open, which rolls it back.
+        created(name, inserted)?;
+        commit(tx).await?;
         Ok(())
     }
 
@@ -199,10 +246,11 @@ impl SettingsDb {
             Value::Text(description.as_str().to_string()),
             Value::Text(now),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "UPDATE prompt_groups SET description = ?2, updated_at = ?3 WHERE name = ?1",
+                self.conn().query(
+                    "UPDATE prompt_groups SET description = ?2, updated_at = ?3 WHERE name = ?1
+                     RETURNING name",
                     params.clone(),
                 )
             },
@@ -350,6 +398,15 @@ impl SettingsDb {
     }
 }
 
+/// A conflict-ignoring insert that inserted nothing met a taken name.
+fn created(name: &ProfileName, inserted: u64) -> Result<(), GroupCreateError> {
+    if inserted == 0 {
+        Err(GroupCreateError::AlreadyExists { name: name.clone() })
+    } else {
+        Ok(())
+    }
+}
+
 /// Reconstructs a [`PromptGroup`] from a `(name, updated_at, description)` row.
 ///
 /// The stored name is re-parsed rather than wrapped: every write normalizes
@@ -462,10 +519,10 @@ mod tests {
         db.group_create(&DEFAULT_PROFILE)
             .await
             .expect("create unreferenced sibling");
-        db.prompt_upsert(&group, "code.fn", "summarize", "declared body")
+        db.prompt_upsert(&[], &group, "code.fn", "summarize", "declared body")
             .await
             .expect("template a");
-        db.prompt_upsert(&group, "code.fn", "critique", "another declared body")
+        db.prompt_upsert(&[], &group, "code.fn", "critique", "another declared body")
             .await
             .expect("template b");
 
@@ -588,7 +645,7 @@ mod tests {
         let described = arbitrary();
         let bare = ProfileName::parse("bare").expect("name");
 
-        db.group_create_described(&described, &describe("Prompts for math books."))
+        db.group_create_described(&[], &described, &describe("Prompts for math books."))
             .await
             .expect("create described");
         db.group_create(&bare).await.expect("create bare");
@@ -611,11 +668,30 @@ mod tests {
         assert_eq!(listing.items.len(), 2, "the undescribed row must be listed");
         assert_eq!(missing, vec!["bare"]);
 
-        db.group_create(&described).await.expect("plain re-create");
+        // DL-383 item 2: names are unique, checked at creation. Both creates
+        // refuse a taken name and leave the stored description as it was.
+        match db.group_create(&described).await {
+            Err(GroupCreateError::AlreadyExists { name }) => assert_eq!(name, described),
+            other => panic!("a plain re-create must refuse, got {other:?}"),
+        }
+        let err = db
+            .group_create_described(&[], &described, &describe("Someone else's text."))
+            .await
+            .expect_err("a described re-create must refuse");
+        assert!(
+            matches!(&err, GroupCreateError::AlreadyExists { name } if *name == described),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains(described.as_str()), "{err}");
         assert_eq!(
             db.group_get(&described).await.expect("get").description,
             Some(describe("Prompts for math books.")),
-            "a plain re-create must not wipe the description"
+            "a refused re-create must not touch the description"
+        );
+        assert_eq!(
+            db.group_list(None).await.expect("list").items.len(),
+            2,
+            "a refused re-create must not add a row"
         );
 
         db.group_set_description(&bare, &describe("Now described."))
@@ -637,6 +713,43 @@ mod tests {
         );
     }
 
+    /// A shipped component standing beneath the rows is a taken name before any
+    /// seed wrote its row, exactly as a body write finds it existing: the create
+    /// is refused and writes nothing. Once a user deleted the seeded row the
+    /// shipped component no longer stands, and the same create goes through.
+    #[tokio::test]
+    async fn a_standing_shipped_component_is_a_taken_name() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let rust = ProfileName::parse("rust").expect("name");
+        let shipped = [ComponentSeed {
+            name: rust.clone(),
+            description: describe("shipped rust"),
+            bodies: Vec::new(),
+        }];
+
+        match db
+            .group_create_described(&shipped, &rust, &describe("mine"))
+            .await
+        {
+            Err(GroupCreateError::AlreadyExists { name }) => assert_eq!(name, rust),
+            other => panic!("a standing shipped name must be taken, got {other:?}"),
+        }
+        assert!(
+            db.group_get(&rust).await.is_err(),
+            "a refused create wrote a row"
+        );
+
+        db.seed_prompt_defaults(&shipped, &[]).await.expect("seed");
+        assert!(db.group_delete(&rust).await.expect("user deletes it"));
+        db.group_create_described(&shipped, &rust, &describe("mine"))
+            .await
+            .expect("a deleted shipped name is free");
+        assert_eq!(
+            db.group_get(&rust).await.expect("get").description,
+            Some(describe("mine"))
+        );
+    }
+
     /// A hand-edited description that shows nothing fails the listing LOUD,
     /// and the error names the row so it can be found. Its sibling is valid,
     /// so a message naming the wrong row fails here too.
@@ -644,6 +757,7 @@ mod tests {
     async fn a_hand_edited_blank_description_fails_the_list_naming_the_row() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.group_create_described(
+            &[],
             &ProfileName::parse("aaa-fine").expect("name"),
             &describe("ok"),
         )
@@ -677,16 +791,17 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let component = arbitrary();
         let other = ProfileName::parse("other").expect("name");
-        db.group_create_described(&component, &describe("shared"))
+        db.group_create_described(&[], &component, &describe("shared"))
             .await
             .expect("component");
-        db.group_create_described(&other, &describe("other"))
+        db.group_create_described(&[], &other, &describe("other"))
             .await
             .expect("other");
         let books = ProfileName::parse("books").expect("name");
         let algebra = ProfileName::parse("algebra-books").expect("name");
         let unrelated = ProfileName::parse("unrelated").expect("name");
         db.profile_create(
+            &[],
             &books,
             &describe("books"),
             &[other.clone(), component.clone()],
@@ -694,6 +809,7 @@ mod tests {
         .await
         .expect("books");
         db.profile_create(
+            &[],
             &algebra,
             &describe("algebra"),
             std::slice::from_ref(&component),
@@ -701,6 +817,7 @@ mod tests {
         .await
         .expect("algebra");
         db.profile_create(
+            &[],
             &unrelated,
             &describe("unrelated"),
             std::slice::from_ref(&other),
@@ -718,9 +835,14 @@ mod tests {
         assert!(db.group_get(&component).await.is_ok(), "refusal deleted it");
 
         assert!(db.profile_delete(&algebra).await.expect("delete algebra"));
-        db.profile_update(&books, &describe("books"), std::slice::from_ref(&other))
-            .await
-            .expect("books lets go");
+        db.profile_update(
+            &[],
+            &books,
+            &describe("books"),
+            std::slice::from_ref(&other),
+        )
+        .await
+        .expect("books lets go");
         assert!(
             db.group_delete(&component)
                 .await

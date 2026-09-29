@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-/// A user-named group distinct from the reserved default, so the group axis has
-/// two real values to be discriminated by.
+/// Two user-named groups, so the group axis has two real values to be
+/// discriminated by.
 const MATH: &str = "math-books";
+const PROSE: &str = "prose";
 
 /// A running devserver plus the tempdir holding its settings db. Dropping it
 /// kills the child; a leaked one holds the port and the next run reads as a bind
@@ -133,20 +134,13 @@ fn start_devserver() -> Server {
     panic!("devserver never bound {addr}");
 }
 
-/// Declares one granularity over HTTP. `None` omits `prompt_group`, which is
-/// how a caller names the default group.
-fn declare(server: &Server, group: Option<&str>, node_type: &str, granularity: &str) {
-    let body = match group {
-        Some(g) => serde_json::json!({
-            "prompt_group": g,
-            "node_type": node_type,
-            "granularity": granularity,
-        }),
-        None => serde_json::json!({
-            "node_type": node_type,
-            "granularity": granularity,
-        }),
-    };
+/// Declares one granularity over HTTP.
+fn declare(server: &Server, group: &str, node_type: &str, granularity: &str) {
+    let body = serde_json::json!({
+        "prompt_group": group,
+        "node_type": node_type,
+        "granularity": granularity,
+    });
     let (status, resp) = server.request("POST", "/granularity", Some(&body.to_string()));
     assert_eq!(
         status, 204,
@@ -155,12 +149,12 @@ fn declare(server: &Server, group: Option<&str>, node_type: &str, granularity: &
 }
 
 /// Reads one granularity back over HTTP.
-fn read_back(server: &Server, group: Option<&str>, node_type: &str) -> (u16, String) {
-    let target = match group {
-        Some(g) => format!("/granularity?prompt_group={g}&node_type={node_type}"),
-        None => format!("/granularity?node_type={node_type}"),
-    };
-    server.request("GET", &target, None)
+fn read_back(server: &Server, group: &str, node_type: &str) -> (u16, String) {
+    server.request(
+        "GET",
+        &format!("/granularity?prompt_group={group}&node_type={node_type}"),
+        None,
+    )
 }
 
 /// The `granularity` field of a successful read, or a panic naming the body —
@@ -190,15 +184,15 @@ fn granularity_http_honours_both_halves_of_the_key() {
     let server = start_devserver();
 
     // Pair A: two node types, one group.
-    declare(&server, None, "function", "one paragraph");
-    declare(&server, None, "module", "one sentence per public item");
+    declare(&server, PROSE, "function", "one paragraph");
+    declare(&server, PROSE, "module", "one sentence per public item");
     // Pair B: one node type, two groups.
-    declare(&server, Some(MATH), "function", "  Fine-Grained  ");
+    declare(&server, MATH, "function", "  Fine-Grained  ");
 
     let expected = [
-        (None, "function", "one paragraph"),
-        (None, "module", "one sentence per public item"),
-        (Some(MATH), "function", "  Fine-Grained  "),
+        (PROSE, "function", "one paragraph"),
+        (PROSE, "module", "one sentence per public item"),
+        (MATH, "function", "  Fine-Grained  "),
     ];
     for (group, node_type, want) in expected {
         let (status, body) = read_back(&server, group, node_type);
@@ -225,8 +219,8 @@ fn granularity_http_returns_a_declaration_verbatim_and_a_rewrite_replaces_it() {
     let first = "  Fine-Grained  ";
     let second = "по абзацу на каждое утверждение";
 
-    declare(&server, Some(MATH), "theorem", first);
-    let (status, body) = read_back(&server, Some(MATH), "theorem");
+    declare(&server, MATH, "theorem", first);
+    let (status, body) = read_back(&server, MATH, "theorem");
     assert_eq!(status, 200, "first read: {body}");
     assert_eq!(
         declared_value(&body),
@@ -234,8 +228,8 @@ fn granularity_http_returns_a_declaration_verbatim_and_a_rewrite_replaces_it() {
         "the first declaration must return byte-identical"
     );
 
-    declare(&server, Some(MATH), "theorem", second);
-    let (status, body) = read_back(&server, Some(MATH), "theorem");
+    declare(&server, MATH, "theorem", second);
+    let (status, body) = read_back(&server, MATH, "theorem");
     assert_eq!(status, 200, "second read: {body}");
     assert_eq!(
         declared_value(&body),
@@ -257,15 +251,10 @@ fn granularity_http_returns_a_declaration_verbatim_and_a_rewrite_replaces_it() {
 fn granularity_http_reports_an_undeclared_key_as_unset() {
     let server = start_devserver();
 
-    declare(&server, None, "theorem", "the default group's theorem rule");
-    declare(
-        &server,
-        Some(MATH),
-        "function",
-        "the math group's function rule",
-    );
+    declare(&server, PROSE, "theorem", "the prose group's theorem rule");
+    declare(&server, MATH, "function", "the math group's function rule");
 
-    let (status, body) = read_back(&server, Some(MATH), "theorem");
+    let (status, body) = read_back(&server, MATH, "theorem");
     assert_eq!(
         status, 404,
         "an undeclared key must be reported UNSET, not answered as a user choice; got {status}: {body}"
@@ -280,6 +269,33 @@ fn granularity_http_reports_an_undeclared_key_as_unset() {
         body.contains(MATH) && body.contains("theorem"),
         "the UNSET report must name BOTH key halves so the caller knows WHICH declaration is missing: {body}"
     );
+}
+
+/// No route picks a group for the caller: a declaration or read naming no
+/// `prompt_group` is refused 400, and the refused write left nothing behind —
+/// the same key read WITH a group is still unset.
+#[test]
+fn granularity_http_refuses_a_call_naming_no_group() {
+    let server = start_devserver();
+
+    let body = serde_json::json!({"node_type": "theorem", "granularity": "one line"});
+    let (status, resp) = server.request("POST", "/granularity", Some(&body.to_string()));
+    assert_eq!(status, 400, "a declaration naming no group: {resp}");
+    assert!(
+        resp.contains("prompt_group"),
+        "the refusal must name the field: {resp}"
+    );
+
+    let (status, resp) = server.request("GET", "/granularity?node_type=theorem", None);
+    assert_eq!(status, 400, "a read naming no group: {resp}");
+
+    for group in ["default", MATH] {
+        let (status, resp) = read_back(&server, group, "theorem");
+        assert_eq!(
+            status, 404,
+            "the refused write stored something under {group}: {resp}"
+        );
+    }
 }
 
 /// GUARD, not an oracle: the granularity routes answer FROM THE ROUTER.

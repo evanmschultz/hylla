@@ -1,9 +1,0 @@
-EB_WORKSPACE_GREEN — executed 2026-08-30T18:10:17Z
-HEAD: f194d8f3005be5bcf5ac74a943f9da2da45d21bd
-working tree: 82 modified/untracked paths (cascade records + hook fixes)
-command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features
---- tail:
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.42s
---- error count:
-0
-0

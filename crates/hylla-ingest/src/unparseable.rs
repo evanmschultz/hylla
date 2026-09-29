@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use camino::Utf8PathBuf;
+use hylla_model::{Splitter, TypeSplit};
+
+use crate::split::SplitSize;
 
 /// Why a format cannot be parsed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -42,10 +45,62 @@ pub struct Unparseable {
     pub formats: Vec<UnparseableFormat>,
     /// What the walk left out before routing, so the refusal hides nothing.
     pub not_read: crate::not_read::NotRead,
+    /// The declaration that splits unsupported text files as plain text
+    /// instead of refusing (DL-386 item 1); `None` when every file here needs
+    /// a reader, which no text split can stand in for.
+    pub plain_text_opt_in: Option<&'static str>,
 }
 
 /// The setting that binds the PDF reader.
 pub const PDF_READER_SETTING: &str = "doc.pdfium_lib_path";
+
+/// The per-ingest declaration that opts into the plain-text split, spelled as
+/// every route declares it.
+pub const PLAIN_TEXT_OPT_IN: &str = "plain_text";
+
+/// Text-route files that cannot be built as their route, found by reading
+/// them before any write. The whole ingest refuses.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub struct TextRouteRefusal {
+    /// One failure per file, in path order.
+    pub failures: Vec<crate::builder::plain::TextRouteError>,
+}
+
+impl fmt::Display for TextRouteRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Hylla cannot read {} as declared. Nothing was ingested.",
+            files(self.failures.len())
+        )?;
+        for failure in &self.failures {
+            write!(f, "\n- {failure}")?;
+        }
+        f.write_str("\nFix the file, or add it to this call's ignore list.")
+    }
+}
+
+/// The ingest declared the plain-text split but no split size, so there is
+/// nothing to cut at. The caller's to fix: declare a size, or drop the
+/// opt-in. Raised before any write.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+#[error(
+    "{} routed to the plain-text split, which cuts at the declared split size, and none is declared: declare `split_max_chars` for this ingest or `ingest.split.max_chars` globally. Nothing was ingested.",
+    files_are(.files.len())
+)]
+pub struct PlainTextNeedsSplitSize {
+    /// Every file the plain-text route reached, in path order.
+    pub files: Vec<Utf8PathBuf>,
+}
+
+/// `1 file is` / `3 files are`.
+fn files_are(n: usize) -> String {
+    if n == 1 {
+        "1 file is".to_owned()
+    } else {
+        format!("{n} files are")
+    }
+}
 
 impl Unparseable {
     /// Groups `unsupported` and `need_reader` by format; `None` when both are
@@ -64,6 +119,7 @@ impl Unparseable {
         if by_format.is_empty() {
             return None;
         }
+        let plain_text_opt_in = (!unsupported.is_empty()).then_some(PLAIN_TEXT_OPT_IN);
         let formats = by_format
             .into_iter()
             .map(|((format, reader), mut files)| {
@@ -84,6 +140,7 @@ impl Unparseable {
         Some(Self {
             formats,
             not_read: crate::not_read::NotRead::default(),
+            plain_text_opt_in,
         })
     }
 
@@ -151,6 +208,12 @@ impl fmt::Display for Unparseable {
                 )?,
             }
         }
+        if let Some(flag) = self.plain_text_opt_in {
+            write!(
+                f,
+                "\nOr split the unsupported text files as plain text, a weaker result: declare `{flag}` on this call."
+            )?;
+        }
         if !self.not_read.is_empty() {
             write!(f, "\n{}", self.not_read)?;
         }
@@ -158,13 +221,56 @@ impl fmt::Display for Unparseable {
     }
 }
 
-/// The artifact type an ingest declared, and the kinds it covers.
+/// The artifact type an ingest declared: the kinds it covers and the break
+/// points it declares (DL-395 item 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactTypeCover {
     /// The type's name.
     pub name: String,
     /// Language and format names this type covers.
     pub covers: BTreeSet<String>,
+    /// The splitter and size the type's content is cut under.
+    pub split: TypeSplit,
+}
+
+/// The ingest would cut content at a size its declared type does not declare.
+/// Raised before any write: the type and this ingest's split are checked
+/// together, and neither silently wins.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+#[error(
+    "Type \"{artifact_type}\" declares {splitter} at {type_chars} chars, and this ingest would split at {ingest_chars} chars. Nothing was ingested.\nDeclare {ingest_chars} on the type, or split this ingest at {type_chars}: `split_max_chars` for this ingest, or `ingest.split.max_chars` globally."
+)]
+pub struct TypeSplitMismatch {
+    /// The declared type.
+    pub artifact_type: String,
+    /// The splitter the type declares.
+    pub splitter: Splitter,
+    /// The size the type declares.
+    pub type_chars: usize,
+    /// The size this ingest resolved.
+    pub ingest_chars: usize,
+}
+
+impl ArtifactTypeCover {
+    /// Refuses unless the size this ingest cuts at is the type's.
+    ///
+    /// `ingest` is `None` for an ingest that cuts nothing — one that embeds
+    /// nothing, or whose declared fallback rejects over-size content — and
+    /// there is then no size to disagree with.
+    ///
+    /// # Errors
+    /// [`TypeSplitMismatch`] naming both sizes.
+    pub fn check_split(&self, ingest: Option<SplitSize>) -> Result<(), TypeSplitMismatch> {
+        match ingest {
+            Some(size) if size.chars() != self.split.max_chars.get() => Err(TypeSplitMismatch {
+                artifact_type: self.name.clone(),
+                splitter: self.split.splitter,
+                type_chars: self.split.max_chars.get(),
+                ingest_chars: size.chars(),
+            }),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// One kind the declared type does not cover.
@@ -283,9 +389,22 @@ mod tests {
              - no extension: 1 file, e.g. LICENSE. Not supported. Open an issue, or add \
              `LICENSE` to this call's ignore list.\n\
              - .pdf: 1 file, e.g. paper.pdf. Needs a reader. Set `doc.pdfium_lib_path`, or add \
-             `*.pdf` to this call's ignore list."
+             `*.pdf` to this call's ignore list.\n\
+             Or split the unsupported text files as plain text, a weaker result: declare \
+             `plain_text` on this call."
         );
         assert_eq!(refusal.formats[0].files, paths(&["a.jl", "b/solver.jl"]));
+        let json = serde_json::to_value(&refusal).expect("serializes");
+        assert_eq!(json["plain_text_opt_in"], "plain_text", "{json}");
+    }
+
+    /// A refusal holding only documents that need a reader offers no text
+    /// split: none can stand in for a reader.
+    #[test]
+    fn a_reader_only_refusal_names_no_plain_text_opt_in() {
+        let refusal = Unparseable::from_files(&[], &paths(&["paper.pdf"])).expect("refusal");
+        assert_eq!(refusal.plain_text_opt_in, None);
+        assert!(!refusal.to_string().contains("plain_text"), "{refusal}");
     }
 
     #[test]
@@ -293,11 +412,59 @@ mod tests {
         assert_eq!(Unparseable::from_files(&[], &[]), None);
     }
 
+    fn type_split(splitter: Splitter, chars: usize) -> TypeSplit {
+        TypeSplit {
+            splitter,
+            max_chars: std::num::NonZeroUsize::new(chars).expect("positive"),
+        }
+    }
+
+    fn split_size(chars: usize) -> SplitSize {
+        SplitSize::checked_against_cap(
+            std::num::NonZeroUsize::new(chars).expect("positive"),
+            u64::MAX,
+        )
+        .expect("under any cap")
+    }
+
+    /// The type and the ingest's split are checked together: a size either
+    /// side declares alone is refused, naming both and the fixes.
+    #[test]
+    fn a_split_size_the_type_does_not_declare_is_refused() {
+        let cover = ArtifactTypeCover {
+            name: "paper".into(),
+            covers: BTreeSet::from(["pdf".to_owned()]),
+            split: type_split(Splitter::Paragraphs, 2000),
+        };
+        assert_eq!(cover.check_split(Some(split_size(2000))), Ok(()));
+        assert_eq!(
+            cover.check_split(None),
+            Ok(()),
+            "an ingest that cuts nothing"
+        );
+        let err = cover
+            .check_split(Some(split_size(4000)))
+            .expect_err("4000 is not the type's size");
+        assert_eq!((err.type_chars, err.ingest_chars), (2000, 4000));
+        let text = err.to_string();
+        for part in [
+            "\"paper\"",
+            "paragraphs at 2000",
+            "4000",
+            "split_max_chars",
+            "ingest.split.max_chars",
+            "Nothing was ingested",
+        ] {
+            assert!(text.contains(part), "{part:?} missing from {text}");
+        }
+    }
+
     #[test]
     fn a_type_refuses_every_uncovered_kind_by_name() {
         let cover = ArtifactTypeCover {
             name: "paper".into(),
             covers: BTreeSet::from(["pdf".to_owned()]),
+            split: type_split(Splitter::Lines, 4000),
         };
         let readme = Utf8PathBuf::from("README.md");
         let pdf = Utf8PathBuf::from("p.pdf");

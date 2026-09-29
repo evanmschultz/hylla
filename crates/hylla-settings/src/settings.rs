@@ -15,12 +15,15 @@ use crate::retry::{
     LOCK_RETRY_MAX_ATTEMPTS as SETTING_CREATE_LOCK_MAX_ATTEMPTS,
     is_retryable_lock as is_retryable_setting_create_lock,
 };
-use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
+use crate::retry::{
+    count_returned_with_lock_retry, execute_with_lock_retry, query_first_row_with_lock_retry,
+};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
 const SETTING_CREATE_SQL: &str = "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-     ON CONFLICT(key) DO NOTHING";
+     ON CONFLICT(key) DO NOTHING
+     RETURNING key";
 
 /// One row of the `settings` table.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,9 +62,9 @@ impl SettingsDb {
     {
         let value_text = serde_json::to_string(value)?;
         let now = util::now_rfc3339()?;
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     SETTING_CREATE_SQL,
                     [
                         Value::Text(key.to_string()),
@@ -135,10 +138,12 @@ impl SettingsDb {
     /// Driver failures.
     pub async fn setting_delete(&self, key: &str) -> Result<bool, SettingsError> {
         let params = vec![Value::Text(key.to_string())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn()
-                    .execute("DELETE FROM settings WHERE key = ?1", params.clone())
+                self.conn().query(
+                    "DELETE FROM settings WHERE key = ?1 RETURNING key",
+                    params.clone(),
+                )
             },
             |_| std::future::ready(()),
         )
@@ -376,9 +381,9 @@ mod tests {
             .execute_batch("BEGIN IMMEDIATE")
             .await
             .expect("hold independent file write lock");
-        holder
+        let mut inserted = holder
             .conn()
-            .execute(
+            .query(
                 SETTING_CREATE_SQL,
                 [
                     Value::Text("locked".to_owned()),
@@ -388,6 +393,7 @@ mod tests {
             )
             .await
             .expect("insert uncommitted winner");
+        while inserted.next().await.expect("step the winner").is_some() {}
 
         let retry_observed = Arc::new(Barrier::new(2));
         let retry_released = Arc::new(Barrier::new(2));
@@ -524,7 +530,7 @@ mod tests {
             matches!(
                 error,
                 SettingsError::Backend(ref backend)
-                    if matches!(backend.driver(), libsql::Error::SqliteFailure(19, _))
+                    if backend.code().map(|code| code.primary) == Some(19)
             ),
             "got {error:?}"
         );

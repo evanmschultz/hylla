@@ -1344,11 +1344,9 @@ pub struct IngestReport {
     /// call — a positive count on a re-ingest is the caller's proof real
     /// time-travel happened rather than an in-place overwrite.
     pub windows_closed: u64,
-    /// The V7 pre-ingest working-band sweep result (`ReconcileReport::empty`
-    /// on the steady-state clean path). A non-clean report means this ingest
-    /// found and cleaned residue from a crashed/abandoned GDD edit session
-    /// BEFORE applying — surfaced here so the recovery is never silent
-    /// (SPEC §1.1.22 NO SILENT CAPS), not folded into the write counts.
+    /// Always [`ReconcileReport::empty`]: ingest refuses on GDD working rows
+    /// and never sweeps them (SPEC INV-077). Kept so the report's wire shape
+    /// does not change.
     pub reconcile: ReconcileReport,
     /// Languages this ingest walked that lost cross-file edges: no server ran
     /// for them, and no declaration says they need none. Their nodes are built;
@@ -1432,6 +1430,95 @@ pub struct IngestReport {
     /// [`Self::files_walked`].
     #[serde(default)]
     pub not_read: crate::not_read::NotRead,
+    /// The declared plain-text split, when this ingest took it. `None` when
+    /// no file went that way, which is every ingest without the opt-in.
+    #[serde(default)]
+    pub plain_text: Option<PlainTextReport>,
+    /// Present when this ingest was declared structural-only (DL-320 item 4):
+    /// what the published graph lacks, in words a reader acts on. `None` on
+    /// every embedding ingest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_only: Option<StructuralOnlyReport>,
+}
+
+/// What a structural-only ingest owes its reader (DL-320 item 4): the graph
+/// has no embeddings and no summaries, and it says so before anyone searches
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructuralOnlyReport {
+    /// The warning, in words a reader acts on.
+    pub warning: String,
+}
+
+impl StructuralOnlyReport {
+    /// The report every structural-only ingest carries.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            warning: STRUCTURAL_ONLY_WARNING.to_owned(),
+        }
+    }
+}
+
+impl Default for StructuralOnlyReport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The one wording of the structural-only warning, shared by every surface
+/// that reports such an ingest.
+pub const STRUCTURAL_ONLY_WARNING: &str = "Structural-only ingest: no embeddings and no \
+     summaries were written. Vector search cannot find these nodes by meaning. Every node and \
+     the artifact are labelled `structural_only`. Ingest again with embeddings to make them \
+     searchable.";
+
+/// What an ingest owes a reader whose files were split as plain text (DL-386
+/// item 2): a loud warning that the result is weaker, the label its nodes
+/// carry, the splitter version and the size used, and every file it split.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlainTextReport {
+    /// The warning, in words a reader acts on.
+    pub warning: String,
+    /// The label every such node, and the artifact, carries.
+    pub label: String,
+    /// Version of the splitting rule that cut them.
+    pub splitter_version: u32,
+    /// The declared size, in characters, they were cut at.
+    pub size_chars: usize,
+    /// Every file split this way, in path order.
+    pub files: Vec<camino::Utf8PathBuf>,
+}
+
+impl PlainTextReport {
+    /// The report for `files` split at `size_chars`.
+    #[must_use]
+    pub fn new(files: Vec<camino::Utf8PathBuf>, size_chars: usize) -> Self {
+        let count = files.len();
+        let noun = if count == 1 { "file was" } else { "files were" };
+        Self {
+            warning: format!(
+                "WEAKER RESULT: {count} {noun} split as plain text, because Hylla has no parser for them. \
+                 Their pieces follow blank lines, lines and spaces up to {size_chars} characters, \
+                 not the file's own structure. Help us do better: open an issue with a sample \
+                 (CONTRIBUTING.md, \"Formats Hylla can't parse yet\")."
+            ),
+            label: crate::builder::plain::PLAIN_TEXT_LABEL.to_owned(),
+            splitter_version: crate::split::SPLITTER_VERSION,
+            size_chars,
+            files,
+        }
+    }
+
+    /// The label this split puts on its nodes and on the artifact.
+    #[must_use]
+    pub fn split_label(&self) -> hylla_model::SplitLabel {
+        hylla_model::SplitLabel {
+            label: self.label.as_str().into(),
+            splitter_version: self.splitter_version,
+            size_chars: u64::try_from(self.size_chars).expect("a declared size fits in u64"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1962,6 +2049,11 @@ mod tests {
                 );
                 not_read
             },
+            plain_text: Some(PlainTextReport::new(
+                vec![Utf8PathBuf::from("notes.txt")],
+                800,
+            )),
+            structural_only: Some(StructuralOnlyReport::new()),
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();
@@ -1971,7 +2063,17 @@ mod tests {
         old_wire.as_object_mut().unwrap().remove("embedding");
         old_wire.as_object_mut().unwrap().remove("content_splits");
         old_wire.as_object_mut().unwrap().remove("skip_list");
+        old_wire.as_object_mut().unwrap().remove("plain_text");
+        old_wire.as_object_mut().unwrap().remove("structural_only");
         let old: IngestReport = serde_json::from_value(old_wire).unwrap();
+        assert_eq!(
+            old.plain_text, None,
+            "an older report took no plain-text split"
+        );
+        assert_eq!(
+            old.structural_only, None,
+            "an older report came from an embedding ingest or a refusal"
+        );
         assert_eq!(old.skip_list, SkipListReport::default());
         assert_eq!(old.embedding, EmbeddingRunReport::default());
         assert!(

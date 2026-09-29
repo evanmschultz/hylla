@@ -1,10 +1,13 @@
 //! `cargo xtask ci-job pre-push`: the pre-push hook's body.
 //!
-//! The selected jobs run on a CLEAN checkout of exactly the commit being pushed — a temporary
-//! detached git worktree — never on the working tree. An untracked file, an ignored build output
-//! or an uncommitted edit would otherwise make the local run test a tree nobody pushes, and a
-//! pass there says nothing about what CI will see. The checkout's own `xtask` runs the jobs, so a
-//! push that changes the job definitions is judged by the definitions it pushes.
+//! The selected jobs run on a CLEAN checkout of exactly the commit being pushed — a detached git
+//! worktree — never on the working tree. An untracked file, an ignored build output or an
+//! uncommitted edit would otherwise make the local run test a tree nobody pushes, and a pass
+//! there says nothing about what CI will see. The checkout's own `xtask` runs the jobs, so a push
+//! that changes the job definitions is judged by the definitions it pushes.
+//!
+//! The checkout is ONE reused directory ([`REUSED_DIR`]), moved to each pushed commit, so only the
+//! crates a push changed rebuild; a push that finds it in use takes a temporary one instead.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -103,8 +106,9 @@ pub fn base_for(repo: &Path, p: &Pushed) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// The declared scratch root when `reap.py` resolves one, else the system temp dir.
-pub fn scratch_parent(root: &Path) -> PathBuf {
+/// The declared scratch root as `reap.py root` resolves it, or `None` when it refuses. `reap.py`
+/// is the one reader of the declaration and its marker, so nothing here re-derives the path.
+pub fn declared_scratch_root(root: &Path) -> Option<PathBuf> {
     let script = root.join(".claude/tools/reap.py");
     if script.is_file()
         && let Ok(out) = Command::new("python3")
@@ -117,10 +121,15 @@ pub fn scratch_parent(root: &Path) -> PathBuf {
     {
         let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
         if dir.is_absolute() && dir.is_dir() {
-            return dir;
+            return Some(dir);
         }
     }
-    std::env::temp_dir()
+    None
+}
+
+/// The declared scratch root when `reap.py` resolves one, else the system temp dir.
+pub fn scratch_parent(root: &Path) -> PathBuf {
+    declared_scratch_root(root).unwrap_or_else(std::env::temp_dir)
 }
 
 /// A detached worktree of one commit, removed on drop — on success, on error and on panic.
@@ -185,6 +194,217 @@ impl Drop for CleanCheckout {
     }
 }
 
+/// The pre-push hook's reused checkout, under the scratch parent: `checkout/` is a detached
+/// worktree moved to each pushed commit, and `target` — plus the `-tauri`/`-mobile` siblings the
+/// Tauri suites derive from it — its own cargo build dirs.
+///
+/// WHY one reused checkout: cargo judges our crates fresh by file mtimes, and a new checkout gives
+/// every file a new one, so every push rebuilt the whole workspace, on the host and in act.
+/// `git checkout` rewrites only the files that differ, so an unchanged crate keeps its build.
+///
+/// WHY its own target dirs: that mtime comparison is sound only between builds of ONE checkout.
+/// In the pusher's target dir, this checkout's unchanged files are older than the pusher's own
+/// builds, so an uncommitted edit built there would pass here.
+///
+/// WHY a `hylla-` name: `reap.py sweep` reclaims an idle `hylla-*` dir under the scratch root and
+/// keeps one whose [`LEASE_FILE`] names a live pid, so the push leases it for its duration and the
+/// sweep reclaims it once pushes stop. Cargo has no target GC, so without that it only grows.
+pub const REUSED_DIR: &str = "hylla-prepush";
+/// Held while a push uses [`REUSED_DIR`]. A push that finds it held takes a temporary checkout
+/// rather than wait: that is correct, only colder. A file beside the dir, never inside it: the
+/// sweep removes only directories, and a lock deleted while held lets a second push lock a new
+/// file beside the holder.
+pub const REUSED_LOCK: &str = "hylla-prepush.lock";
+/// The worktree inside [`REUSED_DIR`].
+const CHECKOUT: &str = "checkout";
+/// `reap.py`'s lease: a dir holding one that names a live pid is kept by every deleting path.
+pub const LEASE_FILE: &str = ".hylla-lease";
+
+pub struct ReusedCheckout {
+    _lock: std::fs::File,
+    dir: PathBuf,
+}
+
+impl ReusedCheckout {
+    /// `None` when another push holds it.
+    pub fn take(parent: &Path) -> Result<Option<Self>> {
+        let dir = parent.join(REUSED_DIR);
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let p = parent.join(REUSED_LOCK);
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&p)
+            .with_context(|| format!("opening {}", p.display()))?;
+        match f.try_lock() {
+            Ok(()) => {
+                let lease = dir.join(LEASE_FILE);
+                std::fs::write(&lease, format!("lease pid={}\n", std::process::id()))
+                    .with_context(|| format!("writing {}", lease.display()))?;
+                Ok(Some(ReusedCheckout { _lock: f, dir }))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => {
+                Err(e).with_context(|| format!("locking {}", p.display()))
+            }
+        }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(CHECKOUT)
+    }
+
+    pub fn target(&self) -> PathBuf {
+        self.dir.join("target")
+    }
+
+    /// Moves the checkout to exactly `sha`, with nothing untracked or ignored left in it, and
+    /// proves it: HEAD is `sha` and `git status` lists nothing, ignored files included.
+    ///
+    /// A directory that is not a worktree (a crash mid-create, a hand edit), or one git cannot
+    /// move (a stale `index.lock` from a killed push), is replaced: one cold build, never a push
+    /// that falls back forever. One that is a worktree of ANOTHER repository is refused, never
+    /// removed: that clone's pushes use it.
+    pub fn update(&self, repo: &Path, sha: &str) -> Result<()> {
+        let co = self.path();
+        let co_s = co.to_string_lossy().into_owned();
+        if co.join(".git").is_file() {
+            let common = |dir: &Path| -> Result<Option<PathBuf>> {
+                Ok(git_out(
+                    dir,
+                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                )?
+                .and_then(|p| Path::new(&p).canonicalize().ok()))
+            };
+            let ours = common(repo)?
+                .with_context(|| format!("{} is not a git repository", repo.display()))?;
+            match common(&co)? {
+                Some(theirs) if theirs != ours => {
+                    bail!("{co_s} is a checkout of another repository")
+                }
+                Some(_) => {
+                    let moved = git_ok(&co, &["checkout", "--force", "--detach", "--quiet", sha])
+                        .and_then(|()| git_ok(&co, &["clean", "-ffdxq"]))
+                        .and_then(|()| self.verify(sha));
+                    match moved {
+                        Ok(()) => return Ok(()),
+                        Err(e) => eprintln!(
+                            "\x1b[33mpre-push: {e:#}; replacing {co_s}, so this push builds \
+                             every crate of ours\x1b[0m"
+                        ),
+                    }
+                }
+                None => {}
+            }
+        }
+        if co.exists() {
+            let removed = git_cmd(repo)
+                .args(["worktree", "remove", "--force", "--force", &co_s])
+                .status()
+                .is_ok_and(|s| s.success());
+            if !removed {
+                std::fs::remove_dir_all(&co).with_context(|| format!("removing {co_s}"))?;
+            }
+        }
+        git_ok(repo, &["worktree", "prune"])?;
+        git_ok(
+            repo,
+            &["worktree", "add", "--detach", "--quiet", &co_s, sha],
+        )?;
+        self.verify(sha)
+    }
+
+    fn verify(&self, sha: &str) -> Result<()> {
+        let co = self.path();
+        let head = git_out(&co, &["rev-parse", "HEAD"])?;
+        if head.as_deref() != Some(sha) {
+            bail!("{} is at {head:?}, not {sha}", co.display());
+        }
+        let left = git_out(
+            &co,
+            &[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=all",
+            ],
+        )?
+        .with_context(|| format!("`git status` failed in {}", co.display()))?;
+        if !left.is_empty() {
+            bail!("{} still holds files not in {sha}:\n{left}", co.display());
+        }
+        Ok(())
+    }
+}
+
+/// Removed while the lock is still held (fields drop after this), so the sweep never sees the dir
+/// unleased while a push uses it. A killed push leaves the lease naming a dead pid, which the
+/// sweep reads as no lease.
+impl Drop for ReusedCheckout {
+    fn drop(&mut self) {
+        let lease = self.dir.join(LEASE_FILE);
+        if let Err(e) = std::fs::remove_file(&lease)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "\x1b[31mpre-push: could not remove {}: {e}\x1b[0m",
+                lease.display()
+            );
+        }
+    }
+}
+
+/// Whether `root` is the reused checkout under `scratch` AND a push holds it now: the one checkout
+/// whose files only git moves while an act job reads them, so the one whose build act may keep.
+///
+/// "Held" is read by trying the lock: a run that takes it is no push's, and lets it go at once.
+/// Anything this cannot open or resolve is an error, which the caller treats as `false`.
+pub fn reused_checkout_in_use(scratch: &Path, root: &Path) -> Result<bool> {
+    let reused = scratch.join(REUSED_DIR).join(CHECKOUT);
+    let Ok(reused) = reused.canonicalize() else {
+        return Ok(false);
+    };
+    let here = root
+        .canonicalize()
+        .with_context(|| format!("resolving {}", root.display()))?;
+    if here != reused {
+        return Ok(false);
+    }
+    let p = scratch.join(REUSED_LOCK);
+    let f = match std::fs::File::open(&p) {
+        Ok(f) => f,
+        // No push has ever locked it, so none holds it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", p.display())),
+    };
+    match f.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", p.display()))
+        }
+    }
+}
+
+fn git_ok(cwd: &Path, args: &[&str]) -> Result<()> {
+    let s = git_cmd(cwd).args(args).status().with_context(|| {
+        format!(
+            "failed to spawn `git {}` in {}",
+            args.join(" "),
+            cwd.display()
+        )
+    })?;
+    if !s.success() {
+        bail!(
+            "`git {}` in {} exited with {s}",
+            args.join(" "),
+            cwd.display()
+        );
+    }
+    Ok(())
+}
+
 /// Runs `f` on a clean checkout of `sha`, removing the checkout whatever `f` returns.
 pub fn with_clean_checkout<T>(
     repo: &Path,
@@ -198,12 +418,8 @@ pub fn with_clean_checkout<T>(
     result
 }
 
-/// The checkout's own `ci-job changed --with-act`: the pushed commit judges itself.
-///
-/// It builds into the CALLER's target dir. The checkout path carries a fresh sha, pid and nanos
-/// every push, so its own workspace units are cold regardless; what the shared dir buys is the
-/// registry and toolchain artifacts already sitting there, and `with_sibling_target` landing the
-/// Tauri suites in the standing `-mobile`/`-tauri` gate dirs rather than in cold siblings.
+/// The checkout's own `ci-job changed --with-act`: the pushed commit judges itself, building into
+/// `target` (and, through `with_sibling_target`, its `-tauri`/`-mobile` siblings).
 fn checkout_cargo(checkout: &Path, target: &Path, base: Option<&str>) -> Command {
     let mut c = Command::new("cargo");
     c.args(["xtask", "ci-job", "changed", "--with-act"])
@@ -220,7 +436,7 @@ fn checkout_cargo(checkout: &Path, target: &Path, base: Option<&str>) -> Command
 
 /// Setup the hosted jobs do in YAML, then the checkout's own `ci-job changed --with-act`.
 /// Returns the tiers that could not be provisioned, so the final verdict can name them.
-fn check_checkout(repo: &Path, checkout: &Path, base: Option<&str>) -> Result<Vec<String>> {
+fn check_checkout(checkout: &Path, target: &Path, base: Option<&str>) -> Result<Vec<String>> {
     // Every vitest project, not only app/: `frontend-unit` runs mobile/'s suite too.
     for project in crate::ci_job::VITEST_PROJECTS {
         let dir = checkout.join(project);
@@ -241,11 +457,7 @@ fn check_checkout(repo: &Path, checkout: &Path, base: Option<&str>) -> Result<Ve
             );
         }
     }
-    // An undeclared target dir would be a fresh one inside the checkout: a cold build per push.
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo.join("target"));
-    let c = checkout_cargo(checkout, &target, base);
+    let c = checkout_cargo(checkout, target, base);
     let (status, scan) = crate::act::run_scanning(c)
         .with_context(|| format!("failed to spawn cargo in {}", checkout.display()))?;
     if !status.success() {
@@ -265,27 +477,35 @@ pub fn run(root: &Path) -> Result<()> {
         return Ok(());
     }
     let parent = scratch_parent(root);
-    let mut failed = Vec::new();
-    let mut not_covered: Vec<String> = Vec::new();
-    for p in &pushes {
-        let base = base_for(root, p)?;
-        println!(
-            "\npre-push: checking {} on a clean checkout under {} (base {})",
-            p.local_sha,
-            parent.display(),
-            base.as_deref().unwrap_or("none: every job")
-        );
-        let r = with_clean_checkout(root, &p.local_sha, &parent, |dir| {
-            check_checkout(root, dir, base.as_deref())
-        });
-        match r {
-            Ok(skipped) => not_covered.extend(skipped),
-            Err(e) => {
-                eprintln!("\x1b[31mpre-push: {}: {e:#}\x1b[0m", p.local_sha);
-                failed.push(p.local_sha.clone());
-            }
+    let reused = match ReusedCheckout::take(&parent) {
+        Ok(Some(r)) => Some(r),
+        Ok(None) => {
+            println!(
+                "pre-push: another push is using {}; this one takes a temporary checkout, which \
+                 rebuilds every crate of ours",
+                parent.join(REUSED_DIR).display()
+            );
+            None
         }
-    }
+        Err(e) => {
+            eprintln!("\x1b[31mpre-push: {e:#}; taking a temporary checkout\x1b[0m");
+            None
+        }
+    };
+    // A temporary checkout's files are all newer than any build, so the pusher's target dir
+    // rebuilds every crate of ours and cannot hand it a stale one. Undeclared, it would be a
+    // fresh dir inside the checkout: a cold build of everything per push.
+    let caller_target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let (failed, mut not_covered) = check_pushes(
+        root,
+        &parent,
+        &pushes,
+        reused.as_ref(),
+        &caller_target,
+        check_checkout,
+    )?;
     if failed.is_empty() {
         not_covered.sort();
         not_covered.dedup();
@@ -302,6 +522,64 @@ pub fn run(root: &Path) -> Result<()> {
         println!("PRE_PUSH_RESULT: FAIL ({})", failed.join(", "));
         bail!("pre-push checks failed for {}", failed.join(", "))
     }
+}
+
+/// Checks each pushed commit with `check(checkout, target, base)`: on `reused` when there is one
+/// and it moves, in ITS OWN target dir; otherwise on a temporary checkout, in `caller_target`.
+/// Returns the commits that failed and the tiers nobody judged.
+fn check_pushes(
+    root: &Path,
+    parent: &Path,
+    pushes: &[Pushed],
+    reused: Option<&ReusedCheckout>,
+    caller_target: &Path,
+    mut check: impl FnMut(&Path, &Path, Option<&str>) -> Result<Vec<String>>,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let mut failed = Vec::new();
+    let mut not_covered: Vec<String> = Vec::new();
+    for p in pushes {
+        let base = base_for(root, p)?;
+        let base_s = base.as_deref().unwrap_or("none: every job");
+        let on_reused = reused.and_then(|c| match c.update(root, &p.local_sha) {
+            Ok(()) => {
+                println!(
+                    "\npre-push: checking {} on the reused checkout {} (base {base_s})",
+                    p.local_sha,
+                    c.path().display(),
+                );
+                Some(check(&c.path(), &c.target(), base.as_deref()))
+            }
+            Err(e) => {
+                eprintln!(
+                    "\x1b[31mpre-push: could not move {} to {}: {e:#}\x1b[0m",
+                    c.path().display(),
+                    p.local_sha
+                );
+                None
+            }
+        });
+        let r = match on_reused {
+            Some(r) => r,
+            None => {
+                println!(
+                    "\npre-push: checking {} on a temporary checkout under {} (base {base_s})",
+                    p.local_sha,
+                    parent.display(),
+                );
+                with_clean_checkout(root, &p.local_sha, parent, |dir| {
+                    check(dir, caller_target, base.as_deref())
+                })
+            }
+        };
+        match r {
+            Ok(skipped) => not_covered.extend(skipped),
+            Err(e) => {
+                eprintln!("\x1b[31mpre-push: {}: {e:#}\x1b[0m", p.local_sha);
+                failed.push(p.local_sha.clone());
+            }
+        }
+    }
+    Ok((failed, not_covered))
 }
 
 #[cfg(test)]
@@ -476,10 +754,9 @@ mod tests {
         assert!(err.contains(&gone.display().to_string()), "{err}");
     }
 
-    /// A target dir of its own would be cold on every push, and would push the Tauri suites off
-    /// the standing gate dirs onto fresh ones — measured at tens of GiB.
+    /// The checkout's cargo builds exactly where it is told to, in the checkout.
     #[test]
-    fn the_checkout_reuses_the_callers_target_dir() {
+    fn the_checkout_builds_into_the_target_dir_it_is_handed() {
         let outer = Path::new("/gate-target");
         let c = checkout_cargo(Path::new("/checkout"), outer, Some("abc123"));
         let (_, target) = c
@@ -494,6 +771,370 @@ mod tests {
             std::ffi::OsStr::new("--base"),
             std::ffi::OsStr::new("abc123")
         ]));
+    }
+
+    fn mtime(p: &Path) -> std::time::SystemTime {
+        std::fs::metadata(p).unwrap().modified().unwrap()
+    }
+
+    /// The whole point of reusing the checkout: moving it to the next commit rewrites only the
+    /// files that differ, so an unchanged file keeps its mtime and cargo keeps its build — while
+    /// the checkout still holds exactly the commit, with every local file gone.
+    #[test]
+    fn the_reused_checkout_moves_to_each_commit_keeping_unchanged_files_untouched() {
+        let (d, first) = repo();
+        let r = d.path();
+        std::fs::write(r.join("b.txt"), "one").unwrap();
+        g(r, &["add", "b.txt"]);
+        g(r, &["commit", "-q", "-m", "b one"]);
+        let second = g(r, &["rev-parse", "HEAD"]);
+        std::fs::write(r.join("b.txt"), "two").unwrap();
+        g(r, &["commit", "-q", "-am", "b two"]);
+        let third = g(r, &["rev-parse", "HEAD"]);
+
+        let parent = tempfile::tempdir().unwrap();
+        let c = ReusedCheckout::take(parent.path()).unwrap().unwrap();
+        c.update(r, &second).unwrap();
+        let co = c.path();
+        assert!(co.starts_with(parent.path().join(REUSED_DIR)));
+        assert_eq!(std::fs::read_to_string(co.join("b.txt")).unwrap(), "one");
+        // Recorded, never set: git rewrites a file whose stat no longer matches its index entry,
+        // so an mtime moved by hand would be undone and prove nothing.
+        let (a0, b0) = (mtime(&co.join("a.txt")), mtime(&co.join("b.txt")));
+        std::fs::write(co.join("untracked.txt"), "x").unwrap();
+        std::fs::create_dir(co.join("ign")).unwrap();
+        std::fs::write(co.join("ign/out"), "x").unwrap();
+
+        c.update(r, &third).unwrap();
+        assert_eq!(c.path(), co, "the checkout must be the same directory");
+        assert_eq!(
+            mtime(&co.join("a.txt")),
+            a0,
+            "an unchanged file was rewritten"
+        );
+        assert!(
+            mtime(&co.join("b.txt")) > b0,
+            "a changed file kept its old mtime"
+        );
+        assert_eq!(std::fs::read_to_string(co.join("b.txt")).unwrap(), "two");
+        assert!(!co.join("untracked.txt").exists());
+        assert!(!co.join("ign").exists());
+        assert_eq!(g(&co, &["rev-parse", "HEAD"]), third);
+
+        // Back to an older commit: the file that differs is rewritten, never left as it was.
+        c.update(r, &first).unwrap();
+        assert!(!co.join("b.txt").exists());
+        assert_eq!(
+            worktree_count(r),
+            2,
+            "one reused checkout, never one per push"
+        );
+    }
+
+    const HOLDER_ENV: &str = "HYLLA_TEST_REUSED_HOLDER_DIR";
+    const HOLDER_TOOK: &str = "HOLDER took the reused checkout";
+
+    /// The first push of [`a_reused_checkout_in_use_is_not_handed_to_a_second_push`]: takes the
+    /// checkout, says so, and holds it until it is killed.
+    #[test]
+    #[ignore = "run only by a_reused_checkout_in_use_is_not_handed_to_a_second_push"]
+    fn reused_checkout_holder() {
+        let Ok(dir) = std::env::var(HOLDER_ENV) else {
+            return;
+        };
+        let held = ReusedCheckout::take(Path::new(&dir)).unwrap();
+        assert!(
+            held.is_some(),
+            "the holder found the checkout already taken"
+        );
+        println!("{HOLDER_TOOK}");
+        std::io::Write::flush(&mut std::io::stdout()).unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+
+    /// Kills and reaps the holder however the test ends, so a failed assertion leaks no process.
+    struct Holder(std::process::Child);
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            // Already reaped when the test ended it; a second kill then has nothing to find.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// A second push while one holds the checkout does not share it; once that push is over, the
+    /// next one takes it.
+    ///
+    /// WHY the first push is its own process, ended by a kill: a lock dropped HERE can read as
+    /// held for a moment afterwards. A sibling test's spawn copies every descriptor of this
+    /// process, close-on-exec ones included, and the lock stays until that child execs. Measured:
+    /// 1933 of 20000 locks read held right after their drop while 4 threads spawned, 0 of 20000
+    /// with none. A process that has been reaped holds nothing. A kill, not a closed stdin: on
+    /// macOS a pipe gets close-on-exec only after it is made, so a sibling's child can keep its
+    /// write end open, and the holder would wait on an EOF that child withholds.
+    #[test]
+    fn a_reused_checkout_in_use_is_not_handed_to_a_second_push() {
+        use std::io::BufRead;
+        let parent = tempfile::tempdir().unwrap();
+        let mut first = Holder(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "prepush::tests::reused_checkout_holder",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(HOLDER_ENV, parent.path())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut out = std::io::BufReader::new(first.0.stdout.take().unwrap());
+        let mut took = false;
+        let mut line = String::new();
+        while out.read_line(&mut line).unwrap() > 0 {
+            // libtest prints `test <name> ... ` before a single-threaded test runs, on the line
+            // the test's own output then ends.
+            if line.trim_end().ends_with(HOLDER_TOOK) {
+                took = true;
+                break;
+            }
+            line.clear();
+        }
+        assert!(took, "the first push never took the checkout");
+
+        let second = ReusedCheckout::take(parent.path()).unwrap();
+        first.0.kill().unwrap();
+        first.0.wait().unwrap();
+        assert!(
+            second.is_none(),
+            "a checkout in use was handed to a second push"
+        );
+        assert!(
+            ReusedCheckout::take(parent.path()).unwrap().is_some(),
+            "the checkout was not handed on after the first push ended"
+        );
+    }
+
+    /// A directory left behind that is not a worktree is replaced, not trusted.
+    #[test]
+    fn a_broken_reused_checkout_is_replaced() {
+        let (d, sha) = repo();
+        let parent = tempfile::tempdir().unwrap();
+        let c = ReusedCheckout::take(parent.path()).unwrap().unwrap();
+        std::fs::create_dir_all(c.path()).unwrap();
+        std::fs::write(c.path().join("a.txt"), "stale").unwrap();
+        std::fs::write(c.path().join("junk"), "x").unwrap();
+        c.update(d.path(), &sha).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(c.path().join("a.txt")).unwrap(),
+            "committed"
+        );
+        assert!(!c.path().join("junk").exists());
+    }
+
+    /// A killed push can leave git's `index.lock` behind, and then no checkout moves. That must
+    /// cost one rebuild, not every later push its reuse.
+    #[test]
+    fn a_reused_checkout_git_cannot_move_is_replaced() {
+        let (d, first) = repo();
+        let r = d.path();
+        std::fs::write(r.join("a.txt"), "second").unwrap();
+        g(r, &["commit", "-q", "-am", "two"]);
+        let second = g(r, &["rev-parse", "HEAD"]);
+        let parent = tempfile::tempdir().unwrap();
+        let c = ReusedCheckout::take(parent.path()).unwrap().unwrap();
+        c.update(r, &first).unwrap();
+        let gitdir = PathBuf::from(g(
+            &c.path(),
+            &["rev-parse", "--path-format=absolute", "--git-dir"],
+        ));
+        std::fs::write(gitdir.join("index.lock"), "").unwrap();
+        c.update(r, &second).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(c.path().join("a.txt")).unwrap(),
+            "second"
+        );
+        assert_eq!(worktree_count(r), 2);
+    }
+
+    /// Another clone's checkout is refused, never removed, so the push falls back to a
+    /// temporary one.
+    #[test]
+    fn another_repositorys_reused_checkout_is_refused() {
+        let (mine, sha) = repo();
+        let (theirs, their_sha) = repo();
+        let parent = tempfile::tempdir().unwrap();
+        let c = ReusedCheckout::take(parent.path()).unwrap().unwrap();
+        c.update(theirs.path(), &their_sha).unwrap();
+        let e = format!("{:#}", c.update(mine.path(), &sha).unwrap_err());
+        assert!(e.contains("another repository"), "{e}");
+        assert!(
+            c.path().join(".git").is_file(),
+            "their checkout must survive"
+        );
+    }
+
+    /// Its build dirs are its own, inside its directory, siblings included: builds of another
+    /// checkout would be judged fresh by mtime against this one's older files.
+    #[test]
+    fn the_reused_checkout_builds_into_its_own_target_dirs() {
+        let parent = tempfile::tempdir().unwrap();
+        let c = ReusedCheckout::take(parent.path()).unwrap().unwrap();
+        let mut sibling = c.target().into_os_string();
+        sibling.push("-tauri");
+        for t in [c.target(), PathBuf::from(sibling)] {
+            assert!(
+                t.starts_with(parent.path().join(REUSED_DIR)),
+                "{}",
+                t.display()
+            );
+            assert!(!t.starts_with(c.path()), "{}", t.display());
+        }
+    }
+
+    /// The call site: a push checks the reused checkout in ITS OWN target dir, never the
+    /// caller's, where this checkout's older files would be judged against the caller's newer
+    /// builds; a temporary checkout, whose files are all new, is checked in the caller's.
+    #[test]
+    fn a_push_checks_the_reused_checkout_in_its_own_target_and_a_temporary_one_in_the_callers() {
+        let (d, sha) = repo();
+        let pushes = [Pushed {
+            local_sha: sha,
+            remote_sha: Z.to_owned(),
+        }];
+        let parent = tempfile::tempdir().unwrap();
+        let caller = parent.path().join("caller-target");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let check = |co: &Path, target: &Path, _: Option<&str>| -> Result<Vec<String>> {
+            seen.borrow_mut().push((
+                co.to_path_buf(),
+                target.to_path_buf(),
+                std::fs::read_to_string(co.join("a.txt"))?,
+            ));
+            Ok(Vec::new())
+        };
+        let c = ReusedCheckout::take(parent.path()).unwrap().unwrap();
+        let reused = check_pushes(d.path(), parent.path(), &pushes, Some(&c), &caller, check);
+        let temporary = check_pushes(d.path(), parent.path(), &pushes, None, &caller, check);
+        assert_eq!(reused.unwrap(), (Vec::new(), Vec::new()));
+        assert_eq!(temporary.unwrap(), (Vec::new(), Vec::new()));
+        let seen = seen.into_inner();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_eq!(
+            seen[0],
+            (c.path(), c.target(), "committed".to_owned()),
+            "the reused checkout must build into its own target dir"
+        );
+        let (co, target, content) = &seen[1];
+        assert!(
+            co != &c.path() && co.starts_with(parent.path()),
+            "{}",
+            co.display()
+        );
+        assert_eq!(target, &caller);
+        assert_eq!(content, "committed");
+    }
+
+    /// Only the reused checkout, and only while a push holds it, may keep act's build of our
+    /// crates: any other path, and the same path with no push holding it, may not.
+    #[test]
+    fn only_the_reused_checkout_held_by_a_push_counts_as_in_use() {
+        let s = tempfile::tempdir().unwrap();
+        let s = s.path();
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(!reused_checkout_in_use(s, elsewhere.path()).unwrap());
+        let push = ReusedCheckout::take(s).unwrap().unwrap();
+        let co = push.path();
+        std::fs::create_dir_all(&co).unwrap();
+        assert!(reused_checkout_in_use(s, &co).unwrap());
+        assert!(
+            reused_checkout_in_use(s, &co.join("..").join(CHECKOUT)).unwrap(),
+            "another spelling of the same directory"
+        );
+        assert!(!reused_checkout_in_use(s, elsewhere.path()).unwrap());
+        assert!(!reused_checkout_in_use(s, &s.join(REUSED_DIR)).unwrap());
+        assert!(!reused_checkout_in_use(s, &co.join("sub")).is_ok_and(|r| r));
+
+        // A scratch root whose checkout no push holds. Never locked by this test before the
+        // check, so no lock of ours can linger in it.
+        let idle = tempfile::tempdir().unwrap();
+        let idle_co = idle.path().join(REUSED_DIR).join(CHECKOUT);
+        std::fs::create_dir_all(&idle_co).unwrap();
+        std::fs::write(idle.path().join(REUSED_LOCK), "").unwrap();
+        assert!(!reused_checkout_in_use(idle.path(), &idle_co).unwrap());
+        drop(push);
+    }
+
+    /// The reused checkout and its build dirs are reclaimable scratch: the real `reap.py sweep`,
+    /// with no idle window, keeps them while a push leases them and deletes them once it ends.
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_keeps_the_reused_checkout_during_a_push_and_reclaims_it_after() {
+        let d = tempfile::tempdir().unwrap();
+        let bounds = d.path().canonicalize().unwrap();
+        let root = bounds.join("scratch");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(".hylla-scratch-root"), root.display().to_string()).unwrap();
+        let tools = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(".claude/tools");
+        let script = "import json, sys\n\
+             sys.path.insert(0, sys.argv[1])\n\
+             import reap\n\
+             root = sys.argv[2]\n\
+             r = reap.sweep(root=root, repo=root, lsof=lambda: 'p1\\n', \
+             registry=root + '/no-registry.json', hold_worktrees_lock=False)\n\
+             print(json.dumps({'deleted': [p for p, _, _ in r['deleted']], \
+             'kept': [p + ': ' + w for p, w in r['kept']], 'failed': r['failed']}))\n";
+        let sweep = || -> serde_json::Value {
+            let out = Command::new("python3")
+                .args(["-B", "-c", script])
+                .arg(&tools)
+                .arg(&root)
+                .env("CASCADE_SCRATCH_ROOT", &root)
+                .env("CASCADE_REAP_CONFINE_ROOT", &bounds)
+                .env("CASCADE_REAP_IDLE_HOURS", "0")
+                .env_remove("CASCADE_SESSION_SCRATCH_ROOT")
+                .env_remove("CASCADE_SCRATCH_REQUIRE_MOUNT")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            serde_json::from_slice(&out.stdout).unwrap()
+        };
+        let dir = root.join(REUSED_DIR);
+        let dir_s = dir.display().to_string();
+
+        let push = ReusedCheckout::take(&root).unwrap().unwrap();
+        std::fs::create_dir_all(push.target().join("debug")).unwrap();
+        std::fs::create_dir_all(push.path()).unwrap();
+        let during = sweep();
+        assert!(
+            dir.is_dir(),
+            "the sweep deleted a checkout a push holds: {during}"
+        );
+        assert!(
+            during["kept"].as_array().unwrap().iter().any(|k| k
+                .as_str()
+                .is_some_and(|k| k.starts_with(&format!("{dir_s}: leased")))),
+            "{during}"
+        );
+
+        drop(push);
+        let after = sweep();
+        assert_eq!(after["deleted"], serde_json::json!([dir_s]), "{after}");
+        assert!(!dir.exists());
+        assert!(
+            root.join(REUSED_LOCK).is_file(),
+            "the lock file must survive every sweep"
+        );
     }
 
     #[test]

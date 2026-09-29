@@ -1,5 +1,5 @@
 # lagom projection: "orchestrator" — a hand-launched session that reads the kanban
-# board and the corpus on ONE artifact+branch, and moves, archives, unarchives and
+# board and the corpus on ONE artifact+branch, and moves, archives, unarchives, deletes and
 # attaches files to board cards. It writes nothing to the corpus.
 #
 # Never wire this file directly: mint it with `hylla policy mint --serve unbound`, which
@@ -45,6 +45,10 @@ description = "Returns an archived board card to the board."
 [tools.hylla_card_attach]
 presence = "keep"
 description = "Attaches files on this machine to a board card or to something on it: recorded by path, size and hash, never copied."
+
+[tools.hylla_card_delete]
+presence = "keep"
+description = "Deletes a board card with its thread: gone from every board read, history kept at earlier snapshots."
 
 # --- search / navigation ----------------------------------------------------
 

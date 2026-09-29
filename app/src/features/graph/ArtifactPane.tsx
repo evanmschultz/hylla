@@ -27,7 +27,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
-import type { ArtifactRef } from "@/lib/hylla";
+import type { ArtifactRef, HyllaClient } from "@/lib/hylla";
 import * as React from "react";
 import { useGraphStore } from "./store";
 import { useArtifacts } from "./useArtifacts";
@@ -51,9 +51,14 @@ function isActiveArtifact(
  * (or the corpus toggle) switches `useGraphStore.scope` and re-fetches the
  * view; the active scope is highlighted via `aria-pressed`.
  */
-export default function ArtifactPane(): React.ReactElement {
+export default function ArtifactPane({
+  client,
+}: {
+  /** Injected client (tests); defaults to auto-detect. */
+  client?: HyllaClient;
+} = {}): React.ReactElement {
   const { rows, status, error, requestStats, selectArtifact, selectCorpus } =
-    useArtifacts();
+    useArtifacts(client);
   const scope = useGraphStore((s) => s.scope);
   const graphStatus = useGraphStore((s) => s.status);
   const [mobileOpen, setMobileOpen] = React.useState(false);
@@ -230,24 +235,35 @@ export default function ArtifactPane(): React.ReactElement {
                       ? "raw nodes: — · raw edges: —"
                       : `raw nodes: ${row.stats.node_count} · raw edges: ${row.stats.edge_count}`}
                   </span>
-                  {/* A bare percentage names no metric; the word is what makes
-                      the number readable without the tooltip. */}
-                  <span className="flex items-center gap-2">
-                    <span className="shrink-0 text-muted-foreground">
-                      Summarised
-                    </span>
-                    <Progress
-                      value={coveragePct ?? 0}
-                      className="h-1.5"
-                      aria-label={`Enrichment coverage for ${row.displayName}`}
-                    />
+                  {/* A structure-only artifact has no summaries by design, so a
+                      0% bar would read as "not done yet". Say what it is. */}
+                  {row.structuralOnly ? (
                     <span
-                      className="w-9 shrink-0 text-right tabular-nums text-muted-foreground"
-                      data-testid={`artifact-row-${row.ref.artifact_id}-coverage`}
+                      className="text-muted-foreground"
+                      data-testid={`artifact-row-${row.ref.artifact_id}-structural-only`}
                     >
-                      {coveragePct === null ? "—" : `${coveragePct}%`}
+                      Structure only: no summaries, no embeddings
                     </span>
-                  </span>
+                  ) : (
+                    /* A bare percentage names no metric; the word is what makes
+                      the number readable without the tooltip. */
+                    <span className="flex items-center gap-2">
+                      <span className="shrink-0 text-muted-foreground">
+                        Summarised
+                      </span>
+                      <Progress
+                        value={coveragePct ?? 0}
+                        className="h-1.5"
+                        aria-label={`Enrichment coverage for ${row.displayName}`}
+                      />
+                      <span
+                        className="w-9 shrink-0 text-right tabular-nums text-muted-foreground"
+                        data-testid={`artifact-row-${row.ref.artifact_id}-coverage`}
+                      >
+                        {coveragePct === null ? "—" : `${coveragePct}%`}
+                      </span>
+                    </span>
+                  )}
                 </button>
               </li>
             );

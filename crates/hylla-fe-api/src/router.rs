@@ -26,10 +26,10 @@ use hylla_config::{AlgoModelSetting, ProviderSetting};
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
-    AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
-    NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
-    TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
-    provider_setting_key, strip_model_setting_prefix, strip_provider_setting_prefix,
+    AgentRouteRow, ApiAuthMode, EventRow, GranularityError, HarnessProfile, NodeTypeGranularity,
+    OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError, TrustDecision, TrustKind,
+    WorkbenchError, WorkbenchLayout, model_setting_key, provider_setting_key,
+    strip_model_setting_prefix, strip_provider_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
@@ -38,12 +38,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
-    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, EnrichmentCoverage, FeApi, FeError,
-    GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail,
-    SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, CardDeleteOutcome, CardDeleteRequest,
+    EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest, IngestSummary,
+    KanbanBoard, NodeDetail, SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
+    WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
-    work_board::{KanbanBoardError, kanban_board},
+    work_board::{CardDeleteError, KanbanBoardError, kanban_board, kanban_card_delete},
     workflow_start::{DeclaredRunError, WorkflowStartError, WorkflowStarter},
 };
 
@@ -215,6 +216,7 @@ pub fn router(state: RouterState) -> Router {
             get(prompt_list).post(prompt_upsert).delete(prompt_delete),
         )
         .route("/prompt_template", get(prompt_get))
+        .route("/prompt_group", post(prompt_group_create))
         .route("/granularity", get(granularity_get).post(granularity_set))
         .route(
             "/model_settings",
@@ -249,6 +251,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/attachment_limits", get(attachment_limits_get))
         .route("/attachment_limits_set", post(attachment_limits_set))
         .route("/card_answer", post(card_answer_route))
+        .route("/card_delete", post(card_delete_route))
         .with_state(state)
 }
 
@@ -517,6 +520,16 @@ async fn attachment_limits_set(
     }))
 }
 
+/// `POST /card_delete`: the developer deletes a board card with its thread.
+async fn card_delete_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardDeleteRequest>,
+) -> Result<Json<CardDeleteOutcome>, SettingsHttpError> {
+    Ok(Json(
+        kanban_card_delete(&state.work, &req.card_id, &req.card_version, &req.thread).await?,
+    ))
+}
+
 /// `POST /card_answer`: the developer's answer to a card's question, resuming the run waiting at
 /// that card's gate when the card has one. Held open until the resumed run stops. A host that runs no workflows says so
 /// with a 501 rather than accepting an answer nothing will act on.
@@ -642,6 +655,19 @@ impl From<KanbanBoardError> for SettingsHttpError {
     }
 }
 
+impl From<CardDeleteError> for SettingsHttpError {
+    fn from(e: CardDeleteError) -> Self {
+        match e {
+            CardDeleteError::UnknownCard { .. } => SettingsHttpError::NotFound(e.to_string()),
+            CardDeleteError::NotABoardCard { .. } => SettingsHttpError::Bad(e.to_string()),
+            CardDeleteError::StillReferenced { .. } | CardDeleteError::Drift { .. } => {
+                SettingsHttpError::Conflict(e.to_string())
+            }
+            CardDeleteError::Work(_) => SettingsHttpError::Internal(e.to_string()),
+        }
+    }
+}
+
 impl From<CardAnswerError> for SettingsHttpError {
     fn from(e: CardAnswerError) -> Self {
         match e {
@@ -689,7 +715,11 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 | DeclaredRunError::Config(_)
                 | DeclaredRunError::BoundOverflow { .. }
                 | DeclaredRunError::Work(_)
-                | DeclaredRunError::Runtime(_) => SettingsHttpError::Internal(e.to_string()),
+                | DeclaredRunError::Runtime(_)
+                | DeclaredRunError::Unaudited { .. }
+                | DeclaredRunError::FailedUnaudited { .. } => {
+                    SettingsHttpError::Internal(e.to_string())
+                }
             },
         }
     }
@@ -758,6 +788,10 @@ impl IntoResponse for SettingsHttpError {
                     // caller itself sent and never the rejected body.
                     | SettingsError::BlankPromptTemplate { .. }
                     | SettingsError::UnservablePromptTemplate { .. }
+                    // A body that would give a profile two bodies for one kind:
+                    // the caller's write, fixed by deleting a body or leaving a
+                    // component out. Names only components and profiles.
+                    | SettingsError::PromptBodyOverlap { .. }
                     // A lagom ceiling or deny set the caller declared breaks the
                     // write rule, or a route the caller declared names one that
                     // does not exist: both the caller's to fix. The variants
@@ -765,6 +799,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidLagomAsset { .. }
                     | SettingsError::UnknownLagomAsset { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
+                    // A body written into a component nobody created: the
+                    // component the request names is absent.
+                    | SettingsError::UnknownPromptGroup { .. }
                     | SettingsError::LspNotRegistered { .. }
                     | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
@@ -1330,15 +1367,11 @@ impl From<PromptTemplate> for PromptRow {
 
 /// Wire group → the key a single-row repo call uses.
 ///
-/// Absent = [`DEFAULT_PROFILE`], which is what "the caller named no group"
-/// means, exactly as an absent temporal pin means HEAD. A PRESENT but unusable
-/// name is a loud 400: coercing it to the default would silently serve another
-/// group's bodies, which the registry exists to prevent.
-fn wire_group(raw: Option<&str>) -> Result<ProfileName, SettingsHttpError> {
-    match raw {
-        Some(s) => ProfileName::parse(s).map_err(|e| SettingsHttpError::Bad(e.to_string())),
-        None => Ok(DEFAULT_PROFILE.clone()),
-    }
+/// Every keyed route REQUIRES the group: no component is picked for a caller
+/// who named none. An unusable name is a loud 400: coercing it to another
+/// group would silently serve that group's bodies.
+fn wire_group(raw: &str) -> Result<ProfileName, SettingsHttpError> {
+    ProfileName::parse(raw).map_err(|e| SettingsHttpError::Bad(e.to_string()))
 }
 
 /// `?prompt_group=` for `GET /prompt`.
@@ -1367,13 +1400,12 @@ async fn prompt_list(
 /// `?prompt_group=&node_type=&action=` for `GET /prompt_template`.
 #[derive(Deserialize)]
 struct PromptGetParams {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
 }
 
-/// `GET /prompt_template?[prompt_group=&]node_type=&action=`: ONE template.
+/// `GET /prompt_template?prompt_group=&node_type=&action=`: ONE template.
 ///
 /// Distinct from the `/prompt` list because a miss must be ANSWERABLE. An empty
 /// list is a successful response, so a list surface cannot tell a client that
@@ -1385,7 +1417,7 @@ async fn prompt_get(
     State(state): State<RouterState>,
     Query(q): Query<PromptGetParams>,
 ) -> Result<Json<PromptRow>, SettingsHttpError> {
-    let group = wire_group(q.prompt_group.as_deref())?;
+    let group = wire_group(&q.prompt_group)?;
     let found = state
         .settings
         .prompt_get(&group, &q.node_type, &q.action)
@@ -1393,26 +1425,27 @@ async fn prompt_get(
     Ok(Json(PromptRow::from(found)))
 }
 
-/// `{ "prompt_group"?, "node_type", "action", "template" }` for `POST /prompt`.
+/// `{ "prompt_group", "node_type", "action", "template" }` for `POST /prompt`.
 #[derive(Deserialize)]
 struct PromptUpsertReq {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
     template: String,
 }
 
-/// `POST /prompt`: upserts a `(prompt_group, node_type, action)` template.
+/// `POST /prompt`: upserts a `(prompt_group, node_type, action)` template,
+/// judged against the shipped prompt layer ingest resolves beneath the rows.
 async fn prompt_upsert(
     State(state): State<RouterState>,
     WireJson(req): WireJson<PromptUpsertReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let group = wire_group(req.prompt_group.as_deref())?;
+    let group = wire_group(&req.prompt_group)?;
+    let shipped = hylla_workflow::shipped_prompt_components()?;
     let _write = state.settings_write.lock().await;
     state
         .settings
-        .prompt_upsert(&group, &req.node_type, &req.action, &req.template)
+        .prompt_upsert(shipped, &group, &req.node_type, &req.action, &req.template)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1420,19 +1453,18 @@ async fn prompt_upsert(
 /// `?prompt_group=&node_type=&action=` for `DELETE /prompt`.
 #[derive(Deserialize)]
 struct PromptKeyParam {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
 }
 
-/// `DELETE /prompt?[prompt_group=&]node_type=&action=`: 204 if removed, 404 if
+/// `DELETE /prompt?prompt_group=&node_type=&action=`: 204 if removed, 404 if
 /// absent. Scoped to the group, so a delete can never reach a sibling's body.
 async fn prompt_delete(
     State(state): State<RouterState>,
     Query(q): Query<PromptKeyParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let group = wire_group(q.prompt_group.as_deref())?;
+    let group = wire_group(&q.prompt_group)?;
     let _write = state.settings_write.lock().await;
     if state
         .settings
@@ -1447,6 +1479,41 @@ async fn prompt_delete(
             q.node_type,
             q.action
         )))
+    }
+}
+
+/// `{ "name", "description" }` for `POST /prompt_group`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptGroupCreateReq {
+    name: String,
+    description: String,
+}
+
+/// `POST /prompt_group`: creates one described prompt component — the same
+/// write the desktop's `hylla_group_create` makes. 204 once created; 400 for an
+/// unusable name or a blank description; 409 when the name is taken — by a row
+/// or by a shipped component standing beneath the rows — which is refused
+/// rather than merged (DL-383 item 2).
+async fn prompt_group_create(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<PromptGroupCreateReq>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let name = wire_group(&req.name)?;
+    let description = hylla_settings::Description::parse(&req.description)
+        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
+    let shipped = hylla_workflow::shipped_prompt_components()?;
+    let _write = state.settings_write.lock().await;
+    match state
+        .settings
+        .group_create_described(shipped, &name, &description)
+        .await
+    {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(e @ hylla_settings::GroupCreateError::AlreadyExists { .. }) => {
+            Err(SettingsHttpError::Conflict(e.to_string()))
+        }
+        Err(hylla_settings::GroupCreateError::Settings(e)) => Err(e.into()),
     }
 }
 
@@ -1502,27 +1569,25 @@ impl From<GranularityError> for SettingsHttpError {
 /// `?prompt_group=&node_type=` for `GET /granularity`.
 #[derive(Deserialize)]
 struct GranularityGetParams {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
 }
 
-/// `GET /granularity?[prompt_group=&]node_type=`: the granularity declared for
+/// `GET /granularity?prompt_group=&node_type=`: the granularity declared for
 /// ONE `(group, node type)`, or a 404 when the user declared none.
 async fn granularity_get(
     State(state): State<RouterState>,
     Query(q): Query<GranularityGetParams>,
 ) -> Result<Json<GranularityRow>, SettingsHttpError> {
-    let group = wire_group(q.prompt_group.as_deref())?;
+    let group = wire_group(&q.prompt_group)?;
     let found = state.settings.granularity_get(&group, &q.node_type).await?;
     Ok(Json(GranularityRow::from(found)))
 }
 
-/// `{ "prompt_group"?, "node_type", "granularity" }` for `POST /granularity`.
+/// `{ "prompt_group", "node_type", "granularity" }` for `POST /granularity`.
 #[derive(Deserialize)]
 struct GranularitySetReq {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     granularity: String,
 }
@@ -1535,7 +1600,7 @@ async fn granularity_set(
     State(state): State<RouterState>,
     WireJson(req): WireJson<GranularitySetReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let group = wire_group(req.prompt_group.as_deref())?;
+    let group = wire_group(&req.prompt_group)?;
     let _write = state.settings_write.lock().await;
     state
         .settings
@@ -2385,6 +2450,96 @@ mod tests {
         assert!(names.contains(&"triage"), "{names:?}");
     }
 
+    /// `POST /card_delete` deletes a board card, answers 404 for one already gone and 409 for
+    /// one something else still points at or whose thread changed since it was shown.
+    #[tokio::test]
+    async fn card_delete_route_deletes_and_refuses_by_status() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let work = empty_work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("cols");
+        let new = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: hylla_work::Author::new("dev").expect("author"),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+        };
+        let gone = work.create_card(new("gone"), &cols).await.expect("card");
+        let parent = work.create_card(new("parent"), &cols).await.expect("card");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut c = hylla_config::Cascade::new();
+            c.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits"),
+            );
+            c
+        })
+        .expect("limits");
+        work.create_card_referencing(
+            new("child"),
+            &cols,
+            &limits,
+            Vec::new(),
+            &[],
+            Some(&parent.id),
+        )
+        .await
+        .expect("child");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let remark = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: hylla_work::WorkNodeKind::Comment,
+                    key: "late".into(),
+                    author: hylla_work::Author::new("dev").expect("author"),
+                    body: "added after the panel opened".into(),
+                },
+                &[(hylla_work::WorkEdgeKind::On, gone.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let app = router(RouterState::new(api, settings, work).await.expect("state"));
+        let delete = |card: &hylla_work::WorkNode, thread: &[&str]| {
+            let request = axum::http::Request::post("/card_delete")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "card_id": card.id.as_str(),
+                        "card_version": card.uuid.to_string(),
+                        "thread": thread,
+                    })
+                    .to_string(),
+                ))
+                .expect("request");
+            oneshot(app.clone(), request)
+        };
+
+        // The person was shown no comment, so the one added since holds the card.
+        let unseen = delete(&gone, &[]).await.expect("infallible");
+        assert_eq!(unseen.status(), StatusCode::CONFLICT);
+        let response = delete(&gone, &[remark.id.as_str()])
+            .await
+            .expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let outcome: CardDeleteOutcome = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(outcome.card_id, gone.id.as_str());
+        assert_eq!(outcome.nodes_closed, 2);
+
+        let again = delete(&gone, &[]).await.expect("infallible");
+        assert_eq!(again.status(), StatusCode::NOT_FOUND);
+        let held = delete(&parent, &[]).await.expect("infallible");
+        assert_eq!(held.status(), StatusCode::CONFLICT);
+    }
+
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
     /// with a 400 that leaves the saved one standing, and reset forgets it.
     #[tokio::test]
@@ -2453,6 +2608,96 @@ mod tests {
         );
         let (_, body) = read(send("GET", None).await.expect("get")).await;
         assert_eq!(body, serde_json::Value::Null);
+    }
+
+    /// Both prompt writes are judged against the shipped layer beneath the
+    /// rows, as ingest resolves it. Nothing here seeds prompts, so a shipped
+    /// component has no row and only the layer makes it exist: a body written
+    /// into it lands, and a create reusing its name is a 409 naming it. A route
+    /// judging the rows alone answers 404 to the body and 204 to the create.
+    /// The devserver seeds at start, so its socket tests cannot see this.
+    #[tokio::test]
+    async fn prompt_writes_see_a_shipped_component_beneath_the_rows() {
+        let component = hylla_workflow::shipped_prompt_components()
+            .expect("shipped prompt set")
+            .first()
+            .expect("the shipped set holds a component")
+            .name
+            .as_str()
+            .to_owned();
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let post = |uri: &str, body: serde_json::Value| {
+            let request = axum::http::Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            oneshot(app.clone(), request)
+        };
+        let text = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        };
+        assert!(
+            settings
+                .group_list(None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "the shipped component must have no row, or the rows alone decide"
+        );
+
+        let (status, body) = text(
+            post(
+                "/prompt",
+                serde_json::json!({
+                    "prompt_group": component, "node_type": "code.fn",
+                    "action": "summarize", "template": "summarize it.",
+                }),
+            )
+            .await
+            .expect("infallible"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "body into {component}: {body}"
+        );
+
+        let (status, body) = text(
+            post(
+                "/prompt_group",
+                serde_json::json!({"name": component, "description": "mine"}),
+            )
+            .await
+            .expect("infallible"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "create of {component}: {body}"
+        );
+        assert!(
+            body.contains(&component),
+            "the refusal must name it: {body}"
+        );
     }
 
     /// `POST /card_answer` on a host with no runner is a typed 501 naming why, never a 200 for an
@@ -2651,6 +2896,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "router-fixture".to_string(),
                     latest_version: hylla_model::Snapshot::new(1),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -2811,7 +3058,7 @@ mod tests {
         );
         assert_eq!(
             status(SettingsHttpError::Settings(SettingsError::PromptNotFound {
-                prompt_group: DEFAULT_PROFILE.clone(),
+                prompt_group: ProfileName::parse("any").expect("name"),
                 node_type: "n".into(),
                 action: "a".into(),
             })),

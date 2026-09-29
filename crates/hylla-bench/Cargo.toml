@@ -12,6 +12,9 @@ authors.workspace = true
 anyhow = { workspace = true }
 camino = { workspace = true }
 clap = { workspace = true }
+# The fusion retriever ingests through `hylla ingest repo`'s own entry point, so the
+# graph it ranks is the one a user's ingest builds.
+hylla-cli = { path = "../hylla-cli" }
 hylla-config = { path = "../hylla-config" }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-model = { path = "../hylla-model" }
@@ -26,6 +29,7 @@ thiserror = { workspace = true }
 time = { workspace = true }
 
 [dev-dependencies]
+hylla-test-support = { path = "../hylla-test-support" }
 tempfile = { workspace = true }
 
 [lints]

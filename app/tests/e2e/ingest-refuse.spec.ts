@@ -179,6 +179,10 @@ test.describe("ingest refuses what it cannot parse", () => {
       "Not read: 2 files.",
       "Read another way: 1 file.",
     ]);
+    // The plain-text opt-in (DL-386) heads nothing, so it is a plain line.
+    await expect(alert.getByTestId("ingest-error-line")).toHaveText([
+      "Or split the unsupported text files as plain text, a weaker result: declare plain_text on this call.",
+    ]);
     await expect(alert.locator("li", { hasText: /^Not read/ })).toHaveCount(0);
     await expect(
       alert.locator("li", { hasText: /^Read another way/ }),

@@ -10,7 +10,7 @@
 cargo xtask ci      # merge gate, in the order `ci()` in xtask/src/main.rs runs them:
                     #   env-guard · test-doubles-guard · exact-pins · doc-counts · doc-foundation ·
                     #   fmt --check · clippy -D warnings ·
-                    #   test + coverage (70% floor) · doctests · size regression tripwire
+                    #   test + coverage (70% floor) · doctests · tree-leaks · size regression tripwire
                     #   Coverage floor is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs). Nightly
                     #   .github/workflows/coverage.yml IS blocking where it runs.
@@ -50,7 +50,8 @@ REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicit
 `std::env::args().nth(1)` match with no clap. Valid tasks: `ci`, `fmt`, `lint`, `test`, `coverage`, `doctests`, `doc-counts`,
 `doc-foundation` (HYLLA/SPEC/plan carry DL-348's clauses and its credit, and none of the wording it
 superseded; `xtask/src/doc_foundation.rs`), `size`, `env-guard`, `test-doubles-guard` (no production dependency edge may enable the
-`test-doubles` feature; `xtask/src/test_doubles_guard.rs`), `reclaim`.
+`test-doubles` feature; `xtask/src/test_doubles_guard.rs`), `tree-leaks` (no `*.profraw` and no
+nested `.hylla/` dir in the source tree; `xtask/src/tree_leaks.rs`), `reclaim`.
 
 ```bash
 set -o pipefail
@@ -115,6 +116,10 @@ if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
 else
   echo "SKIPPED TIER: tauri + e2e (GATE_BLIND_SURFACES=0)"
 fi
+
+# LAST, after every suite: a .profraw or a nested .hylla/ dir in the tree is a run that wrote
+# where it should not. Both are gitignored, so git status never shows them.
+step tree-leaks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tree-leaks
 
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
@@ -214,11 +219,7 @@ only), `lint`, `test`, `frontend-static` and `frontend-unit` (Linux) and `tauri-
 host is a NAMED SKIP. The tracked `.githooks/pre-push` runs `ci-job pre-push` — the selected jobs on a
 clean checkout of the pushed commit, plus the Linux jobs in `act` for Linux-only changes — once
 `cargo xtask install-hooks` enables it per clone; `git push --no-verify` skips it, hosted CI does not.
-The former `cascade-records` tier is GONE: `docs/cascades/` is no longer version controlled, so a
-checkout has zero record directories and the job failed on its own zero-directories guard — a tier
-that could only prove nothing. Record checking runs LOCALLY, where the records live, via
-`check_nodes.py` and the commit-time hook. That tooling is TEMPORARY BY INTENT and goes away when
-Hylla's own workflows and kanban carry the work; do not reinstate a CI tier for it.
+Process records live on the board, not in the tree, so CI has no records tier; do not add one.
 **IT STILL DOES NOT RUN doctests, `doc-counts`, `doc-foundation`, `owned-pins`, `xtask size`, or
 `pnpm test:e2e`, and coverage runs only nightly.** A `compile_fail` seam lock, a size regression and
 every RUNTIME FE contract remain invisible to it. **Never treat a green CI as evidence for anything

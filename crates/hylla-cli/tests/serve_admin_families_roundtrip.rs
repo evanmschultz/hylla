@@ -184,6 +184,33 @@ fn serve_admin_group_round_trip() {
         "a limit-less list can never be truncated: {listed}"
     );
 
+    // Names are unique, checked at creation (DL-383 item 2): a second create is
+    // refused and does not rewrite the description; the update tool does.
+    let err = serve.refused(
+        "hylla_admin_group_create",
+        json!({"name": "probe-group-7f3a", "description": "Someone else's text."}),
+        "group-already-exists",
+    );
+    assert_eq!(
+        err.pointer("/data/name").and_then(Value::as_str),
+        Some("probe-group-7f3a"),
+        "the refusal must name the taken name: {err}"
+    );
+    serve.ok(
+        "hylla_admin_group_update",
+        json!({"name": "probe-group-7f3a", "description": "Probe prompts, renamed."}),
+    );
+    serve.refused(
+        "hylla_admin_group_update",
+        json!({"name": "probe-group-absent", "description": "Nothing here."}),
+        "group-not-found",
+    );
+    serve.refused(
+        "hylla_admin_group_get",
+        json!({"name": "probe-group-absent"}),
+        "group-not-found",
+    );
+
     let deleted = serve.ok("hylla_admin_group_delete", name.clone());
     assert_eq!(
         deleted.get("deleted"),
@@ -288,6 +315,52 @@ fn serve_admin_group_create_requires_a_description() {
     );
 }
 
+/// No keyed prompt call picks a component for the caller: without
+/// `prompt_group` an upsert is refused naming the field and writes nothing,
+/// and a body for a component that does not exist is refused naming it.
+#[test]
+fn serve_admin_prompt_upsert_names_its_component() {
+    let mut serve = Serve::start("admin-prompt-group-required");
+    let before = serve.ok("hylla_admin_prompt_list", json!({}));
+
+    let missing = serve.call(
+        "hylla_admin_prompt_upsert",
+        json!({"node_type": "code.fn", "action": "summarize", "template": "body"}),
+    );
+    assert_eq!(
+        missing.pointer("/result/isError"),
+        Some(&json!(true)),
+        "an upsert naming no component must be refused: {missing}"
+    );
+    assert!(
+        missing
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.contains("prompt_group")),
+        "the refusal must name the missing field: {missing}"
+    );
+
+    let err = serve.refused(
+        "hylla_admin_prompt_upsert",
+        json!({
+            "prompt_group": "probe-no-such-component", "node_type": "code.fn",
+            "action": "summarize", "template": "body",
+        }),
+        "group-not-found",
+    );
+    assert_eq!(
+        err.pointer("/data/name").and_then(Value::as_str),
+        Some("probe-no-such-component"),
+        "the refusal must name the component: {err}"
+    );
+
+    assert_eq!(
+        serve.ok("hylla_admin_prompt_list", json!({})),
+        before,
+        "a refused upsert wrote a row"
+    );
+}
+
 /// Truncation is REPORTED, never silent.
 ///
 /// Counts are relative to whatever the serve already holds: `hylla serve` seeds
@@ -306,6 +379,10 @@ fn serve_admin_prompt_list_reports_its_truncation() {
     };
 
     let before = rows(&serve.ok("hylla_admin_prompt_list", json!({})));
+    serve.ok(
+        "hylla_admin_group_create",
+        json!({"name": group, "description": "Probe prompts."}),
+    );
     for action in ["summarize", "extract"] {
         serve.ok(
             "hylla_admin_prompt_upsert",

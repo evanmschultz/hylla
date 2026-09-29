@@ -25,15 +25,28 @@ type FakeTerm = {
   reset: () => void;
   clear: () => void;
   blur: () => void;
+  textarea?: HTMLTextAreaElement;
 };
 
 const pool = vi.hoisted(() => {
   const state: {
     bound: Map<number, { term: FakeTerm }>;
+    // Off: a released slot is gone. On: it is kept for its leaf, and taking it
+    // back focuses its input inside the acquire, as the real pool's fast path
+    // does; `focusedWith` records the input's inputmode at that focus.
+    retain: boolean;
+    retained: Map<number, { term: FakeTerm }>;
+    focusedWith: [string | null, HTMLTextAreaElement | undefined][];
     adapter: {
       resolveLeaf(id: number): { writeToPty(d: string): void } | null;
     } | null;
-  } = { bound: new Map(), adapter: null };
+  } = {
+    bound: new Map(),
+    retain: false,
+    retained: new Map(),
+    focusedWith: [],
+    adapter: null,
+  };
   const makeTerm = (): FakeTerm => ({
     cols: 80,
     rows: 24,
@@ -53,6 +66,17 @@ vi.mock("../lib/rendererPool", () => {
   const noop = () => {};
   return {
     acquireSlot: (p: { leafId: number }) => {
+      const kept = pool.state.retained.get(p.leafId);
+      if (kept) {
+        pool.state.retained.delete(p.leafId);
+        pool.state.bound.set(p.leafId, kept);
+        const field = kept.term.textarea;
+        pool.state.focusedWith.push([
+          field?.getAttribute("inputmode") ?? null,
+          field,
+        ]);
+        return kept;
+      }
       const slot = { term: pool.makeTerm() };
       pool.state.bound.set(p.leafId, slot);
       return slot;
@@ -60,14 +84,18 @@ vi.mock("../lib/rendererPool", () => {
     configureRendererPool: (a: typeof pool.state.adapter) => {
       pool.state.adapter = a;
     },
-    getLiveSlotForLeaf: (id: number) => pool.state.bound.get(id) ?? null,
+    getLiveSlotForLeaf: (id: number) =>
+      pool.state.bound.get(id) ?? pool.state.retained.get(id) ?? null,
     getSlotForLeaf: (id: number) => pool.state.bound.get(id) ?? null,
     releaseSlot: (id: number) => {
+      const slot = pool.state.bound.get(id);
       pool.state.bound.delete(id);
+      if (slot && pool.state.retain) pool.state.retained.set(id, slot);
       return null;
     },
     disposeLeafSlot: (id: number) => {
       pool.state.bound.delete(id);
+      pool.state.retained.delete(id);
     },
     discardRetainedSlot: noop,
     isLeafAltScreen: () => false,
@@ -158,6 +186,8 @@ afterEach(async () => {
     mod.disposeSession(s.leafId);
   clearMocks();
   pool.state.bound.clear();
+  pool.state.retained.clear();
+  pool.state.focusedWith = [];
 });
 
 let nextLeaf = 5000;
@@ -252,6 +282,159 @@ describe("key bar with the soft keyboard up", { timeout: 60_000 }, () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
     expect(barRow()?.className).toMatch(/\bfixed\b/);
+  });
+
+  /** The terminal's own input, which xterm focuses on any tap. */
+  function inputOf(leafId: number): HTMLTextAreaElement {
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    const slot = pool.state.bound.get(leafId);
+    if (!slot) throw new Error("leaf has no slot");
+    slot.term.textarea = field;
+    return field;
+  }
+
+  /**
+   * xterm focuses its input on every tap, and a focused field raises the iOS
+   * keyboard, so blurring alone lasts until the reader next touches the grid
+   * to read or scroll. The input keeps taking focus — the key row and a
+   * hardware keyboard still type — but asks for no soft keyboard.
+   */
+  it("hides the keyboard so a tap on the grid does not bring it back", async () => {
+    keyboardUp(true);
+    const leafId = await liveLeaf();
+    const field = inputOf(leafId);
+    field.focus();
+    await barFor(leafId);
+
+    const hide = screen.getByRole("button", { name: "Hide keyboard" });
+    expect(hide.closest('[role="toolbar"]')).not.toBeNull();
+    fireEvent.click(hide);
+
+    expect(document.activeElement).not.toBe(field);
+    expect(field.getAttribute("inputmode")).toBe("none");
+  });
+
+  /**
+   * A leaf's renderer binds only after its fonts load, which is after the key
+   * row for it has mounted: a new tab, or a desktop session the phone attaches.
+   * The keyboard the reader put away must stay away on that leaf's input too,
+   * or the first tap to scroll it raises the keyboard again.
+   */
+  it("keeps the keyboard down on a leaf whose renderer binds after its row", async () => {
+    const soft = await import("../lib/softKeyboard");
+    keyboardUp(true);
+    const first = await liveLeaf();
+    inputOf(first);
+    const firstBar = await barFor(first);
+    fireEvent.click(screen.getByRole("button", { name: "Hide keyboard" }));
+    firstBar.unmount();
+    expect(soft.softKeyboardHidden()).toBe(true);
+
+    const make = pool.makeTerm;
+    const late = document.createElement("textarea");
+    document.body.append(late);
+    pool.makeTerm = () => ({ ...make(), textarea: late });
+    try {
+      const leafId = nextLeaf;
+      await barFor(leafId);
+      expect(await liveLeaf()).toBe(leafId);
+      await act(async () => {});
+
+      expect(late.getAttribute("inputmode")).toBe("none");
+    } finally {
+      pool.makeTerm = make;
+      soft.showSoftKeyboard(null, () => {});
+    }
+  });
+
+  /**
+   * The reader's choice is one choice. A second leaf already on screen beside
+   * the active one — a split — must carry it before the first tap on it: the
+   * row's own effect reaches that leaf only after the tap has made it active,
+   * which is after its input took focus and raised the keyboard.
+   */
+  it("keeps the keyboard down on a split's other leaf already on screen", async () => {
+    const soft = await import("../lib/softKeyboard");
+    keyboardUp(true);
+    const active = await liveLeaf();
+    const beside = await liveLeaf();
+    inputOf(active);
+    const besideField = inputOf(beside);
+    try {
+      await barFor(active);
+      fireEvent.click(screen.getByRole("button", { name: "Hide keyboard" }));
+      expect(soft.softKeyboardHidden()).toBe(true);
+
+      expect(besideField.getAttribute("inputmode")).toBe("none");
+
+      // And back: a tap on that leaf must raise the keyboard once it is let back.
+      soft.showSoftKeyboard(null, () => {});
+      expect(besideField.hasAttribute("inputmode")).toBe(false);
+    } finally {
+      soft.showSoftKeyboard(null, () => {});
+    }
+  });
+
+  /**
+   * A leaf off screen keeps its slot retained, and rebinding that slot focuses
+   * its input inside the acquire, before anything after it can run. A keyboard
+   * put away while the leaf was off screen must already be on that input then.
+   */
+  it("keeps the keyboard down on a retained slot focused as it rebinds", async () => {
+    const soft = await import("../lib/softKeyboard");
+    const mod = await import("../lib/useTerminalSession");
+    pool.state.retain = true;
+    try {
+      const leafId = nextLeaf++;
+      const container = { current: document.createElement("div") };
+      const view = renderHook(
+        ({ visible }) => mod.useTerminalSession({ leafId, container, visible }),
+        { initialProps: { visible: true } },
+      );
+      await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+      const field = inputOf(leafId);
+
+      view.rerender({ visible: false });
+      await waitFor(() => expect(pool.state.retained.has(leafId)).toBe(true));
+      soft.hideSoftKeyboard(null);
+      pool.state.focusedWith = [];
+
+      view.rerender({ visible: true });
+      await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+
+      expect(pool.state.focusedWith).toEqual([["none", field]]);
+    } finally {
+      pool.state.retain = false;
+      soft.showSoftKeyboard(null, () => {});
+    }
+  });
+
+  it("offers the keyboard back once it is down, and lets taps raise it again", async () => {
+    keyboardUp(true);
+    const leafId = await liveLeaf();
+    const field = inputOf(leafId);
+    const first = await barFor(leafId);
+    fireEvent.click(screen.getByRole("button", { name: "Hide keyboard" }));
+    first.unmount();
+    field.removeAttribute("inputmode");
+
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: {
+        height: 874,
+        offsetTop: 0,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    });
+    await barFor(leafId);
+    // A remounted row finds the choice already on the field.
+    expect(field.getAttribute("inputmode")).toBe("none");
+    expect(screen.queryByRole("button", { name: "Hide keyboard" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show keyboard" }));
+
+    expect(field.hasAttribute("inputmode")).toBe(false);
   });
 });
 

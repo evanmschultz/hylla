@@ -1,6 +1,10 @@
-//! `LibsqlStorage::reconcile_working_band` — the V7 pre-ingest sweep that
-//! removes stranded GDD working-band residue so a crashed/abandoned edit
-//! session can never leak partial state into the next committed ingest.
+//! `LibsqlStorage::reconcile_working_band` — a sweep that removes every GDD
+//! working-band row and restores committed HEAD.
+//!
+//! **Ingest never calls it (SPEC INV-077).** No row records whether its
+//! session is alive, so the sweep cannot tell a crashed session's residue from
+//! an agent's open edit. Ingest refuses on working rows instead; an explicit
+//! discard is [`LibsqlStorage::abandon_working_band`].
 //!
 //! A GDD edit session accumulates in the working band (`crate::advance`): the
 //! target's committed open row is CLOSED at `working(N,1)` and a successor
@@ -584,6 +588,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,

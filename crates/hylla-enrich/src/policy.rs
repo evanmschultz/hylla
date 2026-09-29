@@ -49,6 +49,10 @@ pub enum IneligibleReason {
     /// A slug-slot shadow row carrying identity only (DL-124). Matched on the
     /// FULL kind, so a real `registry.*` content node is never swept in.
     Bookkeeping,
+    /// A declared structural-only ingest wrote the node (DL-320 item 4): that
+    /// mode promises no summaries and no vectors, so a summary here would
+    /// contradict the node's own label and its artifact's.
+    StructuralOnly,
 }
 
 impl IneligibleReason {
@@ -61,6 +65,7 @@ impl IneligibleReason {
             IneligibleReason::ExternalStub => "external_stub",
             IneligibleReason::NoContent => "no_content",
             IneligibleReason::Bookkeeping => "bookkeeping",
+            IneligibleReason::StructuralOnly => "structural_only",
         }
     }
 }
@@ -146,6 +151,14 @@ pub trait EligibilityPolicy: Send + Sync {
     /// # Errors
     /// An [`EligibilityError`] when nothing declares the node's kind.
     fn classify(&self, node: &NodeCore) -> Result<Eligibility, EligibilityError>;
+
+    /// Whether a summarized node is a CONTAINER — a file, or something the
+    /// declaration classes `container`, or a grouping above files — rather than
+    /// a unit or a piece of one. Concept extraction runs on these alone.
+    ///
+    /// # Errors
+    /// An [`EligibilityError`] when nothing declares the node's kind.
+    fn is_container(&self, node: &NodeCore) -> Result<bool, EligibilityError>;
 }
 
 /// The parser language a node's source file routes to, by the same rule ingest
@@ -182,10 +195,28 @@ fn builder_kind(kind: &str) -> Option<Eligibility> {
         | "doc.File"
         | "doc.Section"
         | "doc.Page"
-        | "doc.Chunk" => Some(Eligibility::Summarizable),
+        | "doc.Chunk"
+        | "plain-text.File"
+        | "plain-text.Chunk"
+        | "jsonl.File"
+        | "jsonl.Record"
+        | "dotenv.File"
+        | "dotenv.Variable" => Some(Eligibility::Summarizable),
         _ => None,
     }
 }
+
+/// Builder kinds that are a whole FILE. A file is a container for concept
+/// extraction whatever its language declares it for embedding (DL-393 item 3:
+/// files and up), and no declaration speaks for a kind a builder mints.
+const FILE_KINDS: [&str; 6] = [
+    hylla_model::node::SOURCE_FILE_KIND,
+    "doc.File",
+    "doc.Doc",
+    "plain-text.File",
+    "jsonl.File",
+    "dotenv.File",
+];
 
 /// The eligibility policy read from the declared per-language unit rules.
 #[derive(Debug, Clone)]
@@ -267,6 +298,40 @@ impl DeclaredEligibilityPolicy {
 
 impl EligibilityPolicy for DeclaredEligibilityPolicy {
     fn classify(&self, node: &NodeCore) -> Result<Eligibility, EligibilityError> {
+        // The kind still decides first, so an undeclared kind stays a loud error
+        // and a never-summarized kind keeps its own reason; only a would-be
+        // target is withheld, which keeps ready, context and submit agreeing.
+        let class = self.classify_kind(node)?;
+        Ok(match class {
+            Eligibility::Summarizable if node.structural_only => {
+                Eligibility::Ineligible(IneligibleReason::StructuralOnly)
+            }
+            other => other,
+        })
+    }
+
+    fn is_container(&self, node: &NodeCore) -> Result<bool, EligibilityError> {
+        if self.classify(node)? != Eligibility::Summarizable {
+            return Ok(false);
+        }
+        let kind = node.kind.as_str();
+        if kind.starts_with(CONTAINER_KIND_PREFIX) || FILE_KINDS.contains(&kind) {
+            return Ok(true);
+        }
+        // Anything else a builder or a kind rule classes is a piece of a file
+        // (a section, a page, a chunk, a record); only a parser kind can be
+        // declared a container.
+        match kind.strip_prefix(PARSER_KIND_PREFIX) {
+            Some(parser_kind) => {
+                Ok(self.declared_class(node, parser_kind)? == UnitClass::Container)
+            }
+            None => Ok(false),
+        }
+    }
+}
+
+impl DeclaredEligibilityPolicy {
+    fn classify_kind(&self, node: &NodeCore) -> Result<Eligibility, EligibilityError> {
         let kind = node.kind.as_str();
         if let Some(fixed) = builder_kind(kind) {
             return Ok(fixed);
@@ -349,6 +414,8 @@ mod tests {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         }
     }
 
@@ -366,6 +433,41 @@ mod tests {
         ] {
             assert_eq!(classify(kind), Ok(Eligibility::Summarizable), "{kind}");
         }
+    }
+
+    /// A container is what the declaration classes one, a file, or a grouping
+    /// above files; a unit is never one, however much it holds.
+    #[test]
+    fn containers_come_from_the_declaration_and_the_file_boundary() {
+        let policy = fixture_policy();
+        for (kind, expect) in [
+            ("code.package", true),
+            ("code.function", false),
+            ("code.struct", false),
+            ("code.block", false),
+            ("container.crate", true),
+            ("file.Source", true),
+            ("doc.File", true),
+            ("doc.Doc", true),
+            ("plain-text.File", true),
+            ("doc.Section", false),
+            ("doc.Page", false),
+            ("jsonl.Record", false),
+            (SLOT_ANCHOR_KIND, false),
+        ] {
+            assert_eq!(
+                policy.is_container(&node_with_kind(kind)),
+                Ok(expect),
+                "{kind}"
+            );
+        }
+        let mut structural = node_with_kind("code.package");
+        structural.structural_only = true;
+        assert_eq!(policy.is_container(&structural), Ok(false));
+        assert!(matches!(
+            policy.is_container(&node_with_kind("code.macro_invocation")),
+            Err(EligibilityError::Undeclared { .. })
+        ));
     }
 
     #[test]
@@ -454,6 +556,14 @@ mod tests {
             ("file.Source", Eligibility::Summarizable),
             ("doc.Doc", Eligibility::Summarizable),
             ("doc.Section", Eligibility::Summarizable),
+            // The text routes (DL-386): a file and each of its pieces is
+            // summarised, so the file's summary is built from its pieces'.
+            ("plain-text.File", Eligibility::Summarizable),
+            ("plain-text.Chunk", Eligibility::Summarizable),
+            ("jsonl.File", Eligibility::Summarizable),
+            ("jsonl.Record", Eligibility::Summarizable),
+            ("dotenv.File", Eligibility::Summarizable),
+            ("dotenv.Variable", Eligibility::Summarizable),
         ];
         for (kind, expect) in cases {
             assert_eq!(policy.classify(&node_with_kind(kind)), Ok(expect), "{kind}");
@@ -518,6 +628,33 @@ mod tests {
         );
     }
 
+    /// A structural-only ingest promised no summaries (DL-320 item 4), so a
+    /// kind that would be summarized is not a target on a labelled node, while
+    /// a kind that is never summarized keeps its own reason.
+    #[test]
+    fn a_structural_only_node_is_never_a_summary_target() {
+        for kind in [
+            "code.function",
+            "code.package",
+            "container.crate",
+            "doc.Section",
+        ] {
+            let mut node = node_with_kind(kind);
+            node.structural_only = true;
+            assert_eq!(
+                fixture_policy().classify(&node),
+                Ok(Eligibility::Ineligible(IneligibleReason::StructuralOnly)),
+                "{kind}"
+            );
+        }
+        let mut stmt = node_with_kind("code.let_declaration");
+        stmt.structural_only = true;
+        assert_eq!(
+            fixture_policy().classify(&stmt),
+            Ok(Eligibility::Ineligible(IneligibleReason::GraphOnly))
+        );
+    }
+
     #[test]
     fn ineligible_reason_tags_are_stable_and_unique() {
         let tagged = [
@@ -525,6 +662,7 @@ mod tests {
             (IneligibleReason::ExternalStub, "external_stub"),
             (IneligibleReason::NoContent, "no_content"),
             (IneligibleReason::Bookkeeping, "bookkeeping"),
+            (IneligibleReason::StructuralOnly, "structural_only"),
         ];
         for (reason, tag) in tagged {
             assert_eq!(reason.tag(), tag);

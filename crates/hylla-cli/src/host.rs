@@ -1,7 +1,9 @@
 //! The `hylla` binary's whole run, as a library call, so a host that names its own executable as
-//! its agents' MCP server answers `serve` exactly as `hylla` does.
+//! its agents' MCP server answers `serve` exactly as `hylla` does, and a host launched under the
+//! command's own name is the whole CLI.
 
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -13,8 +15,23 @@ pub use hylla_runtime::serve_binding::SERVE_SUBCOMMAND;
 use crate::cmd::{Cli, Commands, run};
 use crate::failure::Failure;
 
+/// The name a shell runs. A host linked onto PATH under it answers as this CLI.
+pub const COMMAND_NAME: &str = "hylla";
+
+/// Whether `args` (program first) was launched under [`COMMAND_NAME`], as through a link on PATH.
+///
+/// The file name is compared exactly, byte for byte: macOS volumes are case-insensitive by
+/// default, and the desktop app's own `Hylla` binary must stay the app when opened from Finder.
+#[must_use]
+pub fn invoked_as_command(args: &[OsString]) -> bool {
+    args.first()
+        .and_then(|program| Path::new(program).file_name())
+        .is_some_and(|name| name == COMMAND_NAME)
+}
+
 /// `None` unless `args` (program first) asks for [`SERVE_SUBCOMMAND`]; otherwise the served
-/// process's exit. Only `serve` is claimed: a host answering it is not thereby a second CLI.
+/// process's exit. Only `serve` is claimed here; the rest of the CLI answers only under
+/// [`COMMAND_NAME`] (see [`invoked_as_command`]).
 #[must_use]
 pub fn serve_main(args: Vec<OsString>) -> Option<ExitCode> {
     if args.get(1).is_none_or(|a| a != SERVE_SUBCOMMAND) {
@@ -115,5 +132,29 @@ mod tests {
         ] {
             assert!(serve_main(argv(tokens)).is_none(), "{tokens:?}");
         }
+    }
+
+    /// A link named `hylla` on PATH makes the host the CLI; the app's own binary, however it is
+    /// spelled or wherever it sits, stays the app.
+    #[test]
+    fn only_the_exact_command_name_is_the_cli() {
+        for program in [
+            "hylla",
+            "/Users/me/.local/bin/hylla",
+            "./hylla",
+            "/Applications/Hylla.app/Contents/MacOS/../../../../usr/bin/hylla",
+        ] {
+            assert!(invoked_as_command(&argv(&[program, "--help"])), "{program}");
+        }
+        for program in [
+            "/Applications/Hylla.app/Contents/MacOS/Hylla",
+            "HYLLA",
+            "hylla-app",
+            "hylla.exe",
+            "",
+        ] {
+            assert!(!invoked_as_command(&argv(&[program])), "{program}");
+        }
+        assert!(!invoked_as_command(&[]));
     }
 }

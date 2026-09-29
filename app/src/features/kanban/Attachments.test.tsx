@@ -81,6 +81,7 @@ function boardCard(): KanbanFreeCard {
     branch: null,
     body: "",
     attachments: [SHOT, NOTES, ZIP, PAPER],
+    version: "v1",
     comments: [
       {
         id: "hylla.work@main/comment/c1",
@@ -108,6 +109,7 @@ function panel(
       client={client}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
+      onDeleted={vi.fn()}
     />,
   );
   return client;
@@ -455,6 +457,7 @@ describe("board attachments", () => {
           client={client}
           onAnswered={vi.fn()}
           onClose={onClose}
+          onDeleted={vi.fn()}
         />
       </MobileShell>,
     );
@@ -513,6 +516,7 @@ describe("board attachments", () => {
           client={client}
           onAnswered={vi.fn()}
           onClose={vi.fn()}
+          onDeleted={vi.fn()}
         />
       </StrictMode>,
     );

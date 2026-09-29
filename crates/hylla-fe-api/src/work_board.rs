@@ -5,7 +5,7 @@
 //! card whose column the declaration lacks is returned as-is so the viewer can
 //! fail loud on it instead of the read hiding it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures::TryStreamExt;
 use hylla_model::{ArtifactRef, EdgeQuery, ModelError, Node, NodeId, NodeQuery, Scope};
@@ -14,8 +14,8 @@ use hylla_storage::StorageError;
 use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 use crate::dto::{
-    KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanRun,
+    CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry,
+    KanbanFreeCard, KanbanQuestion, KanbanRun,
 };
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
@@ -433,6 +433,114 @@ pub(crate) async fn card_run_step(
     ))
 }
 
+/// Where one listed card lands on the board.
+enum BoardEntry {
+    /// A run's step card.
+    Run(KanbanCard),
+    /// A card tied to no run.
+    Free(KanbanFreeCard),
+}
+
+/// The board entry for the card `row`, or `None` when it has no place on the
+/// board: archived, or deleted since the board listed it.
+///
+/// A delete closes the card and its whole thread in one write, so a row that
+/// vanishes mid-read is that card leaving, and the board reads on without it.
+/// A missing row under a card that is still open is corruption and fails.
+async fn board_entry(
+    work: &WorkGraph,
+    scope: &Scope,
+    row: &Node,
+    runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+) -> Result<Option<BoardEntry>, KanbanBoardError> {
+    let err = match read_board_entry(work, scope, row, runs).await {
+        Ok(entry) => return Ok(entry),
+        Err(err) => err,
+    };
+    let vanished = matches!(
+        err,
+        KanbanBoardError::Work(WorkError::Storage(StorageError::NodeNotFound { .. }))
+            | KanbanBoardError::Storage(StorageError::NodeNotFound { .. })
+    );
+    if !vanished {
+        return Err(err);
+    }
+    match work.node(&row.core.id).await {
+        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+        Ok(_) => Err(err),
+        Err(other) => Err(other.into()),
+    }
+}
+
+async fn read_board_entry(
+    work: &WorkGraph,
+    scope: &Scope,
+    row: &Node,
+    runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+) -> Result<Option<BoardEntry>, KanbanBoardError> {
+    let id = row.core.id.clone();
+    let card = work.node(&id).await?;
+    let step_of = work
+        .edges_from(&id)
+        .await?
+        .into_iter()
+        .find(|e| e.kind == WorkEdgeKind::StepOf)
+        .map(|e| e.to);
+    // A run's card keeps its column in its body; a card tied to no run
+    // carries a column field, and one with neither has no place on the board.
+    let run_node = match (step_of, card.column) {
+        (Some(run_node), None) => run_node,
+        // Archived means off the board; the card and its thread stay stored.
+        (None, Some(_)) if card.archived => return Ok(None),
+        (None, Some(column)) => {
+            let title = card
+                .title
+                .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
+            let thread = card_thread(work, scope, &id).await?;
+            return Ok(Some(BoardEntry::Free(KanbanFreeCard {
+                attachments: attachments(work, &id).await?,
+                id: id.as_str().to_owned(),
+                title,
+                column,
+                branch: card.branch,
+                body: card.body,
+                version: card.uuid.to_string(),
+                comments: thread.comments,
+                questions: thread.questions,
+                outcomes: thread.outcomes,
+            })));
+        }
+        (Some(_), Some(_)) => {
+            return Err(corrupt(
+                &id,
+                "card is a run step and carries its own column",
+            ));
+        }
+        (None, None) => {
+            return Err(corrupt(
+                &id,
+                "card carries neither a step_of edge nor a column of its own",
+            ));
+        }
+    };
+    let column = card.body;
+    let (run_key, run) = runs
+        .get(&run_node)
+        .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
+    let step_key = step_of_card(&id, row.core.name.as_str(), run_key)?;
+    let thread = card_thread(work, scope, &id).await?;
+    Ok(Some(BoardEntry::Run(KanbanCard {
+        attachments: attachments(work, &id).await?,
+        id: id.as_str().to_owned(),
+        run_id: run.run_id.clone(),
+        step_key,
+        column,
+        comments: thread.comments,
+        questions: thread.questions,
+        outcomes: thread.outcomes,
+    })))
+}
+
 /// The board DTO: declared columns in declared order, every run and card at
 /// HEAD. Fully drained; nothing is capped.
 ///
@@ -473,67 +581,11 @@ pub async fn kanban_board(
     let mut cards = Vec::new();
     let mut free_cards = Vec::new();
     for row in head_rows(work, &scope, WorkNodeKind::Card).await? {
-        let id = row.core.id.clone();
-        let card = work.node(&id).await?;
-        let step_of = work
-            .edges_from(&id)
-            .await?
-            .into_iter()
-            .find(|e| e.kind == WorkEdgeKind::StepOf)
-            .map(|e| e.to);
-        // A run's card keeps its column in its body; a card tied to no run
-        // carries a column field, and one with neither has no place on the board.
-        let run_node = match (step_of, card.column) {
-            (Some(run_node), None) => run_node,
-            // Archived means off the board; the card and its thread stay stored.
-            (None, Some(_)) if card.archived => continue,
-            (None, Some(column)) => {
-                let title = card
-                    .title
-                    .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
-                let thread = card_thread(work, &scope, &id).await?;
-                free_cards.push(KanbanFreeCard {
-                    attachments: attachments(work, &id).await?,
-                    id: id.as_str().to_owned(),
-                    title,
-                    column,
-                    branch: card.branch,
-                    body: card.body,
-                    comments: thread.comments,
-                    questions: thread.questions,
-                    outcomes: thread.outcomes,
-                });
-                continue;
-            }
-            (Some(_), Some(_)) => {
-                return Err(corrupt(
-                    &id,
-                    "card is a run step and carries its own column",
-                ));
-            }
-            (None, None) => {
-                return Err(corrupt(
-                    &id,
-                    "card carries neither a step_of edge nor a column of its own",
-                ));
-            }
-        };
-        let column = card.body;
-        let (run_key, run) = runs
-            .get(&run_node)
-            .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
-        let step_key = step_of_card(&id, row.core.name.as_str(), run_key)?;
-        let thread = card_thread(work, &scope, &id).await?;
-        cards.push(KanbanCard {
-            attachments: attachments(work, &id).await?,
-            id: id.as_str().to_owned(),
-            run_id: run.run_id.clone(),
-            step_key,
-            column,
-            comments: thread.comments,
-            questions: thread.questions,
-            outcomes: thread.outcomes,
-        });
+        match board_entry(work, &scope, &row, &runs).await? {
+            Some(BoardEntry::Run(card)) => cards.push(card),
+            Some(BoardEntry::Free(card)) => free_cards.push(card),
+            None => {}
+        }
     }
     cards.sort_by(|a, b| (&a.run_id, &a.step_key).cmp(&(&b.run_id, &b.step_key)));
 
@@ -546,6 +598,173 @@ pub async fn kanban_board(
         cards,
         free_cards,
     })
+}
+
+/// Why a delete was refused. Each names what it refused; none closes anything.
+#[derive(Debug, thiserror::Error)]
+pub enum CardDeleteError {
+    /// The id names no open card in `work.db`.
+    #[error("no card {card_id:?} in work.db")]
+    UnknownCard {
+        /// The id as given.
+        card_id: String,
+    },
+    /// A run's card is the run's own projection; only a board card is deleted.
+    #[error("card {card_id:?} belongs to a workflow run and cannot be deleted")]
+    NotABoardCard {
+        /// The id as given.
+        card_id: String,
+    },
+    /// Something outside the card's thread points at it or its thread.
+    #[error("Still linked from {}. Delete those first.", names.join(", "))]
+    StillReferenced {
+        /// The node the delete would close.
+        node: String,
+        /// The nodes pointing at it, by id.
+        by: Vec<String>,
+        /// The same nodes as a person reads them, in `by`'s order.
+        names: Vec<String>,
+    },
+    /// The card or its thread changed since it was read.
+    #[error("card {card_id:?} changed since it was read; reload and try again")]
+    Drift {
+        /// The id as given.
+        card_id: String,
+    },
+    /// Work-graph failure.
+    #[error(transparent)]
+    Work(WorkError),
+}
+
+/// Deletes the board card `card_id` with its whole thread:
+/// no board read returns them afterwards, and their history stays readable at
+/// earlier snapshots.
+///
+/// `card_version` is the card version the caller showed and `thread` every
+/// thread node id it showed — questions, their answers, comments, outcomes. A
+/// card or thread that differs is refused as [`CardDeleteError::Drift`], so
+/// nothing is deleted that the person deleting never saw.
+///
+/// # Errors
+/// [`CardDeleteError`] naming the refusal, or a work-graph failure.
+pub async fn kanban_card_delete(
+    work: &WorkGraph,
+    card_id: &str,
+    card_version: &str,
+    thread: &[String],
+) -> Result<CardDeleteOutcome, CardDeleteError> {
+    let unknown = || CardDeleteError::UnknownCard {
+        card_id: card_id.to_owned(),
+    };
+    let drift = || CardDeleteError::Drift {
+        card_id: card_id.to_owned(),
+    };
+    let id = crate::parse_node_id(card_id).map_err(|_| unknown())?;
+    let card = match work.node(&id).await {
+        Ok(node) if node.kind == WorkNodeKind::Card => node,
+        Ok(_) | Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
+            return Err(unknown());
+        }
+        Err(other) => return Err(CardDeleteError::Work(other)),
+    };
+    // The write is anchored on this read, so a card that is still the version
+    // the caller showed here is the one that goes.
+    if card.uuid.to_string() != card_version {
+        return Err(drift());
+    }
+    // An id that does not parse names nothing in the thread, so the thread
+    // the caller saw cannot be the one there now.
+    let mut shown = BTreeSet::new();
+    for id in thread {
+        let parsed = crate::parse_node_id(id).map_err(|_| drift())?;
+        if !shown.insert(parsed) {
+            return Err(drift());
+        }
+    }
+    let deleted = match work.delete_card_seen(&card, &shown).await {
+        Ok(deleted) => deleted,
+        Err(WorkError::NotABoardCard { .. }) => {
+            return Err(CardDeleteError::NotABoardCard {
+                card_id: card_id.to_owned(),
+            });
+        }
+        Err(WorkError::StillReferenced { node, by }) => {
+            let mut names = Vec::with_capacity(by.len());
+            for id in &by {
+                // A referrer gone since the refusal makes the refusal stale.
+                names.push(referrer_name(work, id).await?.ok_or_else(drift)?);
+            }
+            return Err(CardDeleteError::StillReferenced {
+                node: node.as_str().to_owned(),
+                by: by.iter().map(|b| b.as_str().to_owned()).collect(),
+                names,
+            });
+        }
+        Err(WorkError::Drift { .. }) => {
+            return Err(CardDeleteError::Drift {
+                card_id: card_id.to_owned(),
+            });
+        }
+        Err(other) => return Err(CardDeleteError::Work(other)),
+    };
+    Ok(CardDeleteOutcome {
+        card_id: deleted.card.as_str().to_owned(),
+        nodes_closed: deleted.nodes.len(),
+    })
+}
+
+/// How a refusal names a node that points at a card, so a person can find it:
+/// a card by its title, marked when archived since the board hides it; a
+/// question by its headline; anything else by its kind; and a thread node
+/// with the card it hangs on. `None` when the node is gone.
+async fn referrer_name(work: &WorkGraph, id: &NodeId) -> Result<Option<String>, CardDeleteError> {
+    let Some(node) = open_node(work, id).await? else {
+        return Ok(None);
+    };
+    let what = match (node.kind, headline(&node)) {
+        (WorkNodeKind::Card, Some(title)) if node.archived => {
+            format!("the archived card “{title}”")
+        }
+        (WorkNodeKind::Card, Some(title)) => format!("the card “{title}”"),
+        (WorkNodeKind::Question, Some(line)) => format!("the question “{line}”"),
+        (kind, _) => format!("a {}", kind.as_str().trim_start_matches("work.")),
+    };
+    if node.kind == WorkNodeKind::Card {
+        return Ok(Some(what));
+    }
+    let on = work
+        .edges_from(id)
+        .await
+        .map_err(CardDeleteError::Work)?
+        .into_iter()
+        .find(|e| e.kind == WorkEdgeKind::On);
+    let Some(on) = on else {
+        return Ok(Some(what));
+    };
+    let Some(card) = open_node(work, &on.to).await? else {
+        return Ok(None);
+    };
+    Ok(Some(match headline(&card) {
+        Some(title) if card.archived => format!("{what} on the archived card “{title}”"),
+        Some(title) => format!("{what} on the card “{title}”"),
+        None => what,
+    }))
+}
+
+fn headline(node: &WorkNode) -> Option<String> {
+    node.title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| node.body.lines().next().map(str::to_owned))
+}
+
+/// `id` at HEAD, or `None` when it has no open row.
+async fn open_node(work: &WorkGraph, id: &NodeId) -> Result<Option<WorkNode>, CardDeleteError> {
+    match work.node(id).await {
+        Ok(node) => Ok(Some(node)),
+        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+        Err(other) => Err(CardDeleteError::Work(other)),
+    }
 }
 
 #[cfg(test)]
@@ -771,7 +990,7 @@ mod tests {
             .move_card(&free, author(), "doing", &cols)
             .await
             .unwrap();
-        work.link_branch(&free, author(), "work/ka").await.unwrap();
+        let free = work.link_branch(&free, author(), "work/ka").await.unwrap();
         let q = work
             .create(
                 node(WorkNodeKind::Question, "q", "which?"),
@@ -794,6 +1013,7 @@ mod tests {
                 branch: Some("work/ka".into()),
                 body: "free text".into(),
                 attachments: Vec::new(),
+                version: free.uuid.to_string(),
                 comments: Vec::new(),
                 questions: vec![KanbanQuestion {
                     id: q.id.as_str().to_owned(),
@@ -1065,6 +1285,342 @@ mod tests {
                 (prompted.id.as_str(), None),
             ]
         );
+    }
+
+    fn free_card(key: &str) -> hylla_work::NewCard {
+        hylla_work::NewCard {
+            key: key.into(),
+            author: Author::new("orch").unwrap(),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+        }
+    }
+
+    /// A deleted card and its thread leave the board; the other card stays.
+    #[tokio::test]
+    async fn a_deleted_card_leaves_the_board_with_its_thread() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let gone = work.create_card(free_card("gone"), &cols).await.unwrap();
+        work.create_card(free_card("stays"), &cols).await.unwrap();
+        let asked = work
+            .create(
+                node(WorkNodeKind::Question, "q", "why?"),
+                &[(WorkEdgeKind::On, gone.id.clone())],
+            )
+            .await
+            .unwrap();
+
+        let outcome = kanban_card_delete(
+            &work,
+            gone.id.as_str(),
+            &gone.uuid.to_string(),
+            &[asked.id.to_string()],
+        )
+        .await
+        .expect("delete");
+        assert_eq!(
+            outcome,
+            CardDeleteOutcome {
+                card_id: gone.id.as_str().to_owned(),
+                nodes_closed: 2,
+            }
+        );
+        let board = kanban_board(&work, &settings).await.expect("board");
+        let titles: Vec<&str> = board.free_cards.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["stays"]);
+    }
+
+    /// A card deleted after the board listed it, while its thread was still to
+    /// be read, is left off that board read; the rest of the board still reads.
+    #[tokio::test]
+    async fn a_card_deleted_mid_read_is_skipped_not_a_failed_board() {
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let gone = work.create_card(free_card("gone"), &cols).await.unwrap();
+        work.create_card(free_card("stays"), &cols).await.unwrap();
+        work.create(
+            node(WorkNodeKind::Question, "q", "why?"),
+            &[(WorkEdgeKind::On, gone.id.clone())],
+        )
+        .await
+        .unwrap();
+        let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).unwrap());
+        let listed = head_rows(&work, &scope, WorkNodeKind::Card).await.unwrap();
+        assert_eq!(listed.len(), 2);
+
+        work.delete_card(&gone).await.expect("delete");
+
+        let mut titles = Vec::new();
+        for row in &listed {
+            match board_entry(&work, &scope, row, &BTreeMap::new())
+                .await
+                .expect("a listed card deleted since reads as absent")
+            {
+                Some(BoardEntry::Free(card)) => titles.push(card.title),
+                Some(BoardEntry::Run(card)) => panic!("no run card was made: {card:?}"),
+                None => {}
+            }
+        }
+        assert_eq!(titles, ["stays"]);
+    }
+
+    /// A thread row gone under a card that is still open is not a delete, so the
+    /// board read fails naming it rather than dropping the card.
+    #[tokio::test]
+    async fn a_thread_row_missing_under_an_open_card_fails_the_read() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work.create_card(free_card("held"), &cols).await.unwrap();
+        let remark = work
+            .create(
+                node(WorkNodeKind::Comment, "c", "a remark"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+        // Close the comment's row alone, leaving its edge open: a state no
+        // Hylla write produces.
+        let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).unwrap());
+        let head = work
+            .storage()
+            .graph_head(Some(scope.clone()))
+            .await
+            .unwrap();
+        let at =
+            hylla_model::Snapshot::committed(head.max_snapshot / hylla_model::Snapshot::SCALE + 1)
+                .unwrap();
+        let row = work.storage().get_node(&scope, &remark.id).await.unwrap();
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![Node {
+                    version: row.version.close(at).unwrap(),
+                    ..row
+                }],
+                edges: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        let err = kanban_board(&work, &settings)
+            .await
+            .expect_err("a dangling thread edge under an open card must fail the read");
+        assert!(
+            matches!(
+                &err,
+                KanbanBoardError::Work(WorkError::Storage(StorageError::NodeNotFound { id, .. }))
+                    if *id == remark.id
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// Each refusal is typed, names what it refused, and closes nothing.
+    #[tokio::test]
+    async fn a_delete_is_refused_by_name_and_closes_nothing() {
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut c = hylla_config::Cascade::new();
+            c.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits"),
+            );
+            c
+        })
+        .unwrap();
+        let parent = work.create_card(free_card("parent"), &cols).await.unwrap();
+        let child = work
+            .create_card_referencing(
+                free_card("child"),
+                &cols,
+                &limits,
+                Vec::new(),
+                &[],
+                Some(&parent.id),
+            )
+            .await
+            .unwrap();
+        let run_card = work
+            .create(node(WorkNodeKind::Card, "r:s", "intake"), &[])
+            .await
+            .unwrap();
+
+        let unknown = kanban_card_delete(&work, "hylla.work@main/card/nobody", "", &[])
+            .await
+            .expect_err("unknown");
+        assert!(
+            matches!(&unknown, CardDeleteError::UnknownCard { card_id } if card_id == "hylla.work@main/card/nobody"),
+            "{unknown:?}"
+        );
+        let step = kanban_card_delete(&work, run_card.id.as_str(), &run_card.uuid.to_string(), &[])
+            .await
+            .expect_err("a run's card");
+        assert!(
+            matches!(&step, CardDeleteError::NotABoardCard { .. }),
+            "{step:?}"
+        );
+        let held = kanban_card_delete(&work, parent.id.as_str(), &parent.uuid.to_string(), &[])
+            .await
+            .expect_err("a parent");
+        assert!(
+            matches!(&held, CardDeleteError::StillReferenced { by, .. } if by == &[child.id.as_str().to_owned()]),
+            "{held:?}"
+        );
+        assert_eq!(
+            held.to_string(),
+            "Still linked from the card “child”. Delete those first.",
+            "the refusal names who points at it as a person reads it"
+        );
+        for id in [&parent.id, &child.id, &run_card.id] {
+            assert!(work.node(id).await.is_ok(), "{id} still open");
+        }
+    }
+
+    /// A thread that differs from the one the person was shown — a comment
+    /// added since, or one they saw that is gone — refuses the delete.
+    #[tokio::test]
+    async fn a_thread_changed_since_it_was_shown_refuses_the_delete() {
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work.create_card(free_card("shown"), &cols).await.unwrap();
+        let seen = work
+            .create(
+                node(WorkNodeKind::Comment, "seen", "shown to the person"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+        let unseen = work
+            .create(
+                node(
+                    WorkNodeKind::Comment,
+                    "unseen",
+                    "added after the panel opened",
+                ),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+
+        for shown in [
+            vec![seen.id.to_string()],
+            vec![
+                seen.id.to_string(),
+                unseen.id.to_string(),
+                "not an id".into(),
+            ],
+            vec![
+                seen.id.to_string(),
+                seen.id.to_string(),
+                unseen.id.to_string(),
+            ],
+        ] {
+            let err = kanban_card_delete(&work, card.id.as_str(), &card.uuid.to_string(), &shown)
+                .await
+                .expect_err("the thread differs from what was shown");
+            assert!(
+                matches!(&err, CardDeleteError::Drift { .. }),
+                "{shown:?}: {err:?}"
+            );
+            assert!(
+                work.node(&unseen.id).await.is_ok(),
+                "{shown:?}: nothing closed"
+            );
+        }
+        kanban_card_delete(
+            &work,
+            card.id.as_str(),
+            &card.uuid.to_string(),
+            &[unseen.id.to_string(), seen.id.to_string()],
+        )
+        .await
+        .expect("the thread as shown");
+    }
+
+    /// A card changed since the person was shown it — retitled, moved,
+    /// archived — refuses the delete, and nothing closes.
+    #[tokio::test]
+    async fn a_card_changed_since_it_was_shown_refuses_the_delete() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+        work.create_card(free_card("shown"), &cols).await.unwrap();
+        let shown = kanban_board(&work, &settings)
+            .await
+            .expect("board")
+            .free_cards
+            .pop()
+            .expect("the card as the person was shown it");
+        let id = crate::parse_node_id(&shown.id).unwrap();
+        let card = work.node(&id).await.unwrap();
+        let moved = work
+            .move_card(&card, Author::new("agent").unwrap(), "done", &cols)
+            .await
+            .unwrap();
+
+        for version in [shown.version.as_str(), "not a version"] {
+            let err = kanban_card_delete(&work, &shown.id, version, &[])
+                .await
+                .expect_err("the card differs from what was shown");
+            assert!(
+                matches!(&err, CardDeleteError::Drift { .. }),
+                "{version}: {err:?}"
+            );
+            assert!(work.node(&id).await.is_ok(), "{version}: nothing closed");
+        }
+        kanban_card_delete(&work, &shown.id, &moved.uuid.to_string(), &[])
+            .await
+            .expect("the card as it stands now");
+    }
+
+    /// A refusal names a thread node with the card it hangs on and marks an
+    /// archived card, so a person can find what holds theirs.
+    #[tokio::test]
+    async fn a_refusal_names_where_a_referrer_hangs_and_whether_it_is_hidden() {
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let target = work.create_card(free_card("target"), &cols).await.unwrap();
+        let elsewhere = work
+            .create_card(free_card("elsewhere"), &cols)
+            .await
+            .unwrap();
+        let pointer = work
+            .create(
+                node(WorkNodeKind::Comment, "pointer", "see target"),
+                &[
+                    (WorkEdgeKind::On, elsewhere.id.clone()),
+                    (WorkEdgeKind::RefersTo, target.id.clone()),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            referrer_name(&work, &pointer.id).await.unwrap().as_deref(),
+            Some("a comment on the card “elsewhere”")
+        );
+        let hidden = work
+            .archive_card(&elsewhere, Author::new("orch").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            referrer_name(&work, &hidden.id).await.unwrap().as_deref(),
+            Some("the archived card “elsewhere”")
+        );
+        assert_eq!(
+            referrer_name(&work, &pointer.id).await.unwrap().as_deref(),
+            Some("a comment on the archived card “elsewhere”")
+        );
+
+        // A referrer gone between the refusal and its naming is no referrer.
+        let gone = work.create_card(free_card("gone"), &cols).await.unwrap();
+        work.delete_card(&gone).await.unwrap();
+        assert_eq!(referrer_name(&work, &gone.id).await.unwrap(), None);
     }
 
     #[test]

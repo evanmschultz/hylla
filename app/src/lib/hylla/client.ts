@@ -23,6 +23,7 @@ import type {
   ArtifactRef,
   ArtifactSummary,
   CardAnswerOutcome,
+  CardDeleteOutcome,
   ConfidenceTier,
   Edge,
   EdgeFamily,
@@ -519,6 +520,19 @@ export interface HyllaClient {
     questionId: string,
     text: string,
   ): Promise<CardAnswerOutcome>;
+  /**
+   * Deletes board card `cardId` with its whole thread. `cardVersion` is the
+   * card version and `thread` every thread node id the person was shown; a
+   * card or thread that has changed since is refused. A refusal raises a
+   * {@link HyllaClientError} carrying the server's message (HTTP: its status —
+   * 400 a run's card, 404 unknown card, 409 something still points at it or it
+   * changed since it was read).
+   */
+  kanbanCardDelete(
+    cardId: string,
+    cardVersion: string,
+    thread: string[],
+  ): Promise<CardDeleteOutcome>;
   /**
    * Starts the declared workflow `request.workflow_id`, resolving once that run stops or stops to
    * wait. A refusal raises a {@link HyllaClientError} carrying the server's message (HTTP: its
@@ -1101,6 +1115,18 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_answer", { request })
       : httpRequest(t.baseUrl, "/card_answer", { body: request });
+  }
+
+  async kanbanCardDelete(
+    cardId: string,
+    cardVersion: string,
+    thread: string[],
+  ): Promise<CardDeleteOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, thread };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_delete", { request })
+      : httpRequest(t.baseUrl, "/card_delete", { body: request });
   }
 
   async workflowRun(

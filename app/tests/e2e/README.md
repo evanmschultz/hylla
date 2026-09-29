@@ -42,7 +42,7 @@ project only: `kanban_demo`'s event ids carry no entropy, so two seeders on one
 
 ## The accessibility scan, and why it carries its own control
 
-`a11y.spec.ts` runs over both real windows — `/` and `/graph.html` — at all three
+`a11y.spec.ts` runs over the app window `/` and the dev-only graph route `/graph.html` at all three
 breakpoints, pinned to the seeded fixture scope.
 
 **Every test states its scope, and the scope is the claim.** Two kinds, and the difference
@@ -169,7 +169,10 @@ not match under an offset. `a11y.spec.ts` reads `HYLLA_FE_API_ADDR`, which the c
 `--seed-concepts` writes the concept groups `fixtures/e2e-seed-concepts.json` declares over it
 (`concept-groups.spec.ts`). `--seed-board` writes the board cards
 `fixtures/e2e-seed-board.json` declares into `work.db` — one per viewport project, because a
-question takes one answer and `board-card.spec.ts` answers it. Specs
+question takes one answer and `board-card.spec.ts` answers it — plus one card per viewport size
+holding a single long question, which `board-long-question.spec.ts` reads and never answers. That
+spec also runs in the `webkit-*` projects, the desktop app's engine, which need Playwright's WebKit
+browser installed (`pnpm exec playwright install webkit`). Specs
 that deep-link `/graph.html` with no scope take the largest artifact and run against that.
 
 That fixture is a committed, dependency-free crate carrying its own `[workspace]`, and it has

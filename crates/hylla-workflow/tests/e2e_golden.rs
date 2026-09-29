@@ -733,13 +733,14 @@ async fn hc1_declared_composite_spawn_trace() {
     );
 }
 
-/// Both SHIPPED composites resolve through the same mechanism a user's asset
+/// The SHIPPED composites resolve through the same mechanism a user's asset
 /// does — they are data, not a compiled special case.
 #[tokio::test]
 async fn shipped_composites_resolve_like_any_other() {
     let lib = CompositeLibrary::shipped().expect("shipped composites parse");
-    assert_eq!(lib.declared(), vec!["fusion", "judge"]);
-    // The golden declaration references BOTH and lowers to a valid definition.
+    assert_eq!(lib.declared(), vec!["bage-fusion", "fusion", "judge"]);
+    // The golden declaration references judge and fusion and lowers to a valid
+    // definition; `bage-fusion` is driven in `shipped_fusion.rs`.
     let def = golden_def();
     hylla_workflow::validate(&def).expect("lowered golden validates");
 }

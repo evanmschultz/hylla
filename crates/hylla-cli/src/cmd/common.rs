@@ -45,36 +45,20 @@ pub fn own_gate() -> anyhow::Result<hylla_harness::GateProgram> {
     Ok(hylla_harness::GateProgram::new(exe)?)
 }
 
-/// Built-in defaults, least-specific layer of every cascade this crate
-/// builds. Deliberately MINIMAL — only `gdd.wal_dir`.
+/// Builds the shared cascade every subcommand uses: shipped definitions
+/// (`hylla-config`'s [`WEIGHTS_DEFAULTS_TOML`], [`EMBED_BATCH_DEFAULTS_TOML`] and
+/// their siblings, disjoint keys, folded as ONE conceptual defaults layer) < an
+/// optional `--config` TOML file < the process environment.
 ///
-/// No `storage.db_path` default (INV-010's one path authority): every
-/// on-disk corpus/settings/blob location resolves through
-/// [`resolve_data_dirs`], rooted at the platform `app_data_dir` (or a
-/// `data_dir`/`HYLLA_DATA_DIR` override), never the caller's cwd — an explicit
-/// `storage.db_path` override still wins for the corpus db, but there is no
-/// baked-in `.hylla/…` fallback silently created under `pwd`.
-///
-/// `gdd.wal_dir` stays here (SPEC §6.7.6): it is the durable home the
-/// server-owned GDD edit-session WAL recovers from on startup and [`Cascade`]
-/// requires a defaulted key (missing = fail-loud). It is resolved lazily by
-/// [`resolve_gdd_wal_dir`] and materialized only on first WAL append, so the
-/// cwd-relative default never touches disk on a fresh install that never
-/// edits. Keeping just this one key is the smallest integration consistent
-/// with the empty-storage-default model.
-const DEFAULT_CONFIG_TOML: &str = "[gdd]\nwal_dir = \".hylla/gdd-wal\"\n";
-
-/// Builds the shared cascade every subcommand uses: shipped definitions (this
-/// crate's [`DEFAULT_CONFIG_TOML`] + `hylla-config`'s [`WEIGHTS_DEFAULTS_TOML`]
-/// and [`EMBED_BATCH_DEFAULTS_TOML`], disjoint keys, folded as ONE conceptual
-/// defaults layer) < an optional `--config` TOML file < the process environment.
+/// No path is defaulted here (INV-010's one path authority): every on-disk
+/// location, the GDD write-ahead log included, resolves under the data root
+/// through [`resolve_data_dirs`], never the caller's cwd.
 ///
 /// The shipped definitions live IN this shared cascade (not private ones built at
 /// resolve time) precisely so `--config`/env override them through the exact same
 /// precedence as every other key — `hylla serve` reads the operator's `[weights]`
 /// values, not silent compiled-in constants, and `config show` reports them
-/// alongside everything else. `resolve_weights_config` would otherwise fail-loud
-/// `MissingKey` since `DEFAULT_CONFIG_TOML` carries only `gdd.wal_dir`.
+/// alongside everything else.
 ///
 /// The embed-batch definition is what makes `hylla ingest` work with NO declared
 /// batch bound: `resolve_max_batch_tokens` reads the cascade and compiles no
@@ -96,8 +80,6 @@ pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> 
 /// The folded shipped-definitions layer group, least specific in every cascade
 /// this crate builds.
 pub(crate) fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
-    cascade
-        .push(Layer::defaults(DEFAULT_CONFIG_TOML).context("build the built-in defaults layer")?);
     cascade
         .push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).context("build the weights defaults layer")?);
     cascade.push(
@@ -361,17 +343,39 @@ pub fn resolve_weights(config_path: Option<&Utf8Path>) -> anyhow::Result<Weights
     resolve_weights_config(&cascade).context("resolve weighted-graph rerank tuning")
 }
 
-/// Resolves `gdd.wal_dir` — the durable home the server-owned GDD
-/// edit-session WAL lives in and recovers from on startup (SPEC §6.7.6). The
-/// directory is NOT created here: bage creates it lazily on first WAL append
-/// and `HyllaServer::recover_gdd` tolerates its absence, so a fresh install
-/// that never edits never materializes it.
+/// The config key naming where the GDD write-ahead log lives.
+const GDD_WAL_DIR_KEY: &str = "gdd.wal_dir";
+
+/// Resolves the durable ROOT the GDD edit-session WAL lives under (SPEC
+/// §6.7.6): a declared `gdd.wal_dir` verbatim, else `gdd-wal/` under the data
+/// root. Never a path under the working dir, which is whatever checkout the
+/// process was started from.
+///
+/// Every serve on one data dir resolves the same root, so none writes into it
+/// directly: each claims its own locked directory under it
+/// (`HyllaServer::claiming_gdd_wal`), and startup recovery replays only the
+/// directories whose owners are gone. Nothing is created here.
+///
+/// # Errors
+/// A malformed or blank declaration, or an unresolvable data root.
 pub fn resolve_gdd_wal_dir(config_path: Option<&Utf8Path>) -> anyhow::Result<String> {
     let cascade = build_cascade(config_path)?;
-    let wal_dir: hylla_config::Resolved<String> = cascade
-        .resolve("gdd.wal_dir")
+    let declared: Option<Resolved<String>> = cascade
+        .resolve_optional(GDD_WAL_DIR_KEY)
         .context("resolve gdd.wal_dir")?;
-    Ok(wal_dir.value)
+    if let Some(declared) = declared {
+        // A blank value would resolve against the working dir: the very place
+        // this key exists to keep the log out of.
+        if declared.value.trim().is_empty() {
+            return Err(hylla_config::ConfigError::EmptyPathValue {
+                key: GDD_WAL_DIR_KEY.to_owned(),
+            })
+            .context("resolve gdd.wal_dir");
+        }
+        return Ok(declared.value);
+    }
+    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
+    Ok(dirs.gdd_wal().path.into_string())
 }
 
 /// Resolves the OPTIONAL git commit identity (`gdd.commit_name` /
@@ -2042,6 +2046,53 @@ mod tests {
         assert!(
             matches!(cfg, hylla_config::ConfigError::PartialGitIdentity { .. }),
             "partial identity must be a typed PartialGitIdentity, got {cfg:?}"
+        );
+    }
+
+    /// A `--config` file holding `data_dir` plus `extra`, in a fresh tempdir.
+    fn config_with(extra: &str) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let path = base.join("hylla.toml");
+        std::fs::write(
+            &path,
+            format!("data_dir = {:?}\n{extra}", base.join("state").as_str()),
+        )
+        .unwrap();
+        (dir, path)
+    }
+
+    /// Undeclared, the GDD log lives under the data root: an absolute path
+    /// the working dir cannot move, so a server started from a checkout never
+    /// writes into it.
+    #[test]
+    fn the_gdd_wal_defaults_under_the_data_dir() {
+        let (dir, path) = config_with("");
+        let wal = resolve_gdd_wal_dir(Some(&path)).expect("resolves");
+        let state = dir.path().join("state");
+        assert_eq!(std::path::Path::new(&wal), state.join("gdd-wal"));
+        assert!(std::path::Path::new(&wal).is_absolute(), "{wal}");
+    }
+
+    /// A declared `gdd.wal_dir` is used as written.
+    #[test]
+    fn a_declared_gdd_wal_dir_wins() {
+        let (_dir, path) = config_with("[gdd]\nwal_dir = \"/declared/wal\"\n");
+        assert_eq!(resolve_gdd_wal_dir(Some(&path)).unwrap(), "/declared/wal");
+    }
+
+    /// A blank declaration would resolve against the working dir, so it is
+    /// refused by name rather than used.
+    #[test]
+    fn a_blank_gdd_wal_dir_is_refused() {
+        let (_dir, path) = config_with("[gdd]\nwal_dir = \"  \"\n");
+        let err = resolve_gdd_wal_dir(Some(&path)).expect_err("blank refused");
+        let cfg = err
+            .downcast_ref::<hylla_config::ConfigError>()
+            .expect("typed ConfigError survives anyhow context");
+        assert!(
+            matches!(cfg, hylla_config::ConfigError::EmptyPathValue { key } if key == "gdd.wal_dir"),
+            "{cfg:?}"
         );
     }
 

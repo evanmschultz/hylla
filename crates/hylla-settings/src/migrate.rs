@@ -66,7 +66,11 @@
 //! `.ready_signals` and `.ready_failures`, the server status notifications a
 //! declaration watches to know when its server has finished loading, then
 //! [`TRUST_REQUESTS_STEP`] `trust_requests`, the paths a refused GDD leg asks
-//! the owner about). Each
+//! the owner about, then [`NOTICES_STEP`] the shipped `notices` row into a file
+//! that predates it, then [`NEEDS_HUMAN_STEP`] `workflow_board_columns.needs_human`,
+//! the declared column property that makes a card entering it ask the
+//! developer, then [`TYPE_SPLIT_STEP`] `artifact_types.splitter` and
+//! `.split_max_chars`, the break points a type declares). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -81,7 +85,19 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = TRUST_REQUESTS_STEP;
+pub const SCHEMA_VERSION: i64 = TYPE_SPLIT_STEP;
+
+/// The version the step adding each artifact type's declared splitter and
+/// size stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const TYPE_SPLIT_STEP: i64 = NEEDS_HUMAN_STEP + 1;
+
+/// The version the step adding `workflow_board_columns.needs_human` stamps. ONE
+/// constant, so its place in the sequence moves in one place.
+pub(crate) const NEEDS_HUMAN_STEP: i64 = NOTICES_STEP + 1;
+
+/// The version the step writing the shipped `notices` row into an older file
+/// stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const NOTICES_STEP: i64 = TRUST_REQUESTS_STEP + 1;
 
 /// The version the step adding the declared status notifications to
 /// `lsp_servers` stamps. ONE constant, so its place in the sequence moves in
@@ -1084,6 +1100,30 @@ CREATE TABLE IF NOT EXISTS artifact_roots (
 );
 "#;
 
+/// The [`NOTICES_STEP`] write: the shipped `notices` row, never replacing one
+/// already there. `?1` the key, `?2` the shipped body, `?3` the timestamp.
+/// Self-idempotent. FROZEN once shipped.
+const DDL_NOTICES_DEFAULT: &str = r#"
+INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+ON CONFLICT(key) DO NOTHING
+"#;
+
+/// The [`NEEDS_HUMAN_STEP`] column: `workflow_board_columns.needs_human`, whether a
+/// board card entering the column asks the developer — a phone push and a question
+/// he can answer. `0` default: a column declared before it asked nobody. FROZEN once
+/// shipped.
+const DDL_NEEDS_HUMAN: &str = r#"
+ALTER TABLE workflow_board_columns ADD COLUMN needs_human INTEGER NOT NULL DEFAULT 0
+    CHECK (needs_human IN (0, 1));
+"#;
+
+/// The [`NEEDS_HUMAN_STEP`] seed: the shipped column that means "needs you" asks.
+/// A seeded default like the v18 rows, and the user may turn it off. FROZEN once
+/// shipped.
+const DDL_NEEDS_HUMAN_SEED: &str = r#"
+UPDATE workflow_board_columns SET needs_human = 1 WHERE name = 'waiting_on_human';
+"#;
+
 /// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
 /// existed gains the shipped value, written into the row where the panel and
 /// MCP show it. Without it every such row reads as corrupt and the link goes
@@ -1221,6 +1261,22 @@ CREATE TABLE IF NOT EXISTS artifact_type_default_prompt (
 "
     )
 }
+
+/// The first [`TYPE_SPLIT_STEP`] column: `artifact_types.splitter`, the name of
+/// the splitting rule a type declares. Nullable: a row an earlier release wrote
+/// has none until one is declared, and an ingest of it refuses by name.
+/// FROZEN once shipped.
+const DDL_TYPE_SPLITTER: &str = r#"
+ALTER TABLE artifact_types ADD COLUMN splitter TEXT;
+"#;
+
+/// The second [`TYPE_SPLIT_STEP`] column: `artifact_types.split_max_chars`, the
+/// size in characters the type's content is cut at. Nullable as above.
+/// FROZEN once shipped.
+const DDL_TYPE_SPLIT_MAX_CHARS: &str = r#"
+ALTER TABLE artifact_types ADD COLUMN split_max_chars INTEGER
+    CHECK (split_max_chars IS NULL OR split_max_chars > 0);
+"#;
 
 /// The [`TRUST_REQUESTS_STEP`] table: one row per path a refused GDD leg asks
 /// the owner to decide. `path` is the canonical key, so asking twice keeps one
@@ -1797,12 +1853,21 @@ fn stamp_sql(version: i64) -> String {
     format!("PRAGMA user_version = {version}")
 }
 
+/// [`apply_step_on`] as one open of a file found at `from` runs it: a test that
+/// steps a file one version at a time stands for one open per version.
+#[cfg(test)]
+async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+    apply_step_on(tx, from, from == 0).await
+}
+
 /// Applies the ONE step that leaves `from`, inside the step's transaction.
+/// `fresh` is whether this open found the file at version 0, so no host has
+/// ever seeded it.
 ///
 /// Takes the transaction, never the connection: a step running in autocommit
 /// would commit its DDL ahead of the version stamp, and a step opening its own
 /// transaction would be a nested `BEGIN`, which is a driver error.
-async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), SettingsError> {
     match from {
         0 => {
             tx.execute_batch(DDL_V1).await.seal()?;
@@ -2124,6 +2189,49 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&trust_requests_ddl()).await.seal()?;
         }
+        from if from == NOTICES_STEP - 1 => {
+            // An older file can hold no `notices` row even where its seed record says one was
+            // written, and the host seed never writes a recorded key twice, so every question
+            // push from it would be refused. A fresh file gets the row from the host seed, as
+            // every shipped default does. TABLE guard as on the `15` arm.
+            if !fresh && table_exists(tx, "settings").await? {
+                tx.execute(
+                    DDL_NOTICES_DEFAULT,
+                    [
+                        Value::Text(crate::NOTICES_KEY.to_owned()),
+                        Value::Text(crate::notices::shipped_notices_text()?),
+                        Value::Text(util::now_rfc3339()?),
+                    ],
+                )
+                .await
+                .seal()?;
+            }
+        }
+        from if from == NEEDS_HUMAN_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent. The seed
+            // rides the same guard, so a file that already has the column keeps the choice
+            // stored in it.
+            if table_exists(tx, "workflow_board_columns").await?
+                && !column_exists(tx, "workflow_board_columns", "needs_human").await?
+            {
+                tx.execute_batch(DDL_NEEDS_HUMAN).await.seal()?;
+                tx.execute_batch(DDL_NEEDS_HUMAN_SEED).await.seal()?;
+            }
+        }
+        from if from == TYPE_SPLIT_STEP - 1 => {
+            // Per-column probe as on the `LSP_STATUS_STEP` arm: `ALTER ADD
+            // COLUMN` is not self-idempotent.
+            if table_exists(tx, "artifact_types").await? {
+                for (column, ddl) in [
+                    ("splitter", DDL_TYPE_SPLITTER),
+                    ("split_max_chars", DDL_TYPE_SPLIT_MAX_CHARS),
+                ] {
+                    if !column_exists(tx, "artifact_types", column).await? {
+                        tx.execute_batch(ddl).await.seal()?;
+                    }
+                }
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -2192,7 +2300,7 @@ async fn migrate_with_stamp(
     let mut v = current;
     while v < SCHEMA_VERSION {
         let tx = begin_migration_tx(conn).await?;
-        apply_step(&tx, v).await?;
+        apply_step_on(&tx, v, current == 0).await?;
         tx.execute_batch(&stamp(v + 1)).await.seal()?;
         commit_migration_tx(tx).await?;
         if v == 9 {
@@ -5420,7 +5528,7 @@ mod tests {
 
         let rust = crate::ProfileName::parse("rust").expect("name");
         let described = crate::Description::parse("Rust code.").expect("description");
-        db.profile_create(&rust, &described, std::slice::from_ref(&rust))
+        db.profile_create(&[], &rust, &described, std::slice::from_ref(&rust))
             .await
             .expect("the new table works on a migrated file");
         assert!(
@@ -5859,9 +5967,12 @@ mod tests {
                 LAGOM_ASSET_NAMES_STEP,
                 LSP_STATUS_STEP,
                 TRUST_REQUESTS_STEP,
+                NOTICES_STEP,
+                NEEDS_HUMAN_STEP,
+                TYPE_SPLIT_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 41],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 44],
             "a shipped step number never moves; a new step appends"
         );
     }
@@ -5917,6 +6028,62 @@ mod tests {
             "path is the key"
         );
         assert_every_uuid_mint_is_total(db.conn()).await;
+    }
+
+    /// A file a released build left at the needs-human step gains the two
+    /// split columns; a type it already held reads back declaring no split
+    /// until the next seed or edit gives it one.
+    #[tokio::test]
+    async fn type_split_step_upgrades_a_shipped_file_to_no_declared_split() {
+        assert_eq!(NEEDS_HUMAN_STEP, 43, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..NEEDS_HUMAN_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        early
+            .execute(
+                "INSERT INTO artifact_types (name, description, covers, created_at, updated_at)
+                 VALUES ('notes', 'Notes.', '[\"markdown\"]', '2026-01-01T00:00:00Z',
+                         '2026-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("a type the prior build held");
+        assert!(
+            !column_exists(&early, "artifact_types", "splitter")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the column, or this test proves nothing"
+        );
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let notes = db
+            .artifact_type_get(&crate::ProfileName::parse("notes").expect("name"))
+            .await
+            .expect("the type survives the step");
+        assert_eq!(notes.split, None);
+        assert!(
+            db.conn()
+                .execute(
+                    "UPDATE artifact_types SET splitter = 'lines', split_max_chars = 0",
+                    ()
+                )
+                .await
+                .is_err(),
+            "a zero size is refused by the column"
+        );
     }
 
     /// A file a released build left at the artifact-types step gains

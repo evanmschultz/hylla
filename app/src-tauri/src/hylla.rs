@@ -812,6 +812,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_address_order().await?;
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    settings.seed_default_notices().await?;
+    settings.seed_default_terminal_sessions().await?;
     let donor = settings
         .harness_list(Some(1))
         .await?
@@ -834,7 +836,13 @@ async fn seed_and_capture_donor(
 /// The shell has no degraded mode without its graph backend, so a failure is a
 /// launch refusal — never a panic, which under `panic = "abort"` and a
 /// windowless subsystem leaves the operator a crash report and no text.
-pub fn init_state(desktop: &DesktopSettings) -> Result<HyllaState, StartupError> {
+///
+/// Takes the data directory's [`Claim`](crate::instance::Claim), so no build
+/// of the app can open these databases before it knows no other app has them.
+pub fn init_state(
+    desktop: &DesktopSettings,
+    _claim: &crate::instance::Claim,
+) -> Result<HyllaState, StartupError> {
     tauri::async_runtime::block_on(build_state_with(desktop, None)).map_err(StartupError)
 }
 
@@ -1116,6 +1124,8 @@ mod tests {
                     &ArtifactMeta {
                         display_name: "persist".to_string(),
                         latest_version: Snapshot::new(1),
+                        split_label: None,
+                        structural_only: false,
                     },
                 )
                 .await
@@ -1741,6 +1751,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
                     latest_version: Snapshot::new(1),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await

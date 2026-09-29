@@ -28,7 +28,9 @@ use libsql::{Transaction, TransactionBehavior};
 
 use crate::{
     LibsqlError, LibsqlStorage,
-    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    artifact_mutation::{
+        bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
+    },
     scope_columns,
 };
 
@@ -123,6 +125,45 @@ impl LibsqlStorage {
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, LibsqlError> {
+        self.apply_landing(cs, Landing::Anywhere, None).await
+    }
+
+    /// Backs [`hylla_storage::Storage::apply_forward`]: [`apply`](Self::apply),
+    /// with the scope's high-water mark read again inside the write
+    /// transaction, before the batch lands.
+    ///
+    /// # Errors
+    /// Every error [`apply`](Self::apply) raises, plus
+    /// [`LibsqlError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
+    /// the lowest-landing row when it opens or closes at or below that mark.
+    pub async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, LibsqlError> {
+        self.apply_landing(cs, Landing::AboveHighWater, None).await
+    }
+
+    /// Backs [`hylla_storage::Storage::apply_forward_at_epoch`]:
+    /// [`apply_forward`](Self::apply_forward), refused unless the batch
+    /// scope's mutation epoch, read in the write transaction, is still
+    /// `expected_mutation_epoch`.
+    ///
+    /// # Errors
+    /// Every error [`apply_forward`](Self::apply_forward) raises, plus
+    /// [`LibsqlError::MutationEpochDrift`] when the epoch moved or the batch is
+    /// corpus-scoped, which keeps no epoch.
+    pub async fn apply_forward_at_epoch(
+        &self,
+        cs: ChangeSet,
+        expected_mutation_epoch: u64,
+    ) -> Result<ApplyReport, LibsqlError> {
+        self.apply_landing(cs, Landing::AboveHighWater, Some(expected_mutation_epoch))
+            .await
+    }
+
+    async fn apply_landing(
+        &self,
+        cs: ChangeSet,
+        landing: Landing,
+        expected_mutation_epoch: Option<u64>,
+    ) -> Result<ApplyReport, LibsqlError> {
         let batch_version = prevalidate_apply_batch(&cs)?;
         let _write_guard = self.lock_write().await;
         let tx = self
@@ -135,6 +176,23 @@ impl LibsqlStorage {
         };
         if let Some(artifact) = artifact {
             reject_applied_checkpoint(&tx, artifact, "apply").await?;
+        }
+        if let Some(expected) = expected_mutation_epoch {
+            let actual = match artifact {
+                Some(artifact) => Some(mutation_epoch_in_transaction(&tx, artifact).await?),
+                None => None,
+            };
+            if actual != Some(expected) {
+                return Err(LibsqlError::MutationEpochDrift {
+                    scope: cs.scope.clone(),
+                    expected,
+                    actual,
+                });
+            }
+        }
+        if landing == Landing::AboveHighWater {
+            let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+            reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs).await?;
         }
         let report = write_prevalidated_batch(&tx, &cs, batch_version).await?;
         if let Some(artifact) = artifact {
@@ -225,7 +283,26 @@ impl LibsqlStorage {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, LibsqlError> {
-        self.apply_cas_with_summary_vector(cs, expect, None).await
+        self.apply_cas_with_summary_vector(cs, expect, None, Landing::Anywhere)
+            .await
+    }
+
+    /// Backs [`hylla_storage::Storage::apply_cas_forward`]:
+    /// [`apply_cas`](Self::apply_cas), with the scope's high-water mark read
+    /// again inside the write transaction, before the batch lands.
+    ///
+    /// # Errors
+    /// Every error [`apply_cas`](Self::apply_cas) raises, plus
+    /// [`LibsqlError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
+    /// the gated node when a row the batch writes opens or closes at or below
+    /// that mark.
+    pub async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, LibsqlError> {
+        self.apply_cas_with_summary_vector(cs, expect, None, Landing::AboveHighWater)
+            .await
     }
 
     /// [`CasIntent::EnrichmentSubmit`] plus the summary's own vector, in ONE
@@ -273,7 +350,7 @@ impl LibsqlStorage {
         // write, so an undeclared corpus refuses instead of half-landing.
         self.prevalidate_embedding_outcomes(std::slice::from_ref(&write))
             .await?;
-        self.apply_cas_with_summary_vector(cs, expect, Some(write))
+        self.apply_cas_with_summary_vector(cs, expect, Some(write), Landing::Anywhere)
             .await
     }
 
@@ -503,6 +580,7 @@ impl LibsqlStorage {
         cs: ChangeSet,
         expect: CasExpectation,
         summary_vector: Option<EmbeddingWrite>,
+        landing: Landing,
     ) -> Result<ApplyReport, LibsqlError> {
         let batch_version = validate_batch(&cs)?;
 
@@ -676,6 +754,10 @@ impl LibsqlStorage {
             )?;
         }
 
+        if let CasIntent::Retire { anchors } = &expect.intent {
+            validate_retire_batch(&cs, &expect.node_id, anchors)?;
+        }
+
         // AF7(c): the Structural GDD arm allows working-band NODES (the legit edit
         // path) but ONLY at session-band + artifact scope (W11-5c ruling 1, below);
         // a working-band EDGE has no business ARRIVING in an `apply_cas` BATCH —
@@ -721,7 +803,13 @@ impl LibsqlStorage {
         // Every step of an attempt, BEGIN and COMMIT included, is inside the
         // retry: a lock failure anywhere leaves the attempt's outcome unknown.
         crate::contention::with_lock_retry(self.write_contention().as_ref(), || {
-            self.apply_cas_attempt(&cs, &expect, batch_version, summary_vector.as_ref())
+            self.apply_cas_attempt(
+                &cs,
+                &expect,
+                batch_version,
+                summary_vector.as_ref(),
+                landing,
+            )
         })
         .await
     }
@@ -739,6 +827,7 @@ impl LibsqlStorage {
         expect: &CasExpectation,
         batch_version: Option<Snapshot>,
         summary_vector: Option<&EmbeddingWrite>,
+        landing: Landing,
     ) -> Result<ApplyReport, LibsqlError> {
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
@@ -765,6 +854,13 @@ impl LibsqlStorage {
             &cs_attempt.edges,
         )
         .await?;
+
+        // After the anchors, so a lost race on the rows themselves reports as
+        // the drift it is; before the batch, so the mark is what every other
+        // writer committed and nothing of ours.
+        if landing == Landing::AboveHighWater {
+            reject_stale_landing(&tx, scope_kind, artifact_id, branch, cs).await?;
+        }
 
         // W11-5c ruling 1 (session-band arm): a Structural working-band NODE
         // mint MUST land at the artifact SESSION BAND (`max(head, 1)`, read
@@ -844,6 +940,13 @@ impl LibsqlStorage {
             true,
         )
         .await?;
+
+        // After the batch, never before: its own closes are what clear the
+        // edges it retires, and an edge committed since the caller read is
+        // what this exists to catch.
+        if let CasIntent::Retire { anchors } = &expect.intent {
+            reject_dangling_edges(&tx, scope_kind, artifact_id, branch, anchors.keys()).await?;
+        }
 
         // After the submit, never before: the facet's own gate demands an
         // accepted non-empty summary on the open row, and this intent is what
@@ -1042,19 +1145,19 @@ fn reject_working_frontier(
 
 /// Rejects a [`ChangeSet`] (the GENERAL, non-GDD write unit) whose any
 /// node/edge `version_start` OR `version_end` lands in a GDD working band — the
-/// systemic guard that closes the raw-`+1` mint class (F1): such a row is
-/// exactly what the next ingest's `reconcile_working_band` mutates, so
-/// accepting it is silent data loss. Working-band writes are legitimate ONLY
+/// systemic guard that closes the raw-`+1` mint class (F1): such a row reads
+/// as an open edit session, which blocks every later ingest and which an
+/// abandon deletes, so accepting it is data loss. Working-band writes are legitimate ONLY
 /// through `advance_working`/`promote_working` (the GDD leg), never `apply`.
 /// Checked BEFORE any write, so a rejection guarantees zero writes.
 ///
 /// Both window ends are scanned (K1, runtime-proven probe5): a committed
 /// `version_start` closed INTO the working band (`version_end % SCALE != 0`) is
-/// NOT the row `reconcile_working_band` deletes — it is the row reconcile
+/// NOT the row a working-band sweep deletes — it is the row the sweep
 /// RESURRECTS (`UPDATE ... SET version_end = NULL`, [`crate::reconcile`]). A
 /// `VeracityWrite` batch carrying an unnamed sibling closed at a working-band
-/// `version_end` thus passed the old `version_start`-only scan (`Ok`), then the
-/// next ingest re-opened the closed window — a phantom resurrection the CAS
+/// `version_end` thus passed the old `version_start`-only scan (`Ok`), then an
+/// abandon re-opened the closed window — a phantom resurrection the CAS
 /// exists to forbid. Scanning `version_end` too rejects it LOUD, zero writes.
 ///
 /// Applied to `apply_cas` ONLY under [`CasIntent::VeracityWrite`] (a committed
@@ -1144,8 +1247,8 @@ fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), LibsqlError> {
 ///   at a working end the sweep can reopen; the committed start subverts that).
 /// - `sol_d` RESURRECTION: the same-PK `ON CONFLICT (…, version_start) DO UPDATE
 ///   SET version_end` upsert lets a caller row REWRITE a CLOSED committed deletion's
-///   `version_end` into the working band → later-truth EVIDENCE DESTROYED → the
-///   next [`crate::reconcile::reconcile_working_band`] resurrects the
+///   `version_end` into the working band → later-truth EVIDENCE DESTROYED → a
+///   later working-band sweep or abandon resurrects the
 ///   committed-deleted identity (the guard defeated by evidence destruction, not
 ///   predicate bypass).
 ///
@@ -2680,7 +2783,8 @@ async fn graft_open_carryforward(
                             CAST(name AS BLOB) AS name,
                             locator_json,
                             CAST(content AS BLOB) AS content,
-                            veracity, embedding_rejected, external_calls_json
+                            veracity, embedding_rejected, external_calls_json,
+                            split_label_json, structural_only
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
@@ -2696,6 +2800,8 @@ async fn graft_open_carryforward(
                 .map(serde_json::from_str)
                 .transpose()?
                 .unwrap_or_default();
+            node.core.split_label = crate::reads::split_label_from(row.get(7)?)?;
+            node.core.structural_only = crate::reads::structural_only_from(row.get(8)?)?;
             // `kind`/`name` are NOT NULL in the schema, so a NULL here is
             // corruption rather than an absent value.
             node.core.kind = crate::text::blob_text(&row, 0, "kind")?
@@ -2731,12 +2837,13 @@ async fn graft_open_carryforward(
             CasIntent::InitializeContent { .. }
             | CasIntent::Structural { .. }
             | CasIntent::ConceptMutation { .. }
-            | CasIntent::EnrichmentSubmit { .. } => false,
+            | CasIntent::EnrichmentSubmit { .. }
+            | CasIntent::Retire { .. } => false,
         };
 
         let mut rows = tx
             .query(
-                "SELECT enrichment_json, veracity, embedding_rejected FROM nodes
+                "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                    AND version_end IS NULL",
                 (scope_kind, artifact_id, branch, node.core.id.as_str()),
@@ -2745,6 +2852,9 @@ async fn graft_open_carryforward(
         let Some(row) = rows.next().await? else {
             continue;
         };
+        // No CAS write embeds content, so a node a structural-only ingest wrote
+        // stays labelled through every edit of it.
+        node.core.structural_only |= crate::reads::structural_only_from(row.get(3)?)?;
         let enrichment_json: Option<String> = row.get(0)?;
         node.enrichment = enrichment_json
             .as_deref()
@@ -2875,6 +2985,24 @@ async fn gate_initialize_content(
         // place. Absence of the node proves nothing about its edges.
         if !batch_edges.is_empty() {
             reject_existing_edges_from(tx, scope_kind, artifact_id, branch, node_id).await?;
+        }
+        // Read here, under the write lock, because the caller's own read of a
+        // link target proves nothing once another writer can close it first.
+        for edge in batch_edges.iter().filter(|edge| edge.to != *node_id) {
+            if open_row_version_start(tx, scope_kind, artifact_id, branch, &edge.to)
+                .await?
+                .is_none()
+            {
+                return Err(LibsqlError::CasDrift {
+                    id: edge.to.clone(),
+                    cause: CasDriftCause::TargetAbsent,
+                    detail: format!(
+                        "InitializeContent edge {} -> {} targets a node with no open row",
+                        node_id.as_str(),
+                        edge.to.as_str()
+                    ),
+                });
+            }
         }
         return Ok(());
     }
@@ -3151,7 +3279,7 @@ async fn cas_gate(
             // (1) TARGET: exactly one committed open row (open_cas_row raises
             //     CasDrift for missing OR duplicate), never a live working row —
             //     an in-place enrichment write onto a GDD working overlay would
-            //     be swept by the next `reconcile_working_band`.
+            //     be lost when the session is abandoned.
             let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id).await?;
             reject_working_clobber(
                 expect.node_id.as_str(),
@@ -3293,7 +3421,215 @@ async fn cas_gate(
             }
             Ok(())
         }
+        CasIntent::Retire { anchors } => {
+            for (id, anchor) in anchors {
+                let row = open_cas_row(tx, scope_kind, artifact_id, branch, id).await?;
+                reject_working_clobber(
+                    id.as_str(),
+                    row.version_start,
+                    WindowBound::Start,
+                    "retire",
+                    ClobberRemedy::Ingest,
+                )?;
+                if row.version_start != anchor.expected_version_start.value() {
+                    return Err(LibsqlError::CasDrift {
+                        id: id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
+                        detail: format!(
+                            "version_start expected {} but open row is {} (written since it was read)",
+                            anchor.expected_version_start.value(),
+                            row.version_start
+                        ),
+                    });
+                }
+                let open_hash = row.content_fingerprint()?;
+                if open_hash != anchor.expected_content_hash {
+                    return Err(LibsqlError::CasDrift {
+                        id: id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
+                        detail: format!(
+                            "content_hash expected {} but open row is {} (rewritten in place since it was read)",
+                            anchor.expected_content_hash.as_str(),
+                            open_hash.as_str()
+                        ),
+                    });
+                }
+            }
+            Ok(())
+        }
     }
+}
+
+/// Refuses a [`CasIntent::Retire`] write that would leave an open edge naming
+/// a node it closed. Runs after the batch lands inside the same transaction,
+/// so it sees both the batch's own closes and any edge another writer
+/// committed after the caller read.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] (`AnchorDrift`) naming the retired node and the
+/// edge still open on it; [`LibsqlError::Backend`] on a libsql failure.
+async fn reject_dangling_edges<'a>(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    retired: impl IntoIterator<Item = &'a NodeId>,
+) -> Result<(), LibsqlError> {
+    for id in retired {
+        let mut rows = tx
+            .query(
+                "SELECT from_id, to_id, relation_kind FROM edges
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND version_end IS NULL AND (from_id = ?4 OR to_id = ?4)
+                 LIMIT 1",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await?;
+        if let Some(row) = rows.next().await? {
+            let from: String = row.get(0)?;
+            let to: String = row.get(1)?;
+            let relation: String = row.get(2)?;
+            return Err(LibsqlError::CasDrift {
+                id: id.clone(),
+                cause: CasDriftCause::AnchorDrift,
+                detail: format!(
+                    "retiring {} would leave the open edge {from} -> {to} relation={} naming it",
+                    id.as_str(),
+                    if relation.is_empty() {
+                        "<none>"
+                    } else {
+                        relation.as_str()
+                    }
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Where a CAS batch may land relative to what its scope already recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Landing {
+    /// Wherever the intent's own gate admits.
+    Anywhere,
+    /// Strictly above the scope's high-water mark as the write transaction
+    /// reads it: [`LibsqlStorage::apply_cas_forward`].
+    AboveHighWater,
+}
+
+/// Refuses a forward batch any of whose rows opens or closes at or below the
+/// scope's high-water mark, read in `tx` before the batch lands. The row's
+/// landing is its close when it carries one, else its open: a close carries
+/// the window it ends, which was recorded long ago.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] (`StaleSnapshot`) naming the lowest-landing row
+/// (an edge by its source), or [`LibsqlError::Backend`] on a libsql failure.
+async fn reject_stale_landing(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    cs: &ChangeSet,
+) -> Result<(), LibsqlError> {
+    let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch).await?;
+    let landing = |window: SnapshotWindow| window.version_end.unwrap_or(window.version_start);
+    let lowest = cs
+        .nodes
+        .iter()
+        .map(|node| (landing(node.version), &node.core.id))
+        .chain(
+            cs.edges
+                .iter()
+                .map(|edge| (landing(edge.version), &edge.from)),
+        )
+        .min_by_key(|(at, _)| *at);
+    match lowest {
+        Some((at, id)) if at <= high => Err(LibsqlError::CasDrift {
+            id: id.clone(),
+            cause: CasDriftCause::StaleSnapshot,
+            detail: format!(
+                "the batch lands at {} but its scope already recorded {}",
+                at.value(),
+                high.value()
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Checks a [`CasIntent::Retire`] batch's shape before any transaction opens:
+/// it closes exactly its anchored nodes at their anchored windows, and every
+/// edge it carries is a close touching one of them.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] (`MalformedIntent`) naming the first offence, or
+/// [`LibsqlError::WorkingBandApply`] for a working-band snapshot.
+fn validate_retire_batch(
+    cs: &ChangeSet,
+    gated: &NodeId,
+    anchors: &BTreeMap<NodeId, hylla_storage::RetireAnchor>,
+) -> Result<(), LibsqlError> {
+    let malformed = |id: &NodeId, detail: String| LibsqlError::CasDrift {
+        id: id.clone(),
+        cause: CasDriftCause::MalformedIntent,
+        detail,
+    };
+    if !anchors.contains_key(gated) {
+        return Err(malformed(
+            gated,
+            "Retire anchors map omits the gated node_id".to_string(),
+        ));
+    }
+    if !cs.evict_file_paths.is_empty() {
+        return Err(malformed(
+            gated,
+            "Retire batch carries evict_file_paths".to_string(),
+        ));
+    }
+    reject_working_band(cs)?;
+    for node in &cs.nodes {
+        let Some(anchor) = anchors.get(&node.core.id) else {
+            return Err(malformed(
+                &node.core.id,
+                "Retire batch carries a node it does not anchor".to_string(),
+            ));
+        };
+        if node.version.version_end.is_none()
+            || node.version.version_start != anchor.expected_version_start
+        {
+            return Err(malformed(
+                &node.core.id,
+                "Retire node row must close the anchored window".to_string(),
+            ));
+        }
+    }
+    // Duplicate identities are refused before this runs, so equal counts
+    // with every row anchored means every anchor has its row.
+    if cs.nodes.len() != anchors.len() {
+        let missing = anchors
+            .keys()
+            .find(|id| !cs.nodes.iter().any(|n| &n.core.id == *id))
+            .unwrap_or(gated);
+        return Err(malformed(
+            missing,
+            "Retire batch omits an anchored node's close".to_string(),
+        ));
+    }
+    if let Some(edge) = cs.edges.iter().find(|edge| {
+        edge.version.version_end.is_none()
+            || !(anchors.contains_key(&edge.from) || anchors.contains_key(&edge.to))
+    }) {
+        return Err(malformed(
+            gated,
+            format!(
+                "Retire edge {} -> {} must be a close touching an anchored node",
+                edge.from.as_str(),
+                edge.to.as_str()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Exact source-id inventory of live corpus `depends_on/alias-of` edges
@@ -3941,14 +4277,16 @@ async fn apply_node(
     // DEFAULT) so a re-embed that clears it overwrites a prior `1`.
     let embedding_rejected = i64::from(node.core.embedding_rejected);
     let external_calls_json = crate::reads::external_calls_json(&node.core.external_calls)?;
+    let split_label_json = crate::reads::split_label_json(node.core.split_label.as_ref())?;
+    let structural_only = i64::from(node.core.structural_only);
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
-             embedding_rejected, external_calls_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             embedding_rejected, external_calls_json, split_label_json, structural_only)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -3962,7 +4300,9 @@ async fn apply_node(
             content = excluded.content,
             veracity = excluded.veracity,
             embedding_rejected = excluded.embedding_rejected,
-            external_calls_json = excluded.external_calls_json",
+            external_calls_json = excluded.external_calls_json,
+            split_label_json = excluded.split_label_json,
+            structural_only = excluded.structural_only",
         // `libsql::params!`, not a tuple: libsql's `IntoParams` tuple impls
         // stop at 16 and this binds more.
         libsql::params![
@@ -3984,6 +4324,8 @@ async fn apply_node(
             veracity,
             embedding_rejected,
             external_calls_json,
+            split_label_json,
+            structural_only,
         ],
     )
     .await?;
@@ -4404,6 +4746,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -5033,6 +5377,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: Some(Enrichment {
@@ -5174,6 +5520,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -5213,6 +5561,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -5438,6 +5788,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -5478,6 +5830,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -5498,6 +5852,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version,
             enrichment: None,
@@ -7505,6 +7861,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -8373,6 +8731,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
@@ -8470,6 +8830,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
@@ -9337,5 +9699,51 @@ mod tests {
             head.core.embedding_rejected,
             "the concurrent embed-reject write survives the submit's stale read"
         );
+    }
+
+    /// A summary submit never drops a node's `plain-text` label (DL-386
+    /// item 2): the label is the stored row's, whatever the submitter's
+    /// payload carries.
+    #[tokio::test]
+    async fn enrichment_submit_keeps_the_stored_split_label() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let committed = Snapshot::committed(1).unwrap().value();
+        let (mut parent, child, edge) = enrichment_seed(committed);
+        let label = hylla_model::SplitLabel {
+            label: "plain-text".into(),
+            splitter_version: 1,
+            size_chars: 40,
+        };
+        parent.core.split_label = Some(label.clone());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge],
+            })
+            .await
+            .expect("seed a labelled parent, its child and the contains edge");
+
+        let mut unlabelled = parent.clone();
+        unlabelled.core.split_label = None;
+        storage
+            .apply_cas(
+                enrichment_submit_cs(&unlabelled, submit_enrichment(1, "grounded summary")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect("the submit lands");
+
+        let head = storage
+            .get_node(&scope, &parent.core.id)
+            .await
+            .expect("HEAD after submit");
+        assert_eq!(
+            head.enrichment.expect("submitted enrichment").summary,
+            "grounded summary"
+        );
+        assert_eq!(head.core.split_label, Some(label), "the label survives");
     }
 }

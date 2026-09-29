@@ -822,3 +822,172 @@ async fn a_type_that_does_not_cover_a_walked_format_refuses_naming_files() {
         assert_nothing_written(&w, &format!("github.com/hylla-io/{artifact}"), artifact).await;
     }
 }
+
+/// Declares `splitter` at `chars` on the `code` type, keeping the rest.
+async fn declare_code_split(w: &World, splitter: hylla_model::Splitter, chars: usize) {
+    let db = settings(&w.data_dir).await;
+    let code = ProfileName::parse("code").expect("type");
+    let row = db.artifact_type_get(&code).await.expect("code");
+    db.artifact_type_update(
+        &code,
+        &row.description,
+        &row.covers,
+        hylla_model::TypeSplit {
+            splitter,
+            max_chars: std::num::NonZeroUsize::new(chars).expect("positive"),
+        },
+    )
+    .await
+    .expect("declare the split");
+}
+
+/// The type and the ingest are checked together (DL-395 item 3): every host
+/// resolves the shipped 4000-char split, the `code` type declares 1200, and
+/// each refuses naming both sizes before any write. Declared at 4000, the
+/// same call publishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_size_the_type_does_not_declare_refuses_on_every_host() {
+    let w = world(&[("README.md", "# Notes\n\nIntro.\n")]).await;
+    declare_code_split(&w, hylla_model::Splitter::Paragraphs, 1200).await;
+    let refused = |host: &str, text: &str| {
+        for part in [
+            "\"code\"",
+            "paragraphs at 1200 chars",
+            "split at 4000 chars",
+            "split_max_chars",
+            "Nothing was ingested",
+        ] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/split-cli"));
+    assert!(!ok);
+    refused("cli", &stderr);
+    let json: Value = serde_json::from_str(&stdout).expect("--json failure");
+    assert_eq!(json["error"]["type"], "type_split_mismatch", "{json}");
+    let response = mcp(&w, &Call::code("github.com/hylla-io/split-mcp"));
+    refused("mcp", &mcp_refusal(&response));
+    assert_eq!(response["error"]["data"]["type"], "type_split_mismatch");
+    let error = fe(&w, &Call::code("github.com/hylla-io/split-fe"))
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, FeError::TypeSplitMismatch(_)), "{error:?}");
+    refused("fe", &error.to_string());
+    for artifact in ["split-cli", "split-mcp", "split-fe"] {
+        assert_nothing_written(&w, &format!("github.com/hylla-io/{artifact}"), artifact).await;
+    }
+
+    declare_code_split(&w, hylla_model::Splitter::Paragraphs, 4000).await;
+    let (ok, _, stderr) = cli(&w, &Call::code("github.com/hylla-io/split-cli"));
+    assert!(ok, "the type's own size publishes: {stderr}");
+    assert_eq!(
+        node_files(&w, "github.com/hylla-io/split-cli").await,
+        ["README.md"]
+    );
+}
+
+/// A user's own type an earlier release wrote, with no split declared, refuses
+/// on every host naming the type and the two fields to declare. A SHIPPED type
+/// in that state takes this release's split on the next open instead, so only
+/// a user's type can reach an ingest without one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_type_with_no_declared_split_refuses_on_every_host() {
+    let w = world(&[("README.md", "# Notes\n\nIntro.\n")]).await;
+    let db = settings(&w.data_dir).await;
+    let notes = ProfileName::parse("notes").expect("type");
+    db.artifact_type_create(
+        &notes,
+        &hylla_settings::Description::parse("Markdown notes.").expect("description"),
+        &["markdown".into()],
+        hylla_model::TypeSplit {
+            splitter: hylla_model::Splitter::Lines,
+            max_chars: std::num::NonZeroUsize::new(4000).expect("positive"),
+        },
+    )
+    .await
+    .expect("the user's type");
+    let default = ProfileName::parse("default").expect("set");
+    let mut served = db.prompt_group_types(&default).await.expect("served");
+    served.push(notes);
+    db.prompt_group_types_set(&default, &served)
+        .await
+        .expect("default serves notes");
+    libsql::Builder::new_local(w.data_dir.join("settings.db").as_std_path())
+        .build()
+        .await
+        .expect("open settings.db")
+        .connect()
+        .expect("connect")
+        .execute(
+            "UPDATE artifact_types SET splitter = NULL, split_max_chars = NULL
+             WHERE name = 'notes'",
+            (),
+        )
+        .await
+        .expect("a row an earlier release left");
+    let call = |artifact| Call {
+        artifact_type: "notes",
+        ..Call::code(artifact)
+    };
+    let refused = |host: &str, text: &str| {
+        for part in ["\"notes\"", "declares no splitter", "split_max_chars"] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+    let (ok, _, stderr) = cli(&w, &call("github.com/hylla-io/nosplit-cli"));
+    assert!(!ok, "{stderr}");
+    refused("cli", &stderr);
+    refused(
+        "mcp",
+        &mcp_refusal(&mcp(&w, &call("github.com/hylla-io/nosplit-mcp"))),
+    );
+    let error = fe(&w, &call("github.com/hylla-io/nosplit-fe"))
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, FeError::PromptProfile(_)), "{error:?}");
+    refused("fe", &error.to_string());
+    for artifact in ["nosplit-cli", "nosplit-mcp", "nosplit-fe"] {
+        assert_nothing_written(&w, &format!("github.com/hylla-io/{artifact}"), artifact).await;
+    }
+}
+
+/// `.jsonl` routes by default, with no opt-in, so a line that is not one JSON
+/// value reaches every host. It is the caller's to fix (the file, or the
+/// ignore list), exactly like an unparseable file: MCP must answer -32602 and
+/// the FE must not report it as a storage fault, which the desktop shows as a
+/// 500 that sends the user to file a bug.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_jsonl_line_is_the_callers_refusal_on_every_host() {
+    let w = world(&[
+        ("README.md", "# Rows\n\nData.\n"),
+        ("rows.jsonl", "{\"a\":1}\n{\"b\":\n"),
+    ])
+    .await;
+    let refused = |host: &str, text: &str| {
+        for part in ["rows.jsonl line 2", "Nothing was ingested", "ignore list"] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/jsonl-cli"));
+    assert!(!ok, "the CLI ingested a broken .jsonl: {stdout}");
+    refused("cli", &stderr);
+    assert_nothing_written(&w, "github.com/hylla-io/jsonl-cli", "cli").await;
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/jsonl-fe"))
+        .await
+        .expect_err("the FE ingested a broken .jsonl");
+    refused("fe", &error.to_string());
+    assert_nothing_written(&w, "github.com/hylla-io/jsonl-fe", "fe").await;
+    let fe_is_storage = matches!(error, FeError::Storage(_));
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/jsonl-mcp"));
+    assert_nothing_written(&w, "github.com/hylla-io/jsonl-mcp", "mcp").await;
+    let mcp_code = response["error"]["code"].clone();
+
+    assert!(
+        !fe_is_storage && mcp_code == -32602,
+        "a broken .jsonl line is the caller's to fix: FE reported a storage fault = {fe_is_storage} ({error:?}); MCP code = {mcp_code} (want -32602): {response}"
+    );
+    refused("mcp", &mcp_refusal(&response));
+}

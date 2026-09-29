@@ -6,23 +6,58 @@
       "covers": [
         "go", "typescript", "tsx", "javascript", "python", "rust", "java", "c", "cpp",
         "csharp", "ruby", "json", "html", "css", "yaml", "toml", "xml", "makefile", "bash",
-        "markdown", "dockerfile", "github-actions", "lockfile"
+        "markdown", "dockerfile", "github-actions", "lockfile", "dotenv", "jsonl"
+      ],
+      "splitter": "lines",
+      "split_max_chars": 4000,
+      "previously_shipped": [
+        {
+          "description": "A code repository: its languages, plus the config, docs and build files beside them.",
+          "covers": [
+            "go", "typescript", "tsx", "javascript", "python", "rust", "java", "c", "cpp",
+            "csharp", "ruby", "json", "html", "css", "yaml", "toml", "xml", "makefile", "bash",
+            "markdown", "dockerfile", "github-actions", "lockfile"
+          ]
+        },
+        {
+          "description": "A code repository: its languages, plus the config, docs and build files beside them.",
+          "covers": [
+            "go", "typescript", "tsx", "javascript", "python", "rust", "java", "c", "cpp",
+            "csharp", "ruby", "json", "html", "css", "yaml", "toml", "xml", "makefile", "bash",
+            "markdown", "dockerfile", "github-actions", "lockfile", "dotenv", "jsonl"
+          ]
+        }
       ]
     },
     {
       "name": "docs",
       "description": "Notes and documents written in Markdown.",
-      "covers": ["markdown"]
+      "covers": ["markdown"],
+      "splitter": "lines",
+      "split_max_chars": 4000,
+      "previously_shipped": [
+        { "description": "Notes and documents written in Markdown.", "covers": ["markdown"] }
+      ]
     },
     {
       "name": "paper",
       "description": "Research papers as PDF.",
-      "covers": ["pdf"]
+      "covers": ["pdf"],
+      "splitter": "lines",
+      "split_max_chars": 4000,
+      "previously_shipped": [
+        { "description": "Research papers as PDF.", "covers": ["pdf"] }
+      ]
     },
     {
       "name": "ebook",
       "description": "Books as EPUB.",
-      "covers": ["epub"]
+      "covers": ["epub"],
+      "splitter": "lines",
+      "split_max_chars": 4000,
+      "previously_shipped": [
+        { "description": "Books as EPUB.", "covers": ["epub"] }
+      ]
     }
   ],
   "served": [

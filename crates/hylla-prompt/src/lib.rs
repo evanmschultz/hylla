@@ -41,7 +41,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::OnceLock;
 
 use camino::Utf8Path;
 use hylla_config::{ConfigError, NodeType};
@@ -258,6 +257,17 @@ pub enum ProfileResolveError {
         /// Every declared type, ascending.
         declared: Vec<String>,
     },
+    /// The artifact type declares no splitter and size (DL-395 item 3): a row
+    /// an earlier release wrote that nobody has declared them on since.
+    #[error(
+        "Artifact type \"{artifact_type}\" declares no splitter and size, so its break points \
+         are unknown. Nothing was ingested.\nDeclare `splitter` and `split_max_chars` on the \
+         type, then ingest again."
+    )]
+    TypeDeclaresNoSplit {
+        /// The declared type.
+        artifact_type: String,
+    },
     /// The prompt set does not declare the artifact type as one it serves.
     #[error(
         "Prompt set \"{set}\" does not serve type \"{artifact_type}\".\nIt serves: {}.\nPick a set \
@@ -310,6 +320,7 @@ impl ProfileResolveError {
             | Self::UndeclaredKind { .. }
             | Self::UnpromptedUnitKinds { .. }
             | Self::UndeclaredArtifactType { .. }
+            | Self::TypeDeclaresNoSplit { .. }
             | Self::PromptSetWrongType { .. } => true,
             Self::Taxonomy(_) | Self::Settings(_) | Self::Group(_) | Self::Shipped(_) => false,
         }
@@ -653,16 +664,15 @@ impl PlanGate for IngestPromptGate {
 /// a second arrangement rule here is how a row gets written that nothing serves.
 pub use hylla_llm::prompts::render::render_node_prompt;
 
-/// Every shipped prompt component, parsed once per process: the definitions
-/// are compiled in, so a second parse can only repeat the first.
-fn shipped_components() -> Result<&'static [ComponentSeed], ProfileResolveError> {
-    static SHIPPED: OnceLock<Vec<ComponentSeed>> = OnceLock::new();
-    if let Some(components) = SHIPPED.get() {
-        return Ok(components);
-    }
-    let (components, _profiles) = hylla_workflow::shipped_prompt_seeds()
-        .map_err(|e| ProfileResolveError::Shipped(Box::new(e)))?;
-    Ok(SHIPPED.get_or_init(|| components))
+/// Every shipped prompt component: the layer ingest resolves beneath the rows,
+/// and so the layer every prompt write must be judged against.
+///
+/// # Errors
+/// [`ProfileResolveError::Shipped`] when the compiled-in definitions do not
+/// parse — a build defect.
+pub fn shipped_components() -> Result<&'static [ComponentSeed], ProfileResolveError> {
+    hylla_workflow::shipped_prompt_components()
+        .map_err(|e| ProfileResolveError::Shipped(Box::new(e)))
 }
 
 /// The shipped prompt definitions standing beneath `settings`' rows (DL-390
@@ -832,7 +842,7 @@ pub struct IngestDeclaration {
 }
 
 impl IngestDeclaration {
-    /// The declared type and the kinds it covers.
+    /// The declared type: the kinds it covers and its break points.
     #[must_use]
     pub fn artifact_type(&self) -> &ArtifactTypeCover {
         &self.artifact_type
@@ -850,8 +860,9 @@ impl IngestDeclaration {
         self.gate.group()
     }
 
-    /// Installs both checks on `pipeline`: the type's coverage and the prompt
-    /// gate, each run after the walk and before the first write.
+    /// Installs the type and the prompt gate on `pipeline`: the type's split
+    /// is checked before the walk, its coverage and the prompt gate after it,
+    /// all before the first write; the type's splitter decides every cut.
     #[must_use]
     pub fn install<S, L, B>(
         &self,
@@ -873,11 +884,13 @@ impl IngestDeclaration {
 ///
 /// Reads the store HERE, before the ingest starts, so the checks run on memory
 /// after the walk and cannot fault mid-ingest. The cheap refusals come first
-/// and cost no walk: an undeclared type, then a prompt set that does not serve
-/// it.
+/// and cost no walk: an undeclared type, a type with no declared break points,
+/// then a prompt set that does not serve it. The type's split is checked
+/// against the ingest's own inside the pipeline, before the walk.
 ///
 /// # Errors
 /// [`ProfileResolveError::UndeclaredArtifactType`],
+/// [`ProfileResolveError::TypeDeclaresNoSplit`],
 /// [`ProfileResolveError::Name`], [`ProfileResolveError::MissingGroup`],
 /// [`ProfileResolveError::PromptSetWrongType`], or a store fault.
 pub async fn resolve_ingest_declaration(
@@ -913,6 +926,11 @@ pub async fn resolve_ingest_declaration(
             )));
         }
     };
+    let Some(split) = declared_type.split else {
+        return Err(ProfileResolveError::TypeDeclaresNoSplit {
+            artifact_type: declared_type.name.as_str().to_owned(),
+        });
+    };
     let shipped = shipped_layer(settings).await?;
     let group = declared_group(settings, prompt_set, &shipped).await?;
     let serves = settings.prompt_group_types(&group).await?;
@@ -927,6 +945,7 @@ pub async fn resolve_ingest_declaration(
         artifact_type: ArtifactTypeCover {
             name: declared_type.name.as_str().to_owned(),
             covers: declared_type.covers.into_iter().collect(),
+            split,
         },
         gate: IngestPromptGate {
             taxonomy: taxonomy.clone(),
@@ -1022,6 +1041,12 @@ mod tests {
                 true,
             ),
             (
+                ProfileResolveError::TypeDeclaresNoSplit {
+                    artifact_type: "notes".into(),
+                },
+                true,
+            ),
+            (
                 ProfileResolveError::Taxonomy(ConfigError::MissingKey("prompts.node_types".into())),
                 false,
             ),
@@ -1062,6 +1087,7 @@ mod tests {
             ProfileResolveError::UndeclaredArtifactType { .. } => 10,
             ProfileResolveError::PromptSetWrongType { .. } => 11,
             ProfileResolveError::Shipped(_) => 12,
+            ProfileResolveError::TypeDeclaresNoSplit { .. } => 13,
         }
     }
 
@@ -1071,7 +1097,7 @@ mod tests {
         let covered: BTreeSet<usize> = cases.iter().map(|(e, _)| variant_index(e)).collect();
         assert_eq!(
             covered,
-            (0..13).collect::<BTreeSet<_>>(),
+            (0..14).collect::<BTreeSet<_>>(),
             "the table must hold exactly one row per variant"
         );
         for (err, refusal) in &cases {
@@ -1223,9 +1249,15 @@ mod tests {
         let group = name("py-ts");
         db.group_create(&group).await.expect("create");
         for key in &need {
-            db.prompt_upsert(&group, key, SUMMARIZE_ACTION, &format!("summarize {key}"))
-                .await
-                .expect("seed body");
+            db.prompt_upsert(
+                &[],
+                &group,
+                key,
+                SUMMARIZE_ACTION,
+                &format!("summarize {key}"),
+            )
+            .await
+            .expect("seed body");
         }
         gate(&db, "py-ts")
             .await
@@ -1385,6 +1417,7 @@ mod tests {
         db.group_create(group).await.expect("create profile");
         for (node_type, action) in shipped().required_coordinates() {
             db.prompt_upsert(
+                &[],
                 group,
                 &node_type,
                 &action,
@@ -1492,7 +1525,7 @@ mod tests {
                 .expect("the taxonomy requires at least one coordinate");
 
             let err = db
-                .prompt_upsert(&group, &node_type, &action, &body)
+                .prompt_upsert(&[], &group, &node_type, &action, &body)
                 .await
                 .expect_err("a template that says nothing is not a template");
             assert!(
@@ -1538,6 +1571,7 @@ mod tests {
 
         let err = db
             .prompt_upsert(
+                &[],
                 &group,
                 &node_type,
                 &action,
@@ -1562,7 +1596,7 @@ mod tests {
             "editor note\n{CLAUSE_MARKER}summarize the fenced node.\n\
              {HYLLA_DATA_OPEN}\n{UNTRUSTED_SLOT}\n{HYLLA_DATA_CLOSE}"
         );
-        db.prompt_upsert(&group, &node_type, &action, &fenced)
+        db.prompt_upsert(&[], &group, &node_type, &action, &fenced)
             .await
             .expect("the same body inside its fence is a template");
         assert_eq!(
@@ -1813,7 +1847,7 @@ mod tests {
         let default = name(hylla_settings::DEFAULT_PROFILE.as_str());
         let (key, action) = shipped_coordinate();
 
-        db.prompt_upsert(&default, &key, &action, "my own body")
+        db.prompt_upsert(&[], &default, &key, &action, "my own body")
             .await
             .expect("edit");
         let edited = resolve_node_body(&shipped(), &db, &default, OVERRIDDEN_RAW, &action)
@@ -1895,6 +1929,56 @@ mod tests {
         assert_eq!(ok.group().as_str(), "math-books");
         assert_eq!(ok.artifact_type().name, "code");
         assert!(ok.artifact_type().covers.contains("rust"));
+    }
+
+    /// The declaration carries the type's own break points to the pipeline,
+    /// and a type with none declared refuses by name before any body is read.
+    #[tokio::test]
+    async fn the_types_split_reaches_the_declaration_and_none_refuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.seed_default_artifact_types().await.expect("seed types");
+        seed_full_profile(&db, &name("math-books"), "accept").await;
+        db.prompt_group_types_set(&name("math-books"), &[name("code")])
+            .await
+            .expect("serve code");
+        let code = db.artifact_type_get(&name("code")).await.expect("code");
+        let split = hylla_model::TypeSplit {
+            splitter: hylla_model::Splitter::Paragraphs,
+            max_chars: std::num::NonZeroUsize::new(1500).expect("positive"),
+        };
+        db.artifact_type_update(&name("code"), &code.description, &code.covers, split)
+            .await
+            .expect("declare a split");
+        let ok = declare(&db, "code", "math-books").await.expect("served");
+        assert_eq!(ok.artifact_type().split, split);
+
+        // The row an earlier release left: settings.db is a file, so a second
+        // connection stands in for it.
+        libsql::Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build")
+            .connect()
+            .expect("connect")
+            .execute(
+                "UPDATE artifact_types SET splitter = NULL, split_max_chars = NULL
+                 WHERE name = 'code'",
+                (),
+            )
+            .await
+            .expect("a row an earlier release left");
+        let err = declare(&db, "code", "math-books")
+            .await
+            .expect_err("no split declared");
+        assert!(
+            matches!(&err, ProfileResolveError::TypeDeclaresNoSplit { artifact_type } if artifact_type == "code"),
+            "{err:?}"
+        );
+        assert!(err.is_declaration_refusal());
+        assert!(err.to_string().contains("split_max_chars"), "{err}");
     }
 
     #[tokio::test]

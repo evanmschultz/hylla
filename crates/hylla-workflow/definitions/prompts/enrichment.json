@@ -169,6 +169,42 @@
   },
   {
     "group": "default",
+    "node_type": "plain-text.chunk",
+    "action": "summarize",
+    "template": "summarize this piece of a text file — it was cut at a fixed size, not at a boundary the author chose, so it may start or stop mid-thought. State what it says, grounded only in the fenced text, and do not guess at what lies outside it"
+  },
+  {
+    "group": "default",
+    "node_type": "plain-text.file",
+    "action": "summarize",
+    "template": "summarize this text file from the summaries of its pieces — state what it is for and what it covers, in order. The pieces were cut at a fixed size, so join a thought that runs across two of them rather than reporting it twice"
+  },
+  {
+    "group": "default",
+    "node_type": "jsonl.record",
+    "action": "summarize",
+    "template": "summarize this record — one JSON value from a line-per-record file. State what it describes and its notable fields and values, grounded only in the fenced JSON; invent no meaning for a field the record does not show"
+  },
+  {
+    "group": "default",
+    "node_type": "jsonl.file",
+    "action": "summarize",
+    "template": "summarize this JSON Lines file from its records' summaries — state what kind of record it holds, the fields they share, and what the collection is for. Do not restate individual records"
+  },
+  {
+    "group": "default",
+    "node_type": "dotenv.variable",
+    "action": "summarize",
+    "template": "summarize this environment variable from an env template — state what it configures, the kind of value it expects, and whether the template gives a default, grounded in the fenced assignment and the comment above it. It is a template: never treat an example value as a real secret"
+  },
+  {
+    "group": "default",
+    "node_type": "dotenv.file",
+    "action": "summarize",
+    "template": "summarize this env template from its variables' summaries — state what the project reads from its environment and how the variables group by purpose. Do not restate each variable"
+  },
+  {
+    "group": "default",
     "node_type": "book.chunk",
     "action": "summarize",
     "template": "summarize this book passage — capture the single point it makes and how it moves the surrounding argument or narrative along, grounded only in the fenced text"

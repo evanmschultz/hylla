@@ -379,7 +379,15 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_group_create",
-        summary: "Orch-only: creates one prompt component with a required description, or replaces an existing one's description.",
+        summary: "Orch-only: creates one prompt component with a required description. A name that already exists is refused.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_group_update",
+        summary: "Orch-only: changes the description of one existing prompt component.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -427,7 +435,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_artifact_type_create",
-        summary: "Orch-only: declares a new artifact type with a description and the languages and formats it covers.",
+        summary: "Orch-only: declares a new artifact type with a description, the languages and formats it covers, and its splitter and split size.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -435,7 +443,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_admin_artifact_type_update",
-        summary: "Orch-only: replaces one artifact type's description and what it covers.",
+        summary: "Orch-only: replaces one artifact type's description, what it covers, and its splitter and split size.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -595,7 +603,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -603,11 +611,10 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     // Board state writes. `Sm` like create: they take the card as a free
     // argument, so an agent's card-pinned serve reaches none of them, not even
-    // for its own card. Archive is the one way a card leaves the board; there
-    // is no delete.
+    // for its own card.
     ToolSpec {
         wire_name: "hylla_card_move",
-        summary: "Orch-only: moves a board card to a declared column. Refuses an undeclared column.",
+        summary: "Orch-only: moves a board card to a declared column. Refuses an undeclared column. Entering a column declared needs_human makes the card ask the developer, once while that question is open.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -638,11 +645,38 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_card_delete",
+        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread, and as drift when the card's version or thread is not the one the caller read.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_question_ask",
         summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Batches do each item's single-tool work under that tool's checks. The
+    // board batch carries board-state writes, so it is `Sm` like them; the card
+    // batch writes only onto the pinned card as the pinned agent, so it is `Wc`.
+    ToolSpec {
+        wire_name: "hylla_board_batch",
+        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_batch",
+        summary: "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
         planned: false,
     },
     ToolSpec {
@@ -731,6 +765,60 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Wm,
         planned: false,
     },
+    // The concept workflow: per-container extract and per-pair verdict feeds
+    // in the ready-feed shape a declared `for_each` step drives. The feeds and
+    // contexts are bounded READS; the
+    // verdict is a corpus metadata write funnelled through the same authority
+    // gate as `hylla_submit_concepts`. The refine crosses artifacts, so it is
+    // corpus-admin.
+    ToolSpec {
+        wire_name: "hylla_concept_extract_feed",
+        summary: "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary is in, and a container once only. claim bounds the count; items are not leased.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_extract_context",
+        summary: "Renders the concept-extract prompt for one container: the declared extract body, then the container's summary and its children's summaries fenced as untrusted data.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_verdict_ready",
+        summary: "Lists the analogy pairs the embeddings prefilter queued that still await a verdict, where the artifact expresses either concept, highest score first. claim bounds the count; items are not leased.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_verdict_context",
+        summary: "Renders the pairwise judge prompt for one queued analogy pair: the declared judge body with both concepts' grounded summaries fenced as untrusted data.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_submit_concept_verdict",
+        summary: "Records a judge's verdict on ONE queued analogy pair: analogous yes/no plus a 0-1 confidence. Kept as analogous-to only at or above the declared per-model threshold; anything else is recorded as a rejection. One verdict per pair.",
+        category: ToolCategory::Concept,
+        mutating: true,
+        authority: AuthorityClass::Wm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_refine",
+        summary: "Orch-only: merges, splits, repoints or prunes exact concept senses against the live registry, committing the corpus and every artifact scope it touches as ONE transaction or nothing.",
+        category: ToolCategory::Concept,
+        mutating: true,
+        authority: AuthorityClass::C,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_skill_run",
         summary: "Runs a named skill: a bounded graph pull plus its composed check-pack findings.",
@@ -757,9 +845,6 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     // The four §1.1.3-LOCKED Mode-2 `hylla_graph_edit_*` metadata legs are LIVE
     // (D3): each routes a `#[tool]` handler over the D3s working-band substrate.
-    // `hylla_shadow_delete` (below) is the only remaining SPEC-committed surface
-    // (§1.1.3, §6.7 shadow discriminator) kept `planned` — documented WITHOUT
-    // being callable (§1.1.26).
     ToolSpec {
         wire_name: "hylla_graph_edit_add_node",
         summary: "Mode-2 metadata: mints a working-band node (graph-only, no file leg).",
@@ -835,13 +920,16 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
+    // `hylla_shadow_delete` closes a whole branch, so it refuses any name
+    // outside the `shadow/` namespace, any branch an ingest recorded, and
+    // every bound spawn.
     ToolSpec {
         wire_name: "hylla_shadow_delete",
-        summary: "Discards a shadow workspace.",
+        summary: "Discards a shadow workspace: closes every open node and edge of a shadow/ branch at one new committed snapshot.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
-        planned: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_shadow_diff",
@@ -866,9 +954,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   ingested source. Ingest only trusted code. \
                   Every call names artifact_type and prompt_profile. A file Hylla cannot \
                   parse refuses the whole ingest before any write; leave it out with ignore. \
-                  Hylla does not check language project-config files such as tsconfig.json: \
-                  a malformed one neither fails this call nor appears in its result, and the \
-                  language server's own complaint about it is not relayed.",
+                  Mode structural writes NO embeddings and NO summaries: vector search \
+                  cannot find its nodes, and every node and the artifact say \
+                  structural_only: true. Hylla does not check language project-config files \
+                  such as tsconfig.json: a malformed one neither fails this call nor appears in \
+                  its result, and the language server's own complaint about it is not relayed.",
         category: ToolCategory::Ingest,
         mutating: true,
         authority: AuthorityClass::P,
@@ -1047,8 +1137,7 @@ mod tests {
     /// tool added without wiring the gate fails this LOUD (name/count mismatch),
     /// closing the silent-authority-bypass class the shadow legs slipped through.
     /// `hylla_shadow_diff` is WgS but NON-mutating (a read riding the shadow
-    /// identity), `hylla_shadow_delete` is `planned` (not callable) — both
-    /// correctly OUT of the gated write surface.
+    /// identity), so it is correctly OUT of the gated write surface.
     #[test]
     fn wgs_mutating_write_surface_is_exactly_the_authority_gated_set() {
         let gated: std::collections::BTreeSet<&str> = REGISTRY
@@ -1066,6 +1155,7 @@ mod tests {
             "hylla_gdd_abandon",
             "hylla_gdd_resume",
             "hylla_shadow_copy",
+            "hylla_shadow_delete",
             "hylla_shadow_merge",
         ]
         .into_iter()
@@ -1108,6 +1198,7 @@ mod tests {
             "hylla_admin_node_type_list",
             "hylla_admin_node_type_delete",
             "hylla_admin_group_create",
+            "hylla_admin_group_update",
             "hylla_admin_group_get",
             "hylla_admin_group_list",
             "hylla_admin_group_delete",
@@ -1134,7 +1225,9 @@ mod tests {
             "hylla_card_archive",
             "hylla_card_unarchive",
             "hylla_card_attach",
+            "hylla_card_delete",
             "hylla_question_ask",
+            "hylla_board_batch",
             "hylla_question_answer",
             "hylla_workflow_run",
             "hylla_workflow_resume",
@@ -1167,6 +1260,7 @@ mod tests {
             "hylla_submit_summary",
             "hylla_submit_concepts",
             "hylla_concept_extract_mark_done",
+            "hylla_submit_concept_verdict",
         ]
         .into_iter()
         .collect();
@@ -1186,10 +1280,14 @@ mod tests {
             .filter(|t| t.authority == AuthorityClass::Wc && !t.planned)
             .map(|t| t.wire_name)
             .collect();
-        let expected: std::collections::BTreeSet<&str> =
-            ["hylla_card_comment", "hylla_card_ask", "hylla_card_outcome"]
-                .into_iter()
-                .collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "hylla_card_comment",
+            "hylla_card_ask",
+            "hylla_card_outcome",
+            "hylla_card_batch",
+        ]
+        .into_iter()
+        .collect();
         assert_eq!(wc, expected, "Wc card-write surface drifted");
     }
 
@@ -1248,6 +1346,7 @@ mod tests {
             ("hylla_admin_node_type_list", Sm),
             ("hylla_admin_node_type_delete", Sm),
             ("hylla_admin_group_create", Sm),
+            ("hylla_admin_group_update", Sm),
             ("hylla_admin_group_get", Sm),
             ("hylla_admin_group_list", Sm),
             ("hylla_admin_group_delete", Sm),
@@ -1278,7 +1377,10 @@ mod tests {
             ("hylla_card_archive", Sm),
             ("hylla_card_unarchive", Sm),
             ("hylla_card_attach", Sm),
+            ("hylla_card_delete", Sm),
             ("hylla_question_ask", Sm),
+            ("hylla_board_batch", Sm),
+            ("hylla_card_batch", Wc),
             ("hylla_question_answer", Sm),
             ("hylla_workflow_run", Sm),
             ("hylla_workflow_resume", Sm),
@@ -1289,6 +1391,12 @@ mod tests {
             ("hylla_link_corpus", C),
             ("hylla_concept_extract_ready", R),
             ("hylla_concept_extract_mark_done", Wm),
+            ("hylla_concept_extract_feed", R),
+            ("hylla_concept_extract_context", R),
+            ("hylla_concept_verdict_ready", R),
+            ("hylla_concept_verdict_context", R),
+            ("hylla_submit_concept_verdict", Wm),
+            ("hylla_concept_refine", C),
             ("hylla_skill_run", R),
             ("hylla_skill_list", O),
             ("hylla_graph_edit", WgS),

@@ -1040,11 +1040,17 @@ mod tests {
     #[test]
     fn every_hidden_entry_and_library_in_the_home_folder_is_refused() {
         let dir = tempfile::tempdir().expect("dir");
-        let home = std::fs::canonicalize(dir.path()).expect("canonical").join("home");
+        let home = std::fs::canonicalize(dir.path())
+            .expect("canonical")
+            .join("home");
         // Judged by spelling first: with no home on disk to check by identity,
         // the refusal still names the rule, never a missing file.
-        let err = AttachmentFile::probe(&home.join(".aws").join("credentials"), None, &with_home(&home))
-            .unwrap_err();
+        let err = AttachmentFile::probe(
+            &home.join(".aws").join("credentials"),
+            None,
+            &with_home(&home),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("hidden file or folder"), "{err}");
         let policy = with_home(&home);
         let refused = [
@@ -1074,8 +1080,8 @@ mod tests {
             );
         }
         // A name that exists nowhere is refused as such, not as missing.
-        let err = AttachmentFile::probe(&home.join(".nowhere").join("x"), None, &policy)
-            .unwrap_err();
+        let err =
+            AttachmentFile::probe(&home.join(".nowhere").join("x"), None, &policy).unwrap_err();
         assert!(err.to_string().contains("hidden file or folder"), "{err}");
 
         #[cfg(unix)]
@@ -1115,7 +1121,9 @@ mod tests {
     #[test]
     fn the_read_and_the_open_refuse_a_hidden_home_entry_by_identity() {
         let dir = tempfile::tempdir().expect("dir");
-        let home = std::fs::canonicalize(dir.path()).expect("canonical").join("home");
+        let home = std::fs::canonicalize(dir.path())
+            .expect("canonical")
+            .join("home");
         let token = home.join(".config").join("token.txt");
         std::fs::create_dir_all(token.parent().expect("parent")).expect("dirs");
         std::fs::write(&token, "token=secret").expect("token");
@@ -1136,8 +1144,8 @@ mod tests {
         assert!(matches!(err, OpenError::Refused(_)), "{err:?}");
         #[cfg(target_os = "macos")]
         {
-            let firm = Path::new("/System/Volumes/Data")
-                .join(token.strip_prefix("/").expect("absolute"));
+            let firm =
+                Path::new("/System/Volumes/Data").join(token.strip_prefix("/").expect("absolute"));
             assert!(
                 ancestor_refusal(&firm, &ids).is_some(),
                 "{}",
@@ -1157,7 +1165,9 @@ mod tests {
             .expect("this host has a home folder");
         for inside in [
             home.join(".aws").join("hylla-never-a-real-credential"),
-            home.join(".config").join("gh").join("hylla-never-a-real-token"),
+            home.join(".config")
+                .join("gh")
+                .join("hylla-never-a-real-token"),
             home.join(".hylla-never-a-real-netrc"),
             home.join("Library").join("hylla-never-a-real-keychain"),
         ] {

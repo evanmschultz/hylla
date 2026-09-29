@@ -43,7 +43,7 @@ pub use hylla_work::Author;
 #[cfg(feature = "work-board")]
 pub use hylla_work::{
     AttachPolicy, AttachmentFile, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNode,
-    WorkNodeKind, plain_size,
+    WorkNodeKind, plain_size, probe_all,
 };
 /// Re-exported so a host opens `work.db` through the seam it already holds,
 /// never a second dep edge that could resolve the path differently.
@@ -54,13 +54,13 @@ pub use hylla_work::{WorkError, WorkGraph};
 pub use api::SettingsPromptGate;
 pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
 pub use dto::{
-    ArtifactSummary, ArtifactTypeChoice, CardAnswerOutcome, CardAnswerRequest,
-    DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView,
-    GraphViewQuery, IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest,
-    KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanRun, NodeDetail, PromptSetChoice, SearchRequest, UnservedLanguage,
-    VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
-    WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
+    ArtifactSummary, ArtifactTypeChoice, CardAnswerOutcome, CardAnswerRequest, CardDeleteOutcome,
+    CardDeleteRequest, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphExclusions,
+    GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest, IngestSummary,
+    IngestTypeDefaultRequest, KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry,
+    KanbanFreeCard, KanbanQuestion, KanbanRun, NodeDetail, PromptSetChoice, SearchRequest,
+    UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
+    WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

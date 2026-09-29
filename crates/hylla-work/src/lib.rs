@@ -16,11 +16,14 @@ use camino::Utf8Path;
 use futures::TryStreamExt;
 use hylla_config::{Cascade, ConfigError, DataDirs, resolve_storage_write_contention};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, ModelError, Node,
-    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+    ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, ModelError,
+    Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate,
+    SnapshotWindow,
 };
 use hylla_storage::traits::{InitializeContentExpected, VeracityAnchor};
-use hylla_storage::{CasDriftCause, CasExpectation, CasIntent, Storage, StorageError};
+use hylla_storage::{
+    CasDriftCause, CasExpectation, CasIntent, RetireAnchor, Storage, StorageError,
+};
 use hylla_storage_libsql::{LibsqlStorage, WriteContention};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -464,7 +467,11 @@ impl DeclaredColumns {
         Ok(Self(set))
     }
 
-    fn admit(&self, column: &str) -> Result<(), WorkError> {
+    /// Refuses `column` unless it is declared, as a card write would.
+    ///
+    /// # Errors
+    /// [`WorkError::UndeclaredColumn`] naming what is declared.
+    pub fn admit(&self, column: &str) -> Result<(), WorkError> {
         if self.0.contains(column) {
             Ok(())
         } else {
@@ -498,6 +505,20 @@ pub struct WorkNodeVersion {
     pub node: WorkNode,
     /// When it was current; `version_end == None` is HEAD.
     pub window: SnapshotWindow,
+}
+
+/// What [`WorkGraph::delete_card`] closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardDeletion {
+    /// The deleted card.
+    pub card: NodeId,
+    /// The card and every node of its thread, each closed.
+    pub nodes: Vec<NodeId>,
+    /// Edge windows closed with them.
+    pub edges_closed: usize,
+    /// The snapshot every window closed at; a read pinned before it still
+    /// sees them.
+    pub closed_at: Snapshot,
 }
 
 /// A work edge as read back.
@@ -626,6 +647,15 @@ pub enum WorkError {
         question: NodeId,
         /// Its existing answer.
         answer: NodeId,
+    },
+    /// A delete would leave `by` pointing at a closed node. Nothing was closed;
+    /// delete or re-point them first.
+    #[error("{node} is still pointed at by {by:?}; nothing was deleted")]
+    StillReferenced {
+        /// The node the delete would close.
+        node: NodeId,
+        /// The open nodes outside the delete that point at it.
+        by: Vec<NodeId>,
     },
     /// A card already on one branch was linked to another.
     #[error("card {card} is already on branch {linked:?}, not {requested:?}")]
@@ -775,6 +805,27 @@ impl Payload {
             attachment: node.attachment.clone(),
         }
     }
+}
+
+/// The title and text of the question a board card asks about itself. A card
+/// with no text asks its title alone, since a question needs a body.
+///
+/// # Errors
+/// [`WorkError::EmptyTitle`] for a card with no title: only a run's card lacks
+/// one, and it answers through its gate.
+pub fn card_question_text(title: Option<&str>, body: &str) -> Result<(String, String), WorkError> {
+    let title = title.ok_or(WorkError::EmptyTitle)?;
+    let body = if body.trim().is_empty() { title } else { body };
+    Ok((title.to_owned(), body.to_owned()))
+}
+
+/// Refuses a repeated corpus ref, as every write carrying refs does; public so
+/// a batch can be checked whole before any of it lands.
+///
+/// # Errors
+/// [`WorkError::DuplicateRef`].
+pub fn check_corpus_refs(refs: &[CorpusRef]) -> Result<(), WorkError> {
+    refuse_duplicate_refs(refs)
 }
 
 /// Refuses a repeated corpus ref; a second copy would read as two pointers.
@@ -1145,8 +1196,75 @@ impl WorkGraph {
         limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        self.insert_question(card.clone(), None, new, limits, related)
+        self.insert_question(card.clone(), Vec::new(), new, limits, related)
             .await
+    }
+
+    /// Raises the question a board card asks about ITSELF: the card's title
+    /// and text as the question's, hung on the card and `caused_by` it, so the
+    /// card is answerable exactly as any question on it is.
+    ///
+    /// Keyed by the card version that raised it: one arrival claims one id, so
+    /// a retry of the same arrival is refused rather than asked twice.
+    ///
+    /// # Errors
+    /// As [`card_question_text`] and [`ask`](Self::ask).
+    pub async fn ask_about_card(
+        &self,
+        card: &WorkNode,
+        author: Author,
+        limits: &WorkLimits,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(card, WorkNodeKind::Card)?;
+        let (title, body) = card_question_text(card.title.as_deref(), &card.body)?;
+        let new = NewQuestion {
+            key: format!("card-{}", card.uuid),
+            author,
+            title,
+            body,
+            refs: Vec::new(),
+        };
+        let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
+        self.insert_question(card.id.clone(), caused_by, new, limits, &[])
+            .await
+    }
+
+    /// The unanswered question `card` raised about itself, if any: one hung on
+    /// it and `caused_by` it, as [`ask_about_card`](Self::ask_about_card)
+    /// writes. Lowest id first when, through a race, there are several.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn open_card_question(&self, card: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        let rows: Vec<Edge> = self
+            .storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope.clone()),
+                to: Some(card.clone()),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let mut raised: Vec<NodeId> = rows
+            .into_iter()
+            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::CausedBy.as_str()))
+            .map(|e| e.from)
+            .collect();
+        raised.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        for question in raised {
+            if self.read_node(&question).await?.kind != WorkNodeKind::Question {
+                continue;
+            }
+            let on_card = self
+                .edges_from(&question)
+                .await?
+                .iter()
+                .any(|e| e.kind == WorkEdgeKind::On && e.to == *card);
+            if on_card && self.answer_of(&question).await?.is_none() {
+                return Ok(Some(question));
+            }
+        }
+        Ok(None)
     }
 
     /// Raises a question that replies to `question` rather than answering it:
@@ -1176,14 +1294,15 @@ impl WorkGraph {
                 reason: "question hangs on no card".to_owned(),
             })?
             .to;
-        self.insert_question(card, Some(question.clone()), new, limits, related)
+        let replies_to = vec![(WorkEdgeKind::CausedBy, question.clone())];
+        self.insert_question(card, replies_to, new, limits, related)
             .await
     }
 
     async fn insert_question(
         &self,
         card: NodeId,
-        replies_to: Option<NodeId>,
+        caused_by: Vec<(WorkEdgeKind, NodeId)>,
         new: NewQuestion,
         limits: &WorkLimits,
         related: &[NodeId],
@@ -1197,9 +1316,7 @@ impl WorkGraph {
         limits.check_body("body", &new.body)?;
         refuse_duplicate_refs(&new.refs)?;
         let mut links = vec![(WorkEdgeKind::On, card)];
-        if let Some(prior) = replies_to {
-            links.push((WorkEdgeKind::CausedBy, prior));
-        }
+        links.extend(caused_by);
         self.push_related(&mut links, related).await?;
         let fresh = WorkNode {
             id: self.id_for(WorkNodeKind::Question, &new.key)?,
@@ -1224,6 +1341,28 @@ impl WorkGraph {
         links: &mut Vec<(WorkEdgeKind, NodeId)>,
         related: &[NodeId],
     ) -> Result<(), WorkError> {
+        self.check_related(related, &[]).await?;
+        links.extend(
+            related
+                .iter()
+                .map(|id| (WorkEdgeKind::RefersTo, id.clone())),
+        );
+        Ok(())
+    }
+
+    /// Refuses `related` work refs a write would refuse: a repeat, an id outside
+    /// the work graph, or a node that does not exist. `pending` names nodes a
+    /// caller will have written before the write that carries these refs, so a
+    /// batch can be checked whole before any of it lands.
+    ///
+    /// # Errors
+    /// [`WorkError::DuplicateRef`], [`WorkError::InvalidRef`],
+    /// [`WorkError::UnknownRef`], or storage failure.
+    pub async fn check_related(
+        &self,
+        related: &[NodeId],
+        pending: &[NodeId],
+    ) -> Result<(), WorkError> {
         for (i, id) in related.iter().enumerate() {
             if related[..i].contains(id) {
                 return Err(WorkError::DuplicateRef {
@@ -1236,6 +1375,9 @@ impl WorkGraph {
                     reason: format!("work ref {id} is not a work node id (under {root:?})"),
                 });
             }
+            if pending.contains(id) {
+                continue;
+            }
             match self.storage.get_node(&self.scope, id).await {
                 Ok(_) => {}
                 Err(StorageError::NodeNotFound { .. }) => {
@@ -1243,7 +1385,6 @@ impl WorkGraph {
                 }
                 Err(other) => return Err(other.into()),
             }
-            links.push((WorkEdgeKind::RefersTo, id.clone()));
         }
         Ok(())
     }
@@ -1347,47 +1488,56 @@ impl WorkGraph {
             }
         }
 
-        let head = self.storage.graph_head(Some(self.scope.clone())).await?;
-        let band = head.max_snapshot / Snapshot::SCALE + 1;
-        let window = SnapshotWindow::open(Snapshot::committed(band)?);
-
-        let node = self.row(&fresh, key, window)?;
-        let edges = links
-            .iter()
-            .map(|(kind, to)| self.edge(&id, *kind, to, window))
-            .collect();
         // Existence is decided by the storage gate inside the write transaction,
         // not by the read above: that read only spares a doomed write, and two
         // handles (or processes) on one work.db both pass it. Node and links ride
         // the same guarded write so a created node never stands without them.
-        let claimed = self
-            .storage
-            .apply_cas(
-                ChangeSet {
-                    scope: self.scope.clone(),
-                    evict_file_paths: Vec::new(),
-                    nodes: vec![node],
-                    edges,
-                },
-                CasExpectation {
-                    node_id: id.clone(),
-                    expected_version_start: window.version_start,
-                    intent: CasIntent::InitializeContent {
-                        expected: InitializeContentExpected::Missing,
+        let (_, claimed) = self
+            .land_forward(|at| {
+                let window = SnapshotWindow::open(at);
+                let edges = links
+                    .iter()
+                    .map(|(kind, to)| self.edge(&id, *kind, to, window))
+                    .collect();
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![self.row(&fresh, key, window)?],
+                        edges,
                     },
-                },
-            )
-            .await;
+                    CasExpectation {
+                        node_id: id.clone(),
+                        expected_version_start: window.version_start,
+                        intent: CasIntent::InitializeContent {
+                            expected: InitializeContentExpected::Missing,
+                        },
+                    },
+                ))
+            })
+            .await?;
         match claimed {
             Ok(_) => {}
-            // Only a row the gate found makes this AlreadyExists; any other
-            // refusal surfaces as itself.
+            // The gate found a row of this id, open or closed: a closed one is
+            // a deleted node's key, which is never reopened.
             Err(StorageError::CasDrift {
                 id: drifted,
                 cause: CasDriftCause::AnchorDrift,
                 ..
-            }) if drifted == id && self.storage.get_node(&self.scope, &id).await.is_ok() => {
+            }) if drifted == id => {
                 return Err(WorkError::AlreadyExists { id });
+            }
+            // A link target closed after the read above, by a delete that won
+            // the race; the same refusal that read gives for a missing node.
+            Err(StorageError::CasDrift {
+                id: drifted,
+                cause: CasDriftCause::TargetAbsent,
+                ..
+            }) if links.iter().any(|(_, target)| *target == drifted) => {
+                return Err(WorkError::Storage(StorageError::NodeNotFound {
+                    scope: self.scope.clone(),
+                    id: drifted,
+                }));
             }
             Err(other) => return Err(other.into()),
         }
@@ -1407,6 +1557,8 @@ impl WorkGraph {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: window,
             enrichment: None,
@@ -1550,6 +1702,227 @@ impl WorkGraph {
         .await
     }
 
+    /// Deletes a board card with its thread — comments, questions, their
+    /// answers, outcomes — by closing every one of their windows and edges in
+    /// ONE write. Closing is this store's delete: HEAD reads lose them, a read
+    /// pinned before [`CardDeletion::closed_at`] still sees them, and a closed
+    /// key is never reopened by a later create.
+    ///
+    /// Refused while any node outside the thread points into it, a child card
+    /// included, so no open edge is left naming a closed node. The write itself
+    /// re-checks that, so a comment, question or answer that lands between
+    /// the read of the thread and the write refuses the delete as
+    /// [`WorkError::Drift`] rather than being left open on a closed card.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`],
+    /// [`WorkError::StillReferenced`], [`WorkError::Drift`], or storage failure.
+    pub async fn delete_card(&self, expected: &WorkNode) -> Result<CardDeletion, WorkError> {
+        self.retire_card(expected, None).await
+    }
+
+    /// [`delete_card`](Self::delete_card) for a caller that showed a person
+    /// the thread first: `thread` is every thread node it showed, and a thread
+    /// that differs from it — a comment added or removed since — is refused as
+    /// [`WorkError::Drift`], so nothing goes that the person never saw.
+    ///
+    /// # Errors
+    /// As [`delete_card`](Self::delete_card).
+    pub async fn delete_card_seen(
+        &self,
+        expected: &WorkNode,
+        thread: &std::collections::BTreeSet<NodeId>,
+    ) -> Result<CardDeletion, WorkError> {
+        self.retire_card(expected, Some(thread)).await
+    }
+
+    async fn retire_card(
+        &self,
+        expected: &WorkNode,
+        seen: Option<&std::collections::BTreeSet<NodeId>>,
+    ) -> Result<CardDeletion, WorkError> {
+        expect_kind(expected, WorkNodeKind::Card)?;
+        // A run's card is the run's own projection, like archive.
+        if expected.column.is_none() {
+            return Err(WorkError::NotABoardCard {
+                id: expected.id.clone(),
+            });
+        }
+        self.current(expected).await?;
+
+        let mut doomed = vec![expected.id.clone()];
+        for on in self.sources_into(&expected.id, WorkEdgeKind::On).await? {
+            if self.read_node(&on).await?.kind == WorkNodeKind::Question {
+                doomed.extend(self.sources_into(&on, WorkEdgeKind::Answers).await?);
+            }
+            doomed.push(on);
+        }
+        let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
+        if let Some(seen) = seen {
+            let thread: std::collections::BTreeSet<&NodeId> =
+                doomed.iter().filter(|id| **id != expected.id).collect();
+            if thread != seen.iter().collect() {
+                return Err(WorkError::Drift {
+                    id: expected.id.clone(),
+                    expected: expected.uuid,
+                });
+            }
+        }
+
+        let mut edges = Vec::new();
+        for id in &doomed {
+            let into: Vec<Edge> = self.open_edges(None, Some(id)).await?;
+            let outside: Vec<Edge> = into
+                .into_iter()
+                .filter(|e| !in_thread.contains(&e.from))
+                .collect();
+            // An edge that would have made its source part of the thread — a
+            // comment or question on the card, an answer to one of its
+            // questions — landed after the thread was read: the thread changed,
+            // nothing outside it holds the card.
+            let joined = |e: &Edge| match e.relation_kind.as_deref() {
+                Some(kind) if kind == WorkEdgeKind::On.as_str() => e.to == expected.id,
+                Some(kind) => kind == WorkEdgeKind::Answers.as_str(),
+                None => false,
+            };
+            if outside.iter().any(joined) {
+                return Err(WorkError::Drift {
+                    id: expected.id.clone(),
+                    expected: expected.uuid,
+                });
+            }
+            let mut by: Vec<NodeId> = outside.into_iter().map(|e| e.from).collect();
+            if !by.is_empty() {
+                by.sort();
+                by.dedup();
+                return Err(WorkError::StillReferenced {
+                    node: id.clone(),
+                    by,
+                });
+            }
+            edges.extend(self.open_edges(Some(id), None).await?);
+        }
+
+        let mut rows = Vec::with_capacity(doomed.len());
+        let mut anchors = BTreeMap::new();
+        for id in &doomed {
+            let row = self.storage.get_node(&self.scope, id).await?;
+            // The card is anchored at the version the caller read, so a revise
+            // that landed since drifts rather than being deleted unseen.
+            if *id == expected.id && decode(&row)?.uuid != expected.uuid {
+                return Err(WorkError::Drift {
+                    id: expected.id.clone(),
+                    expected: expected.uuid,
+                });
+            }
+            anchors.insert(
+                id.clone(),
+                RetireAnchor {
+                    expected_version_start: row.version.version_start,
+                    expected_content_hash: row.core.content_fingerprint(),
+                },
+            );
+            rows.push(row);
+        }
+        let edges_closed = edges.len();
+
+        // The thread was read outside the write, so the write re-checks it:
+        // every node still as read, and no open edge left on any of them — a
+        // comment or answer that landed since refuses the whole delete.
+        let (closed_at, retired) = self
+            .land_forward(|at| {
+                let nodes = rows
+                    .iter()
+                    .map(|row| {
+                        Ok(Node {
+                            version: row.version.close(at)?,
+                            ..row.clone()
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WorkError>>()?;
+                let edges = edges
+                    .iter()
+                    .map(|e| {
+                        Ok(Edge {
+                            version: e.version.close(at)?,
+                            ..e.clone()
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WorkError>>()?;
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes,
+                        edges,
+                    },
+                    CasExpectation {
+                        node_id: expected.id.clone(),
+                        expected_version_start: anchors[&expected.id].expected_version_start,
+                        intent: CasIntent::Retire {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                ))
+            })
+            .await?;
+        match retired {
+            Ok(_) => {}
+            Err(StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+                ..
+            }) => {
+                return Err(WorkError::Drift {
+                    id: expected.id.clone(),
+                    expected: expected.uuid,
+                });
+            }
+            Err(other) => return Err(other.into()),
+        }
+
+        Ok(CardDeletion {
+            card: expected.id.clone(),
+            nodes: doomed,
+            edges_closed,
+            closed_at,
+        })
+    }
+
+    /// Sources of open `kind` edges into `to`, in id order.
+    async fn sources_into(
+        &self,
+        to: &NodeId,
+        kind: WorkEdgeKind,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let mut from: Vec<NodeId> = self
+            .open_edges(None, Some(to))
+            .await?
+            .into_iter()
+            .filter(|e| e.relation_kind.as_deref() == Some(kind.as_str()))
+            .map(|e| e.from)
+            .collect();
+        from.sort();
+        Ok(from)
+    }
+
+    /// Open edge rows from and/or to a node.
+    async fn open_edges(
+        &self,
+        from: Option<&NodeId>,
+        to: Option<&NodeId>,
+    ) -> Result<Vec<Edge>, WorkError> {
+        Ok(self
+            .storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope.clone()),
+                from: from.cloned(),
+                to: to.cloned(),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await?)
+    }
+
     /// Puts a card's work on `branch`: the card's new version, its `on_branch`
     /// edge, and the branch node itself on first use all ride ONE guarded
     /// write, so of several writers racing one card version to different
@@ -1630,6 +2003,49 @@ impl WorkGraph {
         }
     }
 
+    /// The committed snapshot a new write aims at: one band past everything
+    /// already recorded, closes included. Only an aim: it is read before the
+    /// write, so [`land_forward`](Self::land_forward) is what holds it.
+    async fn next_snapshot(&self) -> Result<Snapshot, WorkError> {
+        let high = self.storage.high_water(&self.scope).await?;
+        Ok(Snapshot::committed(high.value() / Snapshot::SCALE + 1)?)
+    }
+
+    /// Lands the guarded write `build` makes for a snapshot, so no write lands
+    /// in a past some read may already have pinned.
+    ///
+    /// Another handle on the same work.db can commit between reading the
+    /// high-water mark and taking the write lock. The write transaction reads
+    /// the mark again and refuses a landing at or below it, and the write is
+    /// rebuilt one band above the new mark. Each refusal means another writer
+    /// committed in between, so a run of them is sustained contention, and the
+    /// last refusal is returned rather than spinning.
+    ///
+    /// Returns the snapshot of the last attempt and its outcome; the outcome's
+    /// errors are the caller's to classify.
+    ///
+    /// # Errors
+    /// Whatever `build` or the high-water read raises.
+    async fn land_forward(
+        &self,
+        build: impl Fn(Snapshot) -> Result<(ChangeSet, CasExpectation), WorkError>,
+    ) -> Result<(Snapshot, Result<ApplyReport, StorageError>), WorkError> {
+        const ATTEMPTS: usize = 8;
+        let mut attempt = 1;
+        loop {
+            let at = self.next_snapshot().await?;
+            let (changes, expect) = build(at)?;
+            let landed = self.storage.apply_cas_forward(changes, expect).await;
+            match landed {
+                Err(StorageError::CasDrift {
+                    cause: CasDriftCause::StaleSnapshot,
+                    ..
+                }) if attempt < ATTEMPTS => attempt += 1,
+                landed => return Ok((at, landed)),
+            }
+        }
+    }
+
     /// `expected` re-read, refused as drift if it is no longer current.
     async fn current(&self, expected: &WorkNode) -> Result<WorkNode, WorkError> {
         let read = self.read_node(&expected.id).await?;
@@ -1687,29 +2103,10 @@ impl WorkGraph {
             }
         }
 
-        let head = self.storage.graph_head(Some(self.scope.clone())).await?;
-        let band = head.max_snapshot / Snapshot::SCALE + 1;
-        let window = SnapshotWindow::open(Snapshot::committed(band)?);
         let mut updated = read;
         change(&mut updated);
         updated.uuid = Uuid::new_v4();
-        let mut next = current.clone();
-        next.version = window;
-        next.core.content = Some(encode(id, &Payload::of(&updated))?);
-        // Deviates from the storage G7 caller obligation on purpose: the edges are
-        // this node's own new version, but a mint the anchor map cannot name rides
-        // the unguarded graft path, so one landing above a rival's committed row
-        // closes and reopens it. Safe — the re-mint carries the same id, kind and
-        // body, windows stay contiguous with one open, and a loser's batch lands
-        // nothing.
-        let edges = links
-            .iter()
-            .map(|(kind, to)| self.edge(id, *kind, to, window))
-            .collect();
-        let mut nodes = vec![next];
-        if let Some(m) = &mint {
-            nodes.push(self.row(&m.node, &m.key, window)?);
-        }
+        let content = encode(id, &Payload::of(&updated))?;
 
         // The one guarded intent whose gate is version_start AND content
         // fingerprint with a mandatory advance: a work row has no locator for a
@@ -1719,24 +2116,43 @@ impl WorkGraph {
             expected_version_start: current.version.version_start,
             expected_content_hash: current.core.content_fingerprint(),
         };
-        let landed = self
-            .storage
-            .apply_cas(
-                ChangeSet {
-                    scope: self.scope.clone(),
-                    evict_file_paths: Vec::new(),
-                    nodes,
-                    edges,
-                },
-                CasExpectation {
-                    node_id: id.clone(),
-                    expected_version_start: current.version.version_start,
-                    intent: CasIntent::VeracityWrite {
-                        anchors: BTreeMap::from([(id.clone(), anchor)]),
+        let (_, landed) = self
+            .land_forward(|at| {
+                let window = SnapshotWindow::open(at);
+                let mut next = current.clone();
+                next.version = window;
+                next.core.content = Some(content.clone());
+                // Deviates from the storage G7 caller obligation on purpose: the
+                // edges are this node's own new version, but a mint the anchor map
+                // cannot name rides the unguarded graft path, so one landing above
+                // a rival's committed row closes and reopens it. Safe — the
+                // re-mint carries the same id, kind and body, windows stay
+                // contiguous with one open, and a loser's batch lands nothing.
+                let edges = links
+                    .iter()
+                    .map(|(kind, to)| self.edge(id, *kind, to, window))
+                    .collect();
+                let mut nodes = vec![next];
+                if let Some(m) = &mint {
+                    nodes.push(self.row(&m.node, &m.key, window)?);
+                }
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes,
+                        edges,
                     },
-                },
-            )
-            .await;
+                    CasExpectation {
+                        node_id: id.clone(),
+                        expected_version_start: current.version.version_start,
+                        intent: CasIntent::VeracityWrite {
+                            anchors: BTreeMap::from([(id.clone(), anchor.clone())]),
+                        },
+                    },
+                ))
+            })
+            .await?;
         match landed {
             Ok(_) => {}
             // Only a lost race is Drift: a moved or vanished row. A malformed
@@ -2185,6 +2601,83 @@ mod tests {
         }
     }
 
+    /// A card's question about itself hangs on it and names it as its cause;
+    /// it is the card's open question until answered, and one arrival asks once.
+    #[tokio::test]
+    async fn a_card_asks_about_itself_once_per_arrival_until_answered() {
+        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let author = || Author::new("orch").expect("author");
+        let columns = DeclaredColumns::new(["todo", "ask"]).expect("columns");
+        let card = work
+            .create_card(
+                NewCard {
+                    key: "c".into(),
+                    author: author(),
+                    title: "Pick one".into(),
+                    column: "todo".into(),
+                    body: String::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        assert_eq!(work.open_card_question(&card.id).await.expect("read"), None);
+        let other = work
+            .ask(
+                &card.id,
+                NewQuestion {
+                    key: "q-plain".into(),
+                    author: author(),
+                    title: "plain".into(),
+                    body: "b".into(),
+                    refs: Vec::new(),
+                },
+                &limits(),
+                &[],
+            )
+            .await
+            .expect("a plain question");
+        assert_eq!(
+            work.open_card_question(&card.id).await.expect("read"),
+            None,
+            "a question asked ON the card is not the card's own"
+        );
+
+        let moved = work
+            .move_card(&card, author(), "ask", &columns)
+            .await
+            .expect("move");
+        let asked = work
+            .ask_about_card(&moved, author(), &limits())
+            .await
+            .expect("ask");
+        assert_eq!(asked.title.as_deref(), Some("Pick one"));
+        assert_eq!(asked.body, "Pick one", "no text: the title is the ask");
+        let edges = work.edges_from(&asked.id).await.expect("edges");
+        assert!(edges.contains(&WorkEdge {
+            from: asked.id.clone(),
+            kind: WorkEdgeKind::CausedBy,
+            to: card.id.clone(),
+        }));
+        assert_eq!(
+            work.open_card_question(&card.id).await.expect("read"),
+            Some(asked.id.clone())
+        );
+        assert!(matches!(
+            work.ask_about_card(&moved, author(), &limits()).await,
+            Err(WorkError::AlreadyExists { .. })
+        ));
+
+        work.answer(&asked, author(), "done").await.expect("answer");
+        assert_eq!(work.open_card_question(&card.id).await.expect("read"), None);
+        assert_ne!(other.id, asked.id);
+    }
+
     #[tokio::test]
     async fn a_dot_or_control_key_is_refused() {
         let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
@@ -2267,6 +2760,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
             enrichment: None,

@@ -21,7 +21,7 @@ use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
-    NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, IngestCandidateApply, IngestCandidateOutcome,
@@ -554,6 +554,15 @@ impl Storage for CommittedOnlyReads<'_> {
             node_count,
             edge_count,
             max_snapshot,
+        })
+    }
+
+    async fn high_water(&self, _scope: &Scope) -> Result<Snapshot, StorageError> {
+        // It places the next write, and this view takes none. Its inherited
+        // default would drain the pinned rows and report their closes, which
+        // lie past the pin.
+        Err(StorageError::ReadOnlyView {
+            method: "high_water",
         })
     }
 
@@ -1114,6 +1123,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
@@ -1756,6 +1767,8 @@ mod tests {
                 let meta = ArtifactMeta {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
+                    split_label: None,
+                    structural_only: false,
                 };
                 let digest = hylla_storage::IngestDigest::new("ab".repeat(32))
                     .expect("a canonical lower-hex sha256");
@@ -1805,6 +1818,8 @@ mod tests {
                                 request_digest: digest,
                                 payload_version: 1,
                                 result_receipt: Vec::new(),
+                                split_label: None,
+                                structural_only: false,
                             })
                             .await,
                     ),
@@ -1989,6 +2004,8 @@ mod tests {
                 &ArtifactMeta {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
+                    split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -2041,6 +2058,7 @@ mod tests {
             StorageError::WorkingAdvanceUnsupported => "working-advance-unsupported",
             StorageError::EnrichmentSubmitUnsupported => "enrichment-submit-unsupported",
             StorageError::ConceptRefineUnsupported => "concept-refine-unsupported",
+            StorageError::ForwardWriteUnsupported => "forward-write-unsupported",
             _ => "some other variant",
         }
     }
@@ -2135,6 +2153,20 @@ mod tests {
         (
             "apply_concept_refine",
             Inherited::Refuses("concept-refine-unsupported"),
+        ),
+        // A forward write lands above everything recorded, which is above the
+        // pin by definition.
+        (
+            "apply_cas_forward",
+            Inherited::Refuses("forward-write-unsupported"),
+        ),
+        (
+            "apply_forward",
+            Inherited::Refuses("forward-write-unsupported"),
+        ),
+        (
+            "apply_forward_at_epoch",
+            Inherited::Refuses("forward-write-unsupported"),
         ),
         ("node_ids", Inherited::PinnedByProjection),
     ];
@@ -2309,6 +2341,57 @@ mod tests {
                     .await,
                 ),
                 "concept-refine-unsupported",
+            ),
+            (
+                door(
+                    "apply_cas_forward",
+                    view.apply_cas_forward(
+                        hylla_model::ChangeSet {
+                            scope: scope.clone(),
+                            evict_file_paths: Vec::new(),
+                            nodes: vec![probe.clone()],
+                            edges: Vec::new(),
+                        },
+                        hylla_storage::CasExpectation {
+                            node_id: probe.core.id.clone(),
+                            expected_version_start: band,
+                            intent: hylla_storage::CasIntent::InitializeContent {
+                                expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                            },
+                        },
+                    )
+                    .await,
+                ),
+                "forward-write-unsupported",
+            ),
+            (
+                door(
+                    "apply_forward",
+                    view.apply_forward(hylla_model::ChangeSet {
+                        scope: scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![probe.clone()],
+                        edges: Vec::new(),
+                    })
+                    .await,
+                ),
+                "forward-write-unsupported",
+            ),
+            (
+                door(
+                    "apply_forward_at_epoch",
+                    view.apply_forward_at_epoch(
+                        hylla_model::ChangeSet {
+                            scope: scope.clone(),
+                            evict_file_paths: Vec::new(),
+                            nodes: vec![probe.clone()],
+                            edges: Vec::new(),
+                        },
+                        0,
+                    )
+                    .await,
+                ),
+                "forward-write-unsupported",
             ),
         ];
 
@@ -3377,6 +3460,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -3871,6 +3956,7 @@ mod tests {
         assert!(
             refused.contains(
                 &crate::authority_gate::WorkingBandPinRefused {
+                    arg: "version_pin",
                     pin: working.value(),
                     band: 1,
                     seq: 1,
@@ -4061,6 +4147,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4076,6 +4164,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,

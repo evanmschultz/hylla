@@ -727,12 +727,101 @@ mod tests {
         assert!(dirty, "modified tracked file must report dirty");
     }
 
+    /// Names the one test a re-spawned child of this binary runs.
+    const ENV_CHILD: &str = "HYLLA_INGEST_GIT_ENV_CHILD";
+    /// The fixture repo a child checks, handed down by its parent.
+    const ENV_CHILD_REPO: &str = "HYLLA_INGEST_GIT_ENV_CHILD_REPO";
+    /// The head the child must resolve, handed down by its parent.
+    const ENV_CHILD_HEAD: &str = "HYLLA_INGEST_GIT_ENV_CHILD_HEAD";
+    /// Bounds the child, so a stuck one fails the test instead of hanging it.
+    const ENV_CHILD_DEADLINE: Duration = Duration::from_secs(120);
+
+    /// `name` as libtest spells it: this module's path without the crate.
+    fn test_name(name: &str) -> String {
+        let (_, module) = module_path!()
+            .split_once("::")
+            .expect("a module path carries its crate");
+        format!("{module}::{name}")
+    }
+
+    /// True inside the child [`run_in_env_child`] spawned for `name`.
+    fn is_env_child(name: &str) -> bool {
+        std::env::var(ENV_CHILD).as_deref() == Ok(test_name(name).as_str())
+    }
+
+    /// Runs test `name` again in a child of this binary whose environment
+    /// holds `vars` from its start. Git env must never be written into THIS
+    /// process: sibling tests here shell out to `git`, which would inherit
+    /// the redirect and act on the wrong repository.
+    fn run_in_env_child(name: &str, vars: &[(&str, &str)]) {
+        let full = test_name(name);
+        let exe = std::env::current_exe().expect("a running test binary has a path");
+        let mut child = std::process::Command::new(&exe)
+            .args(["--exact", full.as_str(), "--nocapture"])
+            .env(ENV_CHILD, &full)
+            .envs(vars.iter().copied())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("re-spawn {exe:?} for {full}: {e}"));
+        // Polled, never blocked on; one test's output stays far inside the
+        // pipe buffer, so draining after exit cannot stall the child.
+        let deadline = std::time::Instant::now() + ENV_CHILD_DEADLINE;
+        let exited = loop {
+            match child.try_wait().expect("a spawned child can be polled") {
+                Some(status) => break Some(status),
+                None if std::time::Instant::now() >= deadline => {
+                    // Already failing; a kill error would only hide the
+                    // child's output behind a less useful message.
+                    let _ = child.kill();
+                    break None;
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let out = child
+            .wait_with_output()
+            .expect("an exited child's output can be read");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            exited.is_some_and(|s| s.success()) && stdout.contains("1 passed"),
+            "child {full} ({exited:?}) must run exactly this test and pass\n{stdout}\n{stderr}"
+        );
+    }
+
+    /// A child's handed-down variable; its absence means the parent broke.
+    fn child_var(key: &str) -> String {
+        std::env::var(key).unwrap_or_else(|e| panic!("the parent sets {key}: {e}"))
+    }
+
     /// Env-hardening guard: inherited `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`
     /// must NOT retarget provenance at another repo. gix opens the EXPLICIT path
-    /// with [`gix::open::Options::isolated`], so the redirect env is ignored
-    /// (the old subprocess needed `env_clear` to achieve this).
+    /// with [`gix::open::Options::isolated`], so the redirect env is ignored.
     #[test]
     fn inherited_git_redirect_env_does_not_retarget_repo() {
+        const NAME: &str = "inherited_git_redirect_env_does_not_retarget_repo";
+        if is_env_child(NAME) {
+            let repo_a = Utf8PathBuf::from(child_var(ENV_CHILD_REPO));
+            let redirect = Utf8PathBuf::from(child_var("GIT_DIR"));
+            assert!(
+                !redirect.starts_with(&repo_a),
+                "the inherited GIT_DIR must name another repo: {redirect}"
+            );
+            assert_eq!(
+                first_parent_ordinal(&repo_a, "HEAD").unwrap(),
+                5,
+                "must resolve repo_a, not inherited GIT_DIR"
+            );
+            assert_eq!(
+                head_hash(&repo_a).unwrap(),
+                child_var(ENV_CHILD_HEAD),
+                "head_hash must target repo_a"
+            );
+            assert_eq!(head_provenance(&repo_a).unwrap().ordinal, 5);
+            return;
+        }
+
         let (_a_d, repo_a) = init_repo();
         let ra = open(&repo_a);
         let ta = empty_tree(&ra);
@@ -750,31 +839,16 @@ mod tests {
         commit_head(&rb, "b1", tb, &[]);
         let repo_b_git = repo_b.join(".git");
 
-        // SAFETY: nextest runs each test in its own process, so this single-
-        // threaded env mutation cannot race a sibling. Restored below.
-        unsafe {
-            std::env::set_var("GIT_DIR", repo_b_git.as_std_path());
-            std::env::set_var("GIT_WORK_TREE", repo_b.as_std_path());
-            std::env::set_var("GIT_INDEX_FILE", repo_b_git.join("index").as_std_path());
-        }
-
-        let ordinal = first_parent_ordinal(&repo_a, "HEAD");
-        let head = head_hash(&repo_a);
-        let prov = head_provenance(&repo_a);
-
-        unsafe {
-            std::env::remove_var("GIT_DIR");
-            std::env::remove_var("GIT_WORK_TREE");
-            std::env::remove_var("GIT_INDEX_FILE");
-        }
-
-        assert_eq!(
-            ordinal.unwrap(),
-            5,
-            "must resolve repo_a, not inherited GIT_DIR"
+        run_in_env_child(
+            NAME,
+            &[
+                ("GIT_DIR", repo_b_git.as_str()),
+                ("GIT_WORK_TREE", repo_b.as_str()),
+                ("GIT_INDEX_FILE", repo_b_git.join("index").as_str()),
+                (ENV_CHILD_REPO, repo_a.as_str()),
+                (ENV_CHILD_HEAD, head_a.as_str()),
+            ],
         );
-        assert_eq!(head.unwrap(), head_a, "head_hash must target repo_a");
-        assert_eq!(prov.unwrap().ordinal, 5);
     }
 
     /// Env-hardening guard 2: inherited `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/
@@ -783,6 +857,16 @@ mod tests {
     /// so an untracked-only dirty tree still reports dirty.
     #[test]
     fn inherited_git_config_env_does_not_poison_is_dirty() {
+        const NAME: &str = "inherited_git_config_env_does_not_poison_is_dirty";
+        if is_env_child(NAME) {
+            assert_eq!(child_var("GIT_CONFIG_KEY_0"), "status.showUntrackedFiles");
+            assert!(
+                is_dirty(Utf8Path::new(&child_var(ENV_CHILD_REPO))).unwrap(),
+                "is_dirty must ignore inherited GIT_CONFIG_* and report the untracked file as dirty"
+            );
+            return;
+        }
+
         let (_d, root) = init_repo();
         let repo = open(&root);
         let tree = blob_tree(&repo, "a.txt", "clean");
@@ -791,24 +875,14 @@ mod tests {
         write_index_from_tree(&repo, tree);
         write(&root, "untracked.txt", "x");
 
-        // SAFETY: per-process nextest isolation (see sibling). Restored below.
-        unsafe {
-            std::env::set_var("GIT_CONFIG_COUNT", "1");
-            std::env::set_var("GIT_CONFIG_KEY_0", "status.showUntrackedFiles");
-            std::env::set_var("GIT_CONFIG_VALUE_0", "no");
-        }
-
-        let dirty = is_dirty(&root);
-
-        unsafe {
-            std::env::remove_var("GIT_CONFIG_COUNT");
-            std::env::remove_var("GIT_CONFIG_KEY_0");
-            std::env::remove_var("GIT_CONFIG_VALUE_0");
-        }
-
-        assert!(
-            dirty.unwrap(),
-            "is_dirty must ignore inherited GIT_CONFIG_* and report the untracked file as dirty"
+        run_in_env_child(
+            NAME,
+            &[
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "status.showUntrackedFiles"),
+                ("GIT_CONFIG_VALUE_0", "no"),
+                (ENV_CHILD_REPO, root.as_str()),
+            ],
         );
     }
 
@@ -817,6 +891,20 @@ mod tests {
     /// [`is_dirty`]. `isolated()` ignores env-referenced global config.
     #[test]
     fn inherited_git_config_global_file_does_not_poison_is_dirty() {
+        const NAME: &str = "inherited_git_config_global_file_does_not_poison_is_dirty";
+        if is_env_child(NAME) {
+            let cfg = child_var("GIT_CONFIG_GLOBAL");
+            assert!(
+                std::fs::read_to_string(&cfg).is_ok_and(|c| c.contains("showUntrackedFiles")),
+                "the inherited global config must be the poisoned one: {cfg}"
+            );
+            assert!(
+                is_dirty(Utf8Path::new(&child_var(ENV_CHILD_REPO))).unwrap(),
+                "is_dirty must ignore inherited GIT_CONFIG_GLOBAL and report the untracked file as dirty"
+            );
+            return;
+        }
+
         let (_d, root) = init_repo();
         let repo = open(&root);
         let tree = blob_tree(&repo, "a.txt", "clean");
@@ -830,20 +918,12 @@ mod tests {
         std::fs::write(cfg.as_std_path(), "[status]\n\tshowUntrackedFiles = no\n")
             .expect("write evil cfg");
 
-        // SAFETY: per-process nextest isolation (see sibling). Restored below.
-        unsafe {
-            std::env::set_var("GIT_CONFIG_GLOBAL", cfg.as_std_path());
-        }
-
-        let dirty = is_dirty(&root);
-
-        unsafe {
-            std::env::remove_var("GIT_CONFIG_GLOBAL");
-        }
-
-        assert!(
-            dirty.unwrap(),
-            "is_dirty must ignore inherited GIT_CONFIG_GLOBAL and report the untracked file as dirty"
+        run_in_env_child(
+            NAME,
+            &[
+                ("GIT_CONFIG_GLOBAL", cfg.as_str()),
+                (ENV_CHILD_REPO, root.as_str()),
+            ],
         );
     }
 }

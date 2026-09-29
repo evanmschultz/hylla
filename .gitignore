@@ -54,7 +54,6 @@ Thumbs.db
 .warp/
 .crush/
 .copilot/
-.claude-transfer/
 
 # --- Git worktree local infrastructure ---
 /.worktrees/
@@ -98,7 +97,6 @@ Thumbs.db
 .claude/hooks/__pycache__/
 .claude/tools/__pycache__/
 .claude/hooks/*.pyc
-.claude/skills/cascade/__pycache__/
 .claude/agent-runs/
 !.claude/agents/
 .claude/agents/*
@@ -134,8 +132,3 @@ app/.playwright-mcp/
 .codex/installation_id
 .codex/.sandbox_migration
 
-# Transient fixtures the cascade suites mint and remove in a finally. Tracking one
-# means any suite run deletes a tracked file.
-docs/cascades/*_fixture
-docs/cascades/outward_symlink_fixture
-docs/cascades/

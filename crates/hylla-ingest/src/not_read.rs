@@ -16,7 +16,8 @@ use crate::skiplist::SkipList;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotReadReason {
-    /// `.env`: may hold secrets, so it is never ingested (DL-386 item 4).
+    /// `.env`, any `*.env` or any `.env.*` file but `.env.example`: may hold
+    /// secrets, so it is never ingested (DL-386 item 4, DL-408).
     NeverIngested,
     /// On the declared skip list (`ingest.skip`, over the shipped definition).
     SkipList,
@@ -32,7 +33,11 @@ pub enum NotReadReason {
 
 impl NotReadReason {
     /// The file name DL-386 item 4 bars from every ingest.
-    pub const NEVER_INGESTED_NAME: &'static str = ".env";
+    pub const NEVER_INGESTED_NAME: &'static str = hylla_model::NEVER_INGESTED_NAME;
+
+    /// The dot-named file DL-386 item 4 ingests: an env template carries the
+    /// variable names a project reads and none of their values.
+    pub const ENV_TEMPLATE_NAME: &'static str = hylla_model::ENV_TEMPLATE_NAME;
 
     /// Why `path` is left out of the main walk under the declared `skip`
     /// list, or `None` when the main walk reads it. Most specific reason
@@ -42,12 +47,19 @@ impl NotReadReason {
     /// and the workflow reader reads `.github/workflows` by name; the lockfile
     /// reader honours the skip list and skips dot paths, so a lockfile either
     /// falls to the reason that reads nothing, or is dependency data.
+    ///
+    /// `.env.example` is a dot file the walk reads, unless a directory above
+    /// it is a dot path too: only the file's own name is exempt.
     #[must_use]
     pub fn of(path: &Utf8Path, skip: &SkipList) -> Option<Self> {
-        let hidden = crate::walker::is_hidden(path);
         let name = path.file_name();
+        let hidden = if name == Some(Self::ENV_TEMPLATE_NAME) {
+            path.parent().is_some_and(crate::walker::is_hidden)
+        } else {
+            crate::walker::is_hidden(path)
+        };
         let lockfile = name.is_some_and(crate::surfaces::lockfile::is_lockfile_name);
-        if name == Some(Self::NEVER_INGESTED_NAME) {
+        if hylla_model::is_never_ingested(path) {
             Some(Self::NeverIngested)
         } else if !lockfile
             && crate::surfaces::classify::is_surface_owned(path)
@@ -230,7 +242,31 @@ mod tests {
         let of = |p: &str| NotReadReason::of(Utf8Path::new(p), &SkipList::shipped());
         assert_eq!(of(".env"), Some(NotReadReason::NeverIngested));
         assert_eq!(of("app/.env"), Some(NotReadReason::NeverIngested));
-        assert_eq!(of(".env.example"), Some(NotReadReason::Hidden));
+        assert_eq!(of(".ENV"), Some(NotReadReason::NeverIngested));
+        for env in [
+            "prod.env",
+            "config/app.ENV",
+            "vendor/x.env",
+            ".config/y.env",
+            ".env.local",
+            "svc/.ENV.production",
+            ".env.Example",
+            "Dockerfile.env",
+            ".github/workflows/.env.yml",
+        ] {
+            assert_eq!(
+                of(env),
+                Some(NotReadReason::NeverIngested),
+                "{env} is never ingested, ahead of any skip or dot-path reason"
+            );
+        }
+        assert_eq!(of(".env.example"), None, "an env template is read");
+        assert_eq!(of("svc/.env.example"), None, "an env template is read");
+        assert_eq!(
+            of(".config/.env.example"),
+            Some(NotReadReason::Hidden),
+            "only the template's own name is exempt from the dot-path rule"
+        );
         assert_eq!(of("Dockerfile"), Some(NotReadReason::BuildSurface));
         assert_eq!(
             of(".github/workflows/ci.yml"),

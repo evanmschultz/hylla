@@ -38,10 +38,14 @@ const TARGET_WARN_GIB: u64 = 50;
 /// regression that ate 91 GB — so the tolerance is zero.
 const MAX_ONEOFF_GATE_DIRS: usize = 0;
 
-/// The STANDING gate target dirs: reused every run, never churned, never reclaim candidates.
-/// `hylla-gate` = workspace gate (DL-167); `hylla-gate-tauri` = `app/`'s own, needed because
-/// `app/` is workspace-excluded (DL-168) and cannot share the workspace target dir.
-const STANDING_GATE_DIRS: [&str; 2] = ["/private/tmp/hylla-gate", "/private/tmp/hylla-gate-tauri"];
+/// The STANDING gate target dirs, by name under the declared scratch root: reused every run,
+/// never churned, never reclaim candidates. `hylla-gate` = workspace gate; `hylla-gate-tauri` and
+/// `hylla-gate-mobile` = `app/` and `mobile/`, which are workspace-excluded and cannot share it.
+const STANDING_GATE_DIRS: [&str; 3] = ["hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"];
+
+/// Per-lane and per-reviewer build dirs share the gate prefix but are `reap.py`'s to measure and
+/// sweep, so they are neither standing nor one-off here.
+const LANE_DIR_PREFIXES: [&str; 2] = ["hylla-gate-lane-", "hylla-gate-mut-"];
 
 /// Gate dirs' combined size above this warns. WHY a SIZE tripwire on top of the COUNT one:
 /// DL-167 fixed unbounded COUNT by mandating reuse, and thereby traded it for unbounded SIZE —
@@ -53,8 +57,9 @@ const GATE_WARN_GIB: u64 = 40;
 /// `target/` children worth reporting separately; the rest of `target/` is not itemized.
 const REPORTED_TARGET_DIRS: [&str; 4] = ["debug", "llvm-cov-target", "release", "doc"];
 
-/// Prefix DL-167 pins gate target dirs to; anything else under `/private/tmp` is not ours.
-const TMP_GATE_PREFIX: &str = "hylla-";
+/// Prefix every gate target dir carries under the scratch root; anything else there is not a gate
+/// dir.
+const GATE_PREFIX: &str = "hylla-gate";
 
 /// Explicit scratch-root override. WHY an env var: the harness derives the root from uid +
 /// workspace, and a hardcoded session id would report one session while the accumulation is
@@ -71,7 +76,7 @@ fn gib(bytes: u64) -> String {
 }
 
 /// Pure tripwire predicate → the warning text, or `None` when every measure is in range.
-/// `gate_bytes` = all `/private/tmp/hylla-*` gate dirs, standing included: standing dirs are
+/// `gate_bytes` = every gate dir under the scratch root, standing included: standing dirs are
 /// exempt from DELETION, never from MEASUREMENT — that exemption is what let them reach 64 GB.
 /// Pure + total so the thresholds are unit-tested without allocating disk.
 fn tripwire(target_bytes: u64, gate_bytes: u64, oneoff_dirs: usize) -> Option<String> {
@@ -84,15 +89,15 @@ fn tripwire(target_bytes: u64, gate_bytes: u64, oneoff_dirs: usize) -> Option<St
     }
     if gate_bytes > GATE_WARN_GIB * GIB {
         reasons.push(format!(
-            "/private/tmp/{TMP_GATE_PREFIX}* gate dirs total {} (> {GATE_WARN_GIB} GiB); reclaim \
-             inside them with `cargo clean`, keeping the dirs themselves",
+            "{GATE_PREFIX}* gate dirs total {} (> {GATE_WARN_GIB} GiB); reclaim inside them with \
+             `cargo clean`, keeping the dirs themselves",
             gib(gate_bytes)
         ));
     }
     if oneoff_dirs > MAX_ONEOFF_GATE_DIRS {
         reasons.push(format!(
-            "{oneoff_dirs} non-standing /private/tmp/{TMP_GATE_PREFIX}* dirs (> \
-             {MAX_ONEOFF_GATE_DIRS}); `mktemp -d` has crept back"
+            "{oneoff_dirs} non-standing {GATE_PREFIX}* dirs (> {MAX_ONEOFF_GATE_DIRS}); \
+             `mktemp -d` has crept back"
         ));
     }
     if reasons.is_empty() {
@@ -124,14 +129,21 @@ fn dir_size(root: &Path) -> u64 {
     total
 }
 
-/// Every gate target dir on disk. Sorted so the report is stable run to run.
-fn tmp_gate_dirs() -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir("/private/tmp") else {
+/// Whether a scratch-root entry named `name` is a gate dir this report owns: the gate prefix,
+/// and not a lane's or a reviewer's build dir. Pure so the classification is unit-tested.
+fn is_gate_dir(name: &str) -> bool {
+    name.starts_with(GATE_PREFIX) && !LANE_DIR_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Every gate target dir under the declared scratch root. Sorted so the report is stable run to
+/// run.
+fn gate_dirs(scratch: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(scratch) else {
         return Vec::new();
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with(TMP_GATE_PREFIX))
+        .filter(|e| is_gate_dir(&e.file_name().to_string_lossy()))
         .filter(|e| e.metadata().map(|m| m.is_dir()).unwrap_or(false))
         .map(|e| e.path())
         .collect();
@@ -192,13 +204,24 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
     // Gate dirs. STANDING ones are sized + reported but NEVER offered for deletion: DL-167
     // ruled they are reused, and churning them re-creates the 166-dir sprawl. An active
     // `CARGO_TARGET_DIR` is itemized above already, so it is not re-sized (double count).
-    let tmp_dirs = tmp_gate_dirs();
+    // An undeclared root is said on one line and the rest of the report still runs: measuring
+    // is never worth failing, and a guessed path would measure the wrong disk.
+    let measured = match crate::prepush::declared_scratch_root(workspace_root) {
+        Some(scratch) => gate_dirs(&scratch),
+        None => {
+            println!(
+                "{:>12}  gate dirs NOT measured: `reap.py root` resolves no declared scratch root",
+                "n/a"
+            );
+            Vec::new()
+        }
+    };
     let mut oneoff: Vec<&PathBuf> = Vec::new();
     let mut gate_total = 0u64;
-    for path in &tmp_dirs {
-        let standing = STANDING_GATE_DIRS
-            .iter()
-            .any(|s| path.as_path() == Path::new(s));
+    for path in &measured {
+        let standing = path
+            .file_name()
+            .is_some_and(|n| STANDING_GATE_DIRS.iter().any(|s| n == *s));
         if *path == target {
             let tag = if standing { "standing" } else { "one-off" };
             println!(
@@ -223,7 +246,7 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
     // The live dir's bytes live in `target_total`; fold them in so the gate tripwire measures
     // every gate dir, never all-but-the-one-currently-largest.
     let gate_measured = gate_total
-        + if tmp_dirs.contains(&target) {
+        + if measured.contains(&target) {
             target_total
         } else {
             0
@@ -367,16 +390,56 @@ mod tests {
         assert!(warning.contains("mktemp -d"), "{warning}");
     }
 
-    /// Both standing gate dirs are recognized, so neither is ever offered as a reclaim
-    /// candidate. Locks the DL-168 `app/` dir in alongside the workspace one.
+    /// Every standing gate dir is recognized, so none is ever offered as a reclaim candidate.
+    /// They are NAMES under the declared root, never absolute paths: the root is per host.
     #[test]
-    fn standing_gate_dirs_cover_workspace_and_app() {
-        assert!(STANDING_GATE_DIRS.contains(&"/private/tmp/hylla-gate"));
-        assert!(STANDING_GATE_DIRS.contains(&"/private/tmp/hylla-gate-tauri"));
-        for dir in STANDING_GATE_DIRS {
-            let name = Path::new(dir).file_name().expect("named dir");
-            assert!(name.to_string_lossy().starts_with(TMP_GATE_PREFIX), "{dir}");
+    fn standing_gate_dirs_cover_workspace_app_and_mobile() {
+        for name in ["hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"] {
+            assert!(STANDING_GATE_DIRS.contains(&name), "{name}");
         }
+        for dir in STANDING_GATE_DIRS {
+            assert!(!Path::new(dir).is_absolute(), "{dir}");
+            assert!(is_gate_dir(dir), "{dir}");
+        }
+    }
+
+    /// Lane and reviewer build dirs share the prefix but are the sweep's, so they never count as
+    /// one-off gate dirs; a `mktemp -d`-style sibling does.
+    #[test]
+    fn gate_dirs_exclude_lane_and_reviewer_dirs() {
+        assert!(is_gate_dir("hylla-gate.x7Qz1"));
+        assert!(is_gate_dir("hylla-gate-lanetools-probe"));
+        for name in [
+            "hylla-gate-lane-attach",
+            "hylla-gate-lane-attach-tauri",
+            "hylla-gate-mut-unit",
+            "hylla-seeds",
+            "hylla-lanetest-attach",
+            "cas-gate",
+        ] {
+            assert!(!is_gate_dir(name), "{name}");
+        }
+    }
+
+    /// The dirs are read from the root handed in, never from a fixed temp dir.
+    #[test]
+    fn gate_dirs_lists_only_gate_dirs_under_the_given_root() {
+        let root = tempfile::tempdir().expect("temp root");
+        for name in [
+            "hylla-gate",
+            "hylla-gate-lane-a",
+            "hylla-gate.tmp1",
+            "other",
+        ] {
+            std::fs::create_dir(root.path().join(name)).expect("mkdir");
+        }
+        std::fs::write(root.path().join("hylla-gate-file"), b"x").expect("file");
+        let names: Vec<String> = gate_dirs(root.path())
+            .iter()
+            .map(|p| p.file_name().expect("named").to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["hylla-gate", "hylla-gate.tmp1"]);
+        assert!(gate_dirs(&root.path().join("absent")).is_empty());
     }
 
     /// Top-N is size-descending, path-tiebroken, and never yields more than `n`. Pure input —

@@ -1171,9 +1171,8 @@ impl AgentContribution {
     /// `> 1.0`. THIS is the seam converter the W9 harness MUST apply at the audit
     /// insert boundary; a verbatim `pct` insert is a silent 100× unit error (e.g.
     /// `pct = 0.5` = 0.5% byte-share passes BOTH the `[0,100]` report guard AND the
-    /// `[0,1]` audit guard as 50% — neither range check can catch it). Mirrors
-    /// [`crate::fusion::Contribution::audit_fraction`] — the single EXECUTABLE unit
-    /// contract, no hylla-workflow→hylla-audit dep.
+    /// `[0,1]` audit guard as 50% — neither range check can catch it). The single
+    /// EXECUTABLE unit contract, with no hylla-workflow→hylla-audit dep.
     pub fn audit_fraction(&self) -> f64 {
         self.pct / 100.0
     }
@@ -1285,13 +1284,49 @@ impl AuditReport {
         run_agent_count: usize,
         run_produced_bytes: u64,
     ) -> Result<(), AuditReportError> {
+        for c in &self.contributions {
+            check_non_stub("contribution.agent_id", &c.agent_id)?;
+        }
+        self.validate_partition(run_agent_count, run_produced_bytes)?;
+        for f in &self.findings {
+            check_non_stub("finding.agent_id", &f.agent_id)?;
+            check_non_stub("finding.evidence", &f.evidence)?;
+            taxonomy.classify(f.mode.as_str())?;
+        }
+        for d in &self.discrepancies {
+            check_non_stub("discrepancy.agent_id", &d.agent_id)?;
+            check_non_stub("discrepancy.detail", &d.detail)?;
+        }
+        for s in &self.suspects {
+            check_non_stub("suspect.agent_id", &s.agent_id)?;
+            check_non_stub("suspect.detail", &s.detail)?;
+        }
+        Ok(())
+    }
+
+    /// The half of [`Self::validate`] that holds for ANY report, however it was
+    /// written: the contributions are one share per agent of the run, each in
+    /// `[0,100]`, summing to ~0 or ~100, and not all zero for a run that produced
+    /// bytes.
+    ///
+    /// It reads no agent name. The placeholder guard in [`Self::validate`] catches
+    /// a model stubbing its report, but a report this crate computes from the
+    /// run's own rows carries the names the user declared, and `test` is a name a
+    /// user may declare.
+    ///
+    /// # Errors
+    /// [`AuditReportError`] naming the broken rule.
+    pub fn validate_partition(
+        &self,
+        run_agent_count: usize,
+        run_produced_bytes: u64,
+    ) -> Result<(), AuditReportError> {
         if run_agent_count > 0 && self.contributions.is_empty() {
             return Err(AuditReportError::EmptyReport { run_agent_count });
         }
         let mut seen = std::collections::HashSet::new();
         let mut sum = 0.0_f64;
         for c in &self.contributions {
-            check_non_stub("contribution.agent_id", &c.agent_id)?;
             if !seen.insert(c.agent_id.as_str()) {
                 return Err(AuditReportError::DuplicateContribution {
                     agent_id: c.agent_id.clone(),
@@ -1330,19 +1365,6 @@ impl AuditReport {
         let sum_ok = sum <= EPS || (sum - 100.0).abs() <= EPS;
         if run_agent_count > 0 && !sum_ok {
             return Err(AuditReportError::ContributionSumOutOfRange { sum });
-        }
-        for f in &self.findings {
-            check_non_stub("finding.agent_id", &f.agent_id)?;
-            check_non_stub("finding.evidence", &f.evidence)?;
-            taxonomy.classify(f.mode.as_str())?;
-        }
-        for d in &self.discrepancies {
-            check_non_stub("discrepancy.agent_id", &d.agent_id)?;
-            check_non_stub("discrepancy.detail", &d.detail)?;
-        }
-        for s in &self.suspects {
-            check_non_stub("suspect.agent_id", &s.agent_id)?;
-            check_non_stub("suspect.detail", &s.detail)?;
         }
         Ok(())
     }
@@ -1479,16 +1501,32 @@ fn check_non_stub(field: &str, value: &str) -> Result<(), AuditReportError> {
 /// and `discrepancies` are EMPTY from here (the agent fills them), and the
 /// prompting-vs-model verdict is left [`RootCause::Undetermined`] for the LLM tier —
 /// this layer never fabricates a verdict.
+///
+/// One agent id may spawn more than once — a fan-out, a retry — and the share is a
+/// partition over AGENTS, so its runs' bytes are summed into one contribution, in
+/// the order each agent first appears. Suspects stay per run: one run's command
+/// never evidences another run's claim.
 pub fn audit_workflow(runs: &[AgentRunView]) -> AuditReport {
     let total: u64 = runs.iter().map(|r| r.produced_bytes).sum();
-    let contributions = runs
-        .iter()
-        .map(|r| AgentContribution {
-            agent_id: r.agent_id.clone(),
+    let mut index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut per_agent: Vec<(&str, u64)> = Vec::new();
+    for r in runs {
+        match index.get(r.agent_id.as_str()) {
+            Some(&i) => per_agent[i].1 += r.produced_bytes,
+            None => {
+                index.insert(r.agent_id.as_str(), per_agent.len());
+                per_agent.push((r.agent_id.as_str(), r.produced_bytes));
+            }
+        }
+    }
+    let contributions = per_agent
+        .into_iter()
+        .map(|(agent_id, bytes)| AgentContribution {
+            agent_id: agent_id.to_owned(),
             pct: if total == 0 {
                 0.0
             } else {
-                (r.produced_bytes as f64 / total as f64) * 100.0
+                (bytes as f64 / total as f64) * 100.0
             },
         })
         .collect();
@@ -2652,6 +2690,54 @@ mod tests {
         let sum: f64 = report.contributions.iter().map(|c| c.pct).sum();
         assert!((sum - 100.0).abs() < 1e-9);
         assert!((report.contributions[0].pct - 75.0).abs() < 1e-9);
+    }
+
+    /// One agent id spawned more than once — a fan-out, a retry — is ONE share: the
+    /// byte-share is a partition over agents, so a repeated id summed into two rows
+    /// would be refused by the very report guard it must pass.
+    #[test]
+    fn an_agent_spawned_twice_is_one_share() {
+        let spawn = |agent: &str, bytes: u64| {
+            let mut v = view(agent, vec![], vec![]);
+            v.produced_bytes = bytes;
+            v
+        };
+        let report = audit_workflow(&[
+            spawn("summarizer-agent", 10),
+            spawn("other-agent", 60),
+            spawn("summarizer-agent", 30),
+        ]);
+        assert_eq!(
+            report.contributions,
+            vec![
+                contrib("summarizer-agent", 40.0),
+                contrib("other-agent", 60.0)
+            ]
+        );
+        report
+            .validate_partition(2, 100)
+            .expect("the grouped report is a partition over the run's agents");
+        report
+            .validate(&mast(), 2, 100)
+            .expect("and it passes the full guard");
+    }
+
+    /// The partition half of the guard reads no agent NAME: an agent a user
+    /// declared as `test` is a real agent, and its run's report is well formed.
+    #[test]
+    fn the_partition_guard_accepts_any_declared_agent_name() {
+        let report = report_of(vec![contrib("test", 100.0)]);
+        report
+            .validate_partition(1, 5)
+            .expect("an agent named `test` is a partition of one");
+        assert!(matches!(
+            report_of(vec![contrib("x", 50.0), contrib("x", 50.0)]).validate_partition(2, 5),
+            Err(AuditReportError::DuplicateContribution { .. })
+        ));
+        assert!(matches!(
+            report_of(vec![contrib("x", 30.0)]).validate_partition(1, 5),
+            Err(AuditReportError::ContributionSumOutOfRange { .. })
+        ));
     }
 
     /// Zero produced output ⇒ 0.0 pct, not a fabricated share.

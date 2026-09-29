@@ -29,7 +29,7 @@ const SARIF_INGEST_PROVENANCE: &str = concat!("sarif-ingest@", env!("CARGO_PKG_V
 const FINDING_NODE_KIND: &str = "checks.Finding";
 
 /// The `kind` every SARIF-sourced finding→code edge carries.
-const FLAGS_EDGE_KIND: &str = "flags";
+pub const FLAGS_EDGE_KIND: &str = "flags";
 
 /// Errors [`land_findings`] can fail with.
 #[derive(Debug, Error)]
@@ -160,6 +160,8 @@ pub async fn land_findings(
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -273,6 +275,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

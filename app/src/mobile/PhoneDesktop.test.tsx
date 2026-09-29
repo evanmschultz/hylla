@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
 import { CLOSE } from "@/lib/remote/frames";
-import { linkStatus, onLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  clearLinkNotices,
+  linkNotices,
+  linkStatus,
+  onLinkStatus,
+  sayLinkNotice,
+} from "@/lib/remote/linkStatus";
 import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
 import {
   type DesktopFrame,
@@ -20,7 +26,14 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneDesktop } from "./PhoneDesktop";
-import type { LinkDeclaration, RetryPolicy } from "./reconnect";
+import {
+  ALIVE_KEY,
+  type LinkDeclaration,
+  RETRY_KEYS,
+  type RetryPolicy,
+  readAliveCheck,
+  readRetryPolicy,
+} from "./reconnect";
 
 const PINNED = { host: "127.0.0.1:4953", fingerprint: "ab12-cd34" };
 
@@ -31,6 +44,40 @@ const DECLARED: LinkDeclaration = {
   retry: { ok: true, policy: POLICY },
   alive: { ok: true, ms: ALIVE_MS },
 };
+
+/** A store holding these values, as the phone's own readers see it. */
+const storeOf =
+  (values: Record<string, unknown>) =>
+  (key: string): unknown =>
+    values[key];
+
+const WHOLE_STORE: Record<string, unknown> = {
+  [RETRY_KEYS.firstMs]: POLICY.firstMs,
+  [RETRY_KEYS.maxMs]: POLICY.maxMs,
+  [RETRY_KEYS.attempts]: POLICY.attempts,
+  [ALIVE_KEY]: ALIVE_MS,
+};
+
+/** What the phone's own readers say with no alive-check bound, and with no retry count. */
+const NO_ALIVE = readAliveCheck(storeOf({}));
+const NO_RETRY = readRetryPolicy(
+  storeOf({ ...WHOLE_STORE, [RETRY_KEYS.attempts]: undefined }),
+);
+
+/** A dotted identifier (`link.retry_attempts`) or a code quote: a key, not words. */
+const RAW_KEY = /[A-Za-z0-9_]\.[A-Za-z_]|`/;
+
+/** Every run of text on every band, one at a time so two lines never join into a false dot. */
+function bandTexts(): string[] {
+  return screen.queryAllByRole("alert").flatMap((band) => {
+    const walker = document.createTreeWalker(band, NodeFilter.SHOW_TEXT);
+    const out: string[] = [];
+    for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+      out.push(n.textContent ?? "");
+    }
+    return out;
+  });
+}
 
 /** The desktop's `/rpc` behind the fake native link. `silent` is a link that looks up and answers nothing. */
 class Desktop {
@@ -147,6 +194,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  clearLinkNotices();
   await sleep(20);
   clearMocks();
   delete (document as { visibilityState?: unknown }).visibilityState;
@@ -253,6 +301,25 @@ describe("the phone reconnects by itself", () => {
     );
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1);
+  });
+
+  // Saving the phone settings on the desktop restarts its listener under a
+  // phone that is still paired: that is a drop to dial back from, not a no.
+  it("a desktop restarting its link is redialled by itself and never called a refusal", async () => {
+    boot();
+    await live();
+
+    act(() =>
+      desktop.link.end({
+        kind: "close",
+        code: CLOSE.RESTARTING,
+        reason: "desktop_restarting",
+      }),
+    );
+
+    await waitFor(() => expect(desktop.dials).toBe(2), { timeout: 2000 });
+    await live();
+    expect(screen.queryByText(/refused/i)).toBe(null);
   });
 
   it("a handshake the desktop refused is not redialled either", async () => {
@@ -738,7 +805,7 @@ describe("the phone reconnects by itself", () => {
   it("with no alive-check bound it asks nothing, leaves the link up, and says it cannot check", async () => {
     boot({
       ...DECLARED,
-      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+      alive: NO_ALIVE,
     });
     await unverified();
     setVisibility("hidden");
@@ -751,7 +818,7 @@ describe("the phone reconnects by itself", () => {
     expect(desktop.asked).not.toContain("remote_sessions");
     expect(desktop.dials).toBe(1);
     expect(screen.getByRole("alert").textContent).toContain(
-      "Link checks are off: `link.alive_check_ms` is not set.",
+      "Link checks are off: the time a link check may take is not set.",
     );
     expect(button(/reconnect/i)).not.toBe(null);
   });
@@ -761,7 +828,7 @@ describe("the phone reconnects by itself", () => {
   it("a live link nobody can check is labelled on the dot, not called connected", async () => {
     boot({
       ...DECLARED,
-      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+      alive: NO_ALIVE,
     });
 
     await unverified();
@@ -774,7 +841,7 @@ describe("the phone reconnects by itself", () => {
   it("a paused link carries no alive-check band", async () => {
     boot({
       ...DECLARED,
-      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+      alive: NO_ALIVE,
     });
     await unverified();
 
@@ -792,7 +859,7 @@ describe("the phone reconnects by itself", () => {
     dialMs = 300;
     boot({
       ...DECLARED,
-      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+      alive: NO_ALIVE,
     });
     // Long enough for the declaration to land, far short of the dial.
     await sleep(60);
@@ -815,7 +882,7 @@ describe("the phone reconnects by itself", () => {
   it("a scheduled redial carries no alive-check band and no reconnect button", async () => {
     boot({
       retry: { ok: true, policy: { ...POLICY, firstMs: 400, maxMs: 400 } },
-      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+      alive: NO_ALIVE,
     });
     await unverified();
     expect(bands()).toContain("Link checks are off:");
@@ -850,7 +917,7 @@ describe("the phone reconnects by itself", () => {
   it("a lost link under a settings band offers one way back, not two", async () => {
     boot({
       ...DECLARED,
-      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+      retry: NO_RETRY,
     });
     await live();
     act(() =>
@@ -860,10 +927,135 @@ describe("the phone reconnects by itself", () => {
 
     const [lost, settings] = screen.getAllByRole("alert");
     expect(settings.textContent).toContain(
-      "Auto-reconnect is off: `link.retry_attempts` is not set.",
+      "Auto-reconnect is off: the number of retries is not set.",
     );
     expect(within(settings).queryAllByRole("button")).toEqual([]);
     expect(within(lost).getAllByRole("button")).toHaveLength(1);
+  });
+
+  // A terminal keeps a link failure out of its grid because this screen says
+  // it; a desktop that breaks the protocol has to land here like a drop does.
+  it("a desktop that breaks the protocol is said on the link, with its words", async () => {
+    boot({
+      ...DECLARED,
+      retry: NO_RETRY,
+    });
+    await live();
+
+    act(() =>
+      desktop.link.deliver(
+        encodeDesktopFrame({ kind: "OK_JSON", id: 999, value: null }),
+      ),
+    );
+
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+    expect(dot()).toContain("Disconnected");
+    expect(bands()).toContain("Lost the desktop");
+    expect(detail()).toContain(
+      "The link said: desktop sent OK_JSON for id 999, which has no call in flight",
+    );
+  });
+
+  // The reader cannot act on a key name, and the phone has no screen that sets
+  // one, so the band says what stopped in plain words for every failure the
+  // phone's own readers can produce.
+  const keys = [...Object.values(RETRY_KEYS), ALIVE_KEY];
+  const unusable: [string, Record<string, unknown>][] = [
+    ...keys.flatMap((key): [string, Record<string, unknown>][] => [
+      [`${key} missing`, { ...WHOLE_STORE, [key]: undefined }],
+      [`${key} not a bound`, { ...WHOLE_STORE, [key]: -1 }],
+    ]),
+    [
+      "longest wait below the first",
+      { ...WHOLE_STORE, [RETRY_KEYS.firstMs]: 90, [RETRY_KEYS.maxMs]: 30 },
+    ],
+  ];
+  it.each(
+    unusable,
+  )("names no raw setting key on the band: %s", async (_, values) => {
+    expect([
+      RAW_KEY.test("`link.retry_attempts` is not set"),
+      RAW_KEY.test("link.alive_check_ms is not set"),
+    ]).toEqual([true, true]);
+    boot({
+      retry: readRetryPolicy(storeOf(values)),
+      alive: readAliveCheck(storeOf(values)),
+    });
+    await waitFor(() => expect(dot()).toMatch(/Connected|Unverified/));
+    await waitFor(() => expect(bands()).toMatch(/ are off: | is off: /));
+
+    const texts = bandTexts();
+    expect(texts.filter((t) => RAW_KEY.test(t))).toEqual([]);
+    expect(texts.filter((t) => keys.some((k) => t.includes(k)))).toEqual([]);
+  });
+
+  // Typing the link held too long is said here, not in the terminal's grid,
+  // and it outlasts the link coming back: that is when the reader looks for it.
+  it("says typing the link dropped in a band that stays until dismissed", async () => {
+    boot();
+    await live();
+    expect(bands()).toBe("");
+
+    const text =
+      "Typing in desktop 7 was not sent: the link was away longer than the 10s the desktop holds typing for.";
+    act(() => sayLinkNotice("pty:7", text));
+    const band = screen
+      .getAllByRole("alert")
+      .find((n) => n.textContent?.includes(text));
+    expect(band?.getAttribute("data-tone")).toBe("error");
+    expect(dot()).toContain("Connected");
+
+    fireEvent.click(
+      within(band as HTMLElement).getByRole("button", { name: "Dismiss" }),
+    );
+    expect(bands()).toBe("");
+    expect(linkNotices()).toEqual([]);
+  });
+
+  // The link coming back is exactly when the reader looks for what they typed,
+  // so the band must still be there after a real drop and redial.
+  it("keeps the typing band up through the link dropping and coming back", async () => {
+    boot();
+    await live();
+    const text =
+      "Typing in desktop 7 was not sent: the link was away longer than the 10s the desktop holds typing for.";
+    act(() => sayLinkNotice("pty:7", text));
+
+    const seen: string[] = [];
+    const off = onLinkStatus((s) => seen.push(s));
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+    off();
+
+    expect([seen, bands().includes(text), linkNotices()]).toEqual([
+      ["lost", "live"],
+      true,
+      [text],
+    ]);
+  });
+
+  // A finger needs 44 pt, and one Dismiss takes down every terminal's line.
+  it("offers one 44 pt Dismiss for every terminal's dropped typing", async () => {
+    boot();
+    await live();
+    act(() => {
+      sayLinkNotice("pty:3", "Typing in desktop 3 was not sent.");
+      sayLinkNotice("pty:11", "Typing in desktop 11 was not sent.");
+    });
+    const band = screen
+      .getAllByRole("alert")
+      .find((n) => n.textContent?.includes("desktop 3")) as HTMLElement;
+    const dismiss = within(band).getByRole("button", { name: "Dismiss" });
+
+    expect([
+      band.textContent?.includes("desktop 11"),
+      within(band).getAllByRole("button").length,
+      /\bh-11\b/.test(dismiss.className),
+      /\bmin-w-11\b/.test(dismiss.className),
+    ]).toEqual([true, 1, true, true]);
   });
 
   // The state this leg must not have: a dot reading Connected over a socket
@@ -873,7 +1065,7 @@ describe("the phone reconnects by itself", () => {
   it("with no alive-check bound the reconnect action recovers a desktop that went silent", async () => {
     boot({
       ...DECLARED,
-      alive: { ok: false, problem: "`link.alive_check_ms` is not set" },
+      alive: NO_ALIVE,
     });
     await unverified();
     setVisibility("hidden");
@@ -925,7 +1117,7 @@ describe("the phone reconnects by itself", () => {
   // redial key must not also stop the phone noticing a link that went silent.
   it("an unusable redial key does not disarm a declared alive check", async () => {
     boot({
-      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+      retry: NO_RETRY,
       alive: { ok: true, ms: ALIVE_MS },
     });
     await live();
@@ -966,11 +1158,11 @@ describe("the phone reconnects by itself", () => {
   it("with no declared bounds it says so up front and redials only when asked", async () => {
     boot({
       ...DECLARED,
-      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+      retry: NO_RETRY,
     });
     await live();
     expect(screen.getByRole("alert").textContent).toContain(
-      "Auto-reconnect is off: `link.retry_attempts` is not set.",
+      "Auto-reconnect is off: the number of retries is not set.",
     );
 
     act(() =>
@@ -989,7 +1181,7 @@ describe("the phone reconnects by itself", () => {
   it("with auto-reconnect declared off, the network coming back does not dial", async () => {
     boot({
       ...DECLARED,
-      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+      retry: NO_RETRY,
     });
     await live();
     act(() =>
@@ -1001,7 +1193,7 @@ describe("the phone reconnects by itself", () => {
       .map((n) => n.textContent ?? "")
       .join(" ");
     expect(banners).toContain(
-      "Auto-reconnect is off: `link.retry_attempts` is not set.",
+      "Auto-reconnect is off: the number of retries is not set.",
     );
 
     act(() => {
@@ -1024,7 +1216,7 @@ describe("the phone reconnects by itself", () => {
     };
     boot({
       ...DECLARED,
-      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+      retry: NO_RETRY,
     });
     const banners = () =>
       screen
@@ -1033,7 +1225,7 @@ describe("the phone reconnects by itself", () => {
         .join(" ");
     await waitFor(() => expect(banners()).toContain("The link stopped"));
     expect(banners()).toContain(
-      "Auto-reconnect is off: `link.retry_attempts` is not set.",
+      "Auto-reconnect is off: the number of retries is not set.",
     );
     expect(desktop.dials).toBe(1);
 
@@ -1052,7 +1244,7 @@ describe("the phone reconnects by itself", () => {
   it("with auto-reconnect declared off, coming back to the front does not dial either", async () => {
     boot({
       ...DECLARED,
-      retry: { ok: false, problem: "`link.retry_attempts` is not set" },
+      retry: NO_RETRY,
     });
     await live();
     act(() =>

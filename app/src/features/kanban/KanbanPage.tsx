@@ -29,7 +29,7 @@ import {
   type KanbanBoard,
 } from "@/lib/hylla";
 import {
-  returnFromLink,
+  leaveLinkedQuestion,
   settleQuestion,
   useLinkedQuestion,
 } from "@/lib/questionLink";
@@ -143,7 +143,13 @@ export default function KanbanPage({
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
   const { runs, error: feedError, events } = useWorkflowEvents(seam);
-  const { board, error: boardError, refresh } = useKanbanBoard(seam);
+  const {
+    board,
+    error: boardError,
+    reads,
+    misses,
+    refresh,
+  } = useKanbanBoard(seam);
   const loading = board === null && boardError === null;
 
   // By id, so each poll's fresh card replaces the one shown.
@@ -151,10 +157,12 @@ export default function KanbanPage({
   const opener = useRef<HTMLButtonElement | null>(null);
   // The question a tapped push named: its card opens on it.
   const [focusQuestionId, setFocusQuestionId] = useState<string | null>(null);
-  // The tap that opened the card shown, so closing it goes back where the
-  // tap found the person; `null` when the board itself opened it.
-  const [openedByTap, setOpenedByTap] = useState<number | null>(null);
   const [linkMissed, setLinkMissed] = useState(false);
+  // What the board last did at the developer's hand, said where focus lands.
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeRef = useRef<HTMLParagraphElement | null>(null);
+  // The card the panel closed on is gone, so focus cannot return to it.
+  const closedOnDelete = useRef(false);
   const linked = useLinkedQuestion();
   // The board on screen when the tap arrived, which may predate the question.
   const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
@@ -219,7 +227,6 @@ export default function KanbanPage({
     if (!isBoardCard(holder)) setSelectedRunId(holder.run_id);
     opener.current = null;
     setFocusQuestionId(linked.id);
-    setOpenedByTap(linked.seq);
     setOpenCardId(holder.id);
   }, [linked, board, refresh]);
 
@@ -294,6 +301,21 @@ export default function KanbanPage({
           </>
         )}
       </header>
+
+      {/* Always mounted: a live region inserted with its text is not announced. */}
+      <p
+        ref={noticeRef}
+        role="status"
+        tabIndex={-1}
+        data-testid="kanban-notice"
+        className={
+          notice === null
+            ? "sr-only"
+            : "text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring"
+        }
+      >
+        {notice}
+      </p>
 
       {/* Names are an open registry, so an unseeded one is the user's own and
           its lifecycle meaning is theirs to know — say so instead of guessing. */}
@@ -380,8 +402,8 @@ export default function KanbanPage({
                   aria-label={`Answer ${card.title}, ${open} open`}
                   onClick={(e) => {
                     opener.current = e.currentTarget;
+                    setNotice(null);
                     setFocusQuestionId(null);
-                    setOpenedByTap(null);
                     setOpenCardId(card.id);
                   }}
                   className="h-auto max-w-full whitespace-normal text-left"
@@ -412,8 +434,9 @@ export default function KanbanPage({
             runId={selectedRun?.runId ?? null}
             onOpenCard={(cardId, button) => {
               opener.current = button;
+              // The notice reports the last thing done; opening a card moves on.
+              setNotice(null);
               setFocusQuestionId(null);
-              setOpenedByTap(null);
               setOpenCardId(cardId);
             }}
           />
@@ -424,11 +447,29 @@ export default function KanbanPage({
             onClose={() => {
               setOpenCardId(null);
               setFocusQuestionId(null);
-              setOpenedByTap(null);
-              if (openedByTap !== null) returnFromLink(openedByTap);
+              // A tap brought the reader here from another screen; closing
+              // what it opened is going back, as a back swipe says.
+              if (focusQuestionId !== null) leaveLinkedQuestion();
             }}
             onAnswered={refresh}
+            onDeleted={(title) => {
+              closedOnDelete.current = true;
+              setNotice(`Deleted “${title}”.`);
+              setOpenCardId(null);
+              setFocusQuestionId(null);
+              refresh();
+            }}
+            onStale={refresh}
+            reads={reads}
+            misses={misses}
+            boardError={boardError}
             onCloseAutoFocus={(e) => {
+              if (closedOnDelete.current) {
+                closedOnDelete.current = false;
+                e.preventDefault();
+                noticeRef.current?.focus();
+                return;
+              }
               // No Radix Trigger opened it, so return focus to the card itself.
               if (opener.current?.isConnected) {
                 e.preventDefault();

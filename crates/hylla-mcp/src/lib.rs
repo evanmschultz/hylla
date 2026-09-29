@@ -69,6 +69,11 @@ pub mod tools {
     /// `hylla_card_{get,comment,ask,outcome}` for a card-pinned agent and the
     /// orch-only `hylla_board_get`, over the work graph in `work.db`.
     pub mod card;
+    /// The concept workflow's feeds, contexts and writes:
+    /// `hylla_concept_extract_{feed,context}`,
+    /// `hylla_concept_verdict_{ready,context}`, `hylla_submit_concept_verdict`
+    /// and the orch-only `hylla_concept_refine`.
+    pub mod concept_flow;
     /// `hylla_submit_concepts` / `hylla_link_corpus` — the concept
     /// submission + cross-domain analogy pipeline.
     pub mod concepts;
@@ -101,8 +106,8 @@ pub mod tools {
     /// plus `hylla_settings_enrichment_claim_policy_{set,get}` and
     /// `hylla_settings_attachment_limits_{set,get}`.
     pub mod settings;
-    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
-    /// the shadow-workspace lifecycle.
+    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` /
+    /// `hylla_shadow_delete` — the shadow-workspace lifecycle.
     pub mod shadow;
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
@@ -401,6 +406,10 @@ pub struct HyllaServer {
     /// its data root; this server owns no second reading of the cascade.
     /// `None` = undeclared, and an ingest needing a session refuses by name.
     lsp_workspace_root: Option<camino::Utf8PathBuf>,
+    /// Where an ingest that names no `blob_root` stores blobs. The HOST
+    /// resolves it from its data root, like `lsp_workspace_root`. `None` = such
+    /// an ingest refuses by name rather than writing under the working dir.
+    blob_root: Option<camino::Utf8PathBuf>,
     /// Which nodes are summary targets, read from the declared unit rules.
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
@@ -610,13 +619,17 @@ impl HyllaServer {
         .with_pairing_units(crate::testing::pairing_units())
     }
 
-    /// Builds a server whose GDD edit-session WAL lives at the durable
-    /// `wal_dir` (the config-resolved `gdd.wal_dir` home in production). The
-    /// directory need not exist yet — bage creates it lazily on first WAL
-    /// append and [`recover_gdd`](Self::recover_gdd) tolerates its absence.
-    /// The caller owns startup recovery: call `recover_gdd` once before
-    /// serving so any intent a prior crashed process left dangling is
-    /// converged first.
+    /// Builds a server whose GDD edit-session WAL lives at `wal_dir`, a
+    /// directory this server alone writes and recovers. The directory need not
+    /// exist yet — bage creates it lazily on first WAL append and
+    /// [`recover_gdd`](Self::recover_gdd) tolerates its absence. The caller
+    /// owns startup recovery: call `recover_gdd` once before serving so any
+    /// intent a prior crashed process left dangling is converged first.
+    ///
+    /// A WAL root other processes also use (the config-resolved `gdd.wal_dir`
+    /// home of `hylla serve`) takes
+    /// [`claiming_gdd_wal`](Self::claiming_gdd_wal) instead: recovery here
+    /// replays every intent in `wal_dir`, a live writer's included.
     ///
     /// `content_embedding` is a REQUIRED parameter, not a builder step: a
     /// builder would have to leave the field absent between construction and the
@@ -628,15 +641,52 @@ impl HyllaServer {
         wal_dir: impl Into<std::path::PathBuf>,
         content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
     ) -> Self {
+        Self::over_coordinator(
+            scope,
+            storage,
+            hylla_gdd::Coordinator::new(wal_dir.into()),
+            content_embedding,
+        )
+    }
+
+    /// Builds a server whose GDD edit-session WAL is its own locked directory
+    /// under `wal_root`, a root every serve on the same data dir shares.
+    /// [`recover_gdd`](Self::recover_gdd) then replays only the logs of
+    /// processes that are gone, never a live one's.
+    ///
+    /// # Errors
+    /// [`hylla_gdd::CoordinatorError::WalHome`] when the directory cannot be
+    /// claimed.
+    pub fn claiming_gdd_wal(
+        scope: ScopeBinding,
+        storage: std::sync::Arc<dyn hylla_storage::Storage>,
+        wal_root: impl Into<std::path::PathBuf>,
+        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    ) -> Result<Self, hylla_gdd::CoordinatorError> {
+        Ok(Self::over_coordinator(
+            scope,
+            storage,
+            hylla_gdd::Coordinator::claim(wal_root)?,
+            content_embedding,
+        ))
+    }
+
+    fn over_coordinator(
+        scope: ScopeBinding,
+        storage: std::sync::Arc<dyn hylla_storage::Storage>,
+        gdd: hylla_gdd::Coordinator,
+        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
+    ) -> Self {
         Self {
             scope: std::sync::Arc::new(scope),
             storage,
-            gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
+            gdd: std::sync::Arc::new(gdd),
             trust: None,
             audit: None,
             live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             settings: None,
             lsp_workspace_root: None,
+            blob_root: None,
             eligibility: None,
             pairing_units: None,
             work: None,
@@ -768,6 +818,14 @@ impl HyllaServer {
     #[must_use]
     pub fn with_lsp_workspace_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
         self.lsp_workspace_root = Some(root.into());
+        self
+    }
+
+    /// Takes the host's resolved blob root, used when an ingest call names
+    /// none, so blobs land under the data dir and never the working dir.
+    #[must_use]
+    pub fn with_blob_root(mut self, root: impl Into<camino::Utf8PathBuf>) -> Self {
+        self.blob_root = Some(root.into());
         self
     }
 
@@ -942,7 +1000,9 @@ impl HyllaServer {
     /// on a clean/empty home, so it is always safe to call once on startup.
     /// A path recovery left as found fails it with
     /// [`hylla_gdd::CoordinatorError::RecoverLeftPaths`], the only record of it.
-    pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
+    /// A replayed log that had to be kept comes back in the [`hylla_gdd::Recovery`]
+    /// for the caller to show.
+    pub fn recover_gdd(&self) -> Result<hylla_gdd::Recovery, hylla_gdd::CoordinatorError> {
         self.gdd.recover()
     }
 
@@ -1004,6 +1064,7 @@ impl HyllaServer {
             + Self::query_tool_router()
             + Self::enrich_tool_router()
             + Self::concepts_tool_router()
+            + Self::concept_flow_tool_router()
             + Self::skill_tool_router()
             + Self::gdd_tool_router()
             + Self::shadow_tool_router()
@@ -1669,8 +1730,16 @@ mod tests {
             .required_coordinate_for_kind("code.function_item", "summarize")
             .expect("declared")
             .expect("a function is summarized");
+        // A write lands only in a component that exists, so the body is written
+        // over a shipped layer that holds `math-books` with no row: the group
+        // exists for the write and stays UNLISTED in `prompt_groups`.
+        let beneath = [hylla_settings::ComponentSeed {
+            name: group.clone(),
+            description: hylla_settings::Description::parse("math").expect("description"),
+            bodies: Vec::new(),
+        }];
         settings
-            .prompt_upsert(&group, &key.0, &key.1, "summarize it.")
+            .prompt_upsert(&beneath, &group, &key.0, &key.1, "summarize it.")
             .await
             .expect("write the body");
 
@@ -2008,23 +2077,24 @@ mod tests {
             }
         }
 
-        // Sanity: `shadow.delete` is the ONLY remaining committed planned
-        // surface — present-and-non-callable. (The 4 Mode-2 graph_edit legs went
-        // LIVE in D3, asserted below.)
-        // Single ghost today — re-loop over an array when a second planned ghost appears.
-        let ghost = "hylla_shadow_delete";
-        let spec = crate::registry::find(ghost).expect("planned ghost registered");
-        assert!(spec.planned, "{ghost} must stay planned");
-        assert!(!routed.contains(ghost), "{ghost} must not be callable");
-        // The 4 Mode-2 legs + `hylla_graph_edit` are ALL live-and-routed (the
-        // previously-false shape: D3 flipped the 4 legs `planned:false` and wired
-        // their handlers).
+        // No committed surface is a ghost: every registry entry is callable.
+        let ghosts: Vec<&str> = crate::registry::REGISTRY
+            .iter()
+            .filter(|spec| spec.planned)
+            .map(|spec| spec.wire_name)
+            .collect();
+        assert!(ghosts.is_empty(), "planned ghosts remain: {ghosts:?}");
+        // The GDD write family, including the shadow lifecycle, is live-and-routed.
         for live in [
             "hylla_graph_edit",
             "hylla_graph_edit_add_node",
             "hylla_graph_edit_add_edge",
             "hylla_graph_edit_update_metadata",
             "hylla_graph_edit_remove_edge",
+            "hylla_shadow_copy",
+            "hylla_shadow_diff",
+            "hylla_shadow_merge",
+            "hylla_shadow_delete",
         ] {
             let spec = crate::registry::find(live).unwrap_or_else(|| panic!("{live} registered"));
             assert!(!spec.planned, "{live} must be live (not planned)");
@@ -3824,6 +3894,10 @@ mod tests {
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
             ("tools/card.rs", include_str!("tools/card.rs")),
+            (
+                "tools/concept_flow.rs",
+                include_str!("tools/concept_flow.rs"),
+            ),
             ("tools/concepts.rs", include_str!("tools/concepts.rs")),
             ("tools/enrich.rs", include_str!("tools/enrich.rs")),
             ("tools/gdd.rs", include_str!("tools/gdd.rs")),
@@ -3977,6 +4051,8 @@ mod tests_conformance {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,

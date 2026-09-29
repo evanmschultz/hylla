@@ -50,7 +50,9 @@ impl PartReads {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Held>> {
         // A panic while held left at worst one stale entry; the map is still
         // whole, so the reads go on.
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn take(&self, id: &str) -> Option<(String, Arc<Vec<u8>>)> {
@@ -503,10 +505,7 @@ mod tests {
     }
 
     /// The whole file as the desktop viewer asks for it.
-    async fn attachment_bytes(
-        state: &HyllaState,
-        id: &str,
-    ) -> Result<Vec<u8>, AttachmentRefusal> {
+    async fn attachment_bytes(state: &HyllaState, id: &str) -> Result<Vec<u8>, AttachmentRefusal> {
         attachment_part_desktop(state, id, 0, usize::MAX).await
     }
 
@@ -521,7 +520,10 @@ mod tests {
             if part.is_empty() {
                 return parts;
             }
-            assert!(part.len() <= max_part, "a part is never over the link's size");
+            assert!(
+                part.len() <= max_part,
+                "a part is never over the link's size"
+            );
             offset += u64::try_from(part.len()).expect("fits");
             parts.push(part);
         }
@@ -580,7 +582,10 @@ mod tests {
         let reopened = phone_attachment_part(&state, node.id.as_str(), 0, 2048)
             .await
             .expect_err("a changed file, opened again");
-        assert!(reopened.contains("changed after it was attached"), "{reopened}");
+        assert!(
+            reopened.contains("changed after it was attached"),
+            "{reopened}"
+        );
         std::fs::remove_file(&big).expect("remove");
         let second = phone_attachment_part(&state, node.id.as_str(), 2048, 2048)
             .await
@@ -601,7 +606,10 @@ mod tests {
         let changed = phone_attachment_part(&state, node.id.as_str(), 0, 2048)
             .await
             .expect_err("changed");
-        assert!(changed.contains("changed after it was attached"), "{changed}");
+        assert!(
+            changed.contains("changed after it was attached"),
+            "{changed}"
+        );
     }
 
     /// The desktop's webview asks with no part limit: offset 0 answers the
@@ -650,7 +658,10 @@ mod tests {
         let gone = phone_attachment_part(&state, node.id.as_str(), 0, 4096)
             .await
             .expect_err("gone");
-        assert_eq!(gone, "The file notes.txt was moved or deleted on your computer.");
+        assert_eq!(
+            gone,
+            "The file notes.txt was moved or deleted on your computer."
+        );
         let desktop_gone = attachment_bytes(&state, node.id.as_str())
             .await
             .expect_err("the desktop is told where");
@@ -699,7 +710,12 @@ mod tests {
             assert!(words.starts_with(char::is_uppercase), "{words}");
         }
         // "The desktop" reads as the Desktop folder on a Mac.
-        for words in [&changed, &gone, &phone_words(&refused), &phone_words(&other)] {
+        for words in [
+            &changed,
+            &gone,
+            &phone_words(&refused),
+            &phone_words(&other),
+        ] {
             assert!(!words.contains("desktop"), "{words}");
         }
     }

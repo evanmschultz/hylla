@@ -60,6 +60,13 @@ def mkdirs(*paths):
         os.makedirs(os.path.join(p, "debug"), exist_ok=True)
 
 
+def commit_file(repo, name, text="x\n"):
+    with open(os.path.join(repo, name), "w") as fh:
+        fh.write(text)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", name)
+
+
 # The declared scratch root is a fresh dir in BOX (reap refuses any root outside the declared one).
 with tempfile.TemporaryDirectory() as tmp, \
         tempfile.TemporaryDirectory(dir=BOX, prefix="wt-test-") as scratch:
@@ -305,6 +312,54 @@ with tempfile.TemporaryDirectory() as tmp, \
           wt.BRANCH_PREFIX + "crashed" in git(repo, "branch", "--list",
                                               wt.BRANCH_PREFIX + "crashed"), "")
 
+    # RESUME SAFETY. The stamped pid is the Claude session's and dies on every restart, so a dead
+    # pid alone must never reap committed-but-unlanded work: a clean lane whose branch holds a
+    # commit main lacks is KEPT, in report mode and under --remove alike.
+    resumed = wt.create(repo, "resumed", pid=999991)
+    commit_file(resumed, "landed-later.txt")
+    report = wt.recover(repo)
+    check("recover does not even PROPOSE a clean lane holding unmerged commits",
+          resumed not in report["removed"]
+          and any(k.startswith(resumed + ":") for k in report["kept_unmerged"]), str(report))
+    report = wt.recover(repo, remove=True)
+    check("recover --remove keeps a dead-pid clean lane holding unmerged commits",
+          os.path.isdir(resumed) and any(k.startswith(resumed + ":") and "1 commit(s) not in main"
+                                         in k for k in report["kept_unmerged"]), str(report))
+    check("the kept unmerged lane is named in the printed report",
+          "unmerged work" in wt.format_recover(report), wt.format_recover(report))
+    # Dirty AND unmerged, after a restart: kept.
+    both = wt.create(repo, "resumeddirty", pid=999990)
+    commit_file(both, "c.txt")
+    with open(os.path.join(both, "wip.txt"), "w") as fh:
+        fh.write("wip\n")
+    report = wt.recover(repo, remove=True)
+    check("recover keeps a dead-pid lane that is dirty and unmerged", os.path.isdir(both), str(report))
+    # The other direction: once main holds the lane's commits, the same clean dead-pid lane IS
+    # reapable, so the refusal above is the merge test and not a blanket keep.
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge resumed", wt.BRANCH_PREFIX + "resumed")
+    report = wt.recover(repo, remove=True)
+    check("recover removes the same lane once its branch is fully merged",
+          not os.path.exists(resumed) and resumed in report["removed"], str(report))
+    # An unreadable default branch keeps every lane rather than guessing.
+    lone = wt.create(repo, "nobase", pid=999989)
+    saved_default = wt.default_branch
+
+    def no_base(_repo):
+        raise wt.WorktreeError("cannot determine the default branch")
+
+    wt.default_branch = no_base
+    try:
+        report = wt.recover(repo, remove=True)
+    finally:
+        wt.default_branch = saved_default
+    check("recover keeps a lane when the default branch cannot be read",
+          os.path.isdir(lone) and any(k.startswith(lone + ":") and "unreadable" in k
+                                      for k in report["kept_unmerged"]), str(report))
+    wt.recover(repo, remove=True)
+    for w in (both,):
+        git(repo, "worktree", "unlock", w)
+        git(repo, "worktree", "remove", "--force", w)
+
     # A PREFIXED BRANCH CHECKED OUT IN A NON-LANE WORKTREE IS HELD, NOT ORPHANED — reporting it
     # sends the next reader to delete live work. Only a scan of EVERY worktree can see that; a scan
     # of lanes alone reports it, and no other case here covers that direction.
@@ -367,13 +422,6 @@ with tempfile.TemporaryDirectory() as tmp, \
     wt.remove(repo, "sib-rel")
 
     wt.remove(repo, "running")
-
-
-def commit_file(repo, name, text="x\n"):
-    with open(os.path.join(repo, name), "w") as fh:
-        fh.write(text)
-    git(repo, "add", name)
-    git(repo, "commit", "-q", "-m", name)
 
 
 def branches(repo):

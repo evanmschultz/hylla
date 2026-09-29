@@ -1,9 +1,0 @@
-ECR-47 item (3) attempt 1 — console.error from a Worker (blob: worker script)
-probe: app/tests/e2e/ecr47-fallback-probe.spec.ts (temporary, deleted after capture)
-run: env -C app pnpm exec playwright test tests/e2e/ecr47-fallback-probe.spec.ts --project=desktop-1280x800 --workers=1
-backend: config webServer — embeddings fixture :4953, hylla-fe-api devserver :4952, Vite :1420
-
-captured ConsoleMessage entries (type=error), {url, text}:
-[{"url":"blob:http://localhost:1420/0463a395-71b1-4cc7-bd2f-a4a22753674b","text":"ECR47_PROBE_WORKER"}]
-
-location().url NON-EMPTY (the worker's own blob url) -> `|| "<console>"` NOT reached.

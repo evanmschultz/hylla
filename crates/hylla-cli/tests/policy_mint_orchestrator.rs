@@ -27,10 +27,11 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 16] = [
+const KEPT: [&str; 17] = [
     "hylla_board_get",
     "hylla_card_archive",
     "hylla_card_attach",
+    "hylla_card_delete",
     "hylla_card_move",
     "hylla_card_unarchive",
     "hylla_concept_group",
@@ -45,19 +46,21 @@ const KEPT: [&str; 16] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 6] = [
+const UNPINNED: [&str; 7] = [
     "hylla_board_get",
     "hylla_card_archive",
     "hylla_card_attach",
+    "hylla_card_delete",
     "hylla_card_move",
     "hylla_card_unarchive",
     "hylla_skill_list",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 5] = [
+const ORCHESTRATOR_ONLY: [&str; 6] = [
     "hylla_board_get",
     "hylla_card_archive",
     "hylla_card_attach",
+    "hylla_card_delete",
     "hylla_card_move",
     "hylla_card_unarchive",
 ];
@@ -87,6 +90,8 @@ fn node(branch: &str, segment: &str) -> Node {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
         enrichment: None,
@@ -349,6 +354,49 @@ async fn mint_pins_every_kept_read_to_one_branch_and_drops_writes() {
         String::from_utf8_lossy(&again.stderr).contains("session-orch-a"),
         "the refusal names the run dir: {}",
         String::from_utf8_lossy(&again.stderr)
+    );
+}
+
+/// The probed server runs in the session's own workspace, never in the dir the mint was typed
+/// in. The probe kills its server, so nothing the server writes on exit can show this; what
+/// shows it is a path the server opens relative to its working dir. Here that is the corpus:
+/// the config names it relatively, the mint resolves it against its own dir (the seeded one),
+/// and the probed server opening it creates a fresh file wherever it was started.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mint_probes_its_server_in_the_session_workspace() {
+    const SESSION: &str = "orch-probe-cwd";
+    let fixture = Fixture::new().await;
+    let config = fixture.dir.path().join("hylla-relative-corpus.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \"hylla.sqlite3\"\n{}",
+            fixture.dir.path().join("state").to_str().expect("utf8"),
+            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
+        ),
+    )
+    .expect("write config");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .arg("--config")
+        .arg(&config)
+        .args(["policy", "mint", "--ceiling", CEILING])
+        .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
+        .args(["--version-pin", "@LATEST", "--serve", "unbound"])
+        .args(["--session", SESSION])
+        .current_dir(fixture.dir.path())
+        .output()
+        .expect("run hylla policy mint");
+    entry_of(&out);
+
+    let workspace = fixture
+        .dir
+        .path()
+        .join(format!("state/agent-runs/runs/session-{SESSION}/workspace"));
+    assert!(
+        workspace.join("hylla.sqlite3").is_file(),
+        "the probed server did not start in the session workspace {}",
+        workspace.display()
     );
 }
 

@@ -89,6 +89,7 @@ async fn bound_mint_refires_and_pins_every_read() {
         snapshot: SnapshotPin::Concrete(5),
         card: None,
         node: None,
+        route: None,
     };
     let base = sealed_base();
     let up = upstream();

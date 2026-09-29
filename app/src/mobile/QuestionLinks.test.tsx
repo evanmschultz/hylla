@@ -3,7 +3,6 @@
 import {
   pendingQuestion,
   requestQuestion,
-  returnFromLink,
   settleQuestion,
   useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
@@ -41,7 +40,13 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 
-import { OPENING, QuestionLinks, UNKNOWN_LINK } from "./QuestionLinks";
+import { pendingTerminal, settleTerminal } from "@/lib/terminalLink";
+import {
+  OPENING,
+  OPENING_TERMINAL,
+  QuestionLinks,
+  UNKNOWN_LINK,
+} from "./QuestionLinks";
 
 const Q = "hylla-work@main/question/q1";
 
@@ -55,6 +60,8 @@ afterEach(() => {
   cleanup();
   const left = pendingQuestion();
   if (left !== null) settleQuestion(left);
+  const terminal = pendingTerminal();
+  if (terminal !== null) settleTerminal(terminal);
 });
 
 /** Counts board opens the way App wires them. */
@@ -62,7 +69,7 @@ function BoardOpener({
   onOpen,
   shown = false,
 }: {
-  onOpen: () => (() => void) | undefined;
+  onOpen: () => void;
   shown?: boolean;
 }) {
   useOpenBoardOnLinkedQuestion(onOpen, shown);
@@ -90,30 +97,6 @@ describe("useOpenBoardOnLinkedQuestion", () => {
     rerender(<BoardOpener onOpen={onOpen} shown />);
     rerender(<BoardOpener onOpen={onOpen} shown={false} />);
     expect(onOpen).toHaveBeenCalledTimes(2);
-  });
-
-  // The session tab that steals the front is not where the person was; the
-  // screen the tap first left is.
-  it("remembers the screen the tap first left, and goes back there once", () => {
-    const toTerminal = vi.fn();
-    const toSession = vi.fn();
-    const onOpen = vi
-      .fn<() => (() => void) | undefined>()
-      .mockReturnValueOnce(toTerminal)
-      .mockReturnValueOnce(toSession);
-    const { rerender } = render(<BoardOpener onOpen={onOpen} />);
-    act(() => requestQuestion(Q));
-    const seq = pendingQuestion()?.seq ?? -1;
-    rerender(<BoardOpener onOpen={onOpen} shown />);
-    rerender(<BoardOpener onOpen={onOpen} shown={false} />);
-    expect(onOpen).toHaveBeenCalledTimes(2);
-
-    expect(returnFromLink(seq + 1)).toBe(false);
-    expect(returnFromLink(seq)).toBe(true);
-    expect(toTerminal).toHaveBeenCalledTimes(1);
-    expect(toSession).not.toHaveBeenCalled();
-    expect(returnFromLink(seq)).toBe(false);
-    expect(toTerminal).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -171,6 +154,41 @@ describe("QuestionLinks", () => {
     render(<QuestionLinks />);
     await screen.findByRole("alert");
     expect(pendingQuestion()).toBeNull();
+  });
+
+  it("a terminal link waits for the computer, and never reads as a question", async () => {
+    native.queue.push({ kind: "terminal", id: 7, pid: 700 });
+    render(<QuestionLinks />);
+
+    const band = await screen.findByRole("status");
+    expect(band.textContent).toContain(OPENING_TERMINAL);
+    expect(pendingTerminal()).toMatchObject({ id: 7, pid: 700 });
+    expect(pendingQuestion()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(pendingTerminal()).toBeNull();
+  });
+
+  it("a terminal link whose id is not a number reads as unknown", async () => {
+    native.queue.push({ kind: "terminal", id: "7", pid: 700 });
+    render(<QuestionLinks />);
+    await screen.findByRole("alert");
+    expect(pendingTerminal()).toBeNull();
+  });
+
+  // Without its shell the id could name another terminal after a restart.
+  it("a terminal link without its shell reads as unknown", async () => {
+    for (const link of [
+      { kind: "terminal", id: 7 },
+      { kind: "terminal", id: 7, pid: "700" },
+      { kind: "terminal", id: 7, pid: 1.5 },
+      { kind: "terminal", id: 7, launch: "L1" },
+    ]) {
+      native.queue.push(link);
+      render(<QuestionLinks />);
+      await screen.findByRole("alert");
+      expect(pendingTerminal()).toBeNull();
+      cleanup();
+    }
   });
 
   it("dismissing the waiting line drops the question", async () => {

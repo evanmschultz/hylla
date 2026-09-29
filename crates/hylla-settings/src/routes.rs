@@ -18,7 +18,7 @@ use time::OffsetDateTime;
 use crate::{
     LagomAsset, SealDriverError, SettingsDb, SettingsError,
     migrate::{begin_migration_tx, commit_migration_tx},
-    retry::execute_with_lock_retry,
+    retry::{count_returned_with_lock_retry, execute_with_lock_retry},
     seed::{
         Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
         record_shipped, shipped_row_id, unreadable,
@@ -204,10 +204,10 @@ impl SettingsDb {
     /// lookup key; driver failures.
     pub async fn routes_delete(&self, agent_type: &str) -> Result<bool, SettingsError> {
         check_route_key(agent_type)?;
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM agent_routes WHERE agent_type = ?1",
+                self.conn().query(
+                    "DELETE FROM agent_routes WHERE agent_type = ?1 RETURNING agent_type",
                     [Value::Text(agent_type.to_string())],
                 )
             },

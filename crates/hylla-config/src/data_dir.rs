@@ -63,6 +63,14 @@ pub const TEST_NO_REAL_DATA_DIR_VAR: &str = "HYLLA_TEST_NO_REAL_DATA_DIR";
 /// harness signal that covers exactly the test processes.
 const NEXTEST_MARKER_VAR: &str = "NEXTEST";
 
+/// The test-runner marker present in this process, if any. A process carrying
+/// one is a test or was launched by one: nobody is there to answer a prompt,
+/// and the real data root is off limits.
+#[must_use]
+pub fn test_process_marker() -> Option<&'static str> {
+    real_data_dir_trigger()
+}
+
 /// Where a resolved [`DataDirs`] field came from.
 ///
 /// Distinct from [`Provenance`] because a data path can originate from the
@@ -244,6 +252,23 @@ impl DataDirs {
     pub fn attachment_copies(&self) -> ResolvedPath {
         ResolvedPath {
             path: self.root.path.join("attachment-copies"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
+
+    /// The root the GDD write-ahead logs live under when `gdd.wal_dir` is not
+    /// declared (`gdd-wal/` beneath [`DataDirs::root`]); each serve keeps its
+    /// own locked directory inside it.
+    ///
+    /// Under the root like `blobs/`, never under the process's working dir: a
+    /// server started from a checkout must not write into it, and a crash
+    /// recovers from the same place whichever dir the next server starts in.
+    ///
+    /// A method rather than a struct field for the additive reason spelled out
+    /// on [`DataDirs::audit_db`].
+    pub fn gdd_wal(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("gdd-wal"),
             provenance: PathProvenance::UnderRoot,
         }
     }
@@ -616,6 +641,32 @@ mod tests {
         assert_eq!(dirs.root.provenance, PathProvenance::PlatformDefault);
     }
 
+    /// The marker callers outside this module read is the one the data-dir
+    /// refusal reads: each marker alone arms it, and neither means none.
+    #[test]
+    fn the_exported_test_marker_is_each_runner_signal_and_only_those() {
+        let _lock = crate::lock_env();
+        let _named = crate::RestoreVar::unset(TEST_NO_REAL_DATA_DIR_VAR);
+        let _nextest = crate::RestoreVar::unset(NEXTEST_MARKER_VAR);
+        let neither = test_process_marker();
+        let named = {
+            let _set = crate::RestoreVar::set(TEST_NO_REAL_DATA_DIR_VAR, "1");
+            test_process_marker()
+        };
+        let nextest = {
+            let _set = crate::RestoreVar::set(NEXTEST_MARKER_VAR, "1");
+            test_process_marker()
+        };
+        assert_eq!(
+            (neither, named, nextest),
+            (
+                None,
+                Some(TEST_NO_REAL_DATA_DIR_VAR),
+                Some(NEXTEST_MARKER_VAR)
+            )
+        );
+    }
+
     /// (b) No override + platform default: in a debug build the root leaf is
     /// `io.hylla.app-dev`; in release it is bare `io.hylla.app`.
     #[test]
@@ -760,6 +811,25 @@ mod tests {
         assert!(runs.path.starts_with(&dirs.root.path));
         assert!(!runs.path.starts_with("/elsewhere"));
         assert_ne!(runs.path, dirs.blobs.path);
+    }
+
+    /// The GDD write-ahead log lands under the resolved root, never under a
+    /// relative path the process's working dir would resolve, and a corpus
+    /// override does not move it.
+    #[test]
+    fn gdd_wal_is_under_root_and_ignores_corpus_db_override() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let wal = resolve_data_dirs(&cascade, None).expect("ok").gdd_wal();
+        assert_eq!(
+            (wal.path, wal.provenance),
+            (
+                Utf8PathBuf::from("/root/gdd-wal"),
+                PathProvenance::UnderRoot
+            )
+        );
     }
 
     /// The step-cache root lands under the resolved root and is NOT moved by a
