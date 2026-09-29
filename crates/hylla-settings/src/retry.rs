@@ -1442,7 +1442,11 @@ mod tests {
                 prepare: |db, tag| {
                     Box::pin(async move {
                         let name = profile_name(&tag)?;
-                        db.artifact_type_create(&name, &description("t")?, &["x".into()])
+                        let split = hylla_model::TypeSplit {
+                            splitter: hylla_model::Splitter::Lines,
+                            max_chars: std::num::NonZeroUsize::MIN,
+                        };
+                        db.artifact_type_create(&name, &description("t")?, &["x".into()], split)
                             .await?;
                         db.group_create(&name).await?;
                         db.prompt_group_types_set(&name, std::slice::from_ref(&name))
