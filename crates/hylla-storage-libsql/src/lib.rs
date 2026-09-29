@@ -334,6 +334,18 @@ pub enum LibsqlError {
         actual: u64,
     },
 
+    /// Backs [`hylla_storage::StorageError::MutationEpochDrift`].
+    #[error("write pinned to mutation epoch {expected} of {scope:?} found epoch {actual:?}")]
+    MutationEpochDrift {
+        /// The batch scope.
+        scope: Scope,
+        /// The epoch the caller pinned.
+        expected: u64,
+        /// The epoch the write transaction read; `None` where the scope keeps
+        /// none.
+        actual: Option<u64>,
+    },
+
     /// Candidate application found committed state newer than its published head.
     #[error(
         "ingest unpublished-state drift for {artifact}: published head {expected_head:?}, \
@@ -988,6 +1000,15 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
+            LibsqlError::MutationEpochDrift {
+                scope,
+                expected,
+                actual,
+            } => hylla_storage::StorageError::MutationEpochDrift {
+                scope,
+                expected,
+                actual,
+            },
             LibsqlError::IngestUnpublishedStateDrift {
                 artifact,
                 expected_head,
@@ -1513,6 +1534,16 @@ impl Storage for LibsqlStorage {
             .map_err(StorageError::from)
     }
 
+    async fn apply_forward_at_epoch(
+        &self,
+        cs: ChangeSet,
+        expected_mutation_epoch: u64,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_forward_at_epoch(self, cs, expected_mutation_epoch)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn apply_enrichment_submit(
         &self,
         changes: ChangeSet,
@@ -1762,6 +1793,7 @@ mod tests {
                 display_name: "second".to_owned(),
                 latest_version: Snapshot::new(2),
                 split_label: None,
+                structural_only: false,
             };
             second.upsert_artifact(&artifact, &meta).await
         });

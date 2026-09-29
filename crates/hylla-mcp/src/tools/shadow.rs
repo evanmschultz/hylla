@@ -160,6 +160,17 @@ pub(crate) enum ShadowToolError {
         /// The branch the caller named.
         shadow_branch: String,
     },
+    /// Another write landed on the shadow between the delete reading it and
+    /// closing it, so the rows read are no longer the shadow. Nothing closed;
+    /// calling again reads the shadow as it is now.
+    #[error(
+        "shadow branch `{shadow_branch}` changed while it was being deleted; nothing was closed, \
+         call hylla_shadow_delete again"
+    )]
+    ShadowChanged {
+        /// The branch the caller named.
+        shadow_branch: String,
+    },
 }
 
 impl From<ShadowToolError> for rmcp::ErrorData {
@@ -188,6 +199,10 @@ impl From<ShadowToolError> for rmcp::ErrorData {
             ShadowToolError::BoundCallerCannotDelete { .. } => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "bound-caller-cannot-delete" })),
+            ),
+            ShadowToolError::ShadowChanged { .. } => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "shadow-changed" })),
             ),
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
@@ -365,7 +380,7 @@ impl HyllaServer {
     /// Discards a shadow workspace by closing every open window in it.
     #[tool(
         name = "hylla_shadow_delete",
-        description = "Discards a shadow branch (named shadow/…): closes every open node and edge in it at one new committed snapshot. Reads pinned before that snapshot still see it; the live branch is untouched. Refused for a spawn pinned to an artifact, and for a branch an ingest recorded."
+        description = "Discards a shadow branch (named shadow/…): closes every open node and edge in it at one new committed snapshot. Reads pinned before that snapshot still see it; the live branch is untouched. Refused for a spawn pinned to an artifact, and for a branch an ingest recorded. Refused with nothing closed if another write lands on the shadow during the delete; call again."
     )]
     async fn hylla_shadow_delete_tool(
         &self,
@@ -713,11 +728,11 @@ impl HyllaServer {
     }
 
     /// Closes every open node and edge window of a `shadow/` branch in ONE
-    /// `apply`, at the committed band past everything the branch recorded,
-    /// closes included. Closing is
-    /// the delete this versioned store has: `apply` retires each closed node's
-    /// embedding window in the same transaction, and time-travel reads keep
-    /// the history.
+    /// write, at the committed band past everything the branch recorded,
+    /// closes included, and only if nothing wrote the branch since it was
+    /// read. Closing is the delete this versioned store has: the write retires
+    /// each closed node's embedding window in the same transaction, and
+    /// time-travel reads keep the history.
     async fn run_shadow_delete(
         &self,
         params: ShadowDeleteParams,
@@ -743,6 +758,10 @@ impl HyllaServer {
                 shadow_branch: params.shadow_branch,
             });
         }
+        // Read before anything the close is built from. Every write to the
+        // branch moves this epoch, a rewrite in place included, so the write
+        // below lands only if the branch is still exactly what was read here.
+        let epoch = self.storage().artifact_mutation_epoch(&shadow_ref).await?;
         // The prefix is a naming convention, not a guarantee: a git branch
         // can carry it too, and an ingest records every branch it reads.
         match self.storage().get_artifact(&shadow_ref).await {
@@ -792,10 +811,7 @@ impl HyllaServer {
         }
         // Past everything the shadow recorded, closes included: an open row's
         // start alone can sit below an earlier close, and closing there would
-        // change what a read pinned between the two already reported. One
-        // attempt only: the rows closed are the ones read above, so a write
-        // that moved the shadow's mark since makes them stale, and the
-        // transaction's refusal is returned rather than closing them anyway.
+        // change what a read pinned between the two already reported.
         let band = self.storage().high_water(&shadow_scope).await?.band() + 1;
         let closed_at = Snapshot::committed(band).map_err(ShadowToolError::SnapshotDerive)?;
         let nodes_closed = open_nodes.len() as u64;
@@ -823,14 +839,29 @@ impl HyllaServer {
                 })
             })
             .collect::<Result<Vec<_>, ShadowToolError>>()?;
-        self.storage()
-            .apply_forward(ChangeSet {
-                scope: shadow_scope,
-                evict_file_paths: Vec::new(),
-                nodes: closed_nodes,
-                edges: closed_edges,
-            })
-            .await?;
+        // One attempt: a retry would close rows this call never checked the
+        // caller may write, so a changed shadow is refused and nothing closes.
+        let landed = self
+            .storage()
+            .apply_forward_at_epoch(
+                ChangeSet {
+                    scope: shadow_scope,
+                    evict_file_paths: Vec::new(),
+                    nodes: closed_nodes,
+                    edges: closed_edges,
+                },
+                epoch,
+            )
+            .await;
+        match landed {
+            Ok(_) => {}
+            Err(hylla_storage::StorageError::MutationEpochDrift { .. }) => {
+                return Err(ShadowToolError::ShadowChanged {
+                    shadow_branch: params.shadow_branch,
+                });
+            }
+            Err(other) => return Err(other.into()),
+        }
 
         Ok(ShadowDeleteOutput {
             shadow_branch: params.shadow_branch,
@@ -907,6 +938,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -2106,6 +2138,7 @@ mod tests {
                     display_name: "a git branch called shadow/real".into(),
                     latest_version: Snapshot::committed(1).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -2253,10 +2286,318 @@ mod tests {
                 },
                 "bound-caller-cannot-delete",
             ),
+            (
+                ShadowToolError::ShadowChanged {
+                    shadow_branch: "shadow/x".into(),
+                },
+                "shadow-changed",
+            ),
         ] {
             let wire = rmcp::ErrorData::from(err);
             assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
             assert_eq!(wire.data.expect("data")["hylla_error"], tag);
+        }
+    }
+
+    /// A delete racing another writer on the same shadow: the rival commits
+    /// after the delete read the shadow's rows and before it reads the mark
+    /// it closes above, the one gap a real second caller can hit.
+    mod delete_race {
+        use std::num::NonZeroU32;
+        use std::sync::Mutex;
+
+        use async_trait::async_trait;
+        use futures::stream::BoxStream;
+        use hylla_model::{
+            ApplyReport, Cursor, DriftFinding, Page, SearchHit, SearchQuery, SnapshotPredicate,
+        };
+        use hylla_storage::{
+            ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError,
+            VectorIndex,
+        };
+        use pretty_assertions::assert_eq;
+
+        use super::*;
+
+        /// Delegates to a real store, and lands one armed rival batch the
+        /// first time the delete reads its high-water mark.
+        struct RivalAtMark {
+            inner: Arc<dyn Storage>,
+            rival: Mutex<Option<ChangeSet>>,
+        }
+
+        #[async_trait]
+        impl Storage for RivalAtMark {
+            async fn ensure_schema(&self) -> Result<(), StorageError> {
+                self.inner.ensure_schema().await
+            }
+            async fn upsert_artifact(
+                &self,
+                r: &ArtifactRef,
+                m: &ArtifactMeta,
+            ) -> Result<(), StorageError> {
+                self.inner.upsert_artifact(r, m).await
+            }
+            async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+                self.inner.get_artifact(r).await
+            }
+            async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+                self.inner.delete_artifact(r).await
+            }
+            async fn list_artifacts(
+                &self,
+            ) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+                self.inner.list_artifacts().await
+            }
+            async fn record_snapshot_version(
+                &self,
+                r: &ArtifactRef,
+                mapping: &SnapshotVersion,
+            ) -> Result<(), StorageError> {
+                self.inner.record_snapshot_version(r, mapping).await
+            }
+            async fn snapshot_versions(
+                &self,
+                r: &ArtifactRef,
+            ) -> Result<Vec<SnapshotVersion>, StorageError> {
+                self.inner.snapshot_versions(r).await
+            }
+            async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
+                self.inner.artifact_mutation_epoch(r).await
+            }
+            async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+                self.inner.apply(cs).await
+            }
+            async fn apply_cas(
+                &self,
+                cs: ChangeSet,
+                expect: CasExpectation,
+            ) -> Result<ApplyReport, StorageError> {
+                self.inner.apply_cas(cs, expect).await
+            }
+            async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+                self.inner.apply_forward(cs).await
+            }
+            async fn apply_forward_at_epoch(
+                &self,
+                cs: ChangeSet,
+                expected_mutation_epoch: u64,
+            ) -> Result<ApplyReport, StorageError> {
+                self.inner
+                    .apply_forward_at_epoch(cs, expected_mutation_epoch)
+                    .await
+            }
+            async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+                self.inner.get_node(scope, id).await
+            }
+            fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+                self.inner.nodes(q)
+            }
+            async fn nodes_page(
+                &self,
+                q: NodeQuery,
+                limit: NonZeroU32,
+                after: Option<Cursor>,
+            ) -> Result<Page<Node>, StorageError> {
+                self.inner.nodes_page(q, limit, after).await
+            }
+            fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+                self.inner.edges(q)
+            }
+            async fn edges_page(
+                &self,
+                q: EdgeQuery,
+                limit: NonZeroU32,
+                after: Option<Cursor>,
+            ) -> Result<Page<Edge>, StorageError> {
+                self.inner.edges_page(q, limit, after).await
+            }
+            async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+                self.inner.dep_drift(r).await
+            }
+            async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+                self.inner.search(q).await
+            }
+            async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+                self.inner.graph_head(scope).await
+            }
+            async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
+                let rival = self.rival.lock().expect("rival").take();
+                if let Some(rival) = rival {
+                    self.inner.apply(rival).await.expect("the rival lands");
+                }
+                self.inner.high_water(scope).await
+            }
+            fn vector(&self) -> Option<&dyn VectorIndex> {
+                self.inner.vector()
+            }
+        }
+
+        const SHADOW: &str = "shadow/raced";
+
+        fn shadow() -> ArtifactRef {
+            ArtifactRef::new(artifact().artifact_id.as_str(), SHADOW).unwrap()
+        }
+
+        /// A shadow of two nodes and the edge between them at c1, and a server
+        /// whose next mark read first lands what `rival` builds from them.
+        async fn raced(
+            rival: impl FnOnce(&[Node], &[Edge]) -> Option<ChangeSet>,
+        ) -> (HyllaServer, Vec<Node>, Vec<Edge>) {
+            let shadow = shadow();
+            let c1 = Snapshot::committed(1).unwrap();
+            let mut nodes = vec![
+                node(&shadow, "parent", "file.Source"),
+                node(&shadow, "child", "code.Function"),
+            ];
+            let mut edges = vec![edge(&shadow, "parent", "child")];
+            for n in &mut nodes {
+                n.version = SnapshotWindow::open(c1);
+            }
+            for e in &mut edges {
+                e.version = SnapshotWindow::open(c1);
+            }
+            let inner = LibsqlStorage::open_in_memory().await.expect("open");
+            inner.ensure_schema().await.expect("ensure_schema");
+            inner
+                .apply(ChangeSet {
+                    scope: Scope::Artifact(shadow),
+                    evict_file_paths: Vec::new(),
+                    nodes: nodes.clone(),
+                    edges: edges.clone(),
+                })
+                .await
+                .expect("seed the shadow");
+            let storage = RivalAtMark {
+                inner: Arc::new(inner),
+                rival: Mutex::new(rival(&nodes, &edges)),
+            };
+            (
+                HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)),
+                nodes,
+                edges,
+            )
+        }
+
+        async fn open_ids(server: &HyllaServer) -> Vec<String> {
+            let mut rows = server.storage().nodes(NodeQuery {
+                scope: Some(Scope::Artifact(shadow())),
+                kinds: Vec::new(),
+                file_path: None,
+                snapshot: None,
+            });
+            let mut ids = Vec::new();
+            while let Some(row) = rows.next().await {
+                ids.push(row.expect("node").core.name.to_string());
+            }
+            ids.sort();
+            ids
+        }
+
+        /// Another delete of the same shadow wins the race and closes it at
+        /// c2. The loser's rows are stale: landing them would move every close
+        /// past c2, so a read pinned at c2 would see the shadow again.
+        #[tokio::test]
+        async fn a_delete_that_loses_to_another_leaves_the_winners_closes_standing() {
+            let c2 = Snapshot::committed(2).unwrap();
+            let (server, _, _) = raced(|nodes, edges| {
+                Some(ChangeSet {
+                    scope: Scope::Artifact(shadow()),
+                    evict_file_paths: Vec::new(),
+                    nodes: nodes
+                        .iter()
+                        .map(|n| Node {
+                            version: n.version.close(c2).unwrap(),
+                            ..n.clone()
+                        })
+                        .collect(),
+                    edges: edges
+                        .iter()
+                        .map(|e| Edge {
+                            version: e.version.close(c2).unwrap(),
+                            ..e.clone()
+                        })
+                        .collect(),
+                })
+            })
+            .await;
+
+            let lost = server
+                .run_shadow_delete(delete_params(&artifact(), SHADOW))
+                .await;
+
+            let shadow_scope = Scope::Artifact(shadow());
+            let mut history = server.storage().nodes(NodeQuery {
+                scope: Some(shadow_scope.clone()),
+                kinds: Vec::new(),
+                file_path: None,
+                snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            });
+            let mut ends = Vec::new();
+            while let Some(row) = history.next().await {
+                ends.push(row.expect("node").version.version_end);
+            }
+            assert_eq!(ends, [Some(c2), Some(c2)], "the winner's closes stand");
+            assert!(
+                nodes_at(&server, &shadow_scope, c2).await.is_empty(),
+                "a read at the winner's close still sees nothing"
+            );
+            assert!(
+                matches!(lost, Err(ShadowToolError::ShadowChanged { ref shadow_branch }) if shadow_branch == SHADOW),
+                "the loser is refused as a changed shadow, got {lost:?}"
+            );
+        }
+
+        /// A node lands in the shadow after the delete read it. Closing only
+        /// what was read would report the shadow deleted with that node still
+        /// open, so the whole delete is refused and nothing closes.
+        #[tokio::test]
+        async fn a_node_added_after_the_read_refuses_the_delete_and_closes_nothing() {
+            let (server, _, _) = raced(|nodes, _| {
+                Some(ChangeSet {
+                    scope: Scope::Artifact(shadow()),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![Node {
+                        core: NodeCore {
+                            id: NodeIdBuilder::new(&shadow()).segment("late").build(),
+                            name: "late".into(),
+                            ..nodes[0].core.clone()
+                        },
+                        ..nodes[0].clone()
+                    }],
+                    edges: Vec::new(),
+                })
+            })
+            .await;
+
+            let raced = server
+                .run_shadow_delete(delete_params(&artifact(), SHADOW))
+                .await;
+
+            assert_eq!(
+                open_ids(&server).await,
+                ["child", "late", "parent"],
+                "nothing closes when the shadow changed under the delete"
+            );
+            assert!(
+                matches!(raced, Err(ShadowToolError::ShadowChanged { .. })),
+                "got {raced:?}"
+            );
+        }
+
+        /// The control: with no rival the same harness deletes the shadow, so
+        /// the refusals above are the race, not the harness.
+        #[tokio::test]
+        async fn with_no_rival_the_harness_deletes_the_shadow() {
+            let (server, _, _) = raced(|_, _| None).await;
+
+            let out = server
+                .run_shadow_delete(delete_params(&artifact(), SHADOW))
+                .await
+                .expect("an unraced delete lands");
+
+            assert_eq!((out.nodes_closed, out.edges_closed), (2, 1));
+            assert!(open_ids(&server).await.is_empty());
         }
     }
 }

@@ -1388,11 +1388,13 @@ impl Storage for InMemoryStorage {
                 display_name: m.display_name.clone(),
                 latest_version: candidate,
                 split_label: m.split_label.clone(),
+                structural_only: m.structural_only,
             },
             None => ArtifactMeta {
                 display_name: r.artifact_id.to_string(),
                 latest_version: candidate,
                 split_label: None,
+                structural_only: false,
             },
         };
         inner.artifacts.insert(r.clone(), meta.clone());
@@ -2785,6 +2787,7 @@ async fn default_advance_working_impls_are_unsupported() {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(2).expect("committed(2)")),
             enrichment: None,
@@ -2913,6 +2916,7 @@ async fn double_initialize_content_heals_blank_once_and_grafts_metadata() {
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -2990,6 +2994,7 @@ async fn double_initialize_content_enforces_lineage_and_closed_history() {
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version,
         enrichment: None,

@@ -1,0 +1,856 @@
+//! What the app holds: one connection to one session. Every way the daemon
+//! can be missing, dead or stuck comes back as a typed error within the
+//! caller's timeout, never as a hang. A session moving to a newer daemon is
+//! followed without the caller seeing it: the connection is replaced and
+//! output resumes exactly where it left off.
+
+use std::io;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::proto::{
+    self, AttachOnly, Attached, Dismiss, Exited, Handover, HandoverResult, Hello, Identity,
+    InputStalled, Listed, Mismatch, Moving, NoSession, Open, PROTOCOL, ProtoError, Refused, Resize,
+    Tag,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    /// No socket, or a socket whose daemon has died.
+    #[error("no session daemon is listening on {socket}: {source}")]
+    DaemonNotRunning { socket: PathBuf, source: io::Error },
+    #[error("the session daemon sent nothing within {waited:?}")]
+    NoReply { waited: Duration },
+    /// The connection ended with no reason given: the daemon died, or it
+    /// dropped a client that stopped reading or missed the open deadline.
+    #[error("the session daemon closed the connection")]
+    DaemonGone,
+    /// Another client attached to this session. The daemon and the session
+    /// are healthy, so this is never a reason to restart the daemon.
+    #[error("another client attached to this session")]
+    TakenOver,
+    /// The shell took no input within the daemon's input timeout; the
+    /// session is still running and can be attached again.
+    #[error(
+        "the shell took no input for {waited:?}; {undelivered} bytes of the pending frame, \
+         and every frame sent after it, never reached it"
+    )]
+    InputStalled { undelivered: u64, waited: Duration },
+    /// The daemon cannot serve this connection, at open or later, and says
+    /// why. It is still running, so this is never a reason to restart it.
+    #[error("the session daemon refused: {0}")]
+    Refused(String),
+    /// An attach-only request named a session the daemon does not hold.
+    #[error("the session daemon holds no session named {0:?}")]
+    NoSession(String),
+    /// The daemon running now speaks another protocol than this client, so
+    /// nothing past the handshake was read by either side. Its sessions keep
+    /// running.
+    #[error("the session daemon (pid {pid}) speaks protocol {daemon}; this client speaks {client}")]
+    ProtocolMismatch { daemon: u32, client: u32, pid: u32 },
+    /// The session moved to a newer daemon and this connection could not
+    /// follow it. The session itself is still running.
+    #[error(
+        "the terminal service moved to a newer version and this terminal could not follow: {0}"
+    )]
+    MoveFailed(String),
+    /// The daemon did not hand its sessions over, and still serves them.
+    #[error("the terminal service did not move to the newer version: {0}")]
+    HandoverFailed(String),
+    #[error(transparent)]
+    Proto(ProtoError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Output(Vec<u8>),
+    Exit(Exited),
+}
+
+/// One socket and the timeout its handshake runs under.
+struct Conn {
+    stream: UnixStream,
+    timeout: Duration,
+}
+
+impl Conn {
+    /// Connected, with nothing sent yet.
+    fn raw(socket: &Path, timeout: Duration) -> Result<Self, ClientError> {
+        let stream =
+            UnixStream::connect(socket).map_err(|source| ClientError::DaemonNotRunning {
+                socket: socket.to_owned(),
+                source,
+            })?;
+        let io = |e: io::Error| ClientError::Proto(e.into());
+        stream.set_read_timeout(Some(timeout)).map_err(io)?;
+        stream.set_write_timeout(Some(timeout)).map_err(io)?;
+        Ok(Self { stream, timeout })
+    }
+
+    fn connect(socket: &Path, timeout: Duration) -> Result<Self, ClientError> {
+        let mut conn = Self::raw(socket, timeout)?;
+        conn.write_json(Tag::Hello, &Hello { protocol: PROTOCOL })?;
+        Ok(conn)
+    }
+
+    /// A daemon of another protocol answers anything with `Mismatch`, which
+    /// is read here so every request reports it the same way.
+    fn frame(&mut self) -> Result<(Tag, Vec<u8>), ClientError> {
+        read_frame(&mut self.stream, self.timeout)
+    }
+
+    fn write(&mut self, tag: Tag, payload: &[u8]) -> Result<(), ClientError> {
+        proto::write_frame(&mut self.stream, tag, payload).map_err(|e| self.unsent(e))
+    }
+
+    fn write_json<T: serde::Serialize>(&mut self, tag: Tag, value: &T) -> Result<(), ClientError> {
+        proto::write_json(&mut self.stream, tag, value).map_err(|e| self.unsent(e))
+    }
+
+    /// A daemon that answers before reading the whole request — one of another
+    /// protocol, or one refusing this peer — closes straight after, so the rest
+    /// of the request can meet a closed socket while that answer already waits
+    /// to be read. The answer is the reason; a bare close is only what is left
+    /// when there is none.
+    fn unsent(&mut self, e: ProtoError) -> ClientError {
+        match classify(e, self.timeout) {
+            ClientError::DaemonGone => match self.frame() {
+                Err(mismatch @ ClientError::ProtocolMismatch { .. }) => mismatch,
+                Ok((Tag::Refused, body)) => refused(&body),
+                _ => ClientError::DaemonGone,
+            },
+            other => other,
+        }
+    }
+}
+
+fn read_frame(stream: &mut UnixStream, timeout: Duration) -> Result<(Tag, Vec<u8>), ClientError> {
+    match proto::read_frame(stream) {
+        Ok(Some((Tag::Mismatch, body))) => {
+            let theirs: Mismatch =
+                proto::parse(Tag::Mismatch, &body).map_err(ClientError::Proto)?;
+            Err(ClientError::ProtocolMismatch {
+                daemon: theirs.protocol,
+                client: PROTOCOL,
+                pid: theirs.pid,
+            })
+        }
+        Ok(Some(frame)) => Ok(frame),
+        Ok(None) => Err(ClientError::DaemonGone),
+        Err(e) => Err(classify(e, timeout)),
+    }
+}
+
+fn classify(e: ProtoError, timeout: Duration) -> ClientError {
+    match e {
+        ProtoError::Truncated => ClientError::DaemonGone,
+        ProtoError::Io(io) => match io.kind() {
+            // A timed-out read on a unix socket surfaces as either kind.
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                ClientError::NoReply { waited: timeout }
+            }
+            io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof => ClientError::DaemonGone,
+            _ => ClientError::Proto(ProtoError::Io(io)),
+        },
+        other => ClientError::Proto(other),
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The socket input goes out on, shared by both halves so a move can swap
+/// it under the writer; a write waits while a move is under way.
+struct Line {
+    stream: UnixStream,
+    timeout: Duration,
+    /// Why this connection can no longer carry input, once a move failed.
+    broken: Option<String>,
+}
+
+impl Line {
+    fn write(&mut self, tag: Tag, payload: &[u8]) -> Result<(), ClientError> {
+        if let Some(why) = &self.broken {
+            return Err(ClientError::MoveFailed(why.clone()));
+        }
+        proto::write_frame(&mut self.stream, tag, payload).map_err(|e| classify(e, self.timeout))
+    }
+
+    fn write_json<T: serde::Serialize>(&mut self, tag: Tag, value: &T) -> Result<(), ClientError> {
+        let body = serde_json::to_vec(value)
+            .map_err(|source| ClientError::Proto(ProtoError::Json { tag, source }))?;
+        self.write(tag, &body)
+    }
+}
+
+pub struct Client {
+    attached: Attached,
+    replay: Vec<u8>,
+    reader: Reader,
+    writer: Writer,
+}
+
+/// The first attach of a connection, as the daemon answered it.
+fn attach_reply(conn: &mut Conn) -> Result<(Attached, Vec<u8>), ClientError> {
+    let (tag, body) = conn.frame()?;
+    let attached: Attached = match tag {
+        Tag::Attached => proto::parse(tag, &body).map_err(ClientError::Proto)?,
+        Tag::Refused => return Err(refused(&body)),
+        Tag::NoSession => {
+            let missing: NoSession = proto::parse(tag, &body).map_err(ClientError::Proto)?;
+            return Err(ClientError::NoSession(missing.session));
+        }
+        got => return Err(unexpected(Tag::Attached, got)),
+    };
+    let declared = attached.replay_bytes;
+    let mut replay = Vec::new();
+    // At least one frame, even for an empty replay.
+    loop {
+        match conn.frame()? {
+            (Tag::Replay, bytes) => replay.extend(bytes),
+            (got, _) => return Err(unexpected(Tag::Replay, got)),
+        }
+        let got = replay.len() as u64;
+        if got > declared {
+            return Err(ClientError::Proto(ProtoError::ReplayOverrun {
+                declared,
+                got,
+            }));
+        }
+        if got == declared {
+            break;
+        }
+    }
+    Ok((attached, replay))
+}
+
+impl Client {
+    /// `timeout` bounds every read and write on this connection; a daemon
+    /// that accepts and then says nothing is [`ClientError::NoReply`].
+    pub fn open(socket: &Path, open: &Open, timeout: Duration) -> Result<Self, ClientError> {
+        let mut conn = Conn::connect(socket, timeout)?;
+        conn.write_json(Tag::Open, open)?;
+        Self::handshake(socket, &open.session, conn)
+    }
+
+    /// Attaches to `session` only if the daemon holds it; one it does not is
+    /// [`ClientError::NoSession`], and nothing is started.
+    pub fn attach(socket: &Path, session: &str, timeout: Duration) -> Result<Self, ClientError> {
+        let mut conn = Conn::connect(socket, timeout)?;
+        conn.write_json(
+            Tag::Attach,
+            &AttachOnly {
+                session: session.to_owned(),
+                from: None,
+            },
+        )?;
+        Self::handshake(socket, session, conn)
+    }
+
+    fn handshake(socket: &Path, session: &str, mut conn: Conn) -> Result<Self, ClientError> {
+        let (attached, replay) = attach_reply(&mut conn)?;
+        let io = |e: io::Error| ClientError::Proto(e.into());
+        let read = conn.stream.try_clone().map_err(io)?;
+        let line = Arc::new(Mutex::new(Line {
+            stream: conn.stream,
+            timeout: conn.timeout,
+            broken: None,
+        }));
+        Ok(Self {
+            attached,
+            replay,
+            reader: Reader {
+                stream: read,
+                timeout: conn.timeout,
+                read_timeout: Some(conn.timeout),
+                line: line.clone(),
+                socket: socket.to_owned(),
+                session: session.to_owned(),
+                offset: attached.offset,
+            },
+            writer: Writer { line },
+        })
+    }
+
+    pub fn attached(&self) -> Attached {
+        self.attached
+    }
+
+    /// What the session printed before this client attached.
+    pub fn replay(&self) -> &[u8] {
+        &self.replay
+    }
+
+    pub fn send(&mut self, input: &[u8]) -> Result<(), ClientError> {
+        self.writer.send(input)
+    }
+
+    /// Tells the shell its window is now `cols` by `rows` cells; the
+    /// daemon sets the PTY's size and the kernel signals the shell.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), ClientError> {
+        self.writer.resize(cols, rows)
+    }
+
+    /// Ends the shell; its exit follows as [`Event::Exit`].
+    pub fn close(&mut self) -> Result<(), ClientError> {
+        self.writer.close()
+    }
+
+    pub fn next_event(&mut self) -> Result<Event, ClientError> {
+        self.reader.next_event()
+    }
+
+    /// Splits the connection so one thread can wait on output for as long as
+    /// the shell stays quiet while another writes. The reading half has no
+    /// timeout: an idle shell is not a stuck daemon, and a dead daemon closes
+    /// the socket.
+    pub fn into_parts(self) -> Result<Parts, ClientError> {
+        let mut reader = self.reader;
+        reader
+            .stream
+            .set_read_timeout(None)
+            .map_err(|e| ClientError::Proto(e.into()))?;
+        reader.read_timeout = None;
+        Ok(Parts {
+            attached: self.attached,
+            replay: self.replay,
+            reader,
+            writer: self.writer,
+        })
+    }
+}
+
+/// An attached connection, split.
+pub struct Parts {
+    pub attached: Attached,
+    pub replay: Vec<u8>,
+    pub reader: Reader,
+    pub writer: Writer,
+}
+
+pub struct Reader {
+    stream: UnixStream,
+    /// The bound on a handshake, and what a timed-out read reports.
+    timeout: Duration,
+    /// The bound on waiting for output: `None` once split.
+    read_timeout: Option<Duration>,
+    line: Arc<Mutex<Line>>,
+    socket: PathBuf,
+    session: String,
+    /// Bytes of output the session printed up to the last one this client
+    /// has, so a move resumes exactly there.
+    offset: u64,
+}
+
+impl Reader {
+    pub fn next_event(&mut self) -> Result<Event, ClientError> {
+        loop {
+            match read_frame(&mut self.stream, self.timeout)? {
+                (Tag::Output, bytes) => {
+                    self.offset += bytes.len() as u64;
+                    return Ok(Event::Output(bytes));
+                }
+                (Tag::Exit, body) => {
+                    return Ok(Event::Exit(
+                        proto::parse(Tag::Exit, &body).map_err(ClientError::Proto)?,
+                    ));
+                }
+                (Tag::Moving, body) => {
+                    let moving: Moving =
+                        proto::parse(Tag::Moving, &body).map_err(ClientError::Proto)?;
+                    let missed = self.follow(moving)?;
+                    if !missed.is_empty() {
+                        return Ok(Event::Output(missed));
+                    }
+                }
+                (Tag::TakenOver, _) => return Err(ClientError::TakenOver),
+                (Tag::Refused, body) => return Err(refused(&body)),
+                (Tag::InputStalled, body) => {
+                    let stalled: InputStalled =
+                        proto::parse(Tag::InputStalled, &body).map_err(ClientError::Proto)?;
+                    return Err(ClientError::InputStalled {
+                        undelivered: stalled.undelivered,
+                        waited: Duration::from_millis(stalled.waited_ms),
+                    });
+                }
+                (got, _) => return Err(unexpected(Tag::Output, got)),
+            }
+        }
+    }
+
+    /// Follows the session to the daemon it is moving to: every input sent
+    /// so far reaches the shell first, then this client attaches again from
+    /// its offset, and gets back exactly the output it has not seen.
+    fn follow(&mut self, moving: Moving) -> Result<Vec<u8>, ClientError> {
+        let shared = self.line.clone();
+        let mut line = lock(&shared);
+        let deadline = Instant::now() + Duration::from_millis(moving.wait_ms);
+        match self.move_line(&mut line, deadline) {
+            Ok(missed) => Ok(missed),
+            Err(why) => {
+                line.broken = Some(why.clone());
+                // Nothing more can travel on the old connection either.
+                if let Err(e) = line.stream.shutdown(Shutdown::Both)
+                    && e.kind() != io::ErrorKind::NotConnected
+                {
+                    return Err(ClientError::MoveFailed(format!("{why}; and closing: {e}")));
+                }
+                Err(ClientError::MoveFailed(why))
+            }
+        }
+    }
+
+    fn move_line(&mut self, line: &mut Line, deadline: Instant) -> Result<Vec<u8>, String> {
+        // The old daemon reads until this side closes, and writes every
+        // input it read to the shell before the new daemon takes the
+        // terminal over.
+        if let Err(e) = line.stream.shutdown(Shutdown::Write)
+            && e.kind() != io::ErrorKind::NotConnected
+        {
+            return Err(format!("closing the old connection: {e}"));
+        }
+        let left = |at: Instant| {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                Err("it did not answer in time".to_owned())
+            } else {
+                Ok(left)
+            }
+        };
+        // The old daemon sends nothing after `Moving`, so its end comes next.
+        // macOS refuses to configure a socket both sides have shut, which is
+        // that end already.
+        let ended = match self.stream.set_read_timeout(Some(left(deadline)?)) {
+            Ok(()) => proto::read_frame(&mut self.stream),
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(None),
+            Err(e) => return Err(format!("closing the old connection: {e}")),
+        };
+        match ended {
+            Ok(None) => {}
+            Ok(Some((tag, _))) => {
+                return Err(format!(
+                    "the old connection sent a {tag:?} frame after moving"
+                ));
+            }
+            Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(e) => return Err(format!("closing the old connection: {e}")),
+        }
+        // The socket is never unbound during a move, so a connection waits
+        // in its queue until the new daemon serves it.
+        let stream = loop {
+            match UnixStream::connect(&self.socket) {
+                Ok(stream) => break stream,
+                Err(e) => {
+                    if Instant::now() >= deadline {
+                        return Err(format!("reconnecting: {e}"));
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        };
+        let wait = left(deadline)?;
+        stream
+            .set_read_timeout(Some(wait))
+            .and_then(|()| stream.set_write_timeout(Some(wait)))
+            .map_err(|e| e.to_string())?;
+        let mut conn = Conn {
+            stream,
+            timeout: wait,
+        };
+        let from = self.offset;
+        let attach = conn
+            .write_json(Tag::Hello, &Hello { protocol: PROTOCOL })
+            .and_then(|()| {
+                conn.write_json(
+                    Tag::Attach,
+                    &AttachOnly {
+                        session: self.session.clone(),
+                        from: Some(from),
+                    },
+                )
+            })
+            .and_then(|()| attach_reply(&mut conn));
+        let (attached, missed) = attach.map_err(|e| e.to_string())?;
+        if !attached.resumed {
+            return Err(format!(
+                "the new terminal service no longer holds its output from byte {from}"
+            ));
+        }
+        let read = conn.stream.try_clone().map_err(|e| e.to_string())?;
+        read.set_read_timeout(self.read_timeout)
+            .and_then(|()| conn.stream.set_write_timeout(Some(line.timeout)))
+            .map_err(|e| e.to_string())?;
+        line.stream = conn.stream;
+        self.stream = read;
+        self.offset = attached.offset;
+        Ok(missed)
+    }
+}
+
+pub struct Writer {
+    line: Arc<Mutex<Line>>,
+}
+
+impl Writer {
+    pub fn send(&mut self, input: &[u8]) -> Result<(), ClientError> {
+        lock(&self.line).write(Tag::Input, input)
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), ClientError> {
+        lock(&self.line).write_json(Tag::Resize, &Resize { cols, rows })
+    }
+
+    /// Ends the shell; its exit reaches the reading half.
+    pub fn close(&mut self) -> Result<(), ClientError> {
+        lock(&self.line).write(Tag::Close, &[])
+    }
+
+    /// Ends this connection only, both halves; the session keeps running.
+    pub fn disconnect(&self) -> io::Result<()> {
+        match lock(&self.line).stream.shutdown(Shutdown::Both) {
+            Err(e) if e.kind() != io::ErrorKind::NotConnected => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Every session the daemon on `socket` holds, running or ended but not yet
+/// reported.
+pub fn list(socket: &Path, timeout: Duration) -> Result<Vec<Listed>, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    conn.write(Tag::List, &[])?;
+    match conn.frame()? {
+        (Tag::Listing, body) => proto::parse(Tag::Listing, &body).map_err(ClientError::Proto),
+        (Tag::Refused, body) => Err(refused(&body)),
+        (got, _) => Err(unexpected(Tag::Listing, got)),
+    }
+}
+
+/// Ends `session` without attaching to it, so no client that holds it is
+/// taken over: a running shell is hung up, an ended session is forgotten.
+/// False when the daemon holds no such session.
+pub fn dismiss(socket: &Path, session: &str, timeout: Duration) -> Result<bool, ClientError> {
+    let mut conn = Conn::connect(socket, timeout)?;
+    conn.write_json(
+        Tag::Dismiss,
+        &Dismiss {
+            session: session.to_owned(),
+        },
+    )?;
+    match conn.frame()? {
+        (Tag::Dismissed, _) => Ok(true),
+        (Tag::NoSession, _) => Ok(false),
+        (Tag::Refused, body) => Err(refused(&body)),
+        (got, _) => Err(unexpected(Tag::Dismissed, got)),
+    }
+}
+
+/// What the daemon on `socket` is. A daemon too old to say answers
+/// [`ClientError::Refused`], naming the frame it could not read.
+pub fn identify(socket: &Path, timeout: Duration) -> Result<Identity, ClientError> {
+    let mut conn = Conn::raw(socket, timeout)?;
+    conn.write(Tag::Identify, &[])?;
+    match conn.frame()? {
+        (Tag::Identity, body) => proto::parse(Tag::Identity, &body).map_err(ClientError::Proto),
+        (Tag::Refused, body) => Err(refused(&body)),
+        (got, _) => Err(unexpected(Tag::Identity, got)),
+    }
+}
+
+/// Asks the daemon on `socket` to hand every session to a new daemon, and
+/// waits up to `reply_within` for its answer: the new daemon's pid, or
+/// [`ClientError::HandoverFailed`] with the old daemon still serving.
+pub fn handover(
+    socket: &Path,
+    request: &Handover,
+    reply_within: Duration,
+) -> Result<u32, ClientError> {
+    let mut conn = Conn::raw(socket, reply_within)?;
+    conn.write_json(Tag::Handover, request)?;
+    match conn.frame()? {
+        (Tag::HandoverResult, body) => {
+            let result: HandoverResult =
+                proto::parse(Tag::HandoverResult, &body).map_err(ClientError::Proto)?;
+            match (result.new_pid, result.failed) {
+                (Some(pid), None) => Ok(pid),
+                (_, Some(why)) => Err(ClientError::HandoverFailed(why)),
+                (None, None) => Err(ClientError::HandoverFailed(
+                    "the answer named no new service and no reason".into(),
+                )),
+            }
+        }
+        (Tag::Refused, body) => Err(refused(&body)),
+        (got, _) => Err(unexpected(Tag::HandoverResult, got)),
+    }
+}
+
+fn refused(body: &[u8]) -> ClientError {
+    match proto::parse::<Refused>(Tag::Refused, body) {
+        Ok(refused) => ClientError::Refused(refused.message),
+        Err(e) => ClientError::Proto(e),
+    }
+}
+
+fn unexpected(expected: Tag, got: Tag) -> ClientError {
+    ClientError::Proto(ProtoError::Unexpected { expected, got })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    fn shell() -> Open {
+        Open {
+            session: "s".into(),
+            argv: vec!["/bin/sh".into()],
+            cwd: None,
+            env: vec![],
+            cols: 80,
+            rows: 24,
+            ring_bytes: 1024,
+        }
+    }
+
+    fn attached(replay_bytes: u64, offset: u64, resumed: bool) -> Attached {
+        Attached {
+            pid: 1,
+            created: true,
+            truncated: false,
+            replay_bytes,
+            cols: 80,
+            rows: 24,
+            offset,
+            resumed,
+        }
+    }
+
+    /// A refusal after attaching carries the daemon's reason to the app, which
+    /// must not mistake it for a dead daemon or a protocol fault.
+    #[test]
+    fn a_refusal_after_attaching_is_refused_with_the_reason() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let daemon = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (tag, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+            assert_eq!(tag, Tag::Hello);
+            let (tag, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+            assert_eq!(tag, Tag::Open);
+            proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
+            proto::write_replay(&mut stream, b"").unwrap();
+            let why = Refused {
+                message: "the terminal failed".into(),
+            };
+            proto::write_json(&mut stream, Tag::Refused, &why).unwrap();
+        });
+        let mut client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+        daemon.join().unwrap();
+        match client.next_event() {
+            Err(ClientError::Refused(message)) => assert_eq!(message, "the terminal failed"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Every request opens with this client's protocol, and a daemon of
+    /// another one is reported as a mismatch naming both and the daemon's
+    /// pid, never as a refusal, a dead daemon or a garbled frame.
+    #[test]
+    fn a_daemon_of_another_protocol_is_reported_as_a_mismatch_by_every_request() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let daemon = thread::spawn(move || {
+            let mut said = Vec::new();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (tag, body) = proto::read_frame(&mut stream).unwrap().unwrap();
+                assert_eq!(tag, Tag::Hello);
+                said.push(proto::parse::<Hello>(tag, &body).unwrap().protocol);
+                let theirs = Mismatch {
+                    protocol: PROTOCOL + 1,
+                    pid: 4242,
+                };
+                proto::write_json(&mut stream, Tag::Mismatch, &theirs).unwrap();
+            }
+            said
+        });
+        let timeout = Duration::from_secs(5);
+        let results = [
+            Client::open(&socket, &shell(), timeout).map(drop),
+            list(&socket, timeout).map(drop),
+            dismiss(&socket, "s", timeout).map(drop),
+        ];
+        assert_eq!(daemon.join().unwrap(), [PROTOCOL; 3]);
+        for got in results {
+            match got {
+                Err(ClientError::ProtocolMismatch {
+                    daemon,
+                    client,
+                    pid,
+                }) => assert_eq!((daemon, client, pid), (PROTOCOL + 1, PROTOCOL, 4242)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A daemon that answers the greeting and closes before the request is
+    /// written: the request meets a closed socket, and the answer already
+    /// waiting is still what the caller is told.
+    #[test]
+    fn an_answer_that_closed_the_socket_before_the_request_is_still_reported() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (closed, gone) = std::sync::mpsc::channel();
+        let daemon = thread::spawn(move || {
+            let theirs = Mismatch {
+                protocol: PROTOCOL + 1,
+                pid: 4242,
+            };
+            let why = Refused {
+                message: "another user's client".into(),
+            };
+            let answers = [
+                (Tag::Mismatch, serde_json::to_vec(&theirs).unwrap()),
+                (Tag::Refused, serde_json::to_vec(&why).unwrap()),
+            ];
+            for (tag, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (hello, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                assert_eq!(hello, Tag::Hello);
+                proto::write_frame(&mut stream, tag, &body).unwrap();
+                drop(stream);
+                closed.send(()).unwrap();
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        let request = || {
+            let mut conn = Conn::connect(&socket, timeout).unwrap();
+            gone.recv_timeout(timeout).unwrap();
+            conn.write_json(Tag::Open, &shell())
+                .and_then(|()| conn.frame())
+                .map(drop)
+        };
+        match request() {
+            Err(ClientError::ProtocolMismatch {
+                daemon,
+                client,
+                pid,
+            }) => assert_eq!((daemon, client, pid), (PROTOCOL + 1, PROTOCOL, 4242)),
+            other => panic!("{other:?}"),
+        }
+        match request() {
+            Err(ClientError::Refused(message)) => assert_eq!(message, "another user's client"),
+            other => panic!("{other:?}"),
+        }
+        daemon.join().unwrap();
+    }
+
+    /// A moved client sends the rest of its input and closes its side on the
+    /// old connection, attaches again from exactly its offset, and hands the
+    /// caller what it missed as ordinary output; its next input goes out on
+    /// the new connection.
+    #[test]
+    fn a_moving_session_is_followed_from_the_exact_offset_with_input_kept_in_order() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let daemon = thread::spawn(move || {
+            let (mut old, _) = listener.accept().unwrap();
+            proto::read_frame(&mut old).unwrap().unwrap();
+            proto::read_frame(&mut old).unwrap().unwrap();
+            proto::write_json(&mut old, Tag::Attached, &attached(3, 3, false)).unwrap();
+            proto::write_replay(&mut old, b"abc").unwrap();
+            proto::write_frame(&mut old, Tag::Output, b"defg").unwrap();
+            let (tag, typed) = proto::read_frame(&mut old).unwrap().unwrap();
+            assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"before"[..]));
+            let moving = Moving {
+                offset: 7,
+                wait_ms: 5000,
+            };
+            proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
+            old.shutdown(Shutdown::Write).unwrap();
+            // Nothing else arrives on the old connection before its end.
+            assert_eq!(proto::read_frame(&mut old).unwrap(), None);
+            let (mut new, _) = listener.accept().unwrap();
+            let (tag, _) = proto::read_frame(&mut new).unwrap().unwrap();
+            assert_eq!(tag, Tag::Hello);
+            let (tag, body) = proto::read_frame(&mut new).unwrap().unwrap();
+            assert_eq!(tag, Tag::Attach);
+            let asked: AttachOnly = proto::parse(tag, &body).unwrap();
+            assert_eq!(asked.from, Some(7), "the client's own count");
+            proto::write_json(&mut new, Tag::Attached, &attached(2, 9, true)).unwrap();
+            proto::write_replay(&mut new, b"hi").unwrap();
+            proto::write_frame(&mut new, Tag::Output, b"jk").unwrap();
+            let (tag, typed) = proto::read_frame(&mut new).unwrap().unwrap();
+            assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"after"[..]));
+        });
+        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+        let Parts {
+            mut reader,
+            mut writer,
+            replay,
+            ..
+        } = client.into_parts().unwrap();
+        assert_eq!(replay, b"abc");
+        assert_eq!(
+            reader.next_event().unwrap(),
+            Event::Output(b"defg".to_vec())
+        );
+        writer.send(b"before").unwrap();
+        assert_eq!(reader.next_event().unwrap(), Event::Output(b"hi".to_vec()));
+        assert_eq!(reader.next_event().unwrap(), Event::Output(b"jk".to_vec()));
+        writer.send(b"after").unwrap();
+        daemon.join().unwrap();
+    }
+
+    /// A new daemon that no longer holds the client's offset cannot resume
+    /// it exactly; the client says so rather than show a screen with a hole
+    /// or a repeat in it.
+    #[test]
+    fn a_move_that_cannot_resume_exactly_fails_loudly_and_input_fails_with_it() {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let daemon = thread::spawn(move || {
+            let (mut old, _) = listener.accept().unwrap();
+            proto::read_frame(&mut old).unwrap().unwrap();
+            proto::read_frame(&mut old).unwrap().unwrap();
+            proto::write_json(&mut old, Tag::Attached, &attached(0, 0, false)).unwrap();
+            proto::write_replay(&mut old, b"").unwrap();
+            let moving = Moving {
+                offset: 0,
+                wait_ms: 5000,
+            };
+            proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
+            old.shutdown(Shutdown::Write).unwrap();
+            let (mut new, _) = listener.accept().unwrap();
+            proto::read_frame(&mut new).unwrap().unwrap();
+            proto::read_frame(&mut new).unwrap().unwrap();
+            proto::write_json(&mut new, Tag::Attached, &attached(1, 50, false)).unwrap();
+            proto::write_replay(&mut new, b"z").unwrap();
+        });
+        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+        let Parts {
+            mut reader,
+            mut writer,
+            ..
+        } = client.into_parts().unwrap();
+        match reader.next_event() {
+            Err(ClientError::MoveFailed(why)) => assert!(why.contains("byte 0"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(writer.send(b"x"), Err(ClientError::MoveFailed(_))));
+        daemon.join().unwrap();
+    }
+}

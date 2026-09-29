@@ -45,7 +45,7 @@ pub const REFINE_VERSION: Snapshot = Snapshot(2 * Snapshot::SCALE);
 
 /// The `depends_on` relation verb a [`sense_alias_of_edge`] carries — the
 /// graph-navigable projection of a `concept.ConceptAlias` redirect.
-const ALIAS_OF: &str = "alias-of";
+pub const ALIAS_OF: &str = "alias-of";
 
 /// The provenance stamped on refine-minted alias nodes/edges — an `<algo>@<semver>`
 /// token (never `human-curated`, so [`mint_or_resolve`] never treats a refine
@@ -149,6 +149,7 @@ pub(crate) fn concept_sense_node(
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(version_start),
         enrichment: None,
@@ -235,6 +236,7 @@ pub fn concept_sense_alias_node(
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(REFINE_VERSION),
         enrichment: None,
@@ -331,6 +333,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

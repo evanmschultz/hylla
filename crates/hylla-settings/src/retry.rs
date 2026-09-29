@@ -173,6 +173,46 @@ where
     .await
 }
 
+/// The shape for a write whose caller decides by HOW MANY rows it changed: the
+/// statement carries `RETURNING`, and the answer is the rows it returned.
+///
+/// The count [`execute_with_lock_retry`] answers is the CONNECTION's, read after
+/// the statement: the handle is one connection shared across tasks, so a
+/// statement another task finishes in between replaces it, and a write that
+/// applied can read as one that matched nothing. The rows a statement returns
+/// are its own.
+///
+/// Stepped to the end inside the budget, because an autocommit write commits on
+/// its last step: a busy commit there rolls the write back and is retried like
+/// any refusal, where a cursor dropped early would commit on reset and lose
+/// that refusal unseen.
+pub(crate) async fn count_returned_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
+    mut query: Query,
+    on_retry: OnRetry,
+) -> Result<u64, SettingsError>
+where
+    Query: FnMut() -> QueryFuture,
+    QueryFuture: Future<Output = Result<libsql::Rows, libsql::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    run_with_lock_retry(
+        || {
+            let issued = query();
+            async move {
+                let mut rows = issued.await?;
+                let mut returned = 0;
+                while rows.next().await?.is_some() {
+                    returned += 1;
+                }
+                Ok(returned)
+            }
+        },
+        on_retry,
+    )
+    .await
+}
+
 /// The DRAINING shape: answers the live cursor ALONGSIDE its first row, for a
 /// list read whose answer is more rows than any single-row shape can carry.
 ///
@@ -413,6 +453,19 @@ fn open_lock_code(error: &SettingsError) -> Option<i32> {
 /// Runs `open` fresh until it succeeds, fails on anything but contention, or
 /// spends `budget`.
 ///
+/// Each attempt is handed the pause that follows it, to spend as SQLite's own
+/// lock wait. SQLite retries a refused lock every few milliseconds; one refusal
+/// per pause does not, and a writer that commits back to back — each commit
+/// holding the file while it syncs to disk — refuses every one of eight widely
+/// spaced tries (measured on Linux, where that sync is slow). What an attempt
+/// leaves of its pause is still slept here, and the awaits between attempts
+/// still let a same-task holder release.
+///
+/// SQLite's wait applies to each STATEMENT, and an attempt runs several — the
+/// pragmas, the version read, each migration step — so one attempt can block
+/// its thread, not just its task, for more than its pause. The budget bounds
+/// the attempts and the pauses between them; it is not a bound on wall time.
+///
 /// Re-running an open whole is sound: every migration step commits with its own
 /// version stamp or rolls back, so a refused attempt leaves the file at a step
 /// boundary the next attempt resumes from.
@@ -421,13 +474,19 @@ pub(crate) async fn open_with_lock_budget<T, Open, OpenFuture>(
     mut open: Open,
 ) -> Result<T, SettingsError>
 where
-    Open: FnMut() -> OpenFuture,
+    Open: FnMut(Duration) -> OpenFuture,
     OpenFuture: Future<Output = Result<T, SettingsError>>,
 {
     let mut waited = Duration::ZERO;
     let cap = budget.max_attempts.get();
     for attempt in 1..=cap {
-        let error = match open().await {
+        let pause = if attempt == cap {
+            Duration::ZERO
+        } else {
+            budget.backoff_after(attempt)
+        };
+        let started = std::time::Instant::now();
+        let error = match open(pause).await {
             Ok(opened) => return Ok(opened),
             Err(error) => error,
         };
@@ -441,8 +500,9 @@ where
                 primary_code,
             });
         }
-        let pause = budget.backoff_after(attempt);
-        tokio::time::sleep(pause).await;
+        tokio::time::sleep(pause.saturating_sub(started.elapsed())).await;
+        // A sleep already due may not suspend at all.
+        tokio::task::yield_now().await;
         waited = waited.saturating_add(pause);
     }
     unreachable!("NonZeroU32 guarantees at least one attempt, and the last one returns")
@@ -950,12 +1010,81 @@ mod tests {
         );
     }
 
+    /// A writer that holds the file almost all the time, as a serve making many
+    /// edits does when each commit waits on a slow disk sync, still leaves
+    /// gaps. An open must take one that falls inside its budget, not only one
+    /// that happens to line up with a try.
+    ///
+    /// Budget pauses of 10, 20, 40, 80, 160, 320 and 500 ms put its tries near
+    /// 0, 10, 30, 70, 150, 310, 630 and 1130 ms. The only gap here is 380 to
+    /// 460 ms, between two tries and wide of both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_takes_a_gap_that_falls_between_its_tries() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        drop(
+            SettingsDb::open(&path)
+                .await
+                .expect("migrate the file current"),
+        );
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (held, holding) = std::sync::mpsc::channel();
+        let writer = {
+            let (path, stop) = (path.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .expect("runtime");
+                rt.block_on(async {
+                    let conn = libsql::Builder::new_local(path.as_std_path())
+                        .build()
+                        .await
+                        .expect("build writer")
+                        .connect()
+                        .expect("connect writer");
+                    conn.execute_batch("BEGIN EXCLUSIVE")
+                        .await
+                        .expect("take the lock");
+                    let from = std::time::Instant::now();
+                    held.send(()).expect("report the hold");
+                    std::thread::sleep(
+                        (from + Duration::from_millis(380))
+                            .saturating_duration_since(std::time::Instant::now()),
+                    );
+                    conn.execute_batch("COMMIT").await.expect("open the gap");
+                    std::thread::sleep(Duration::from_millis(80));
+                    // Refused only while the open is reading, which ends it.
+                    while !stop.load(Ordering::SeqCst)
+                        && conn.execute_batch("BEGIN EXCLUSIVE").await.is_err()
+                    {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    while !stop.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    // Nothing is held when the open ended inside the gap.
+                    let _ = conn.execute_batch("COMMIT").await;
+                });
+            })
+        };
+        holding
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the writer took the lock");
+
+        let opened = SettingsDb::open_with_lock_budget(&path, budget(8, 10, 500)).await;
+        stop.store(true, Ordering::SeqCst);
+        writer.join().expect("writer thread");
+        opened.expect("an open whose only gap falls between two of its tries");
+    }
+
     /// Contention alone is retried: a failure a fresh open cannot clear —
     /// here a file newer than this build — surfaces on the FIRST attempt.
     #[tokio::test]
     async fn open_budget_never_retries_a_non_lock_failure() {
         let calls = std::cell::Cell::new(0_u32);
-        let outcome = super::open_with_lock_budget(&budget(5, 0, 0), || {
+        let outcome = super::open_with_lock_budget(&budget(5, 0, 0), |_| {
             calls.set(calls.get() + 1);
             std::future::ready(Err::<(), _>(SettingsError::UnsupportedSchemaVersion {
                 found: 999,

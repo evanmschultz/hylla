@@ -84,6 +84,10 @@ pub struct NodeFullOutput {
     /// This node's grounded summary prose, once `enrichment_status` is
     /// `enriched`.
     pub summary: Option<String>,
+    /// `true` when a structural-only ingest wrote this node: its content has
+    /// NO embedding, so vector search cannot find it by meaning, and ingest
+    /// wrote no summary for it.
+    pub structural_only: bool,
 }
 
 #[tool_router(router = read_tool_router, vis = "pub(crate)")]
@@ -152,6 +156,7 @@ impl HyllaServer {
             content: node.core.content,
             version_start: node.version.version_start.value(),
             version_end: node.version.version_end.map(|v| v.value()),
+            structural_only: node.core.structural_only,
             summary: node
                 .enrichment
                 .as_ref()
@@ -231,6 +236,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
@@ -294,6 +300,24 @@ mod tests {
             .expect("node_full");
 
         assert_eq!(out.content.as_deref(), Some("the extracted page body text"));
+    }
+
+    /// A node a structural-only ingest wrote says so on the read (DL-320 item
+    /// 4); one an embedding ingest wrote says it is not.
+    #[tokio::test]
+    async fn hylla_node_full_states_whether_a_node_is_structural_only() {
+        let artifact = artifact();
+        for labelled in [true, false] {
+            let mut target = node(&artifact, "lib.rs/f", "code.Function", "f");
+            target.core.structural_only = labelled;
+            let target_id = target.core.id.clone();
+            let server = server_with(target, ScopeBinding::unrestricted()).await;
+            let out = server
+                .run_node_full(params_at(&target_id.to_string(), &artifact, "@LATEST"))
+                .await
+                .expect("node_full");
+            assert_eq!(out.structural_only, labelled);
+        }
     }
 
     #[tokio::test]

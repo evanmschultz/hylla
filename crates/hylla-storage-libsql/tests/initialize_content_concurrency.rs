@@ -42,6 +42,7 @@ fn concept(segment: &str, content: &str) -> Node {
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
         enrichment: None,
@@ -770,4 +771,113 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
         .expect("a guarded write above the new mark lands");
     assert_eq!(node_rows(&path, &concept_id("late")).await, 1);
     assert_eq!(node_rows(&path, &concept_id("guarded")).await, 1);
+}
+
+/// A write pinned to an artifact's mutation epoch lands only while no other
+/// write has touched the artifact since the pin was read — including a
+/// same-snapshot rewrite, which moves no high-water mark and so passes the
+/// landing rule alone. A corpus batch keeps no epoch, so a pin there refuses.
+#[tokio::test]
+async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artifact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("epoch-pin.db");
+    let pinned = LibsqlStorage::open_local(&path)
+        .await
+        .expect("pinned handle");
+    pinned.ensure_schema().await.expect("ensure schema");
+    let rival = LibsqlStorage::open_local(&path)
+        .await
+        .expect("rival handle");
+    let artifact =
+        hylla_model::ArtifactRef::new("github.com/hylla-io/epoch-pin", "shadow/p").expect("ref");
+    let scope = Scope::Artifact(artifact.clone());
+    let at = |band: i64| Snapshot::committed(band).expect("band");
+    let row = |segment: &str, content: &str, window: SnapshotWindow| Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(&artifact).segment(segment).build(),
+            scope: scope.clone(),
+            content: Some(content.to_string()),
+            ..concept(segment, content).core
+        },
+        version: window,
+        enrichment: None,
+    };
+    let batch = |nodes: Vec<Node>| ChangeSet {
+        scope: scope.clone(),
+        evict_file_paths: Vec::new(),
+        nodes,
+        edges: Vec::new(),
+    };
+    let open = row("n", "as read", SnapshotWindow::open(at(1)));
+    pinned.apply(batch(vec![open.clone()])).await.expect("seed");
+    let close = |read: &Node| {
+        batch(vec![Node {
+            version: read.version.close(at(2)).expect("close"),
+            ..read.clone()
+        }])
+    };
+
+    let epoch = pinned
+        .artifact_mutation_epoch(&artifact)
+        .await
+        .expect("epoch");
+    // Same snapshot, new content: the mark stays at c1.
+    rival
+        .apply(batch(vec![row(
+            "n",
+            "rewritten",
+            SnapshotWindow::open(at(1)),
+        )]))
+        .await
+        .expect("rival rewrite");
+    let err = pinned
+        .apply_forward_at_epoch(close(&open), epoch)
+        .await
+        .expect_err("the artifact changed since the pin");
+    assert!(
+        matches!(
+            &err,
+            LibsqlError::MutationEpochDrift { scope: s, expected, actual: Some(actual) }
+                if *s == scope && *expected == epoch && *actual == epoch + 1
+        ),
+        "{err:?}"
+    );
+    let held = pinned.get_node(&scope, &open.core.id).await.expect("open");
+    assert_eq!(held.version.version_end, None, "nothing closed");
+    assert_eq!(held.core.content.as_deref(), Some("rewritten"));
+
+    let epoch = pinned
+        .artifact_mutation_epoch(&artifact)
+        .await
+        .expect("epoch");
+    pinned
+        .apply_forward_at_epoch(close(&held), epoch)
+        .await
+        .expect("an unchanged artifact takes the pinned write");
+    assert!(pinned.get_node(&scope, &open.core.id).await.is_err());
+
+    let corpus = pinned
+        .apply_forward_at_epoch(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept("pinned-corpus", "c")],
+                edges: Vec::new(),
+            },
+            0,
+        )
+        .await
+        .expect_err("a corpus batch keeps no epoch");
+    assert!(
+        matches!(
+            corpus,
+            LibsqlError::MutationEpochDrift {
+                scope: Scope::Corpus,
+                actual: None,
+                ..
+            }
+        ),
+        "{corpus:?}"
+    );
+    assert_eq!(node_rows(&path, &concept_id("pinned-corpus")).await, 0);
 }

@@ -1,15 +1,19 @@
 //! [`community_projection`] — the corpus graph at one pin as the undirected
 //! weighted edge list community detection consumes.
 //!
-//! What an edge kind WEIGHS is the user's declaration ([`EdgeKindWeights`]),
-//! never a compiled taxonomy: no candidate objective resolves a graph mixing
-//! containment, imports and semantic edges, so the projection holds no label
-//! name and no fallback weight. A kind the graph carries and the declaration
-//! omits is refused, naming it.
+//! What an edge kind WEIGHS comes from an [`EdgeKindWeights`] value: the
+//! shipped per-kind definition ([`EdgeKindWeights::shipped`]), optionally
+//! overridden label by label ([`EdgeKindWeights::overridden_by`]). Shipped
+//! defaults with an easy override is how graph tools treat link weights, and a
+//! required declaration with no default would leave every user stuck on a
+//! choice they have no basis to make (DL-403 item 7). This function holds no
+//! label name and no fallback weight: a kind the graph carries and the weights
+//! omit is refused, naming it, so a new edge kind is weighed on purpose rather
+//! than silently.
 //!
 //! A node participates when its window is open at the pin in the queried
 //! scope and it is a graph member rather than a row the graph keeps about
-//! itself ([`NON_MEMBER_KINDS`]). An edge row participates when its own window
+//! itself (`NON_MEMBER_KINDS`). An edge row participates when its own window
 //! is open AND both endpoints participate — storage retires nodes and edges
 //! independently, so an open edge onto a retired endpoint is
 //! read-side-defended here as in every analytics projection, and an edge onto
@@ -23,8 +27,8 @@
 //! its label: mapeq refuses self links, and a self link carries no community
 //! signal. The stored graph keeps it; only this projection leaves it out.
 //!
-//! Every row left out is counted by reason ([`DroppedRows`]), so a small
-//! result can never pass for a small graph.
+//! Every node row and edge row left out is counted by reason
+//! ([`DroppedRows`]), so a small result can never pass for a small graph.
 //!
 //! Output is a function of the graph alone, never of read order: nodes and
 //! pairs ascend by stable path-derived id, and rows are sorted before their
@@ -64,17 +68,29 @@ pub enum CommunityError {
         /// The predicate as received.
         predicate: SnapshotPredicate,
     },
-    /// Declared weights that are negative or not finite: a flow weight must be
-    /// a non-negative real, and a silent clamp would change what was declared.
+    /// Weights that are negative or not finite: a flow weight must be a
+    /// non-negative real, and a silent clamp would change what was given.
     #[error("edge-kind weights must be finite and non-negative; invalid: {labels:?}")]
     InvalidWeight {
         /// Every offending label, ascending.
         labels: Vec<String>,
     },
-    /// Edge kinds present among eligible edges with no declared weight.
-    #[error("edge kinds carry no declared weight: {labels:?}")]
+    /// Edge kinds present among eligible edges that the weights in use do
+    /// not weigh.
+    #[error("edge kinds carry no weight: {labels:?}")]
     UndeclaredEdgeKinds {
-        /// Every undeclared label, ascending.
+        /// Every unweighed label, ascending.
+        labels: Vec<String>,
+    },
+    /// Override labels that neither the shipped weights nor any eligible row
+    /// at the pin carry. Such an entry changes nothing, so it is almost always
+    /// a misspelling, and accepting it would report a change that never ran.
+    #[error(
+        "override weighs edge kinds that neither the shipped weights nor the graph at the pin \
+         carry: {labels:?}"
+    )]
+    UnknownOverrideLabels {
+        /// Every such label, ascending.
         labels: Vec<String>,
     },
     /// A pair's summed weight overflowed to infinity; the downstream flow
@@ -86,17 +102,70 @@ pub enum CommunityError {
         /// Greater endpoint id.
         b: NodeId,
     },
+    /// A node's weighted degree overflowed to infinity under the weights in
+    /// use, though every pair it sits in is finite.
+    #[error("weighted degree of node {node} is not finite under the weights in use")]
+    NonFiniteStrength {
+        /// The first such node, ascending by id.
+        node: NodeId,
+    },
+    /// The graph's total weight overflowed to infinity under the weights in
+    /// use, though every node's weighted degree is finite.
+    #[error("total edge weight of the graph is not finite under the weights in use")]
+    NonFiniteTotal,
+    /// The shipped weight definition does not parse through validation. It is
+    /// data a release carries, so this names a broken release, never a user
+    /// error.
+    #[error("the shipped community edge-weight definition is invalid: {detail}")]
+    ShippedDefinition {
+        /// The parse or validation failure, verbatim.
+        detail: String,
+    },
+    /// The projection carries no positive weight, so there is no flow to
+    /// partition: every node would be its own community, which says nothing.
+    #[error(
+        "no flow to partition: {nodes} node(s) and no positively weighted edge at the pin \
+         (rows left out: {dropped:?})"
+    )]
+    NoFlow {
+        /// Nodes present at the pin.
+        nodes: usize,
+        /// Why each row read at the pin was left out.
+        dropped: DroppedRows,
+    },
+    /// Detection refused the projected graph for a reason the projection rules
+    /// out (a self link, a duplicate or unknown node). Overflow is reported as
+    /// [`CommunityError::NonFiniteWeight`], [`CommunityError::NonFiniteStrength`]
+    /// or [`CommunityError::NonFiniteTotal`] instead, so this names a broken
+    /// guarantee, never a property of the corpus or the weights.
+    #[error("community detection refused the projected graph: {0}")]
+    Graph(mapeq::GraphError<NodeId>),
+    /// Detection produced a partition it could not validate, other than
+    /// [`CommunityError::NoFlow`].
+    #[error("community detection produced an invalid partition: {0}")]
+    Tree(mapeq::TreeError<NodeId>),
     /// The storage read failed.
     #[error(transparent)]
     Search(#[from] SearchError),
 }
 
-/// A user declaration: edge label ([`hylla_model::Edge::label`], the key
-/// `graph_stats` reports under `edges_by_kind`) to weight.
+/// The shipped per-edge-kind weights, parsed through the same validation as a
+/// user override. Every real relation weighs 1.0, as graphify weighs every
+/// edge it builds and networkx weighs an edge that carries no weight. Rows
+/// that are bookkeeping rather than relations (`renamed-to`), concept edges
+/// (`expresses`, `alias-of`, `analogous-to` and its demoted candidate) and a
+/// finding's `flags` row weigh 0.0: they are claims layered over the artifact,
+/// so detection runs on the corpus's own topology. Summing rows per pair lets
+/// a pair joined by several relations weigh more.
+const SHIPPED_WEIGHTS: &str = include_str!("../../definitions/community_edge_weights.json");
+
+/// Edge label ([`hylla_model::Edge::label`], the key `graph_stats` reports
+/// under `edges_by_kind`) to weight.
 ///
-/// No `Default`, no public field, and every serde field required:
-/// [`EdgeKindWeights::new`] is the only route in, so an invalid weight cannot
-/// reach a projection.
+/// No `Default`, no public field, and every serde field required. Every route
+/// in — [`EdgeKindWeights::new`], parsing, [`EdgeKindWeights::shipped`] and
+/// [`EdgeKindWeights::overridden_by`] — goes through or combines validated
+/// weights, so an invalid weight cannot reach a projection.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "Declaration")]
 pub struct EdgeKindWeights {
@@ -107,7 +176,43 @@ pub struct EdgeKindWeights {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Declaration {
+    #[serde(deserialize_with = "unique_labels")]
     weights: BTreeMap<String, f64>,
+}
+
+/// A label-to-weight map that refuses a repeated label. JSON parsers keep the
+/// last of two equal keys, which would silently drop one of the weights given.
+fn unique_labels<'de, D>(deserializer: D) -> Result<BTreeMap<String, f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Unique;
+
+    impl<'de> serde::de::Visitor<'de> for Unique {
+        type Value = BTreeMap<String, f64>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map from edge label to weight")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut out = BTreeMap::new();
+            while let Some((label, weight)) = map.next_entry::<String, f64>()? {
+                if out.contains_key(&label) {
+                    return Err(serde::de::Error::custom(format_args!(
+                        "edge label `{label}` is weighed more than once"
+                    )));
+                }
+                out.insert(label, weight);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_map(Unique)
 }
 
 impl TryFrom<Declaration> for EdgeKindWeights {
@@ -136,40 +241,72 @@ impl EdgeKindWeights {
         Ok(Self { by_label: declared })
     }
 
-    /// The declared weight, or `None` when the label was not declared — never
-    /// a compiled fallback.
+    /// The shipped per-kind definition,
+    /// `crates/hylla-search/definitions/community_edge_weights.json`.
+    ///
+    /// # Errors
+    /// [`CommunityError::ShippedDefinition`] when the shipped file does not
+    /// parse through validation.
+    pub fn shipped() -> Result<Self, CommunityError> {
+        serde_json::from_str(SHIPPED_WEIGHTS).map_err(|e| CommunityError::ShippedDefinition {
+            detail: e.to_string(),
+        })
+    }
+
+    /// `self` with every label `overrides` names replaced by the override's
+    /// weight; labels it does not name keep `self`'s weight, and labels only
+    /// it names are added. Both sides are already validated, so the result is
+    /// too.
+    #[must_use]
+    pub fn overridden_by(&self, overrides: &EdgeKindWeights) -> Self {
+        let mut by_label = self.by_label.clone();
+        by_label.extend(overrides.by_label.iter().map(|(l, w)| (l.clone(), *w)));
+        Self { by_label }
+    }
+
+    /// The weight for `label`, or `None` when it has none — never a compiled
+    /// fallback.
     #[must_use]
     pub fn weight(&self, label: &str) -> Option<f64> {
         self.by_label.get(label).copied()
     }
+
+    /// Every label and its weight, ascending by label.
+    #[must_use]
+    pub fn as_map(&self) -> &BTreeMap<String, f64> {
+        &self.by_label
+    }
 }
 
-/// Rows read at the pin and left out of [`CommunityProjection::edges`], by
-/// reason. Each row counts once, under the first reason that applies in field
-/// order.
+/// Rows read at the pin and left out of the projection, by reason: node rows
+/// left out of [`CommunityProjection::nodes`], and edge rows left out of
+/// [`CommunityProjection::edges`]. Each row counts once, under the first
+/// reason that applies in field order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct DroppedRows {
-    /// An endpoint is an open node that is not a graph member
-    /// ([`NON_MEMBER_KINDS`]).
+    /// A node row whose kind is not a graph member (`NON_MEMBER_KINDS`),
+    /// so it sits in no community.
+    pub non_member_node: u64,
+    /// An edge endpoint is an open node that is not a graph member.
     pub non_member_endpoint: u64,
     /// An endpoint is no open node in the queried scope: retired, in another
     /// scope, or never minted (a dangling alias).
     pub endpoint_not_open: u64,
     /// Both endpoints are one member.
     pub self_link: u64,
-    /// The row's pair sums to zero declared weight.
+    /// The row's pair sums to zero weight.
     pub zero_weight: u64,
 }
 
-/// One undirected pair and its summed declared weight; `a <= b`.
+/// One undirected pair and its summed weight; `a <= b`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WeightedEdge {
     /// Lesser endpoint id.
     pub a: NodeId,
     /// Greater endpoint id; never equal to `a`.
     pub b: NodeId,
-    /// Sum of the declared weights of every eligible row between the two,
-    /// in either direction. Always finite and strictly positive.
+    /// Sum of the weights of every eligible row between the two, in either
+    /// direction. Always finite and strictly positive.
     pub weight: f64,
 }
 
@@ -181,12 +318,15 @@ pub struct CommunityProjection {
     pub nodes: Vec<NodeId>,
     /// Pairs with a strictly positive summed weight, ascending by `(a, b)`.
     pub edges: Vec<WeightedEdge>,
-    /// Rows left out of `edges`, by reason.
+    /// Every label on an edge row between two members, self rows included,
+    /// ascending: the labels the weights were asked about.
+    pub labels: Vec<String>,
+    /// Rows left out of `nodes` and `edges`, by reason.
     pub dropped: DroppedRows,
 }
 
 /// An eligible edge row: its endpoints and label. Confidence and veracity are
-/// deliberately absent — only the declaration decides a weight.
+/// deliberately absent — only the weights in use decide a row's weight.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Row {
     from: NodeId,
@@ -206,7 +346,7 @@ struct Row {
 /// # Errors
 /// [`CommunityError::RangePin`] before any read when `at` is a range
 /// comparator; [`CommunityError::UndeclaredEdgeKinds`] when an eligible row's
-/// label is not declared; [`CommunityError::NonFiniteWeight`] when a pair's
+/// label has no weight; [`CommunityError::NonFiniteWeight`] when a pair's
 /// sum overflows; [`CommunityError::Search`] on a storage failure.
 pub async fn community_projection(
     storage: &dyn Storage,
@@ -239,6 +379,10 @@ pub async fn community_projection(
             nodes.insert(id);
         }
     }
+    let mut dropped = DroppedRows {
+        non_member_node: non_members.len() as u64,
+        ..DroppedRows::default()
+    };
 
     let mut stream = storage.edges(EdgeQuery {
         scope,
@@ -246,7 +390,6 @@ pub async fn community_projection(
         ..Default::default()
     });
     let mut rows = Vec::new();
-    let mut dropped = DroppedRows::default();
     while let Some(edge) = stream.next().await {
         let edge = edge.map_err(SearchError::from)?;
         if nodes.contains(&edge.from) && nodes.contains(&edge.to) {
@@ -280,9 +423,10 @@ fn project(
         }
     }
     rows.sort_unstable();
+    let labels: BTreeSet<String> = rows.iter().map(|r| r.label.clone()).collect();
 
     // Before weight lookup: a self row never enters, so its label needs no
-    // declared weight.
+    // weight.
     let before = rows.len();
     rows.retain(|r| r.from != r.to);
     dropped.self_link += (before - rows.len()) as u64;
@@ -322,6 +466,7 @@ fn project(
     Ok(CommunityProjection {
         nodes: nodes.into_iter().collect(),
         edges,
+        labels: labels.into_iter().collect(),
         dropped,
     })
 }
@@ -366,6 +511,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(committed(band)),
             enrichment: None,
@@ -572,7 +718,11 @@ mod tests {
             CommunityProjection {
                 nodes: ids(&[&f.a, &f.b, &f.c, &f.d, &f.e]),
                 edges: want_edges,
+                labels: ["calls", "contains", "imports", "references"]
+                    .map(str::to_owned)
+                    .to_vec(),
                 dropped: DroppedRows {
+                    non_member_node: 6,
                     non_member_endpoint: 1,
                     endpoint_not_open: 2,
                     self_link: 0,
@@ -583,7 +733,8 @@ mod tests {
     }
 
     /// Adds a band-4 recursive `a -> a` call to the fixture. At HEAD every
-    /// reason fires: the stub row (non-member), the `ghost` row, the dangling
+    /// reason fires: the five anchors and the stub (non-member nodes), the
+    /// stub's edge row (non-member endpoint), the `ghost` row, the dangling
     /// alias and the row onto retired `d` (not open), the self call, and the
     /// zero-weight `references` row.
     async fn fixture_with_self_call() -> Fixture {
@@ -612,6 +763,7 @@ mod tests {
         assert_eq!(
             got.dropped,
             DroppedRows {
+                non_member_node: 6,
                 non_member_endpoint: 1,
                 endpoint_not_open: 3,
                 self_link: 1,
@@ -875,6 +1027,21 @@ mod tests {
         .expect("projection");
         assert!(got.edges.is_empty());
         assert_eq!(got.dropped.zero_weight, 2);
+    }
+
+    /// JSON keeps the last of two equal keys, so a repeated label would
+    /// silently discard one of the weights it was given.
+    #[test]
+    fn a_declaration_weighing_one_label_twice_is_refused_naming_it() {
+        for doc in [
+            r#"{"weights":{"calls":5.0,"calls":0.0}}"#,
+            r#"{"weights":{"calls":1.0,"imports":1.0,"calls":1.0}}"#,
+        ] {
+            let err = serde_json::from_str::<EdgeKindWeights>(doc)
+                .expect_err("a repeated label must refuse");
+            let msg = err.to_string();
+            assert!(msg.contains("`calls`"), "{doc}: {msg}");
+        }
     }
 
     #[test]

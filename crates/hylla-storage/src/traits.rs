@@ -47,6 +47,13 @@ pub struct ArtifactMeta {
     /// parsed or built by a declared file rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_label: Option<hylla_model::SplitLabel>,
+    /// `true` when the latest ingest was a declared structural-only ingest
+    /// (DL-320 item 4): the graph it published holds no content embeddings and
+    /// no summaries, so vector search cannot reach its nodes by meaning. Each
+    /// node carries the same label on
+    /// [`hylla_model::NodeCore::structural_only`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub structural_only: bool,
 }
 
 /// One persisted snapshot↔version mapping row (SPEC §3.1.2.2, F4 ruling).
@@ -1498,6 +1505,10 @@ pub struct IngestFinalize {
     /// plain-text split this ingest used, or `None`, which clears a label an
     /// earlier ingest left (DL-386 item 2).
     pub split_label: Option<hylla_model::SplitLabel>,
+    /// Whether this ingest was a declared structural-only ingest, published
+    /// with the head so the artifact's label always describes its latest
+    /// graph (DL-320 item 4).
+    pub structural_only: bool,
 }
 
 /// Result of finalization or idempotent finalized-receipt replay.
@@ -2178,6 +2189,32 @@ pub trait Storage: Send + Sync {
     /// naming the lowest-landing row (an edge by its source).
     async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         let _ = cs;
+        Err(StorageError::ForwardWriteUnsupported)
+    }
+
+    /// [`Storage::apply_forward`] for a batch built from rows its caller read,
+    /// where any write landing since that read makes the batch wrong: the
+    /// write transaction also refuses unless the batch scope's
+    /// [`Storage::artifact_mutation_epoch`] is still `expected_mutation_epoch`.
+    ///
+    /// The landing rule alone cannot see such a write. A row rewritten at its
+    /// own snapshot, or added below the mark, leaves the mark where it was,
+    /// and every artifact write moves the epoch. The caller reads the epoch
+    /// FIRST, then the rows, so an unchanged epoch proves the rows current.
+    ///
+    /// DEFAULT REFUSES, for the reason [`Storage::apply_forward`] does.
+    ///
+    /// # Errors
+    /// [`StorageError::ForwardWriteUnsupported`] from the default; from an
+    /// override, every error [`Storage::apply_forward`] raises, plus
+    /// [`StorageError::MutationEpochDrift`] when the epoch moved or the batch
+    /// scope keeps none.
+    async fn apply_forward_at_epoch(
+        &self,
+        cs: ChangeSet,
+        expected_mutation_epoch: u64,
+    ) -> Result<ApplyReport, StorageError> {
+        let _ = (cs, expected_mutation_epoch);
         Err(StorageError::ForwardWriteUnsupported)
     }
 
@@ -3185,6 +3222,7 @@ mod tests {
                     payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                     result_receipt: vec![1],
                     split_label: None,
+                    structural_only: false,
                 })
                 .await,
             Err(StorageError::IngestCheckpointUnsupported)
@@ -3314,6 +3352,10 @@ mod tests {
             Err(StorageError::ForwardWriteUnsupported)
         ));
         assert!(matches!(
+            store.apply_forward_at_epoch(changes.clone(), 0).await,
+            Err(StorageError::ForwardWriteUnsupported)
+        ));
+        assert!(matches!(
             store
                 .apply_enrichment_submit(
                     changes,
@@ -3343,10 +3385,24 @@ mod tests {
             display_name: "foo".to_string(),
             latest_version: Snapshot::new(3),
             split_label: None,
+            structural_only: false,
         };
         let json = serde_json::to_string(&m).unwrap();
+        assert!(
+            !json.contains("structural_only"),
+            "an embedded artifact's metadata keeps its old shape: {json}"
+        );
         let back: ArtifactMeta = serde_json::from_str(&json).unwrap();
         assert_eq!(back, m);
+
+        let labelled = ArtifactMeta {
+            structural_only: true,
+            ..m
+        };
+        let json = serde_json::to_string(&labelled).unwrap();
+        assert!(json.contains("\"structural_only\":true"), "{json}");
+        let back: ArtifactMeta = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, labelled);
     }
 
     #[test]

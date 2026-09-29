@@ -5,6 +5,7 @@ import {
   pendingQuestion,
   requestQuestion,
   settleQuestion,
+  useOpenBoardOnLinkedQuestion,
 } from "@/lib/questionLink";
 import {
   act,
@@ -53,6 +54,172 @@ function board(answered: boolean): KanbanBoard {
     free_cards: [],
   };
 }
+
+describe("KanbanPage answer whose link dropped", () => {
+  // The answer left, then the link dropped: while it is down the board cannot
+  // be read, and a read that failed shows nothing about the answer. Only a
+  // read that lands decides, and here it shows the answer recorded.
+  it("waits out reads that fail and settles on the first read that lands", async () => {
+    let linkUp = true;
+    let answered = false;
+    const { HyllaClientError } = await import("@/lib/hylla");
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    const { RemoteNotConnected } = await import("@/mobile/ipc/routes");
+    const kanbanBoard = vi.fn(async () => {
+      if (!linkUp)
+        throw new HyllaClientError("tauri", "invoke hylla_board failed", {
+          cause: new RemoteNotConnected("hylla_board"),
+        });
+      return board(answered);
+    });
+    const kanbanCardAnswer = vi.fn(async () => {
+      answered = true;
+      linkUp = false;
+      throw new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
+        cause: new RemoteError("disconnected", "link to the desktop closed"),
+      });
+    });
+    const client = {
+      kanbanBoard,
+      kanbanCardAnswer,
+      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
+    } as unknown as HyllaClient;
+
+    render(<KanbanPage client={client} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open card draft" }),
+    );
+    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    fireEvent.change(box, { target: { value: "yes" } });
+    const reads = kanbanBoard.mock.calls.length;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+    // The re-read the failure asks for, failing on the link that is down.
+    await waitFor(() =>
+      expect(kanbanBoard.mock.calls.length).toBeGreaterThan(reads),
+    );
+    await act(async () => {});
+
+    const midway = screen.getByRole("dialog").textContent;
+    linkUp = true;
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByLabelText("Your answer to: may I publish?"),
+        ).toBeNull(),
+      { timeout: POLL_INTERVAL_MS * 2 },
+    );
+
+    expect(midway).not.toContain("did not arrive");
+    expect(midway).not.toContain("Not sent");
+    expect(midway).toContain("Checking");
+    expect(screen.getByRole("dialog").textContent).toContain("Answered");
+  }, 20_000);
+
+  it("keeps checking through several reads that fail on a link that is down", async () => {
+    let linkUp = true;
+    const { HyllaClientError } = await import("@/lib/hylla");
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    const kanbanBoard = vi.fn(async () => {
+      if (!linkUp)
+        throw new HyllaClientError("tauri", "invoke hylla_board failed", {
+          cause: new RemoteError("disconnected", "link to the desktop closed"),
+        });
+      return board(false);
+    });
+    const kanbanCardAnswer = vi.fn(async () => {
+      linkUp = false;
+      throw new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
+        cause: new RemoteError("disconnected", "link to the desktop closed"),
+      });
+    });
+    const client = {
+      kanbanBoard,
+      kanbanCardAnswer,
+      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
+    } as unknown as HyllaClient;
+
+    render(<KanbanPage client={client} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open card draft" }),
+    );
+    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    fireEvent.change(box, { target: { value: "yes" } });
+    const reads = kanbanBoard.mock.calls.length;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+    await waitFor(
+      () => expect(kanbanBoard.mock.calls.length).toBeGreaterThan(reads + 2),
+      { timeout: POLL_INTERVAL_MS * 4 },
+    );
+    await act(async () => {});
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("Checking");
+    expect(dialog.textContent).not.toContain("did not arrive");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  }, 20_000);
+});
+
+describe("KanbanPage answer that timed out with the link up", () => {
+  // The link is up, so a read that fails is the board failing, not the link:
+  // waiting for a read to land could wait forever with the box locked.
+  it("stops checking when board reads fail, and hands the box back", async () => {
+    let broken = false;
+    const { HyllaClientError } = await import("@/lib/hylla");
+    const kanbanBoard = vi.fn(async () => {
+      if (broken)
+        throw new HyllaClientError("http", "500 /kanban_board: store locked", {
+          status: 500,
+        });
+      return board(false);
+    });
+    const kanbanCardAnswer = vi.fn(async () => {
+      broken = true;
+      throw new HyllaClientError(
+        "tauri",
+        "invoke hylla_card_answer timed out after 10000ms",
+        { timeoutMs: 10000 },
+      );
+    });
+    const client = {
+      kanbanBoard,
+      kanbanCardAnswer,
+      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
+    } as unknown as HyllaClient;
+
+    render(<KanbanPage client={client} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open card draft" }),
+    );
+    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    fireEvent.change(box, { target: { value: "yes" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+
+    const dialog = screen.getByRole("dialog");
+    const alert = await within(dialog).findByRole(
+      "alert",
+      {},
+      { timeout: POLL_INTERVAL_MS * 3 },
+    );
+    expect(alert.textContent).toContain("did not arrive");
+    expect(alert.textContent).toContain("store locked");
+    expect(dialog.textContent).not.toContain("Checking");
+    const kept = screen.getByLabelText(
+      "Your answer to: may I publish?",
+    ) as HTMLTextAreaElement;
+    expect(kept.value).toBe("yes");
+    expect(kept.disabled).toBe(false);
+    expect(
+      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  }, 20_000);
+});
 
 describe("KanbanPage card detail", () => {
   it("opens a card, answers its question, re-reads the board, and returns focus on close", async () => {
@@ -402,6 +569,61 @@ describe("KanbanPage linked question", () => {
       { timeout: POLL_INTERVAL_MS / 4 },
     );
     expect(screen.queryByTestId("kanban-link-missed")).toBeNull();
+  });
+
+  /**
+   * Closing what a push opened is going back: to the screen the push took the
+   * reader from. A card the reader opened from the board goes nowhere.
+   */
+  it("closing the card a tap opened goes back; closing one opened by hand does not", async () => {
+    const back = vi.fn();
+    function Shell() {
+      useOpenBoardOnLinkedQuestion(
+        () => {},
+        false,
+        () => back,
+      );
+      return <KanbanPage client={linkClient(async () => twoQuestions())} />;
+    }
+    render(<Shell />);
+    act(() => requestQuestion(BOARD_Q2));
+    await screen.findByRole("dialog", { name: "Release name" });
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(back).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open Release name/ }));
+    await screen.findByRole("dialog", { name: "Release name" });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * A tap for a question the board lacks opens nothing, so nothing consumes the
+   * way back it recorded. A card the reader then opens by hand is theirs, and
+   * closing it must not jump to the screen the tap came from.
+   */
+  it("a missed tap leaves no way back for a card opened by hand", async () => {
+    const back = vi.fn();
+    function Shell() {
+      useOpenBoardOnLinkedQuestion(
+        () => {},
+        false,
+        () => back,
+      );
+      return <KanbanPage client={linkClient(async () => boardOnly(false))} />;
+    }
+    render(<Shell />);
+    act(() => requestQuestion("hylla.work@main/question/gone"));
+    await screen.findByTestId("kanban-link-missed");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open Release name/ }));
+    await screen.findByRole("dialog", { name: "Release name" });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(back).not.toHaveBeenCalled();
   });
 
   it("says so when a board read after the tap lacks the question", async () => {

@@ -785,6 +785,27 @@ pub enum StorageError {
     #[error("a forward CAS write is not supported by this storage adapter")]
     ForwardWriteUnsupported,
 
+    /// [`crate::traits::Storage::apply_forward_at_epoch`] found the batch
+    /// scope's mutation epoch was not the one the caller pinned: another write
+    /// landed since the caller read what it built the batch from. Nothing was
+    /// written; re-read and rebuild. `actual` is `None` for a scope that keeps
+    /// no epoch, where a pin can hold nothing.
+    #[error(
+        "write pinned to mutation epoch {expected} of {scope:?} refused: {}",
+        match actual {
+            Some(actual) => format!("the scope is at epoch {actual}, so it changed since it was read"),
+            None => "the scope keeps no mutation epoch".to_owned(),
+        }
+    )]
+    MutationEpochDrift {
+        /// The batch scope.
+        scope: Scope,
+        /// The epoch the caller read before building the batch.
+        expected: u64,
+        /// The epoch the write transaction read.
+        actual: Option<u64>,
+    },
+
     /// [`crate::traits::Storage::apply_cas`] under
     /// [`crate::CasIntent::VeracityWrite`] (or a plain [`crate::traits::Storage::apply`])
     /// was handed a batch minting a node/edge at a GDD *working-band* snapshot

@@ -76,10 +76,15 @@ impl RealApp {
     /// Runs `script` in the page with WebDriver's async arm; the script hands
     /// its answer to the callback it receives last.
     pub async fn run_async(&self, script: &str) -> serde_json::Value {
+        self.run_async_with(script, serde_json::json!([])).await
+    }
+
+    /// [`Self::run_async`] with `args` as the script's leading arguments.
+    pub async fn run_async_with(&self, script: &str, args: serde_json::Value) -> serde_json::Value {
         let answer = post_json(
             &self.client,
             format!("{}/session/{}/execute/async", self.base, self.session),
-            serde_json::json!({ "script": script, "args": [] }),
+            serde_json::json!({ "script": script, "args": args }),
         )
         .await;
         answer["value"].clone()

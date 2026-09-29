@@ -56,6 +56,7 @@ fn node(artifact: &ArtifactRef, segment: &str, kind: &str, enriched: bool) -> No
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: enriched.then(|| Enrichment {
@@ -240,6 +241,7 @@ async fn wrong_kind_node_squatting_the_marker_id_fails_loud_never_silent_done() 
                     embedding_rejected: false,
                     external_calls: Vec::new(),
                     split_label: None,
+                    structural_only: false,
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,

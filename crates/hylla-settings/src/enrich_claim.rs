@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 use libsql::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
+use crate::retry::{count_returned_with_lock_retry, query_first_row_with_lock_retry};
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -94,20 +94,28 @@ pub fn shipped_enrichment_claim_policy() -> Result<EnrichmentClaimPolicy, Settin
 /// the insert, and a row the caller itself already holds is renewed rather
 /// than refused, so a caller that lost a response can take its unit back.
 ///
-/// An affected count, not `RETURNING`: the autocommit's lock upgrade lands on
-/// the statement's LAST step, which a drained cursor takes outside the retry
-/// budget, so a rival's lock would surface as a fault instead of contention.
+/// Counted by the rows it returns, not the connection's affected count: the
+/// handle is shared across tasks, and another task's statement finishing in
+/// between would answer that count for this one.
+///
+/// The claim id is made inside the statement, `MATERIALIZED` so every member
+/// shares one, and never read back: libsql reads a column value outside the
+/// connection's lock, and a computed text value is copied on that read
+/// through the connection's allocator, which corrupts memory while another
+/// task's statement runs on the same handle.
 const CLAIM_UNIT_SQL: &str = "
+WITH claim(id) AS MATERIALIZED (SELECT lower(hex(randomblob(16))))
 INSERT INTO enrichment_claims
     (artifact_id, branch, node_id, claim_id, caller, claimed_at_ms, expires_at_ms)
-SELECT ?1, ?2, m.value, ?3, ?4, ?5, ?6 FROM json_each(?7) AS m
+SELECT ?1, ?2, m.value, claim.id, ?3, ?4, ?5 FROM claim, json_each(?6) AS m
  WHERE NOT EXISTS (
-       SELECT 1 FROM enrichment_claims AS c, json_each(?7) AS h
+       SELECT 1 FROM enrichment_claims AS c, json_each(?6) AS h
         WHERE c.artifact_id = ?1 AND c.branch = ?2 AND c.node_id = h.value
-          AND c.expires_at_ms > ?5 AND c.caller <> ?4)
+          AND c.expires_at_ms > ?4 AND c.caller <> ?3)
 ON CONFLICT(artifact_id, branch, node_id) DO UPDATE SET
     claim_id = excluded.claim_id, caller = excluded.caller,
-    claimed_at_ms = excluded.claimed_at_ms, expires_at_ms = excluded.expires_at_ms";
+    claimed_at_ms = excluded.claimed_at_ms, expires_at_ms = excluded.expires_at_ms
+RETURNING node_id";
 
 impl SettingsDb {
     /// Writes the shipped policy unless it was seeded before, so a user's edit
@@ -207,18 +215,16 @@ impl SettingsDb {
                     "settings `{ENRICHMENT_CLAIM_POLICY_KEY}`: lease_ms {lease_ms} overflows the clock"
                 ))
             })?;
-        let claim_id = self.fresh_claim_id().await?;
         let params = vec![
             Value::Text(artifact_id.to_owned()),
             Value::Text(branch.to_owned()),
-            Value::Text(claim_id),
             Value::Text(caller.as_str().to_owned()),
             Value::Integer(now_ms),
             Value::Integer(expires_at_ms),
             Value::Text(serde_json::to_string(members)?),
         ];
-        let claimed = execute_with_lock_retry(
-            || self.conn().execute(CLAIM_UNIT_SQL, params.clone()),
+        let claimed = count_returned_with_lock_retry(
+            || self.conn().query(CLAIM_UNIT_SQL, params.clone()),
             |_| std::future::ready(()),
         )
         .await?;
@@ -286,12 +292,13 @@ impl SettingsDb {
             Value::Text(node_id.to_owned()),
             caller.map_or(Value::Null, |c| Value::Text(c.as_str().to_owned())),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "DELETE FROM enrichment_claims
                       WHERE artifact_id = ?1 AND branch = ?2 AND node_id = ?3
-                        AND (?4 IS NULL OR caller = ?4)",
+                        AND (?4 IS NULL OR caller = ?4)
+                  RETURNING node_id",
                     params.clone(),
                 )
             },
@@ -299,18 +306,6 @@ impl SettingsDb {
         )
         .await?;
         Ok(affected > 0)
-    }
-
-    /// Budgeted although a read: a rival writer's `EXCLUSIVE` refuses readers
-    /// with the same busy family a write meets.
-    async fn fresh_claim_id(&self) -> Result<String, SettingsError> {
-        let row = query_first_row_with_lock_retry(
-            || self.conn().query("SELECT lower(hex(randomblob(16)))", ()),
-            |_| std::future::ready(()),
-        )
-        .await?
-        .ok_or_else(|| SettingsError::CorruptRow("randomblob answered no row".to_owned()))?;
-        row.get(0).seal()
     }
 }
 
@@ -560,5 +555,77 @@ mod tests {
         let mut expected = nodes;
         expected.sort();
         assert_eq!(all, expected, "every node claimed exactly once");
+    }
+
+    /// Every member of one acquisition carries one claim id, and the next
+    /// acquisition — a renewal included — carries a new one.
+    #[tokio::test]
+    async fn one_acquisition_shares_one_claim_id_and_the_next_mints_another() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let me = caller("a");
+        let claim_ids = || async {
+            let mut got = Vec::new();
+            for node in ["x", "y"] {
+                got.push(
+                    db.enrichment_claim_holder(ART, BR, node, 0)
+                        .await
+                        .expect("holder")
+                        .expect("held")
+                        .claim_id,
+                );
+            }
+            got
+        };
+        let members = ids(&["x", "y"]);
+        let claim = || db.enrichment_claim_unit(ART, BR, &me, &members, 0, lease(60_000));
+        claim().await.expect("claim").expect("claimed");
+        let first = claim_ids().await;
+        assert_eq!(first[0], first[1], "one acquisition, one id");
+        assert_eq!(first[0].len(), 32);
+        assert!(first[0].chars().all(|c| c.is_ascii_hexdigit()));
+        claim().await.expect("renew").expect("renewed");
+        let renewed = claim_ids().await;
+        assert_eq!(renewed[0], renewed[1], "one acquisition, one id");
+        assert_ne!(renewed[0], first[0], "a renewal is a new acquisition");
+    }
+
+    /// One handle serving many callers at once, as an MCP server does: every
+    /// claim of a free node and every release of a held one is reported as
+    /// done, whatever the other callers' statements changed meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_handle_shared_by_concurrent_callers_reports_each_write_as_its_own() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut tasks = Vec::new();
+        for task in 0..4 {
+            let d = db.clone();
+            tasks.push(tokio::spawn(async move {
+                let me = caller(&format!("c{task}"));
+                for i in 0..400 {
+                    let node = format!("t{task}-{i}");
+                    let members = vec![node.clone(), format!("{node}-b")];
+                    let claimed = d
+                        .enrichment_claim_unit(ART, BR, &me, &members, 0, lease(60_000))
+                        .await
+                        .expect("claim");
+                    assert!(claimed.is_some(), "a free unit's claim read as refused");
+                    assert!(
+                        d.enrichment_claim_release(ART, BR, &node, Some(&me))
+                            .await
+                            .expect("release"),
+                        "a held node's release read as nothing released"
+                    );
+                    // Changes nothing, so the connection's count reads zero.
+                    assert!(
+                        !d.enrichment_claim_release(ART, BR, "never-claimed", None)
+                            .await
+                            .expect("release"),
+                        "a release of a node nobody holds read as done"
+                    );
+                }
+            }));
+        }
+        for t in tasks {
+            t.await.expect("join");
+        }
     }
 }

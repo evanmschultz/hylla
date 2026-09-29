@@ -1124,6 +1124,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
@@ -1767,6 +1768,7 @@ mod tests {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 };
                 let digest = hylla_storage::IngestDigest::new("ab".repeat(32))
                     .expect("a canonical lower-hex sha256");
@@ -1817,6 +1819,7 @@ mod tests {
                                 payload_version: 1,
                                 result_receipt: Vec::new(),
                                 split_label: None,
+                                structural_only: false,
                             })
                             .await,
                     ),
@@ -2002,6 +2005,7 @@ mod tests {
                     display_name: "policy probe".into(),
                     latest_version: Snapshot::committed(9).unwrap(),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -2158,6 +2162,10 @@ mod tests {
         ),
         (
             "apply_forward",
+            Inherited::Refuses("forward-write-unsupported"),
+        ),
+        (
+            "apply_forward_at_epoch",
             Inherited::Refuses("forward-write-unsupported"),
         ),
         ("node_ids", Inherited::PinnedByProjection),
@@ -2365,6 +2373,22 @@ mod tests {
                         nodes: vec![probe.clone()],
                         edges: Vec::new(),
                     })
+                    .await,
+                ),
+                "forward-write-unsupported",
+            ),
+            (
+                door(
+                    "apply_forward_at_epoch",
+                    view.apply_forward_at_epoch(
+                        hylla_model::ChangeSet {
+                            scope: scope.clone(),
+                            evict_file_paths: Vec::new(),
+                            nodes: vec![probe.clone()],
+                            edges: Vec::new(),
+                        },
+                        0,
+                    )
                     .await,
                 ),
                 "forward-write-unsupported",
@@ -3437,6 +3461,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4122,6 +4147,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -4138,6 +4164,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,

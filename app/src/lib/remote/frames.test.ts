@@ -123,9 +123,18 @@ describe("terminal frame codec", () => {
       // Distinct from REJECTED: a pause leaves the phone enrolled, and
       // `CLOSE_PAUSED` in `src-tauri/src/modules/remote/rpc.rs` is the twin.
       PAUSED: 4006,
+      // A restarting listener leaves the phone enrolled; `CLOSE_RESTARTING`
+      // in `src-tauri/src/modules/remote/server.rs` is the twin.
+      RESTARTING: 4010,
       SESSION_ENDED: 1001,
       UNSUPPORTED: 1003,
     });
+  });
+
+  it("reads a restarting desktop apart from a rejection", () => {
+    expect(decodeClose(CLOSE.RESTARTING, "desktop_restarting").kind).toBe(
+      "desktop-restarting",
+    );
   });
 
   it("reads the desktop's pause apart from a rejection", () => {

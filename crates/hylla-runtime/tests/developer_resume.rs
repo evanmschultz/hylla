@@ -20,9 +20,12 @@ use hylla_runtime::run::{
     run_declared,
 };
 use hylla_settings::{AgentRouteRow, ApiAuthMode, GateOpen, OutputMode, ProfileName, SettingsDb};
+use hylla_workflow::engine::RunAdmission;
 use hylla_workflow::{
-    DEFINITION_SCHEMA_VERSION, Edge, EngineError, EventEmitter, Gate, GateExpiry, Graph, Inputs,
-    Node, PromptKey, RunStatus, Selector, WorkflowDefinition,
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, Arm, CancelToken,
+    DEFINITION_SCHEMA_VERSION, Edge, Engine, EngineError, EventEmitter, Gate, GateExpiry, Graph,
+    Inputs, Node, PromptKey, RetryPolicy, RunSpec, RunStatus, Selector, StepCache,
+    WorkflowDefinition,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -422,6 +425,659 @@ async fn developer_resumes_a_run_suspended_by_another_process_by_run_id_alone() 
     assert_eq!(gated_starts, 1, "the gated step never re-ran");
 }
 
+/// A run is audited when it reaches a terminal disposition, never while it waits at a gate: the
+/// suspended drive leaves no report, and the resume that completes the run records one, in
+/// `audit.db`, naming every agent the run spawned across both drives with its share of what they
+/// produced.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_audited_when_it_completes_and_not_while_it_waits() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    fixture.suspend(RUN_ID).await;
+    assert_eq!(
+        fixture
+            .audit()
+            .await
+            .workflow_audit(RUN_ID)
+            .await
+            .expect("read"),
+        None,
+        "a run waiting at its gate is not audited yet"
+    );
+
+    let report = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
+        .await
+        .expect("the developer resume runs");
+    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+    let audit = fixture.audit().await;
+    let row = audit
+        .workflow_audit(RUN_ID)
+        .await
+        .expect("read")
+        .expect("the completed run was audited");
+    assert_eq!(row.workflow_id, WF_ID);
+    let recorded: hylla_workflow::AuditReport =
+        serde_json::from_str(&row.report_json).expect("the report decodes");
+
+    // One contribution per agent the run spawned, the gated step's included, each the agent's
+    // share of the bytes they returned.
+    let agents = audit
+        .runs_by_workflow_run(RUN_ID, None)
+        .await
+        .expect("the run's agents")
+        .items;
+    assert_eq!(agents.len(), 2, "one agent per step: {agents:?}");
+    let total: i64 = agents
+        .iter()
+        .map(|a| a.output_bytes.expect("a promoted agent records its bytes"))
+        .sum();
+    assert!(total > 0, "the stub harness answered");
+    let shares: Vec<(String, f64)> = recorded
+        .contributions
+        .iter()
+        .map(|c| (c.agent_id.clone(), c.pct))
+        .collect();
+    let expected: Vec<(String, f64)> = agents
+        .iter()
+        .map(|a| {
+            (
+                a.agent_id.clone(),
+                a.output_bytes.unwrap_or_default() as f64 / total as f64 * 100.0,
+            )
+        })
+        .collect();
+    assert_eq!(shares, expected);
+    recorded
+        .validate(
+            &hylla_workflow::FailureTaxonomy::mast_default().expect("shipped taxonomy"),
+            agents.len(),
+            u64::try_from(total).expect("non-negative"),
+        )
+        .expect("the recorded report is a valid one");
+}
+
+/// A run that FINISHES but whose audit cannot be recorded is refused loudly, and the refusal
+/// carries what the drive returned: the run id and its terminal disposition. Told only "failed",
+/// a caller would re-run work that already completed. The report already stored is untouched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_run_whose_audit_fails_still_hands_back_its_report() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    fixture.suspend(RUN_ID).await;
+    // audit.db refuses a second report for one run, so a row already there makes the completing
+    // drive's audit fail after the run has finished.
+    let existing = hylla_audit::WorkflowAudit {
+        workflow_run_id: RUN_ID.to_owned(),
+        workflow_id: WF_ID.to_owned(),
+        created_ms: 1,
+        report_json: r#"{"placed":"before the resume"}"#.to_owned(),
+    };
+    fixture
+        .audit()
+        .await
+        .record_workflow_audit(&existing)
+        .await
+        .expect("place the row");
+
+    let err = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
+        .await
+        .expect_err("an unrecorded audit is not a quiet success");
+    let DeclaredRunError::Unaudited { report, source } = &err else {
+        panic!("expected the finished run's report back, got {err:?}");
+    };
+    assert_eq!(report.run_id, RUN_ID);
+    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+    assert!(
+        matches!(
+            source,
+            hylla_runtime::run_audit::RunAuditError::Audit(
+                hylla_audit::AuditError::WorkflowAuditExists { workflow_run_id }
+            ) if workflow_run_id == RUN_ID
+        ),
+        "{source:?}"
+    );
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains(RUN_ID) && rendered.contains("Completed"),
+        "the message names the run and that it finished: {rendered}"
+    );
+    assert_eq!(
+        fixture
+            .audit()
+            .await
+            .workflow_audit(RUN_ID)
+            .await
+            .expect("read"),
+        Some(existing)
+    );
+}
+
+/// A run that completes on its first drive is audited by that drive, over its one agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_completes_on_its_first_drive_is_audited_by_it() {
+    const DIRECT_WF: &str = "wf-dev-audit-direct-5c1e";
+    const DIRECT_RUN: &str = "run-dev-audit-direct-5c1e";
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let mut direct = definition(DIRECT_WF, "Direct", HOUR_MS);
+    direct.graph.nodes.truncate(1);
+    direct.graph.edges.clear();
+    if let Node::Agent { gate, .. } = &mut direct.graph.nodes[0] {
+        *gate = None;
+    }
+    direct
+        .persist(&fixture.settings().await)
+        .await
+        .expect("declare the ungated workflow");
+    let minted = mint_and_record_root(
+        &fixture.audit().await,
+        DIRECT_RUN,
+        DIRECT_WF,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        1,
+    )
+    .await
+    .expect("mint the grant");
+
+    let report = run_declared(
+        &fixture.host().await,
+        &minted.token,
+        DIRECT_WF,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        HOOK_SEED,
+    )
+    .await
+    .expect("the run is driven");
+    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+    let row = fixture
+        .audit()
+        .await
+        .workflow_audit(DIRECT_RUN)
+        .await
+        .expect("read")
+        .expect("the completed run was audited");
+    assert_eq!(row.workflow_id, DIRECT_WF);
+    let recorded: hylla_workflow::AuditReport =
+        serde_json::from_str(&row.report_json).expect("the report decodes");
+    assert_eq!(recorded.contributions.len(), 1, "{recorded:?}");
+    assert_eq!(recorded.contributions[0].pct, 100.0);
+}
+
+/// Appends a conditional after `after` whose predicate throws, so the drive reaches it only once
+/// `after`'s agent has run, then ends on the engine's `ConditionalHook` error.
+fn throw_after(definition: &mut WorkflowDefinition, after: &str) {
+    const CHECK: &str = "check";
+    let mut inputs = Inputs::new();
+    inputs.insert(
+        "answer".to_owned(),
+        Selector {
+            step: after.to_owned(),
+            field: None,
+        },
+    );
+    definition.graph.nodes.push(Node::Conditional {
+        id: CHECK.to_owned(),
+        inputs,
+        arms: vec![
+            Arm {
+                predicate: Some(
+                    "(() => { throw new Error('not the promised shape'); })()".to_owned(),
+                ),
+                hook_kind: None,
+                body: Graph {
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                },
+            },
+            Arm {
+                predicate: None,
+                hook_kind: None,
+                body: Graph {
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                },
+            },
+        ],
+    });
+    definition.graph.edges.push(Edge {
+        from: after.to_owned(),
+        to: CHECK.to_owned(),
+    });
+}
+
+fn is_conditional_hook(err: &DeclaredRunError) -> bool {
+    matches!(
+        err,
+        DeclaredRunError::Runtime(inner)
+            if matches!(**inner, RuntimeError::Engine(EngineError::ConditionalHook { .. }))
+    )
+}
+
+/// The agent ids a recorded report credits, in its order.
+fn credited(row: &hylla_audit::WorkflowAudit) -> Vec<String> {
+    let report: hylla_workflow::AuditReport =
+        serde_json::from_str(&row.report_json).expect("the report decodes");
+    report
+        .contributions
+        .into_iter()
+        .map(|c| c.agent_id)
+        .collect()
+}
+
+/// The agent ids `audit.db` holds under `run_id`, in spawn order.
+async fn spawned(audit: &AuditDb, run_id: &str) -> Vec<String> {
+    audit
+        .runs_by_workflow_run(run_id, None)
+        .await
+        .expect("the run's agents")
+        .items
+        .into_iter()
+        .map(|a| a.agent_id)
+        .collect()
+}
+
+/// A run that ends on an ENGINE error has still spent its agents, and the engine logs it failed:
+/// it is audited like any other finished run, and the caller still gets the engine's error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_ends_on_an_engine_error_is_audited_by_its_drive() {
+    const THROWN_WF: &str = "wf-dev-audit-thrown-5c1e";
+    const THROWN_RUN: &str = "run-dev-audit-thrown-5c1e";
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let mut thrown = definition(THROWN_WF, "Thrown", HOUR_MS);
+    thrown.graph.nodes.truncate(1);
+    thrown.graph.edges.clear();
+    if let Node::Agent { gate, .. } = &mut thrown.graph.nodes[0] {
+        *gate = None;
+    }
+    throw_after(&mut thrown, GATED);
+    thrown
+        .persist(&fixture.settings().await)
+        .await
+        .expect("declare the throwing workflow");
+    let minted = mint_and_record_root(
+        &fixture.audit().await,
+        THROWN_RUN,
+        THROWN_WF,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        1,
+    )
+    .await
+    .expect("mint the grant");
+
+    let err = run_declared(
+        &fixture.host().await,
+        &minted.token,
+        THROWN_WF,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        HOOK_SEED,
+    )
+    .await
+    .expect_err("the predicate throws");
+    assert!(is_conditional_hook(&err), "{err:?}");
+
+    let audit = fixture.audit().await;
+    let row = audit
+        .workflow_audit(THROWN_RUN)
+        .await
+        .expect("read")
+        .expect("the run that ended on an engine error was audited");
+    assert_eq!(row.workflow_id, THROWN_WF);
+    let agents = spawned(&audit, THROWN_RUN).await;
+    assert_eq!(agents.len(), 1, "the one step before the throw ran");
+    assert_eq!(credited(&row), agents);
+}
+
+/// The same holds for the drive a RESUME makes: its engine error ends the run, and the report
+/// covers the agents of both drives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_that_ends_on_an_engine_error_is_audited_by_it() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let mut thrown = definition(WF_ID, "Developer Resume", HOUR_MS);
+    throw_after(&mut thrown, AFTER);
+    thrown
+        .persist(&fixture.settings().await)
+        .await
+        .expect("re-declare the workflow before its first drive");
+    fixture.suspend(RUN_ID).await;
+
+    let err = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
+        .await
+        .expect_err("the predicate throws after the resumed step");
+    assert!(is_conditional_hook(&err), "{err:?}");
+
+    let audit = fixture.audit().await;
+    let row = audit
+        .workflow_audit(RUN_ID)
+        .await
+        .expect("read")
+        .expect("the resumed run that ended on an engine error was audited");
+    let agents = spawned(&audit, RUN_ID).await;
+    assert_eq!(agents.len(), 2, "both drives' agents are under the run");
+    assert_eq!(credited(&row), agents);
+}
+
+/// A run that ends on an engine error AND cannot be audited says both: neither failure hides the
+/// other.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_errored_run_whose_audit_fails_names_both_failures() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let mut thrown = definition(WF_ID, "Developer Resume", HOUR_MS);
+    throw_after(&mut thrown, AFTER);
+    thrown
+        .persist(&fixture.settings().await)
+        .await
+        .expect("re-declare the workflow before its first drive");
+    fixture.suspend(RUN_ID).await;
+    let existing = hylla_audit::WorkflowAudit {
+        workflow_run_id: RUN_ID.to_owned(),
+        workflow_id: WF_ID.to_owned(),
+        created_ms: 1,
+        report_json: r#"{"placed":"before the resume"}"#.to_owned(),
+    };
+    fixture
+        .audit()
+        .await
+        .record_workflow_audit(&existing)
+        .await
+        .expect("place the row");
+
+    let err = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
+        .await
+        .expect_err("the predicate throws and the audit is refused");
+    let DeclaredRunError::FailedUnaudited {
+        run_id,
+        drive,
+        source,
+    } = &err
+    else {
+        panic!("expected both failures, got {err:?}");
+    };
+    assert_eq!(run_id, RUN_ID);
+    assert!(
+        matches!(
+            **drive,
+            RuntimeError::Engine(EngineError::ConditionalHook { .. })
+        ),
+        "{drive:?}"
+    );
+    assert!(
+        matches!(
+            source.as_ref(),
+            hylla_runtime::run_audit::RunAuditError::Audit(
+                hylla_audit::AuditError::WorkflowAuditExists { .. }
+            )
+        ),
+        "{source:?}"
+    );
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains(RUN_ID) && rendered.contains(&drive.to_string()),
+        "the message names the run and the drive's own error: {rendered}"
+    );
+}
+
+/// [`definition`] with its second step gated too, so answering the first gate leaves the run
+/// waiting again.
+fn two_gates() -> WorkflowDefinition {
+    let mut two = definition(WF_ID, "Developer Resume", HOUR_MS);
+    if let Node::Agent { gate, .. } = &mut two.graph.nodes[1] {
+        *gate = Some(Gate {
+            recipient: Some("developer".to_owned()),
+            timeout_ms: Some(HOUR_MS),
+            on_expiry: Some(GateExpiry::Fail),
+        });
+    }
+    two
+}
+
+/// The run a drive answers, admitted at the fixture's scope.
+struct Answering(WorkflowDefinition);
+
+impl RunAdmission for Answering {
+    fn run_id(&self) -> &str {
+        RUN_ID
+    }
+    fn definition(&self) -> &WorkflowDefinition {
+        &self.0
+    }
+    fn artifact_id(&self) -> &str {
+        ARTIFACT
+    }
+    fn branch(&self) -> &str {
+        BRANCH
+    }
+    fn snapshot(&self) -> i64 {
+        SNAPSHOT
+    }
+}
+
+/// A spawner for a drive that must be refused before it spawns anything.
+struct NeverSpawns;
+
+impl AgentSpawner for NeverSpawns {
+    async fn spawn(
+        &self,
+        req: AgentSpawnRequest,
+        _: CancelToken,
+    ) -> Result<AgentOutcome, AgentSpawnError> {
+        panic!("a refused drive spawned {}", req.step_key)
+    }
+}
+
+/// A drive refused before it started must not audit the run, even when ANOTHER drive moved the
+/// run on meanwhile: here drive B answers the first gate and leaves the run waiting at the second,
+/// and drive A, answering the same gate after it, is refused by the engine and leaves no report
+/// behind although the log now holds B's `run_started`. The run is audited once, by the drive
+/// that finishes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_drive_does_not_audit_a_run_another_drive_left_waiting() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    two_gates()
+        .persist(&fixture.settings().await)
+        .await
+        .expect("re-declare the workflow before its first drive");
+    fixture.suspend(RUN_ID).await;
+
+    let b = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
+        .await
+        .expect("drive B answers the first gate");
+    assert_eq!(b.status, RunStatus::Suspended, "{:?}", b.error);
+    assert_eq!(
+        b.suspended.as_ref().map(|g| g.step_key.as_str()),
+        Some(AFTER)
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let engine = Engine::new(
+        NeverSpawns,
+        StepCache::new(fixture.dirs.step_cache().path.into_std_path_buf()),
+        std::sync::Arc::new(EventEmitter::new(fixture.settings().await, 16)),
+        1,
+        RetryPolicy::none(),
+    );
+    let a = engine
+        .drive_resume(
+            RunSpec::admitted(&Answering(two_gates()), HOOK_SEED),
+            GATED,
+            json!(ANSWER),
+            CancelToken::new(),
+        )
+        .await;
+    assert!(
+        matches!(a.result, Err(EngineError::GateNotWaiting { .. })),
+        "{:?}",
+        a.result
+    );
+    let audited = hylla_runtime::run_audit::audit_drive_end(
+        &fixture.audit().await,
+        hylla_runtime::run_audit::DriveEnd::Errored {
+            run_id: RUN_ID,
+            start: &a.start,
+        },
+        WF_ID,
+        1,
+    )
+    .await
+    .expect("a refused drive's end is decidable");
+    assert_eq!(audited, None, "drive A never started the run");
+    assert_eq!(
+        fixture
+            .audit()
+            .await
+            .workflow_audit(RUN_ID)
+            .await
+            .expect("read"),
+        None,
+        "a run still waiting at its second gate is not audited"
+    );
+
+    let done = resume_as_developer(&fixture.host().await, RUN_ID, AFTER, json!(ANSWER))
+        .await
+        .expect("the drive that finishes the run audits it");
+    assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
+    let audit = fixture.audit().await;
+    let row = audit
+        .workflow_audit(RUN_ID)
+        .await
+        .expect("read")
+        .expect("the finished run was audited");
+    assert_eq!(credited(&row), spawned(&audit, RUN_ID).await);
+}
+
+/// Whether a failing drive ended its run does not depend on how event ids sort. Here the log
+/// already holds an event minted by a process whose clock ran a day ahead, so every event this
+/// resume logs sorts BEFORE it; the resume still ends the run on an engine error, and is audited.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_drive_is_audited_when_the_log_holds_an_event_from_a_later_clock() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let mut thrown = definition(WF_ID, "Developer Resume", HOUR_MS);
+    throw_after(&mut thrown, AFTER);
+    thrown
+        .persist(&fixture.settings().await)
+        .await
+        .expect("re-declare the workflow before its first drive");
+    fixture.suspend(RUN_ID).await;
+
+    let ahead_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis()
+        + 86_400_000;
+    let ahead = hylla_workflow::EventIdGen::new().next_id(u64::try_from(ahead_ms).expect("fits"));
+    fixture
+        .settings()
+        .await
+        .event_append(&hylla_settings::EventRow {
+            id: ahead.as_str().to_owned(),
+            ts_ms: i64::try_from(ahead_ms).expect("fits"),
+            scope: "agent".to_owned(),
+            run_id: Some(RUN_ID.to_owned()),
+            workflow: Some(WF_ID.to_owned()),
+            step_key: None,
+            name: "agent_spawned".to_owned(),
+            payload: json!({}),
+            caused_by: None,
+        })
+        .await
+        .expect("log the event from a clock ahead");
+
+    let err = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
+        .await
+        .expect_err("the predicate throws after the resumed step");
+    assert!(is_conditional_hook(&err), "{err:?}");
+    let audit = fixture.audit().await;
+    let row = audit
+        .workflow_audit(RUN_ID)
+        .await
+        .expect("read")
+        .expect("the run the resume ended was audited whatever the log's order");
+    assert_eq!(credited(&row), spawned(&audit, RUN_ID).await);
+}
+
+/// A run that FINISHES is audited even when its board projection fails: the projection is a view
+/// of the run, and its failure does not un-spend the agents. The caller gets the projection's
+/// error. The projection is made to fail by declaring the run-scoped `workflow_completed` with a
+/// board column, which it refuses because that event names no step to move.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_run_is_audited_when_its_projection_fails() {
+    const VIEWLESS_WF: &str = "wf-dev-audit-viewless-5c1e";
+    const VIEWLESS_RUN: &str = "run-dev-audit-viewless-5c1e";
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let settings = fixture.settings().await;
+    let mut direct = definition(VIEWLESS_WF, "Viewless", HOUR_MS);
+    direct.graph.nodes.truncate(1);
+    direct.graph.edges.clear();
+    if let Node::Agent { gate, .. } = &mut direct.graph.nodes[0] {
+        *gate = None;
+    }
+    direct
+        .persist(&settings)
+        .await
+        .expect("declare the ungated workflow");
+    let column = settings
+        .vocab_column_list(None)
+        .await
+        .expect("read the columns")
+        .items
+        .into_iter()
+        .next()
+        .expect("columns are seeded")
+        .name;
+    settings
+        .vocab_event_declare("workflow_completed", "run", Some(&column))
+        .await
+        .expect("give the run-scoped event a column");
+    let minted = mint_and_record_root(
+        &fixture.audit().await,
+        VIEWLESS_RUN,
+        VIEWLESS_WF,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        1,
+    )
+    .await
+    .expect("mint the grant");
+
+    let err = run_declared(
+        &fixture.host().await,
+        &minted.token,
+        VIEWLESS_WF,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        HOOK_SEED,
+    )
+    .await
+    .expect_err("the projection refuses the completion event");
+    assert!(
+        matches!(
+            runtime_refusal(&err),
+            RuntimeError::Projection(projection) if matches!(
+                **projection,
+                hylla_runtime::work_projection::ProjectionError::ColumnWithoutStep { .. }
+            )
+        ),
+        "{err:?}"
+    );
+    let audit = fixture.audit().await;
+    let row = audit
+        .workflow_audit(VIEWLESS_RUN)
+        .await
+        .expect("read")
+        .expect("the finished run was audited although its projection failed");
+    let agents = spawned(&audit, VIEWLESS_RUN).await;
+    assert_eq!(agents.len(), 1, "the one step ran");
+    assert_eq!(credited(&row), agents);
+}
+
 /// Every upstream a declared run starts for itself, on the first drive and on the resume, runs
 /// in a RunDir under the host's `agent-runs`, never under this process's working dir: that dir is
 /// whatever checkout the host was launched from.
@@ -715,6 +1371,18 @@ async fn a_redrive_under_another_seed_is_refused_before_it_drives() {
         }
         other => panic!("got {other:?}"),
     }
+    // A drive refused before it started the run did not end it: the run still waits at its
+    // gate, so it is not audited.
+    assert_eq!(
+        fixture
+            .audit()
+            .await
+            .workflow_audit(RUN_ID)
+            .await
+            .expect("read"),
+        None,
+        "a refused re-drive audited a run that is still waiting"
+    );
 }
 
 /// A definition re-declared between suspend and resume is not the one the run executed.

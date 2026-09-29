@@ -1,0 +1,312 @@
+//! What a connection can hold and for how long: a silent or trickling first
+//! frame, a shell that stops reading its input, and a window that resizes.
+
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use hylla_sessions::proto::Tag;
+use hylla_sessions::{Client, ClientError, Event, Open};
+
+const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
+const OPEN_TIMEOUT: Duration = Duration::from_millis(500);
+const INPUT_TIMEOUT: Duration = Duration::from_millis(1000);
+
+struct Daemon {
+    child: Child,
+    socket: PathBuf,
+}
+
+impl Daemon {
+    fn start(socket: &Path, max_files: Option<libc::rlim_t>) -> Self {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["serve", "--socket"])
+            .arg(socket)
+            .args(["--client-write-timeout-ms", "2000"])
+            .arg("--open-timeout-ms")
+            .arg(OPEN_TIMEOUT.as_millis().to_string())
+            .arg("--input-timeout-ms")
+            .arg(INPUT_TIMEOUT.as_millis().to_string())
+            .stdin(Stdio::null());
+        if let Some(n) = max_files {
+            // SAFETY: setrlimit is async-signal-safe and touches only the child.
+            unsafe {
+                cmd.pre_exec(move || {
+                    let lim = libc::rlimit {
+                        rlim_cur: n,
+                        rlim_max: n,
+                    };
+                    if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let child = cmd.spawn().expect("spawn hylla-sessions");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while UnixStream::connect(socket).is_err() {
+            assert!(
+                Instant::now() < deadline,
+                "daemon never listened on {socket:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Self {
+            child,
+            socket: socket.to_owned(),
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            self.child.kill().expect("kill daemon");
+            self.child.wait().expect("reap daemon");
+        }
+    }
+}
+
+fn socket_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("hs")
+        .tempdir()
+        .expect("tempdir")
+}
+
+fn shell(session: &str) -> Open {
+    Open {
+        session: session.into(),
+        argv: vec!["/bin/sh".into()],
+        cwd: None,
+        env: vec![("PS1".into(), "$ ".into()), ("TERM".into(), "dumb".into())],
+        cols: 80,
+        rows: 24,
+        ring_bytes: 64 * 1024,
+    }
+}
+
+fn read_until(client: &mut Client, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    loop {
+        let text = String::from_utf8_lossy(&seen).into_owned();
+        if text.contains(needle) {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "no {needle:?} in {text:?}");
+        match client.next_event() {
+            Ok(Event::Output(bytes)) => seen.extend(bytes),
+            Err(ClientError::NoReply { .. }) => {}
+            other => panic!("waiting for {needle:?}: {other:?}"),
+        }
+    }
+}
+
+/// A connection with a read timeout set while the daemon still has it open:
+/// macOS refuses to configure a socket once its peer has closed.
+fn connect(socket: &Path, read_timeout: Duration) -> UnixStream {
+    let stream = UnixStream::connect(socket).expect("connect");
+    stream
+        .set_read_timeout(Some(read_timeout))
+        .expect("read timeout");
+    stream
+}
+
+/// True once the daemon has closed its end: a read returns end of stream or
+/// a reset rather than timing out.
+fn closed_by_daemon(stream: &mut UnixStream) -> bool {
+    let mut buf = [0u8; 64];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+#[test]
+fn a_connection_that_never_sends_its_open_is_closed_after_the_open_timeout() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), None);
+    let mut silent = connect(&daemon.socket, Duration::from_secs(5));
+    let started = Instant::now();
+    assert!(
+        closed_by_daemon(&mut silent),
+        "a silent connection was still open after 5s"
+    );
+    let took = started.elapsed();
+    assert!(took >= OPEN_TIMEOUT && took < OPEN_TIMEOUT * 6, "{took:?}");
+}
+
+/// A per-read timeout alone would let one byte just inside each timeout keep
+/// the handshake alive for good.
+#[test]
+fn a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), None);
+    let mut slow = connect(&daemon.socket, Duration::from_millis(100));
+    let mut header = vec![Tag::Open as u8];
+    header.extend_from_slice(&1000u32.to_be_bytes());
+    slow.write_all(&header).expect("header");
+    let started = Instant::now();
+    let gap = OPEN_TIMEOUT / 3;
+    let mut sent = 0;
+    // Each byte arrives well inside a per-read timeout; only a deadline on
+    // the whole frame ends this.
+    while started.elapsed() < Duration::from_secs(5) && slow.write_all(b"{").is_ok() {
+        sent += 1;
+        thread::sleep(gap);
+    }
+    assert!(
+        closed_by_daemon(&mut slow),
+        "still open after {sent} bytes over {:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < OPEN_TIMEOUT * 6,
+        "closed only after {:?}",
+        started.elapsed()
+    );
+}
+
+/// Idle connections held open by a local client used to keep every new
+/// client out until they closed; the open timeout frees their descriptors.
+#[test]
+fn idle_connections_that_stay_open_do_not_keep_new_clients_out() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), Some(32));
+    let mut idle = Vec::new();
+    for _ in 0..64 {
+        if let Ok(stream) = UnixStream::connect(&daemon.socket) {
+            idle.push(stream);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(OPEN_TIMEOUT * 3);
+    let fresh = Client::open(&daemon.socket, &shell("fresh"), Duration::from_secs(3));
+    assert!(
+        fresh.as_ref().is_ok_and(|c| c.attached().created),
+        "no new client while {} idle connections stay open: {:?}",
+        idle.len(),
+        fresh.err()
+    );
+    drop(idle);
+}
+
+#[test]
+fn a_shell_that_stops_reading_input_ends_the_writer_with_a_typed_error_and_keeps_the_session() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), None);
+    let timeout = Duration::from_millis(500);
+    let mut first = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    let pid = first.attached().pid;
+    // Raw mode bounds the PTY's input queue; the sleep never reads it.
+    first
+        .send(b"stty raw -echo; echo ra$((1+1))w; sleep 30\n")
+        .expect("send");
+    read_until(&mut first, "ra2w");
+    first.send(&[b'a'; 64 * 1024]).expect("send the paste");
+
+    let started = Instant::now();
+    let ended = loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the writer was never told its input stalled"
+        );
+        match first.next_event() {
+            Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+            other => break other,
+        }
+    };
+    match ended {
+        Err(ClientError::InputStalled {
+            undelivered,
+            waited,
+        }) => {
+            assert!(undelivered > 0, "{undelivered}");
+            assert_eq!(waited, INPUT_TIMEOUT);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // The input lock is free and the shell still runs.
+    let again = Client::open(&daemon.socket, &shell("main"), timeout).expect("reattach");
+    assert_eq!(
+        (again.attached().pid, again.attached().created),
+        (pid, false)
+    );
+}
+
+/// A writer blocked on a shell that stopped reading, whose window was then
+/// taken over, must end only itself when its input stalls: the stall belongs
+/// to the old connection, never to the window that replaced it.
+#[test]
+fn a_stall_on_a_taken_over_writer_never_ends_the_client_that_took_over() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), None);
+    let timeout = Duration::from_millis(500);
+    let mut first = Client::open(&daemon.socket, &shell("main"), timeout).expect("open");
+    first
+        .send(b"stty raw -echo; echo ra$((1+1))w; sleep 30\n")
+        .expect("send");
+    read_until(&mut first, "ra2w");
+    // The send returns once the daemon has read all but a socket buffer of
+    // it; the pause lets it read the rest and start the write that stalls.
+    first.send(&[b'a'; 64 * 1024]).expect("send the paste");
+    thread::sleep(Duration::from_millis(200));
+    let stalled_from = Instant::now();
+
+    let mut second = Client::open(&daemon.socket, &shell("main"), timeout).expect("take over");
+    assert!(!second.attached().created, "a new shell, not a takeover");
+    // Past the first writer's stall, with margin.
+    while stalled_from.elapsed() < INPUT_TIMEOUT * 3 {
+        match second.next_event() {
+            Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+            other => panic!(
+                "the client that took over ended {:?} after the first writer began stalling: \
+                 {other:?}",
+                stalled_from.elapsed()
+            ),
+        }
+    }
+    let first_ended = loop {
+        match first.next_event() {
+            Ok(Event::Output(_)) => {}
+            other => break other,
+        }
+    };
+    assert!(
+        matches!(first_ended, Err(ClientError::TakenOver)),
+        "{first_ended:?}"
+    );
+}
+
+#[test]
+fn a_resize_sets_the_pty_size_and_signals_the_foreground_job() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"), None);
+    let mut client =
+        Client::open(&daemon.socket, &shell("main"), Duration::from_millis(500)).expect("open");
+    client
+        .send(
+            b"sh -c 'trap \"echo winch-\\$((1+1))\" WINCH; echo arm-$((3+4)); \
+              while :; do sleep 0.1; done'\n",
+        )
+        .expect("send");
+    read_until(&mut client, "arm-7");
+    client.resize(123, 45).expect("resize");
+    read_until(&mut client, "winch-2");
+    client.send(b"\x03").expect("interrupt");
+    client.send(b"stty size\n").expect("send");
+    read_until(&mut client, "45 123");
+}

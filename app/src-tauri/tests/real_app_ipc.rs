@@ -79,3 +79,92 @@ async fn real_app_ipc_reports_the_real_corpus() {
     drop(app.end().await);
     println!("real IPC node_count = {node_count}");
 }
+
+/// Calls each named command through the real bridge and reports how each
+/// settled, so one round trip covers the control and every refusal.
+const INVOKE_EACH: &str = r"
+const [names, done] = [arguments[0], arguments[arguments.length - 1]];
+const internals = window.__TAURI_INTERNALS__;
+if (!internals || typeof internals.invoke !== 'function') {
+  done({ error: 'no __TAURI_INTERNALS__.invoke in this document' });
+} else {
+  Promise.all(
+    names.map((name) =>
+      internals
+        .invoke(name, {})
+        .then((value) => ({ name, ok: true, value }))
+        .catch((e) => ({ name, ok: false, error: String(e) })),
+    ),
+  ).then((results) => done({ results }));
+}
+";
+
+/// The in-app AI chat's commands, which no MVP build serves over IPC: a hidden
+/// button alone would leave the keychain one `invoke` away. Kept in step with `CHAT_ONLY_UNSERVED` in `shipped_commands.rs`,
+/// which fails if the crate defines one this list could miss.
+const CHAT_ONLY: &[&str] = &[
+    "ai_http_request",
+    "ai_http_stream",
+    "lm_ping",
+    "secrets_delete",
+    "secrets_get",
+    "secrets_get_all",
+    "secrets_set",
+];
+
+/// Needs no corpus, only a wdio build and a data dir of its own, because the
+/// refusal happens before any command body runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_refuses_the_in_app_chat_commands() {
+    let (Ok(bin), Ok(data_dir)) = (std::env::var(BIN_ENV), std::env::var(DATA_ENV)) else {
+        println!("SKIP real_app_refuses_the_in_app_chat_commands: set {BIN_ENV} and {DATA_ENV}");
+        return;
+    };
+
+    let app = RealApp::launch(&bin, std::path::Path::new(&data_dir)).await;
+
+    // Control first: a served command with no side effect answers, so every
+    // refusal below is the handler saying no, not a bridge that is not there.
+    let mut names = vec!["pty_list_shells"];
+    names.extend_from_slice(CHAT_ONLY);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let answer = loop {
+        let answer = app
+            .run_async_with(INVOKE_EACH, serde_json::json!([names]))
+            .await;
+        if answer["error"].is_null() {
+            break answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the real webview never served the IPC bridge: {answer}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    drop(app.end().await);
+
+    let results = answer["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no results in {answer}"));
+    let control = &results[0];
+    assert!(
+        control["ok"] == true && control["value"].is_array(),
+        "the control command did not answer, so the refusals prove nothing: {control}"
+    );
+    for (name, got) in CHAT_ONLY.iter().zip(&results[1..]) {
+        assert_eq!(
+            got["name"], *name,
+            "results came back out of order: {answer}"
+        );
+        let refused = got["ok"] == false
+            && got["error"]
+                .as_str()
+                .is_some_and(|e| e.contains(&format!("Command {name} not found")));
+        assert!(refused, "{name} was not refused as unknown over IPC: {got}");
+    }
+    println!(
+        "real IPC refused {} chat commands; control answered {}",
+        CHAT_ONLY.len(),
+        control["value"]
+    );
+}

@@ -377,14 +377,16 @@ impl LibsqlStorage {
         bump_mutation_epoch(&tx, &request.artifact).await?;
 
         // HEAD PUBLICATION: deliberately the final SQL statement before
-        // commit, strict against the recorded absent/present base. The split
-        // label rides the same statement, so the head and the label it
-        // describes land or fail together.
+        // commit, strict against the recorded absent/present base. Both labels
+        // ride the same statement, so the head and the labels describing it
+        // land or fail together.
         let split_label = crate::reads::split_label_json(request.split_label.as_ref())?;
+        let structural_only = i64::from(request.structural_only);
         let head_changed = match checkpoint.base_snapshot {
             Some(base) => {
                 tx.execute(
-                    "UPDATE artifacts SET latest_version = ?4, split_label_json = ?5
+                    "UPDATE artifacts
+                     SET latest_version = ?4, split_label_json = ?5, structural_only = ?6
                      WHERE artifact_id = ?1 AND branch = ?2 AND latest_version = ?3",
                     (
                         request.artifact.artifact_id.as_str(),
@@ -392,6 +394,7 @@ impl LibsqlStorage {
                         base.value(),
                         request.candidate.value(),
                         split_label,
+                        structural_only,
                     ),
                 )
                 .await?
@@ -399,8 +402,9 @@ impl LibsqlStorage {
             None => {
                 tx.execute(
                     "INSERT INTO artifacts
-                        (artifact_id, branch, display_name, latest_version, split_label_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                        (artifact_id, branch, display_name, latest_version, split_label_json,
+                         structural_only)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(artifact_id, branch) DO NOTHING",
                     (
                         request.artifact.artifact_id.as_str(),
@@ -408,6 +412,7 @@ impl LibsqlStorage {
                         request.artifact.artifact_id.as_str(),
                         request.candidate.value(),
                         split_label,
+                        structural_only,
                     ),
                 )
                 .await?
@@ -1435,6 +1440,7 @@ mod tests {
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             result_receipt: receipt,
             split_label: None,
+            structural_only: false,
         }
     }
 
@@ -1922,6 +1928,7 @@ mod tests {
                     display_name: "checkpoint".into(),
                     latest_version: base,
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -2721,6 +2728,7 @@ mod tests {
                     display_name: "Checkpoint".into(),
                     latest_version: c1,
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -3384,6 +3392,7 @@ mod tests {
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             result_receipt: receipt,
             split_label: None,
+            structural_only: false,
         }
     }
 
@@ -3684,6 +3693,7 @@ mod tests {
                     display_name: "must not land".to_owned(),
                     latest_version: c1,
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await,
@@ -3749,6 +3759,7 @@ mod tests {
                 display_name: "recovered".to_owned(),
                 latest_version: c1,
                 split_label: None,
+                structural_only: false,
             },
         )
         .await

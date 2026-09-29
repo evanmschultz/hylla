@@ -43,6 +43,7 @@ mod lsp;
 mod lsp_session;
 mod migrate;
 mod node_type;
+mod notices;
 mod phone_link;
 mod phone_link_addresses;
 mod profile_name;
@@ -59,6 +60,7 @@ mod settings;
 mod shipped_review;
 mod skills;
 mod skip_list;
+mod terminal_sessions;
 mod trust;
 mod trust_request;
 mod unit_rules;
@@ -103,6 +105,7 @@ pub use lsp_session::{
 };
 pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
+pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
     InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning, TailscaleLookup,
     is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
@@ -114,7 +117,9 @@ pub use phone_link_addresses::{
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
 pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
-pub use prompt_profile::{Description, DescriptionError, PromptProfile, PromptProfileError};
+pub use prompt_profile::{
+    BodyOverlap, Description, DescriptionError, ProfileClash, PromptProfile, PromptProfileError,
+};
 pub use prompt_seed::{
     BodySeed, ComponentSeed, ProfileSeed, PromptSeedReport, ShippedPromptLayer, SkippedBody,
     SkippedProfile,
@@ -127,6 +132,9 @@ pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
+pub use terminal_sessions::{
+    TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
+};
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use trust_request::TrustRequest;
 pub use unit_rules::{IngestSeedReport, shipped_language_requirements, shipped_unit_rules};
@@ -253,12 +261,15 @@ impl SettingsDb {
             .seal()?;
         // A fresh connection per attempt: a refused attempt's connection may
         // still carry the step transaction its failure rolled back.
-        // No SQLite wait during the open: it blocks the calling thread, so a
-        // same-task rival cannot release, and it multiplies the declared budget
-        // by `max_attempts`. The open waits only through the budget's own sleeps.
-        let conn = retry::open_with_lock_budget(&budget, || async {
+        // SQLite's own wait during the open is the budget's pause after this
+        // attempt, not the declared in-statement wait. It applies per
+        // statement and an attempt runs several, so one attempt can block its
+        // thread for more than one pause; the declared wait would stretch that
+        // further, `max_attempts` times over.
+        let db = &db;
+        let conn = retry::open_with_lock_budget(&budget, |pause| async move {
             let conn = db.connect().seal()?;
-            conn.busy_timeout(std::time::Duration::ZERO).seal()?;
+            conn.busy_timeout(pause).seal()?;
             migrate::migrate(&conn).await?;
             Ok(conn)
         })
@@ -315,7 +326,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 41);
+        assert_eq!(v, 43);
 
         for table in [
             "settings",

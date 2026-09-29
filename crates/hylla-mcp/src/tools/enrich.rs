@@ -323,6 +323,7 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
         // NO wildcard arm: a new reason must be given its own wire tag here,
         // never silently collapse into a neighbouring one.
         hylla_enrich::IneligibleReason::Bookkeeping => "bookkeeping",
+        hylla_enrich::IneligibleReason::StructuralOnly => "structural_only",
     }
 }
 
@@ -1485,6 +1486,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
@@ -4367,7 +4369,7 @@ mod tests {
         use std::num::NonZeroU64;
         use std::time::Duration;
 
-        use hylla_settings::{EnrichmentClaimPolicy, SettingsDb};
+        use hylla_settings::{EnrichmentClaimPolicy, OpenLockBudget, SettingsDb};
         use pretty_assertions::assert_eq;
 
         use super::*;
@@ -4426,8 +4428,22 @@ mod tests {
         }
 
         impl World {
+            /// Opened as `hylla serve` opens it, under the shipped
+            /// `storage.write.*` declaration: several of these handles write
+            /// one file at once, and a plain open declares no wait on a
+            /// rival's lock, which no serving handle runs without.
             async fn settings(&self) -> SettingsDb {
-                SettingsDb::open(&self.path).await.expect("open settings")
+                let mut cascade = hylla_config::Cascade::new();
+                cascade.push(
+                    hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                        .expect("the shipped definition"),
+                );
+                let declared = hylla_config::resolve_storage_write_contention(&cascade)
+                    .expect("the shipped declaration");
+                let budget = OpenLockBudget::from_declared(&declared).expect("the declared budget");
+                SettingsDb::open_with_lock_budget(&self.path, budget)
+                    .await
+                    .expect("open settings")
             }
 
             async fn server(&self) -> HyllaServer {

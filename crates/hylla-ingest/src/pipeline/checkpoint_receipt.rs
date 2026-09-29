@@ -145,6 +145,7 @@ pub(crate) fn assemble_report(
         files_ignored_by_call: 0,
         not_read: crate::not_read::NotRead::default(),
         plain_text: None,
+        structural_only: None,
     })
 }
 

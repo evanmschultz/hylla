@@ -625,7 +625,11 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 | DeclaredRunError::Config(_)
                 | DeclaredRunError::BoundOverflow { .. }
                 | DeclaredRunError::Work(_)
-                | DeclaredRunError::Runtime(_) => SettingsHttpError::Internal(e.to_string()),
+                | DeclaredRunError::Runtime(_)
+                | DeclaredRunError::Unaudited { .. }
+                | DeclaredRunError::FailedUnaudited { .. } => {
+                    SettingsHttpError::Internal(e.to_string())
+                }
             },
         }
     }
@@ -694,6 +698,10 @@ impl IntoResponse for SettingsHttpError {
                     // caller itself sent and never the rejected body.
                     | SettingsError::BlankPromptTemplate { .. }
                     | SettingsError::UnservablePromptTemplate { .. }
+                    // A body that would give a profile two bodies for one kind:
+                    // the caller's write, fixed by deleting a body or leaving a
+                    // component out. Names only components and profiles.
+                    | SettingsError::PromptBodyOverlap { .. }
                     // A lagom ceiling or deny set the caller declared breaks the
                     // write rule, or a route the caller declared names one that
                     // does not exist: both the caller's to fix. The variants
@@ -2466,6 +2474,7 @@ mod tests {
                     display_name: "router-fixture".to_string(),
                     latest_version: hylla_model::Snapshot::new(1),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await

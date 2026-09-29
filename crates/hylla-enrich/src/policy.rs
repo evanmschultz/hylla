@@ -49,6 +49,10 @@ pub enum IneligibleReason {
     /// A slug-slot shadow row carrying identity only (DL-124). Matched on the
     /// FULL kind, so a real `registry.*` content node is never swept in.
     Bookkeeping,
+    /// A declared structural-only ingest wrote the node (DL-320 item 4): that
+    /// mode promises no summaries and no vectors, so a summary here would
+    /// contradict the node's own label and its artifact's.
+    StructuralOnly,
 }
 
 impl IneligibleReason {
@@ -61,6 +65,7 @@ impl IneligibleReason {
             IneligibleReason::ExternalStub => "external_stub",
             IneligibleReason::NoContent => "no_content",
             IneligibleReason::Bookkeeping => "bookkeeping",
+            IneligibleReason::StructuralOnly => "structural_only",
         }
     }
 }
@@ -273,6 +278,21 @@ impl DeclaredEligibilityPolicy {
 
 impl EligibilityPolicy for DeclaredEligibilityPolicy {
     fn classify(&self, node: &NodeCore) -> Result<Eligibility, EligibilityError> {
+        // The kind still decides first, so an undeclared kind stays a loud error
+        // and a never-summarized kind keeps its own reason; only a would-be
+        // target is withheld, which keeps ready, context and submit agreeing.
+        let class = self.classify_kind(node)?;
+        Ok(match class {
+            Eligibility::Summarizable if node.structural_only => {
+                Eligibility::Ineligible(IneligibleReason::StructuralOnly)
+            }
+            other => other,
+        })
+    }
+}
+
+impl DeclaredEligibilityPolicy {
+    fn classify_kind(&self, node: &NodeCore) -> Result<Eligibility, EligibilityError> {
         let kind = node.kind.as_str();
         if let Some(fixed) = builder_kind(kind) {
             return Ok(fixed);
@@ -356,6 +376,7 @@ mod tests {
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         }
     }
 
@@ -533,6 +554,33 @@ mod tests {
         );
     }
 
+    /// A structural-only ingest promised no summaries (DL-320 item 4), so a
+    /// kind that would be summarized is not a target on a labelled node, while
+    /// a kind that is never summarized keeps its own reason.
+    #[test]
+    fn a_structural_only_node_is_never_a_summary_target() {
+        for kind in [
+            "code.function",
+            "code.package",
+            "container.crate",
+            "doc.Section",
+        ] {
+            let mut node = node_with_kind(kind);
+            node.structural_only = true;
+            assert_eq!(
+                fixture_policy().classify(&node),
+                Ok(Eligibility::Ineligible(IneligibleReason::StructuralOnly)),
+                "{kind}"
+            );
+        }
+        let mut stmt = node_with_kind("code.let_declaration");
+        stmt.structural_only = true;
+        assert_eq!(
+            fixture_policy().classify(&stmt),
+            Ok(Eligibility::Ineligible(IneligibleReason::GraphOnly))
+        );
+    }
+
     #[test]
     fn ineligible_reason_tags_are_stable_and_unique() {
         let tagged = [
@@ -540,6 +588,7 @@ mod tests {
             (IneligibleReason::ExternalStub, "external_stub"),
             (IneligibleReason::NoContent, "no_content"),
             (IneligibleReason::Bookkeeping, "bookkeeping"),
+            (IneligibleReason::StructuralOnly, "structural_only"),
         ];
         for (reason, tag) in tagged {
             assert_eq!(reason.tag(), tag);

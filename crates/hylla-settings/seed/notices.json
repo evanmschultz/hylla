@@ -1,0 +1,16 @@
+{
+  "desktop": {
+    "attention": true,
+    "long_command": true,
+    "question": true,
+    "long_command_ms": 30000
+  },
+  "phone": {
+    "attention": true,
+    "long_command": true,
+    "question": true,
+    "long_command_ms": 60000
+  },
+  "away_after_ms": 600000,
+  "question_poll_ms": 5000
+}

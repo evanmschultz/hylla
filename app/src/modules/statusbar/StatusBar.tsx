@@ -4,22 +4,18 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
+import { PhoneLinkFault } from "@/lib/remote/PhoneLinkFault";
+import { PhoneWaiting } from "@/lib/remote/PhoneWaiting";
 import { useChatStore } from "@/modules/ai";
 import { AgentStatusPill } from "@/modules/ai/components/AgentStatusPill";
 import {
   AiOpenButton,
   AiStatusBarControls,
 } from "@/modules/ai/components/AiStatusBarControls";
-import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
-import { PhoneLinkFault } from "@/lib/remote/PhoneLinkFault";
-import { PhoneWaiting } from "@/lib/remote/PhoneWaiting";
-import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { LspStatusPill } from "@/modules/lsp";
+import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import {
   FloppyDiskIcon,
@@ -63,6 +59,15 @@ export const COMPACT_MENU_POSITION = {
   sticky: "always",
 } as const;
 
+// What a private tab really does: it is never saved, so it never comes back.
+// Only a build with the chat has an AI to hide its output from.
+const PRIVATE_LABEL = AI_CHAT_ON_THIS_BUILD
+  ? "Private: hidden from AI"
+  : "Private: not saved";
+const PRIVATE_DETAIL = AI_CHAT_ON_THIS_BUILD
+  ? "Not saved, and AI can't see its output. Use it for secrets or SSH."
+  : "This tab is not saved. It won't come back after a restart.";
+
 // A button that took focus would drop the soft keyboard mid-edit.
 const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
 
@@ -95,13 +100,18 @@ export function StatusBar({
             fallbackLabel={fallbackLabel}
           />
           {privateActive ? (
-            <HugeiconsIcon
-              icon={IncognitoIcon}
-              size={13}
-              strokeWidth={2}
-              className="shrink-0 text-amber-700 dark:text-amber-400"
-              aria-label="Private: hidden from AI"
-            />
+            <span
+              role="img"
+              aria-label={PRIVATE_LABEL}
+              className="flex shrink-0 text-amber-700 dark:text-amber-400"
+            >
+              <HugeiconsIcon
+                icon={IncognitoIcon}
+                size={13}
+                strokeWidth={2}
+                aria-hidden
+              />
+            </span>
           ) : null}
         </div>
         {saveDirty && onSave ? (
@@ -170,21 +180,31 @@ export function StatusBar({
         <LspStatusPill filePath={filePath ?? null} />
         <DiagnosticsBadge filePath={filePath ?? null} />
         {privateActive ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="flex shrink-0 cursor-default items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-400">
-                <HugeiconsIcon icon={IncognitoIcon} size={11} strokeWidth={2} />
-                <span>Private: hidden from AI</span>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent
+          // A toggletip, not a hover tooltip: pressing it is how anyone, on a
+          // keyboard or a screen reader too, asks for the detail.
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
+              >
+                <HugeiconsIcon
+                  icon={IncognitoIcon}
+                  size={11}
+                  strokeWidth={2}
+                  aria-hidden
+                />
+                <span>{PRIVATE_LABEL}</span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
               side="top"
-              className="max-w-64 text-[11px] leading-relaxed"
+              align="start"
+              className="w-auto max-w-64 rounded-lg p-2 text-[11px] leading-relaxed"
             >
-              AI can't see this terminal's output. Use it for secrets, SSH, or
-              anything you don't want sent to the model.
-            </TooltipContent>
-          </Tooltip>
+              {PRIVATE_DETAIL}
+            </PopoverContent>
+          </Popover>
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
