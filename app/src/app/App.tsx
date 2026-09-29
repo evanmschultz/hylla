@@ -44,6 +44,7 @@ import {
   Header,
   type SearchInlineHandle,
   type SearchTarget,
+  type SpaceSwitcherSlot,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
 import type { PreviewPaneHandle } from "@/modules/preview";
@@ -1325,8 +1326,11 @@ export default function App() {
     [setActiveId],
   );
 
-  const spaceSwitcher = (
+  const spaceSwitcher = (slot: SpaceSwitcherSlot) => (
     <SpaceSwitcher
+      triggerHidden={slot.triggerHidden}
+      returnFocus={slot.returnFocus}
+      compact={slot.compact}
       open={switcherOpen}
       onOpenChange={setSwitcherOpen}
       tabs={tabs}
@@ -1638,6 +1642,7 @@ export default function App() {
               onActivateLocalAgent={onActivateLocalAgent}
               onOpenSettings={() => void openSettingsWindow()}
               spaceSwitcher={spaceSwitcher}
+              onOpenSpaces={() => setSwitcherOpen(true)}
               searchTarget={searchTarget}
               searchRef={searchInlineRef}
               onOverrideLanguage={setOverrideLanguage}
@@ -1645,7 +1650,7 @@ export default function App() {
             />
           )}
 
-          <main className="zoom-content flex min-h-0 flex-1 flex-col">
+          <main className="flex min-h-0 flex-1 flex-col">
             <WorkspaceLayout
               compact={compact}
               drawerOpen={drawerOpen}

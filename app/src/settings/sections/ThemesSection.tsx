@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import { dropPointToCss } from "@/lib/dropPoint";
 import { LOCAL_KEYS, readLocal, removeLocal } from "@/lib/storageNames";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -1253,9 +1254,7 @@ export function ThemesSection() {
           let target: NativeDropTarget | null = null;
           let action: number | null = null;
           try {
-            const scaleFactor = await getCurrentWindow().scaleFactor();
-            if (disposed || eventSequence !== nativeDropEventSequence) return;
-            const position = payload.position.toLogical(scaleFactor);
+            const position = dropPointToCss(payload.position);
             target = nativeDropTargetAt(
               position.x,
               position.y,

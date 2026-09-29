@@ -45,6 +45,8 @@ const LOCAL_COMMANDS = new Set([
   "phone_lock_state",
   // The link iOS opened THIS app with; the desktop never saw it.
   "question_link_take",
+  // The phone zooms its own page; sent to the desktop, it would zoom nothing here.
+  "phone_set_zoom",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [

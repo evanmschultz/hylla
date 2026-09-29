@@ -1339,10 +1339,9 @@ export function useTerminalSession({
   }, [leafId, blocks]);
 
   const fontSize = usePreferencesStore(terminalBaseFontSize);
-  const zoomLevel = usePreferencesStore((p) => p.zoomLevel);
   useEffect(() => {
-    applyFontSize(Math.max(4, Math.round(fontSize * zoomLevel)));
-  }, [fontSize, zoomLevel]);
+    applyFontSize(fontSize);
+  }, [fontSize]);
 
   const fontFamily = usePreferencesStore((p) => p.terminalFontFamily);
   useEffect(() => {

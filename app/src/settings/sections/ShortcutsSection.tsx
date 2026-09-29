@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { setShortcuts } from "@/modules/settings/store";
+import { beginShortcutRecording } from "@/modules/shortcuts/lib/recording";
 import {
   getBindingTokens,
   type KeyBinding,
@@ -279,6 +280,7 @@ function Recorder({
   });
 
   useEffect(() => {
+    const endRecording = beginShortcutRecording();
     const onDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -331,6 +333,7 @@ function Recorder({
     window.addEventListener("keydown", onDown, { capture: true });
     window.addEventListener("keyup", onUp, { capture: true });
     return () => {
+      endRecording();
       window.removeEventListener("keydown", onDown, { capture: true });
       window.removeEventListener("keyup", onUp, { capture: true });
     };

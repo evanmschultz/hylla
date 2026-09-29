@@ -167,6 +167,7 @@
 }
 
 :root {
+  /* Mirrors the page zoom; `useZoom` sets it. Nothing scales BY it. */
   --app-zoom: 1;
   --editor-font-size: 13px;
 }
@@ -174,11 +175,17 @@
 html[data-chrome="borderless"] .hylla-bg-surface {
   border-radius: 12px;
 }
-.zoom-content {
-  zoom: var(--app-zoom);
+
+/* The macOS window buttons sit at a fixed spot the page zoom never moves, so
+ * the gap left for them keeps its physical size at every zoom. Pixels, not
+ * rem: WebKit's minimum font size lifts rem at low zoom. */
+.mac-window-buttons-gap {
+  padding-left: calc(80px / var(--app-zoom));
+  min-height: max(40px, calc(40px / var(--app-zoom)));
 }
-.zoom-exempt {
-  zoom: calc(1 / var(--app-zoom));
+.mac-window-buttons-gap-settings {
+  padding-left: calc(88px / var(--app-zoom));
+  min-height: max(44px, calc(44px / var(--app-zoom)));
 }
 
 /* Custom window chrome (Linux/Windows): the OS gives us a transparent

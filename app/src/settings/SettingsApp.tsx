@@ -1,6 +1,7 @@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WindowControls } from "@/components/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
+import { useSecondaryWindowZoom } from "@/lib/useZoom";
 import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { visibleSettingsTabs } from "@/modules/settings/settingsSheet";
@@ -156,6 +157,10 @@ export function SettingsApp({
     void init();
   }, [init]);
 
+  // The settings window is its own webview; an embedded sheet shares the
+  // main window's, which already zooms and owns the keys.
+  useSecondaryWindowZoom(!embedded);
+
   // The phone sheet's tab strip scrolls, so a tab opened by name must be
   // brought into view.
   useEffect(() => {
@@ -223,7 +228,7 @@ export function SettingsApp({
       <header
         data-tauri-drag-region
         className={`flex min-h-11 shrink-0 items-center border-b border-border/60 bg-card/60 py-1.5 ${
-          IS_MAC ? "pr-3 pl-22" : "pr-0 pl-3"
+          IS_MAC ? "mac-window-buttons-gap-settings pr-3" : "pr-0 pl-3"
         }`}
       >
         <Tabs

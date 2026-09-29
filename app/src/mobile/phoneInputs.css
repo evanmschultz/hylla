@@ -44,5 +44,5 @@ body {
 /* Floored on the scroller, not only the content, so gutter numbers keep the
  * same line box as the text they label. */
 .cm-editor .cm-scroller {
-  font-size: max(16px, calc(var(--editor-font-size, 13px) * var(--app-zoom, 1))) !important;
+  font-size: max(16px, var(--editor-font-size, 13px)) !important;
 }

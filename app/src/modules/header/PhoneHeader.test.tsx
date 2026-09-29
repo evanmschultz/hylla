@@ -73,7 +73,8 @@ const props = () => ({
   onActivateAgent: vi.fn(),
   onActivateLocalAgent: vi.fn(),
   onOpenSettings: vi.fn(),
-  spaceSwitcher: <div data-testid="space-switcher" />,
+  onOpenSpaces: vi.fn(),
+  spaceSwitcher: () => <div data-testid="space-switcher" />,
   searchTarget: null as never,
   searchRef: createRef<SearchInlineHandle>(),
 });

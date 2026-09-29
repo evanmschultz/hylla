@@ -8,6 +8,7 @@ pub mod link_identity;
 pub mod link_retry;
 pub mod phone_lock;
 pub mod question_link;
+pub mod zoom;
 
 /// Every shipped declaration into a store holding none of it, then the lock that
 /// store declares. `file` is a parameter so a test drives the real boot against
@@ -60,7 +61,8 @@ fn shipped<R: tauri::Runtime>(
             link_commands::link_status,
             phone_lock::phone_unlock,
             phone_lock::phone_lock_state,
-            question_link::question_link_take
+            question_link::question_link_take,
+            zoom::phone_set_zoom
         ])
         .build(context)
 }
@@ -302,7 +304,7 @@ mod tests {
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 11] = [
+    const COMMANDS: [&str; 12] = [
         "link_device_public_key",
         "link_pair",
         "link_pair_cancel",
@@ -314,6 +316,7 @@ mod tests {
         "phone_unlock",
         "phone_lock_state",
         "question_link_take",
+        "phone_set_zoom",
     ];
 
     fn invoke(webview: &tauri::WebviewWindow<MockRuntime>, cmd: &str) -> String {
