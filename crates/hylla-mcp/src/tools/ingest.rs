@@ -829,9 +829,10 @@ pub enum IngestMode {
     Full,
     /// Structural + embeddings, no summaries.
     Embeddings,
-    /// Structural only — no vector rows. Content that is embedding-ELIGIBLE
-    /// still fails loud in the pipeline rather than publishing vector-less, so
-    /// this tier serves artifacts whose nodes carry no embeddable content.
+    /// Structural only: nodes and edges, NO embeddings and NO summaries.
+    /// Vector search cannot find the result by meaning, so every node and the
+    /// artifact carry `structural_only: true` and the output warns. Refused
+    /// over a graph that already holds embeddings or summaries.
     Structural,
 }
 
@@ -1453,6 +1454,11 @@ pub struct IngestOutput {
     /// registry compares on. `None` means neither exists; never a profile this
     /// surface picked.
     pub prompt_profile: Option<String>,
+    /// Set only by a `structural` ingest: the warning that this graph has NO
+    /// embeddings and NO summaries, so vector search cannot find its nodes by
+    /// meaning. Every node it wrote, and the artifact, carry
+    /// `structural_only: true`. `None` on every embedding ingest.
+    pub structural_only: Option<String>,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -1523,6 +1529,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             // A report knows nothing about profiles; the tool sets this from
             // what the caller declared and this crate resolved.
             prompt_profile: None,
+            structural_only: r.structural_only.map(|s| s.warning),
         }
     }
 }
@@ -1544,9 +1551,12 @@ impl HyllaServer {
                        ingested source. Ingest only trusted code. \
                        Every call names artifact_type and prompt_profile. A file Hylla cannot \
                        parse refuses the whole ingest before any write; leave it out with ignore. \
-                       Hylla does not check language project-config files such as tsconfig.json: \
-                       a malformed one neither fails this call nor appears in its result, and the \
-                       language server's own complaint about it is not relayed."
+                       Mode structural writes NO embeddings and NO summaries: vector search \
+                       cannot find its nodes, and every node and the artifact say \
+                       structural_only: true. Hylla does not check language project-config \
+                       files such as tsconfig.json: a malformed one neither fails this call nor \
+                       appears in its result, and the language server's own complaint about it \
+                       is not relayed."
     )]
     async fn hylla_ingest_tool(
         &self,
@@ -1682,11 +1692,15 @@ impl HyllaServer {
                 .with_call_ignore(call_ignore)
                 .with_skip_list(skip_list),
         );
-        // Withholding the embedder is what makes `structural` structural; the
-        // pipeline still fail-louds on eligible content rather than publishing
-        // it vector-less.
-        if let Some(runtime) = content_embedding {
-            pipeline = pipeline.with_content_embedding(runtime);
+        // Withholding the embedder AND declaring structural-only is what makes
+        // `structural` structural: eligible content publishes vector-less under
+        // a label on every node and the artifact, never unlabelled.
+        match content_embedding {
+            Some(runtime) => pipeline = pipeline.with_content_embedding(runtime),
+            None if params.mode == IngestMode::Structural => {
+                pipeline = pipeline.with_structural_only();
+            }
+            None => {}
         }
         // The caller's release identity publishes in the SAME transaction as
         // the graph head, so a refused mapping leaves no graph behind. Explicit
@@ -4195,11 +4209,11 @@ mod tests {
     /// legitimately do less still run.
     ///
     /// Both narrow tiers are driven, because each fails differently under a
-    /// refusal widened to every mode. `embeddings` is the arm that COMPLETES
-    /// and lands rows over real content. `structural` withholds the embedder,
-    /// so over the same eligible content it reaches the pipeline's own
-    /// EMBEDDINGS REQUIRED fail-loud — a DIFFERENT error, which is exactly what
-    /// shows the mode gate passed it through rather than refusing it.
+    /// refusal widened to every mode. `embeddings` COMPLETES and lands rows
+    /// over real content. `structural` withholds the embedder and declares the
+    /// ingest structural-only (DL-320 item 4), so over the same eligible content
+    /// it also completes: every node it published and the artifact carry the
+    /// label, and the output carries the warning.
     #[tokio::test]
     async fn an_explicit_narrow_mode_is_not_refused_and_still_publishes_nodes() {
         let (server, storage, blob_dir) = server_with_storage().await;
@@ -4236,10 +4250,13 @@ mod tests {
             "the report's count must be backed by real rows"
         );
 
+        assert_eq!(out.structural_only, None, "{out:?}");
+
+        let structural_id = "github.com/hylla-io/mcp-structural-mode-fixture";
         let structural = server
             .run_ingest(IngestParams {
                 repo: repo_path,
-                artifact_id: "github.com/hylla-io/mcp-structural-mode-fixture".into(),
+                artifact_id: structural_id.into(),
                 branch: "main".into(),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
@@ -4250,14 +4267,25 @@ mod tests {
                 split_max_chars: None,
             })
             .await
-            .expect_err("eligible content with no declared embedder fails loud");
+            .expect("structural publishes eligible content under a label");
+        assert_eq!(
+            structural.structural_only.as_deref(),
+            Some(hylla_ingest::STRUCTURAL_ONLY_WARNING),
+            "{structural:?}"
+        );
+        assert_eq!(structural.content_embedded, None, "{structural:?}");
+        let structural_artifact = ArtifactRef::new(structural_id, "main").expect("artifact ref");
+        let nodes = published_nodes(&storage, &structural_artifact).await;
+        assert!(!nodes.is_empty(), "structural published nothing");
         assert!(
-            matches!(
-                structural,
-                IngestToolError::Ingest(ref inner)
-                    if matches!(**inner, IngestError::MissingEmbeddingDeclaration { .. })
-            ),
-            "structural must reach the pipeline, not the mode refusal: {structural:?}"
+            nodes.iter().all(|n| n.core.structural_only),
+            "an unlabelled structural node"
+        );
+        assert!(
+            Storage::get_artifact(storage.as_ref(), &structural_artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only
         );
     }
 

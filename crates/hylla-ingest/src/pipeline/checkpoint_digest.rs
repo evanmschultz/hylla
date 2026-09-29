@@ -25,7 +25,7 @@ use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, PreparedEmbeddi
 const REQUEST_DOMAIN: &[u8] = b"hylla.ingest.request";
 const WRITE_DOMAIN: &[u8] = b"hylla.ingest.write";
 const PUBLICATION_MAPPING_DOMAIN: &[u8] = b"hylla.ingest.publication-mapping";
-const DIGEST_SCHEMA_VERSION: u32 = 4;
+const DIGEST_SCHEMA_VERSION: u32 = 5;
 const PUBLICATION_MAPPING_SCHEMA_VERSION: u32 = 1;
 
 /// Complete pre-provider identity of one logical ingest request.
@@ -379,6 +379,7 @@ fn encode_node_core(
         embedding_rejected,
         external_calls,
         split_label,
+        structural_only,
     } = core;
     encode_node_id(encoder, id);
     encode_scope(encoder, scope);
@@ -413,6 +414,9 @@ fn encode_node_core(
         encoder.u32(label.splitter_version);
         encoder.u64(label.size_chars);
     });
+    // A structural-only ingest and an embedding one over the same tree build
+    // identical nodes but for this label, and publish different graphs.
+    encoder.bool(*structural_only);
     Ok(())
 }
 
@@ -792,6 +796,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -1145,6 +1150,7 @@ mod tests {
             size_chars: 40,
         };
         node_flip!(|node: &mut Node| node.core.split_label = Some(label.clone()));
+        node_flip!(|node: &mut Node| node.core.structural_only = true);
         node_flip!(
             |node: &mut Node| node.core.locator.as_mut().unwrap().file_path =
                 Utf8PathBuf::from("src/other.rs")

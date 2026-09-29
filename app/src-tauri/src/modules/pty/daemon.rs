@@ -1,0 +1,869 @@
+//! The desktop's link to the session daemon: one per user, started detached
+//! from this app's own executable, so every shell outlives a quit, a crash or
+//! an update of the app, and the next launch attaches to it again.
+
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use hylla_sessions::{Client, ClientError, Listed, Open};
+use hylla_settings::{TerminalSessionBounds, TERMINAL_SESSIONS_KEY};
+use portable_pty::CommandBuilder;
+
+/// The daemon's socket and log, in the data directory: one daemon per data
+/// directory, so a test app with its own directory never meets the user's.
+const SOCKET_FILE: &str = "sessions.sock";
+const LOG_FILE: &str = "sessions-daemon.log";
+
+/// Between checks for a daemon this app just started.
+const START_POLL: Duration = Duration::from_millis(20);
+
+pub(crate) struct Link {
+    socket: PathBuf,
+    log: PathBuf,
+    exe: PathBuf,
+    bounds: TerminalSessionBounds,
+    /// One start at a time from this process; another process racing it is
+    /// the daemon's own lock to settle.
+    starting: Mutex<()>,
+    /// Held while a running daemon is asked whether it is this version's,
+    /// and moved here if it is not; true once that has run.
+    checked: Mutex<bool>,
+    /// Words for the person, once, when the terminals could not move to
+    /// this version's terminal service.
+    notice: Mutex<Option<String>>,
+}
+
+static LINK: OnceLock<Result<Link, String>> = OnceLock::new();
+
+/// Called once at startup, and only with the data directory claimed: a second
+/// app on it would take the first one's terminals. A failure is kept, not
+/// raised: the app runs, and each terminal it cannot open says why.
+pub(crate) fn install(
+    _claim: &crate::instance::Claim,
+    data_root: &Path,
+    bounds: Result<Option<TerminalSessionBounds>, String>,
+) {
+    let link = Link::new(data_root, bounds);
+    if let Err(e) = &link {
+        log::error!("terminal sessions: {e}");
+    }
+    if LINK.set(link).is_err() {
+        log::error!("terminal sessions: the daemon link was installed twice; the first is kept");
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) fn link() -> Result<&'static Link, String> {
+    match LINK.get() {
+        Some(Ok(link)) => Ok(link),
+        Some(Err(e)) => Err(e.clone()),
+        None => Err("terminal sessions: the daemon link was never installed".into()),
+    }
+}
+
+/// Tests reach a real daemon, served from this process on its own socket, so
+/// every terminal a test opens goes the way the app's do.
+#[cfg(test)]
+pub(crate) fn link() -> Result<&'static Link, String> {
+    static TEST: std::sync::LazyLock<Link> = std::sync::LazyLock::new(test_support::in_process);
+    Ok(&TEST)
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// A daemon on a fresh socket, serving from a thread for the life of the
+    /// test process, with the shipped bounds.
+    pub(crate) fn in_process() -> Link {
+        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        let dir = tempfile::Builder::new()
+            .prefix("hl")
+            .tempdir()
+            .expect("a socket dir")
+            .keep();
+        let link = Link::new(&dir, Ok(Some(bounds))).expect("a test link");
+        serve(&link.socket, bounds);
+        link
+    }
+
+    /// Serves `socket` from a thread of this process until it exits.
+    pub(crate) fn serve(socket: &Path, bounds: TerminalSessionBounds) {
+        let ms = |n: std::num::NonZeroU64| Duration::from_millis(n.get());
+        let daemon = hylla_sessions::Daemon::bind(hylla_sessions::Config {
+            socket: socket.to_owned(),
+            client_write_timeout: ms(bounds.client_write_timeout_ms),
+            open_timeout: ms(bounds.open_timeout_ms),
+            input_timeout: ms(bounds.input_timeout_ms),
+            // Served inside the test process, which is no daemon to restart.
+            relaunch: None,
+        })
+        .expect("the test daemon binds");
+        thread::Builder::new()
+            .name("hylla-sessions-test-daemon".into())
+            .spawn(move || {
+                if let Err(e) = daemon.serve() {
+                    panic!("the test daemon stopped: {e}");
+                }
+            })
+            .expect("the test daemon's thread");
+    }
+
+    /// A link to a daemon of the test's own, so a test that lists or ends
+    /// every session never touches another test's. Leaked, as the app's is
+    /// static: a session holds its link for as long as it lives.
+    pub(crate) fn private() -> (&'static Link, tempfile::TempDir) {
+        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        let dir = tempfile::Builder::new()
+            .prefix("hl")
+            .tempdir()
+            .expect("a socket dir");
+        let link = Link::new(dir.path(), Ok(Some(bounds))).expect("a test link");
+        serve(&link.socket, bounds);
+        (Box::leak(Box::new(link)), dir)
+    }
+
+    /// A link that starts `exe` as its daemon, with `bounds`.
+    pub(crate) fn starting(dir: &Path, bounds: TerminalSessionBounds, exe: PathBuf) -> Link {
+        Link::at(dir, Ok(Some(bounds)), exe).expect("a test link")
+    }
+}
+
+/// The name the daemon holds a terminal under. The owner is part of it, so a
+/// relaunch can tell the desktop's terminals, which it restores, from a
+/// phone's, which nothing can.
+pub(crate) fn session_name(owner: super::Owner, id: u32) -> String {
+    match owner {
+        super::Owner::Desktop => format!("desktop-{id}"),
+        super::Owner::Remote(_) => format!("phone-{id}"),
+    }
+}
+
+/// Whose a daemon-held terminal is, as far as its name says: which phone is
+/// not in it, since no phone reattaches after a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    Desktop,
+    Phone,
+}
+
+/// The inverse of [`session_name`]; `None` for a name this app never gives.
+pub(crate) fn parse_name(name: &str) -> Option<(Named, u32)> {
+    if let Some(id) = name.strip_prefix("desktop-") {
+        return id.parse().ok().map(|id| (Named::Desktop, id));
+    }
+    name.strip_prefix("phone-")?
+        .parse()
+        .ok()
+        .map(|id| (Named::Phone, id))
+}
+
+impl Link {
+    fn new(
+        data_root: &Path,
+        bounds: Result<Option<TerminalSessionBounds>, String>,
+    ) -> Result<Self, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("terminal sessions: this app's own executable is unknown: {e}"))?;
+        Self::at(data_root, bounds, exe)
+    }
+
+    /// `exe` is what runs as the daemon: this app's own executable, except in
+    /// a test that watches what a start is given.
+    fn at(
+        data_root: &Path,
+        bounds: Result<Option<TerminalSessionBounds>, String>,
+        exe: PathBuf,
+    ) -> Result<Self, String> {
+        let bounds = bounds?.ok_or_else(|| {
+            format!(
+                "settings.db declares no `{TERMINAL_SESSIONS_KEY}`; terminals cannot open until it is declared"
+            )
+        })?;
+        let socket = data_root.join(SOCKET_FILE);
+        // SAFETY: sockaddr_un is plain data; an all-zero one is valid.
+        let room = unsafe { std::mem::zeroed::<libc::sockaddr_un>() }
+            .sun_path
+            .len();
+        if socket.as_os_str().len() >= room {
+            return Err(format!(
+                "the session socket {} is {} bytes; a unix socket path must be under {room}. Set HYLLA_DATA_DIR to a shorter directory",
+                socket.display(),
+                socket.as_os_str().len()
+            ));
+        }
+        Ok(Self {
+            socket,
+            log: data_root.join(LOG_FILE),
+            exe,
+            bounds,
+            starting: Mutex::new(()),
+            checked: Mutex::new(false),
+            notice: Mutex::new(None),
+        })
+    }
+
+    /// What the person should hear about the terminal service, once.
+    pub(crate) fn take_notice(&self) -> Option<String> {
+        self.notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// Moves every terminal to this app's own terminal service when the one
+    /// running was started from an older build of this same program: the
+    /// shells keep running, and the new service speaks this app's version.
+    /// Once per launch, before any terminal is listed or opened.
+    fn move_to_this_version(&self) {
+        let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
+        if *checked {
+            return;
+        }
+        *checked = true;
+        let identity = match hylla_sessions::identify(&self.socket, self.timeout()) {
+            Ok(identity) => identity,
+            Err(e) => {
+                log::warn!(
+                    "terminal sessions: the running terminal service cannot say what it is, so \
+                     it is kept as it is: {e}"
+                );
+                return;
+            }
+        };
+        if !needs_handover(&identity, &self.exe) {
+            return;
+        }
+        let b = &self.bounds;
+        let request = hylla_sessions::Handover {
+            exe: self.exe.display().to_string(),
+            timeout_ms: b.handover_timeout_ms.get(),
+            client_write_timeout_ms: Some(b.client_write_timeout_ms.get()),
+            open_timeout_ms: Some(b.open_timeout_ms.get()),
+            input_timeout_ms: Some(b.input_timeout_ms.get()),
+        };
+        let reply = Duration::from_millis(b.handover_timeout_ms.get())
+            + Duration::from_millis(b.connect_timeout_ms.get());
+        match hylla_sessions::handover(&self.socket, &request, reply) {
+            Ok(pid) => log::info!(
+                "terminal sessions: moved every terminal from pid {} to this version's terminal \
+                 service, pid {pid}",
+                identity.pid
+            ),
+            Err(e) => {
+                let words = handover_failed_words(&e);
+                log::warn!("terminal sessions: {words}");
+                *self.notice.lock().unwrap_or_else(PoisonError::into_inner) = Some(words);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub(crate) fn timeout(&self) -> Duration {
+        Duration::from_millis(self.bounds.connect_timeout_ms.get())
+    }
+
+    /// Every session the daemon holds, starting it first if none is running.
+    pub(crate) fn list(&self) -> Result<Vec<Listed>, String> {
+        self.ensure()?;
+        hylla_sessions::list(&self.socket, self.timeout()).map_err(|e| self.say(e))
+    }
+
+    pub(crate) fn open(&self, open: &Open) -> Result<Client, String> {
+        self.ensure()?;
+        Client::open(&self.socket, open, self.timeout()).map_err(|e| self.say(e))
+    }
+
+    /// `None` when the daemon holds no such session.
+    pub(crate) fn attach(&self, name: &str) -> Result<Option<Client>, String> {
+        self.ensure()?;
+        match Client::attach(&self.socket, name, self.timeout()) {
+            Ok(client) => Ok(Some(client)),
+            Err(ClientError::NoSession(_)) => Ok(None),
+            Err(e) => Err(self.say(e)),
+        }
+    }
+
+    /// Whether a daemon answers and still runs `name`'s shell. Asks the one
+    /// already running and never starts one: a daemon started now would hold
+    /// nothing.
+    pub(crate) fn running(&self, name: &str) -> bool {
+        hylla_sessions::list(&self.socket, self.timeout()).is_ok_and(|listed| {
+            listed
+                .iter()
+                .any(|l| l.session == name && l.exited.is_none())
+        })
+    }
+
+    /// Ends `name` in the daemon without attaching to it. A daemon that is not
+    /// running, or that no longer holds the session, has nothing left to end,
+    /// so neither starts a daemon nor fails.
+    pub(crate) fn dismiss(&self, name: &str) -> Result<(), String> {
+        match hylla_sessions::dismiss(&self.socket, name, self.timeout()) {
+            Ok(_) | Err(ClientError::DaemonNotRunning { .. }) => Ok(()),
+            Err(e) => Err(self.say(e)),
+        }
+    }
+
+    fn say(&self, e: ClientError) -> String {
+        match e {
+            // Read by the person at the terminal, who can act on it.
+            ClientError::ProtocolMismatch {
+                daemon,
+                client,
+                pid,
+            } => format!(
+                "Hylla's terminal service is from another version of Hylla (it speaks version \
+                 {daemon}, this app speaks {client}), so new terminals cannot open. Terminals \
+                 already running in it keep running. To use this version, quit Hylla and end \
+                 process {pid}; its terminals end with it."
+            ),
+            e => format!("terminal sessions on {}: {e}", self.socket.display()),
+        }
+    }
+
+    fn ensure(&self) -> Result<(), String> {
+        if self.answers()? {
+            self.move_to_this_version();
+            return Ok(());
+        }
+        let _one = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.answers()? {
+            self.move_to_this_version();
+            return Ok(());
+        }
+        let mut child = self.start()?;
+        let deadline = Instant::now() + Duration::from_millis(self.bounds.start_timeout_ms.get());
+        let outcome = loop {
+            // A daemon another launch started wins the lock, and ours exits
+            // having found it serving: whoever answers is the one to use.
+            match self.answers() {
+                Ok(true) => break Ok(()),
+                Ok(false) => {}
+                Err(e) => break Err(e),
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    break Err(format!(
+                        "the session daemon exited ({status}) before it served; its log is {}",
+                        self.log.display()
+                    ))
+                }
+                Ok(None) => {}
+                Err(e) => break Err(format!("the session daemon cannot be watched: {e}")),
+            }
+            if Instant::now() >= deadline {
+                break Err(format!(
+                    "the session daemon did not answer within {} ms (`{TERMINAL_SESSIONS_KEY}`.start_timeout_ms); its log is {}",
+                    self.bounds.start_timeout_ms,
+                    self.log.display()
+                ));
+            }
+            thread::sleep(START_POLL);
+        };
+        reap_later(child);
+        outcome
+    }
+
+    /// Whether a daemon answers on the socket; any failure other than none
+    /// listening is an error, never a reason to start a second daemon.
+    fn answers(&self) -> Result<bool, String> {
+        match hylla_sessions::list(&self.socket, self.timeout()) {
+            Ok(_) => Ok(true),
+            Err(ClientError::DaemonNotRunning { .. }) => Ok(false),
+            Err(e) => Err(self.say(e)),
+        }
+    }
+
+    /// An ordinary child, never a process-group leader: the daemon makes its
+    /// own session at startup, which a group leader cannot, and a daemon that
+    /// stays in this app's session dies with it.
+    fn start(&self) -> Result<Child, String> {
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+            .map_err(|e| format!("the session daemon's log {}: {e}", self.log.display()))?;
+        let b = &self.bounds;
+        let child = Command::new(&self.exe)
+            .arg(hylla_sessions::serve::APP_ARG)
+            .arg("serve")
+            .arg("--socket")
+            .arg(&self.socket)
+            .args([
+                "--client-write-timeout-ms",
+                &b.client_write_timeout_ms.to_string(),
+            ])
+            .args(["--open-timeout-ms", &b.open_timeout_ms.to_string()])
+            .args(["--input-timeout-ms", &b.input_timeout_ms.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .map_err(|e| {
+                format!(
+                    "the session daemon did not start from {}: {e}",
+                    self.exe.display()
+                )
+            })?;
+        log::info!(
+            "terminal sessions: started daemon pid {} on {}",
+            child.id(),
+            self.socket.display()
+        );
+        Ok(child)
+    }
+}
+
+/// Whether the daemon `identity` describes was started from an older build
+/// of `exe`: the same path, now a different file. A daemon started from
+/// another program entirely is left alone, and one that cannot move is kept.
+fn needs_handover(identity: &hylla_sessions::Identity, exe: &Path) -> bool {
+    let (Some(theirs), Some(dev), Some(ino)) =
+        (identity.exe.as_deref(), identity.exe_dev, identity.exe_ino)
+    else {
+        return false;
+    };
+    if !identity.can_hand_over {
+        return false;
+    }
+    let same_path = match (Path::new(theirs).canonicalize(), exe.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => Path::new(theirs) == exe,
+    };
+    if !same_path {
+        return false;
+    }
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(exe) {
+        Ok(ours) => (ours.dev(), ours.ino()) != (dev, ino),
+        Err(e) => {
+            log::warn!(
+                "terminal sessions: this app's own program {} cannot be read ({e}); the \
+                 running terminal service is kept",
+                exe.display()
+            );
+            false
+        }
+    }
+}
+
+/// Read by the person who just updated Hylla: their terminals are fine, and
+/// only the move to the newer service did not happen.
+fn handover_failed_words(e: &ClientError) -> String {
+    let why = match e {
+        ClientError::HandoverFailed(why) => why.clone(),
+        ClientError::Refused(_) => "it is too old to move".to_owned(),
+        other => other.to_string(),
+    };
+    format!(
+        "Your terminals keep running on the older terminal service until they close. It could \
+         not move to this version: {}.",
+        why.trim_end_matches('.')
+    )
+}
+
+/// The daemon is this app's child until the app exits; reaping it keeps a
+/// daemon that dies meanwhile from lingering as a zombie.
+fn reap_later(mut child: Child) {
+    let pid = child.id();
+    let spawned = thread::Builder::new()
+        .name(format!("hylla-sessions-reap-{pid}"))
+        .spawn(move || match child.wait() {
+            Ok(status) => log::warn!("terminal sessions: daemon pid {pid} exited ({status})"),
+            Err(e) => log::warn!("terminal sessions: daemon pid {pid} could not be waited on: {e}"),
+        });
+    if let Err(e) = spawned {
+        log::warn!("terminal sessions: daemon pid {pid} will not be reaped: {e}");
+    }
+}
+
+/// What the daemon needs to start the shell `cmd` describes, resolved the way
+/// portable-pty resolves it, so a shell the daemon starts is the one the app
+/// would have started itself.
+pub(crate) fn open_request(
+    name: String,
+    cmd: &CommandBuilder,
+    cols: u16,
+    rows: u16,
+    ring_bytes: usize,
+) -> Result<Open, String> {
+    if cmd.is_default_prog() {
+        return Err("terminal sessions: the shell command names no program".into());
+    }
+    let cwd = cmd
+        .get_cwd()
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(dirs::home_dir)
+        .ok_or("terminal sessions: no working directory and no home directory")?;
+    let mut argv = Vec::with_capacity(cmd.get_argv().len());
+    for arg in cmd.get_argv() {
+        argv.push(
+            arg.to_str()
+                .ok_or_else(|| format!("terminal sessions: argument {arg:?} is not UTF-8"))?
+                .to_owned(),
+        );
+    }
+    let program = Path::new(&argv[0]);
+    if !program.is_absolute() {
+        let resolved = which::which_in(program, cmd.get_env("PATH"), &cwd)
+            .map_err(|e| format!("terminal sessions: {} not found on PATH: {e}", argv[0]))?;
+        argv[0] = resolved
+            .to_str()
+            .ok_or_else(|| format!("terminal sessions: {} is not UTF-8", resolved.display()))?
+            .to_owned();
+    }
+    // SHELL first, so a SHELL the command declares overrides it, as in
+    // portable-pty.
+    let mut env = vec![("SHELL".to_owned(), cmd.get_shell())];
+    env.extend(
+        cmd.iter_full_env_as_str()
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+    );
+    Ok(Open {
+        session: name,
+        argv,
+        cwd: Some(
+            cwd.to_str()
+                .ok_or_else(|| format!("terminal sessions: {} is not UTF-8", cwd.display()))?
+                .to_owned(),
+        ),
+        env,
+        cols,
+        rows,
+        ring_bytes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+    use crate::modules::pty::{Owner, PhoneKey};
+    use hylla_sessions::proto::{self, Tag};
+
+    fn ms(n: u64) -> NonZeroU64 {
+        NonZeroU64::new(n).expect("nonzero")
+    }
+
+    /// A daemon that accepts and then says nothing costs the app exactly the
+    /// declared connect timeout, never a compiled one.
+    #[test]
+    fn the_declared_connect_timeout_bounds_a_daemon_that_never_answers() {
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let bounds = TerminalSessionBounds {
+            connect_timeout_ms: ms(150),
+            ..hylla_settings::shipped_terminal_sessions().expect("the shipped bounds")
+        };
+        let link = test_support::starting(dir.path(), bounds, PathBuf::from("/nonexistent"));
+        let listener = UnixListener::bind(&link.socket).expect("bind");
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let silent = thread::spawn(move || {
+            let accepted = listener.accept().expect("accept");
+            // Held open and unanswered until the test has its answer.
+            let _ = hold.recv();
+            drop(accepted);
+        });
+        let started = Instant::now();
+        let err = link.list().expect_err("a daemon that never answers");
+        let took = started.elapsed();
+        release.send(()).expect("release");
+        silent.join().expect("the silent daemon");
+        assert!(err.contains("within 150ms"), "{err}");
+        assert!(
+            took >= Duration::from_millis(150) && took < Duration::from_millis(1500),
+            "the declared 150 ms bound took {took:?}"
+        );
+    }
+
+    /// The daemon's own three bounds reach its command line as declared, and
+    /// a daemon that never serves costs the app the declared start timeout.
+    #[test]
+    fn the_declared_bounds_reach_the_daemon_and_bound_its_start() {
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let exe = dir.path().join("never-serves");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexec sleep 2\n",
+        )
+        .expect("write the stand-in daemon");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let bounds = TerminalSessionBounds {
+            connect_timeout_ms: ms(1000),
+            start_timeout_ms: ms(300),
+            client_write_timeout_ms: ms(4111),
+            open_timeout_ms: ms(4222),
+            input_timeout_ms: ms(4333),
+            handover_timeout_ms: ms(4444),
+        };
+        let link = test_support::starting(dir.path(), bounds, exe.clone());
+        let started = Instant::now();
+        let err = link.list().expect_err("a daemon that never serves");
+        let took = started.elapsed();
+        assert!(err.contains("within 300 ms"), "{err}");
+        assert!(
+            took >= Duration::from_millis(300) && took < Duration::from_millis(2000),
+            "the declared 300 ms start took {took:?}"
+        );
+        let args_file = dir.path().join("never-serves.args");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let args = loop {
+            if let Ok(args) = std::fs::read_to_string(&args_file) {
+                if args.ends_with('\n') {
+                    break args;
+                }
+            }
+            assert!(Instant::now() < deadline, "the stand-in never ran");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let args: Vec<&str> = args.lines().collect();
+        for (flag, value) in [
+            ("--client-write-timeout-ms", "4111"),
+            ("--open-timeout-ms", "4222"),
+            ("--input-timeout-ms", "4333"),
+        ] {
+            let at = args.iter().position(|a| *a == flag);
+            assert_eq!(
+                at.and_then(|i| args.get(i + 1)).copied(),
+                Some(value),
+                "{flag} in {args:?}"
+            );
+        }
+    }
+
+    /// A stand-in daemon on `link`'s socket: each connection gets `answer`'s
+    /// frames for the first frame it sent, until `n` connections are served
+    /// or ten seconds pass, so a test expecting more than came never hangs.
+    /// Returns what each connection sent first.
+    fn stand_in(
+        link: &Link,
+        n: usize,
+        answer: impl Fn(Tag, &[u8]) -> Vec<(Tag, Vec<u8>)> + Send + 'static,
+    ) -> thread::JoinHandle<Vec<(Tag, Vec<u8>)>> {
+        let listener = UnixListener::bind(&link.socket).expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        thread::spawn(move || {
+            let mut firsts = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while firsts.len() < n && Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("accept: {e}"),
+                };
+                stream.set_nonblocking(false).expect("blocking");
+                let (tag, body) = proto::read_frame(&mut stream)
+                    .expect("a frame")
+                    .expect("not a bare close");
+                for (reply, payload) in answer(tag, &body) {
+                    proto::write_frame(&mut stream, reply, &payload).expect("reply");
+                }
+                firsts.push((tag, body));
+            }
+            firsts
+        })
+    }
+
+    fn json<T: serde::Serialize>(value: &T) -> Vec<u8> {
+        serde_json::to_vec(value).expect("json")
+    }
+
+    /// The person at the terminal reads these words, so they are the whole
+    /// of what is checked: the version each side speaks, that running
+    /// terminals are safe, and the process to end.
+    #[test]
+    fn a_daemon_of_another_version_is_named_in_plain_words_with_the_process_to_end() {
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        let link = test_support::starting(dir.path(), bounds, PathBuf::from("/nonexistent"));
+        let daemon = stand_in(&link, 1, |tag, _| {
+            assert_eq!(tag, Tag::Hello);
+            let theirs = hylla_sessions::proto::Mismatch {
+                protocol: hylla_sessions::PROTOCOL + 1,
+                pid: 4242,
+            };
+            vec![(Tag::Mismatch, json(&theirs))]
+        });
+        let err = link.list().expect_err("another version");
+        daemon.join().expect("the stand-in");
+        let ours = hylla_sessions::PROTOCOL;
+        assert_eq!(
+            err,
+            format!(
+                "Hylla's terminal service is from another version of Hylla (it speaks version \
+                 {}, this app speaks {ours}), so new terminals cannot open. Terminals already \
+                 running in it keep running. To use this version, quit Hylla and end process \
+                 4242; its terminals end with it.",
+                ours + 1
+            )
+        );
+    }
+
+    fn identity_of(exe: &Path, can_hand_over: bool) -> hylla_sessions::Identity {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(exe).expect("stat");
+        hylla_sessions::Identity {
+            protocol: hylla_sessions::PROTOCOL,
+            pid: 4242,
+            exe: Some(exe.display().to_string()),
+            exe_dev: Some(meta.dev()),
+            exe_ino: Some(meta.ino()),
+            can_hand_over,
+        }
+    }
+
+    /// An update replaces the program at the same path with a new file: only
+    /// that is a reason to move. The same file, another program, or a daemon
+    /// that cannot move are left as they are.
+    #[test]
+    fn only_a_daemon_from_an_older_build_of_this_same_program_is_moved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("Hylla");
+        std::fs::write(&exe, "old").expect("write");
+        let old = identity_of(&exe, true);
+        assert!(!needs_handover(&old, &exe), "the same file");
+        // What an update does: a new file where the old one was.
+        std::fs::remove_file(&exe).expect("remove");
+        std::fs::write(&exe, "new").expect("write");
+        assert!(needs_handover(&old, &exe), "a newer build at the same path");
+        assert!(
+            !needs_handover(
+                &hylla_sessions::Identity {
+                    can_hand_over: false,
+                    ..old.clone()
+                },
+                &exe
+            ),
+            "a daemon that cannot move"
+        );
+        let other = dir.path().join("Other");
+        std::fs::write(&other, "x").expect("write");
+        assert!(!needs_handover(&old, &other), "another program");
+    }
+
+    /// A launch after an update asks the running daemon to move to this
+    /// build, with the declared bounds and no compiled one; when it cannot,
+    /// the person is told once, in plain words, and the old daemon is kept.
+    #[test]
+    fn a_launch_after_an_update_asks_to_move_with_the_declared_bounds_and_says_why_it_could_not() {
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let exe = dir.path().join("Hylla");
+        std::fs::write(&exe, "old build").expect("write");
+        let old = identity_of(&exe, true);
+        std::fs::remove_file(&exe).expect("remove");
+        std::fs::write(&exe, "new build").expect("write");
+        let bounds = TerminalSessionBounds {
+            handover_timeout_ms: ms(7123),
+            client_write_timeout_ms: ms(4111),
+            open_timeout_ms: ms(4222),
+            input_timeout_ms: ms(4333),
+            ..hylla_settings::shipped_terminal_sessions().expect("the shipped bounds")
+        };
+        let link = test_support::starting(dir.path(), bounds, exe.clone());
+        let daemon = stand_in(&link, 6, move |tag, _| match tag {
+            Tag::Hello => vec![(Tag::Listing, json(&Vec::<Listed>::new()))],
+            Tag::Identify => vec![(Tag::Identity, json(&old))],
+            Tag::Handover => {
+                let result = hylla_sessions::HandoverResult {
+                    new_pid: None,
+                    failed: Some("the new service exited (exit status: 3).".into()),
+                };
+                vec![(Tag::HandoverResult, json(&result))]
+            }
+            other => panic!("the stand-in got {other:?}"),
+        });
+        link.list().expect("the old daemon still serves");
+        link.list().expect("and is asked only once");
+        let firsts = daemon.join().expect("the stand-in");
+        let tags: Vec<Tag> = firsts.iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            tags,
+            [
+                Tag::Hello,
+                Tag::Identify,
+                Tag::Handover,
+                Tag::Hello,
+                Tag::Hello,
+                Tag::Hello
+            ],
+            "check, identify, move, then the listing; the second call only checks and lists"
+        );
+        let asked: hylla_sessions::Handover =
+            serde_json::from_slice(&firsts[2].1).expect("the request");
+        assert_eq!(
+            asked,
+            hylla_sessions::Handover {
+                exe: exe.display().to_string(),
+                timeout_ms: 7123,
+                client_write_timeout_ms: Some(4111),
+                open_timeout_ms: Some(4222),
+                input_timeout_ms: Some(4333),
+            }
+        );
+        assert_eq!(
+            link.take_notice().as_deref(),
+            Some(
+                "Your terminals keep running on the older terminal service until they close. It \
+                 could not move to this version: the new service exited (exit status: 3)."
+            )
+        );
+        assert_eq!(link.take_notice(), None, "said once");
+    }
+
+    #[test]
+    fn a_name_carries_its_owner_and_id_and_reads_back() {
+        for (owner, named, id) in [
+            (Owner::Desktop, Named::Desktop, 7),
+            (Owner::Remote(PhoneKey([3; 32])), Named::Phone, 42),
+        ] {
+            assert_eq!(parse_name(&session_name(owner, id)), Some((named, id)));
+        }
+        for foreign in ["desktop-", "desktop-x", "phone--1", "s", "desktop-7-extra"] {
+            assert_eq!(parse_name(foreign), None, "{foreign}");
+        }
+    }
+
+    #[test]
+    fn a_relative_program_resolves_on_the_commands_own_path() {
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.arg("-c");
+        cmd.arg("true");
+        cmd.env("PATH", "/bin:/usr/bin");
+        cmd.env("MARK", "m1");
+        let dir = tempfile::tempdir().expect("tempdir");
+        cmd.cwd(dir.path());
+        let open = open_request("desktop-1".into(), &cmd, 90, 30, 1 << 16).expect("request");
+        assert!(Path::new(&open.argv[0]).is_absolute(), "{:?}", open.argv);
+        assert_eq!(&open.argv[1..], ["-c", "true"]);
+        assert_eq!(open.cwd.as_deref(), dir.path().to_str());
+        assert!(open.env.contains(&("MARK".into(), "m1".into())));
+        assert_eq!((open.cols, open.rows, open.ring_bytes), (90, 30, 1 << 16));
+    }
+
+    #[test]
+    fn a_missing_directory_starts_the_shell_at_home_as_portable_pty_does() {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.cwd("/no/such/directory/anywhere");
+        let open = open_request("desktop-1".into(), &cmd, 80, 24, 1 << 16).expect("request");
+        assert_eq!(
+            open.cwd.map(PathBuf::from),
+            dirs::home_dir(),
+            "a missing cwd falls back to home"
+        );
+    }
+}

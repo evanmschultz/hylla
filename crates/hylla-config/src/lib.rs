@@ -33,6 +33,7 @@ pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod sessions_env;
 pub mod skip_list;
 pub mod split_size;
 pub mod storage_write;
@@ -777,7 +778,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 17] = [
+    const ENV_CALLS: [&str; 20] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -795,6 +796,9 @@ mod env_lock_scan_tests {
         "resolve_log_directive(",
         "resolve_secret_from_env(",
         "real_data_dir_trigger(",
+        "llvm_profile_file(",
+        "sessions_test_faults(",
+        "sessions_test_fault(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

@@ -69,7 +69,11 @@ export function DesktopSessions({ device, onAttach }: Props) {
               <button
                 type="button"
                 onClick={() =>
-                  onAttach({ ...desktopSession(device), sessionId: s.id })
+                  onAttach({
+                    ...desktopSession(device),
+                    sessionId: s.id,
+                    shellPid: s.shell_pid,
+                  })
                 }
                 className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-foreground/[0.06]"
               >

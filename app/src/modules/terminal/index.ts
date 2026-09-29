@@ -1,4 +1,8 @@
 export {
+  type FinishedCommand,
+  onCommandFinished,
+} from "./lib/commandClock";
+export {
   findLeafCwd,
   hasLeaf,
   isLeaf,
@@ -14,7 +18,10 @@ export {
   leafHasForegroundProcess,
   leafIdForPty,
   navigateFocusedBlocks,
+  probeOwnTerminals,
+  ptyIdForLeaf,
   respawnSession,
+  subscribePtyGone,
   whenSessionReady,
   writeToSession,
 } from "./lib/useTerminalSession";

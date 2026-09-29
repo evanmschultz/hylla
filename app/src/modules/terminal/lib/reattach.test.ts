@@ -68,8 +68,10 @@ describe("a reload's shells", () => {
       }),
       tab(7, { kind: "leaf", id: 8, pty: 5 }),
     ];
-    const { tabs: out, claims } = claimLiveShells(tabs, new Set([5]));
+    const { tabs: out, claims, gone } = claimLiveShells(tabs, new Set([5]));
     expect([...claims]).toEqual([[3, 5]]);
+    // 6 is gone; 8 lost only a duplicate claim on a shell that lives on.
+    expect(gone).toEqual([4]);
     expect(out.flatMap((t) => leaves((t as TerminalTab).paneTree))).toEqual([
       { id: 3, pty: 5 },
       { id: 4, pty: undefined },
@@ -78,11 +80,12 @@ describe("a reload's shells", () => {
   });
 
   it("after a relaunch nothing is live, so no saved binding survives", () => {
-    const { tabs, claims } = claimLiveShells(
+    const { tabs, claims, gone } = claimLiveShells(
       [tab(1, { kind: "leaf", id: 3, pty: 1 })],
       new Set(),
     );
     expect(claims.size).toBe(0);
+    expect(gone).toEqual([3]);
     expect(leaves((tabs[0] as TerminalTab).paneTree)).toEqual([
       { id: 3, pty: undefined },
     ]);

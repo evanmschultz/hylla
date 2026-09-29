@@ -63,7 +63,8 @@ pub struct WorkbenchLayout {
     pub active: WorkbenchActive,
     /// Main-area views folded to their edge. Always a subset of `regions.main`.
     pub minimized: Vec<String>,
-    /// Sidebar widths in px and main-view widths in percent, by name.
+    /// Sizes the user chose, by name: sidebar widths in px, and panel and box
+    /// sizes in px under the app's own keys. Keys are open strings, as view ids are.
     pub sizes: BTreeMap<String, f64>,
 }
 

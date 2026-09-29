@@ -300,6 +300,27 @@ pub enum FeError {
         "vector mode needs a content-embedding declaration; this host has none, so the query cannot be embedded"
     )]
     VectorModeUndeclaredEmbedding,
+    /// Vector retrieval over an artifact whose latest ingest was
+    /// structural-only (DL-320 item 4). It holds no embeddings, so an empty
+    /// answer would read as "nothing matches" when nothing COULD match.
+    #[error(
+        "`{artifact}` was ingested structural-only: it has no embeddings, so vector search cannot answer. Use keyword search, or ingest it again with embeddings."
+    )]
+    StructuralOnlyArtifact {
+        /// The artifact@branch that was asked.
+        artifact: String,
+    },
+    /// Vector retrieval over the whole corpus while it holds structural-only
+    /// artifacts (DL-320 item 4). Answering from the embedded ones alone would
+    /// leave these out with no sign; the caller scopes the search instead.
+    #[error(
+        "vector search over the whole corpus cannot reach {}: ingested structural-only, so no embeddings. Scope the search to one artifact, use keyword search, or ingest them again with embeddings.",
+        artifacts.join(", ")
+    )]
+    StructuralOnlyInCorpus {
+        /// Every structural-only artifact@branch in the corpus.
+        artifacts: Vec<String>,
+    },
     /// Embedding the query text failed; branch on the wrapped variant.
     #[error(transparent)]
     QueryEmbedding(#[from] hylla_llm::LlmError),

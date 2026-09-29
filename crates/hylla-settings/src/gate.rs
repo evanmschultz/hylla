@@ -18,7 +18,7 @@
 use libsql::{Row, Value};
 use serde_json::Value as Json;
 
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -212,11 +212,12 @@ impl SettingsDb {
             answer_text,
             Value::Text(settled_event.to_string()),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "UPDATE workflow_gates SET status = ?3, answer = ?4, settled_event = ?5 \
-                     WHERE run_id = ?1 AND step_key = ?2 AND status = 'waiting'",
+                     WHERE run_id = ?1 AND step_key = ?2 AND status = 'waiting' \
+                     RETURNING run_id",
                     params.clone(),
                 )
             },

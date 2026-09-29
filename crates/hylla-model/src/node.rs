@@ -418,6 +418,13 @@ pub struct NodeCore {
     /// without parsing its kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_label: Option<SplitLabel>,
+    /// `true` when a declared structural-only ingest wrote this node (DL-320
+    /// item 4, DL-328): its content has NO embedding, so vector search cannot
+    /// reach it, and ingest wrote NO summary for it. `false` for every node an
+    /// embedding ingest wrote. A reader must never treat a labelled node as
+    /// searchable by meaning.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub structural_only: bool,
 }
 
 /// The label a size-cut node carries (DL-386 item 2): which splitter cut it,
@@ -506,6 +513,7 @@ impl Default for NodeCore {
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         }
     }
 }
@@ -743,6 +751,7 @@ mod tests {
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         }
     }
 
@@ -1195,9 +1204,29 @@ mod tests {
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
+            structural_only: false,
         };
         assert_eq!(spread, full, "spread must equal the exhaustive literal");
         assert!(spread.validate().is_ok(), "the spread-built node is valid");
+    }
+
+    /// The structural-only label (DL-320 item 4) is on the wire when set and
+    /// absent otherwise, so JSON written before the field existed still reads
+    /// as an unlabelled node and an embedded node's JSON does not change.
+    #[test]
+    fn structural_only_label_serializes_only_when_set() {
+        let plain = node_core();
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("structural_only"), "{json}");
+        assert_eq!(serde_json::from_str::<NodeCore>(&json).unwrap(), plain);
+
+        let labelled = NodeCore {
+            structural_only: true,
+            ..node_core()
+        };
+        let json = serde_json::to_string(&labelled).unwrap();
+        assert!(json.contains("\"structural_only\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<NodeCore>(&json).unwrap(), labelled);
     }
 
     // --- AF8 id↔scope coherence (D2) ---------------------------------------

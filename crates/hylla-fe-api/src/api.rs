@@ -165,7 +165,9 @@ impl IntoResponse for FeError {
             // 500 that sends an operator to file a bug about their own input.
             FeError::VectorModeUnsupported { .. }
             | FeError::ZeroBound { .. }
-            | FeError::VectorModeUndeclaredEmbedding => StatusCode::BAD_REQUEST,
+            | FeError::VectorModeUndeclaredEmbedding
+            | FeError::StructuralOnlyArtifact { .. }
+            | FeError::StructuralOnlyInCorpus { .. } => StatusCode::BAD_REQUEST,
             // Retained checkpoint this build cannot read: the REQUEST is
             // well-formed and the server is healthy, so neither 400 nor 500
             // names the fix. The conflict is with the artifact's persisted
@@ -1140,6 +1142,34 @@ impl LiveFeApi {
             return Err(FeError::VectorModeUnsupported { refusal });
         }
         let k = std::num::NonZeroU32::new(mode.k).ok_or(FeError::ZeroBound { field: "mode.k" })?;
+        // An artifact with no metadata row has had no ingest that could have
+        // labelled it, so it passes.
+        match &q.scope {
+            Some(Scope::Artifact(artifact)) => match self.storage.get_artifact(artifact).await {
+                Ok(meta) if meta.structural_only => {
+                    return Err(FeError::StructuralOnlyArtifact {
+                        artifact: artifact.to_string(),
+                    });
+                }
+                Ok(_) | Err(StorageError::ArtifactNotFound(_)) => {}
+                Err(other) => return Err(other.into()),
+            },
+            // The whole corpus: answering from the embedded artifacts alone
+            // would leave every labelled one out with no sign of it.
+            None | Some(Scope::Corpus) => {
+                let artifacts: Vec<String> = self
+                    .storage
+                    .list_artifacts()
+                    .await?
+                    .into_iter()
+                    .filter(|(_, meta)| meta.structural_only)
+                    .map(|(artifact, _)| artifact.to_string())
+                    .collect();
+                if !artifacts.is_empty() {
+                    return Err(FeError::StructuralOnlyInCorpus { artifacts });
+                }
+            }
+        }
         let runtime = match &self.content_embedding {
             ContentEmbedding::Resolved(runtime) => runtime,
             ContentEmbedding::NotDeclared => return Err(FeError::VectorModeUndeclaredEmbedding),
@@ -1968,6 +1998,7 @@ mod tests {
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -2008,6 +2039,7 @@ mod tests {
                     display_name: "fixture".to_string(),
                     latest_version: Snapshot::new(1),
                     split_label: None,
+                    structural_only: false,
                 },
             )
             .await
@@ -5451,6 +5483,178 @@ mod tests {
             "the refuted node is demoted by rank and still served"
         );
         assert!(page.items[1].score < page.items[0].score);
+    }
+
+    /// DL-320 item 4: vector mode over an artifact labelled structural-only
+    /// refuses as a 400 naming it, instead of answering empty as if nothing
+    /// matched. The control is the SAME artifact answering before the label,
+    /// and keyword search still serving it after.
+    #[tokio::test]
+    async fn vector_mode_refuses_an_artifact_ingested_structural_only() {
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/fe-vector-structural", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "labelled", 1);
+        node.core.content = Some("labelled body".into());
+        storage
+            .apply(make_changeset(scope.clone(), vec![node.clone()]))
+            .await
+            .expect("seed node");
+        hylla_search::vector::apply_embedding_outcomes(
+            storage.as_ref(),
+            &scope,
+            vec![hylla_storage::EmbeddingWrite {
+                node_id: node.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: node.version.version_start,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                    hylla_ingest::testing::expected_vector(),
+                ),
+            }],
+        )
+        .await
+        .expect("seed embedding");
+        let vector = || SearchRequest {
+            query: "labelled".to_string(),
+            scope: Some(scope.clone()),
+            mode: Some(VectorMode { k: 4 }),
+            ..Default::default()
+        };
+        let control = api.search(vector()).await.expect("unlabelled answers");
+        assert!(!control.items.is_empty(), "control: vectors answered");
+
+        storage
+            .upsert_artifact(
+                &artifact,
+                &hylla_storage::ArtifactMeta {
+                    display_name: "structural".into(),
+                    latest_version: Snapshot::new(1),
+                    split_label: None,
+                    structural_only: true,
+                },
+            )
+            .await
+            .expect("label the artifact");
+        let err = api
+            .search(vector())
+            .await
+            .expect_err("a structural-only artifact must refuse vector mode");
+        assert!(
+            matches!(&err, FeError::StructuralOnlyArtifact { artifact: named } if *named == artifact.to_string()),
+            "{err:?}"
+        );
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+
+        let keyword = api
+            .search(SearchRequest {
+                query: "labelled".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("keyword search serves a structural-only artifact");
+        assert!(!keyword.items.is_empty(), "keyword found nothing");
+    }
+
+    /// DL-320 item 4, NO SILENT CAPS: an UNSCOPED vector search over a corpus
+    /// holding a structural-only artifact would answer from the embedded ones
+    /// and silently leave that artifact out. It refuses instead, naming only
+    /// the labelled artifact. The control is the same unscoped request
+    /// answering before the label lands.
+    #[tokio::test]
+    async fn unscoped_vector_mode_refuses_a_corpus_holding_a_structural_only_artifact() {
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let embedded =
+            ArtifactRef::new("github.com/hylla-io/fe-unscoped-embedded", "main").unwrap();
+        let structural =
+            ArtifactRef::new("github.com/hylla-io/fe-unscoped-structural", "main").unwrap();
+        for artifact in [&embedded, &structural] {
+            let scope = Scope::Artifact(artifact.clone());
+            let mut node = make_node(artifact, "labelled", 1);
+            node.core.content = Some("labelled body".into());
+            storage
+                .apply(make_changeset(scope.clone(), vec![node.clone()]))
+                .await
+                .expect("seed node");
+            storage
+                .upsert_artifact(
+                    artifact,
+                    &hylla_storage::ArtifactMeta {
+                        display_name: "fixture".into(),
+                        latest_version: Snapshot::new(1),
+                        split_label: None,
+                        structural_only: false,
+                    },
+                )
+                .await
+                .expect("artifact metadata");
+        }
+        let embedded_scope = Scope::Artifact(embedded.clone());
+        let mut node = make_node(&embedded, "labelled", 1);
+        node.core.content = Some("labelled body".into());
+        hylla_search::vector::apply_embedding_outcomes(
+            storage.as_ref(),
+            &embedded_scope,
+            vec![hylla_storage::EmbeddingWrite {
+                node_id: node.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: node.version.version_start,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                    hylla_ingest::testing::expected_vector(),
+                ),
+            }],
+        )
+        .await
+        .expect("seed embedding");
+        let unscoped = |scope: Option<Scope>| SearchRequest {
+            query: "labelled".to_string(),
+            scope,
+            mode: Some(VectorMode { k: 4 }),
+            ..Default::default()
+        };
+        let control = api
+            .search(unscoped(None))
+            .await
+            .expect("an unlabelled corpus answers");
+        assert!(!control.items.is_empty(), "control: vectors answered");
+
+        storage
+            .upsert_artifact(
+                &structural,
+                &hylla_storage::ArtifactMeta {
+                    display_name: "structural".into(),
+                    latest_version: Snapshot::new(1),
+                    split_label: None,
+                    structural_only: true,
+                },
+            )
+            .await
+            .expect("label the artifact");
+        for scope in [None, Some(Scope::Corpus)] {
+            let err = api
+                .search(unscoped(scope.clone()))
+                .await
+                .expect_err("a corpus holding a structural-only artifact must refuse");
+            assert!(
+                matches!(&err, FeError::StructuralOnlyInCorpus { artifacts } if *artifacts == vec![structural.to_string()]),
+                "{scope:?}: {err:?}"
+            );
+            assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+        }
+        let scoped = api
+            .search(unscoped(Some(embedded_scope)))
+            .await
+            .expect("the embedded artifact still answers when scoped");
+        assert!(!scoped.items.is_empty(), "scoped search found nothing");
     }
 
     /// Vector mode with NO declared embedding route refuses LOUDLY. The keyword

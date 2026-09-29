@@ -24,10 +24,6 @@ use crate::cursor::ResumeKey;
 /// the page is `complete` (not truncated, no cursor) — this is what tells a
 /// caller "you have seen everything" as opposed to "call back with this
 /// cursor for more".
-///
-/// `resume_key` is a closure rather than a fixed field accessor because the
-/// resume shape differs between nodes (`node_id` alone) and edges (the
-/// composite `(from_id, to_id, kind)` identity) — see [`ResumeKey`].
 pub(crate) fn build_page<T>(
     mut items: Vec<T>,
     limit: NonZeroU32,
@@ -49,14 +45,20 @@ pub(crate) fn build_page<T>(
 
 #[cfg(test)]
 mod tests {
+    use libsql::Value;
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::cursor::ResumeKind;
+
+    fn key(raw: impl ToString) -> ResumeKey {
+        ResumeKey::new(ResumeKind::Node, vec![Value::Text(raw.to_string())]).expect("key")
+    }
 
     #[test]
     fn exact_fit_batch_is_complete_not_truncated() {
         let limit = NonZeroU32::new(3).unwrap();
-        let page = build_page(vec![1, 2, 3], limit, |n| ResumeKey::Node(n.to_string()));
+        let page = build_page(vec![1, 2, 3], limit, |n| key(n));
         assert_eq!(page.items, vec![1, 2, 3]);
         assert!(!page.truncated);
         assert_eq!(page.next_cursor, None);
@@ -65,7 +67,7 @@ mod tests {
     #[test]
     fn under_limit_batch_is_complete() {
         let limit = NonZeroU32::new(5).unwrap();
-        let page = build_page(vec![1, 2], limit, |n| ResumeKey::Node(n.to_string()));
+        let page = build_page(vec![1, 2], limit, |n| key(n));
         assert_eq!(page.items, vec![1, 2]);
         assert!(!page.truncated);
     }
@@ -73,7 +75,7 @@ mod tests {
     #[test]
     fn over_limit_batch_drops_the_extra_row_and_reports_truncated() {
         let limit = NonZeroU32::new(2).unwrap();
-        let page = build_page(vec![1, 2, 3], limit, |n| ResumeKey::Node(n.to_string()));
+        let page = build_page(vec![1, 2, 3], limit, |n| key(n));
         assert_eq!(page.items, vec![1, 2]);
         assert!(page.truncated);
         assert!(page.next_cursor.is_some());
@@ -82,10 +84,7 @@ mod tests {
     #[test]
     fn truncated_cursor_is_derived_from_the_last_kept_item() {
         let limit = NonZeroU32::new(2).unwrap();
-        let page = build_page(vec!["a", "b", "c"], limit, |s| {
-            ResumeKey::Node((*s).to_string())
-        });
-        let expected = ResumeKey::Node("b".to_string()).into_cursor();
-        assert_eq!(page.next_cursor, Some(expected));
+        let page = build_page(vec!["a", "b", "c"], limit, |s| key(s));
+        assert_eq!(page.next_cursor, Some(key("b").into_cursor()));
     }
 }

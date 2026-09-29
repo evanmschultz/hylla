@@ -17,6 +17,10 @@ REFUSES rather than guesses:
   · main holding uncommitted changes to any path the lane also touches, which
     is the merge-abort case
   · a commit subject that is not a conventional one-liner under 72 chars
+  · on either path, a lane whose lock names a LIVE pid that is not this process
+    or one of its ancestors: that lane is another session's work in progress.
+    A lock naming a dead pid is stale and is lifted; the owner landing its own
+    lane is the owner acting
 
 Never passes --no-verify: the hooks are the point. The landing commit alone sets
 GRAPHIFY_SKIP_HOOK=1: that hook rebuilds a graph of a lane about to be deleted,
@@ -44,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
 import reap as reaptool  # noqa: E402  (`reap` is this module's own verb)
 import lanetest  # noqa: E402
+import worktrees  # noqa: E402
 
 REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
 LANES = REPO.parent / "lanes"
@@ -148,11 +153,58 @@ def self_declared_scratch(lane: Path, paths: set[str]) -> set[str]:
     return found
 
 
+def lock_reason(lane: Path) -> str | None:
+    """The reason git's lock on `lane` carries ('' for a bare lock); None when it is not locked or
+    not registered. A listing that fails is a refusal: it cannot say whose lane this is."""
+    done = run(["git", "worktree", "list", "--porcelain"], REPO)
+    if done.returncode != 0:
+        raise Refusal(f"git worktree list failed (exit {done.returncode}): "
+                      f"{(done.stderr or done.stdout).strip()}; cannot tell whose lane this is")
+    real = os.path.realpath(lane)
+    for block in done.stdout.split("\n\n"):
+        fields = dict(line.partition(" ")[::2] for line in block.splitlines() if line)
+        if fields.get("worktree") and os.path.realpath(fields["worktree"]) == real:
+            return fields.get("locked")
+    return None
+
+
+def _ancestry() -> set[int]:
+    """This process and every process above it."""
+    pids, pid = set(), os.getpid()
+    while pid > 1 and pid not in pids:
+        pids.add(pid)
+        parent = run(["ps", "-o", "ppid=", "-p", str(pid)], Path("/")).stdout.strip()
+        if not parent.isdigit():
+            break
+        pid = int(parent)
+    return pids
+
+
+def owner_refusal(lane: Path) -> str | None:
+    """Why `lane` is another live session's, or None.
+
+    The lock's pid is the Claude session that minted the lane (`lanes.py new`), so the session
+    landing its own lane finds that pid among its ancestors and proceeds. A lock with no pid is
+    not this tooling's claim, and is left to `remove_worktree` as before.
+    """
+    reason = lock_reason(lane)
+    m = worktrees._PID.search(reason or "")
+    if not m:
+        return None
+    pid = int(m.group(1))
+    if pid in _ancestry() or not _alive(pid):
+        return None
+    return (f"lane is locked by live pid {pid} ({reason}): its owner is still running; land it "
+            "from that session, or once that process has ended")
+
+
 def readiness(lane_name: str) -> tuple[list[str], set[str]]:
     lane = LANES / f"{PREFIX}{lane_name}"
     problems: list[str] = []
     if not (lane / ".git").exists():
         return [f"no worktree at {lane}"], set()
+    if owned := owner_refusal(lane):
+        problems.append(owned)
 
     lane_paths = changed_paths(lane)
     if not lane_paths:
@@ -265,6 +317,10 @@ def remove_worktree(lane: Path) -> int:
     holds nothing but regenerated output, refuse when it holds anything else.
     """
     step = "reap worktree"
+    # Asked again here, at the unlock: an owner can have taken the lane since the caller checked.
+    if owned := owner_refusal(lane):
+        print(f"FAILED at {step}: {owned}", file=sys.stderr)
+        return 1
     # `lanes.py new` locks every lane so `recover` can read its owner, and a single --force does
     # not remove a locked worktree. An unlock that fails (lane not locked, already deregistered)
     # changes nothing; the remove below is what decides.
@@ -416,6 +472,8 @@ def _main(args, lane_dir: Path, branch_name: str) -> int:
         # regenerated output.
         if os.path.lexists(lane_dir / ".git") and changed_paths(lane_dir):
             refusals.append("lane holds uncommitted work; land it instead of reaping it")
+        if owned := owner_refusal(lane_dir):
+            refusals.append(owned)
         exists = run(["git", "branch", "--list", branch_name], REPO).stdout.strip()
         merged = run(["git", "branch", "--merged", "main", "--list", branch_name], REPO)
         # A branch that is GONE was already reaped; what is left is the

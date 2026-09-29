@@ -26,6 +26,16 @@ export type Reattached = {
   replayed: Replayed;
   /** Nonzero: `onData`'s first message is the replay, this long. */
   replayBytes: number;
+  /**
+   * The exit code of a shell that ended while no window held it, such as
+   * while Hylla was closed. Its screen still comes back; no exit is sent.
+   */
+  exited: number | null;
+  /**
+   * Plain words for a shell lost without an exit, such as when the terminal
+   * service stopped. Shown in place of an exit code.
+   */
+  lost: string | null;
 };
 
 /** What `pty_reattach` answers. */

@@ -131,11 +131,11 @@ async fn fresh_settings_db_ships_the_default_process_as_editable_definitions() {
     assert!(gate.timeout_ms.is_some_and(|t| t > 0));
     assert_eq!(gate.on_expiry, Some(GateExpiry::Fail));
 
-    // Every prompt key the default, judge and fusion reference resolves.
+    // Every prompt key the default and each shipped composite reference resolves.
     let mut keys = BTreeSet::new();
     agent_keys(&def.graph, &mut keys);
     let lib = CompositeLibrary::shipped().expect("lib");
-    for name in ["judge", "fusion"] {
+    for name in ["judge", "fusion", "bage-fusion"] {
         agent_keys(&lib.get(name).expect("shipped composite").body, &mut keys);
     }
     assert!(keys.contains(&PromptKey::new("workflow", "judge", "score")));

@@ -281,6 +281,37 @@ describe("rpc client", () => {
     expect(order).toEqual(["channel", "close-listener", "channel"]);
   });
 
+  // A call the link dropped under may have reached the desktop and done its
+  // work; one refused before it left certainly did not. A caller showing
+  // "not sent" needs the difference, or it invites doing the work twice.
+  it("tells a call that never left from one the link dropped under", async () => {
+    const client = createRpcClient(socket);
+    const inFlight = client
+      .invoke("hylla_card_answer")
+      .catch((e: unknown) => e);
+    socket.hangUp();
+    const late = client.invoke("hylla_card_answer").catch((e: unknown) => e);
+
+    const throwing = new FakeSocket();
+    throwing.send = () => {
+      throw new Error("socket is closing");
+    };
+    const refused = createRpcClient(throwing)
+      .invoke("hylla_card_answer")
+      .catch((e: unknown) => e);
+
+    expect(
+      [await inFlight, await late, await refused].map((e) => [
+        (e as RemoteError).kind,
+        (e as RemoteError).unsent,
+      ]),
+    ).toEqual([
+      ["disconnected", false],
+      ["disconnected", true],
+      ["disconnected", true],
+    ]);
+  });
+
   it("close() rejects in-flight calls typed and closes the socket", async () => {
     const client = createRpcClient(socket);
     const pending = client.invoke("get_launch_dir").catch((e: unknown) => e);

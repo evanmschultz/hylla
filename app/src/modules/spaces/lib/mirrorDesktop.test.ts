@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
-import { mirrorDesktopSession, newestDesktopSession } from "./mirrorDesktop";
+import {
+  type DesktopTab,
+  goneDesktopTabs,
+  newestDesktopSession,
+  syncDesktopTabs,
+} from "./mirrorDesktop";
 
 function session(id: number): DesktopSessionInfo {
   return { id, cols: 80, rows: 24, shell_pid: 100 + id };
@@ -14,25 +19,16 @@ describe("mirroring the desktop on launch", () => {
     expect(newestDesktopSession([])).toBe(null);
   });
 
-  it("attaches the newest desktop session when the phone mirrors none", async () => {
+  it("leaves a phone that already mirrors a live session alone", async () => {
     const attach = vi.fn();
-    const id = await mirrorDesktopSession({
-      list: () => Promise.resolve([session(2), session(5)]),
-      mirrors: () => false,
+    const drop = vi.fn();
+    const id = await syncDesktopTabs({
+      list: () => Promise.resolve([session(5)]),
+      tabs: () => [tab(1, 5, 105)],
       attach,
+      drop,
     });
-    expect([id, attach.mock.calls]).toEqual([5, [[5]]]);
-  });
-
-  it("leaves a phone that already mirrors a session alone", async () => {
-    const attach = vi.fn();
-    const list = vi.fn(() => Promise.resolve([session(5)]));
-    const id = await mirrorDesktopSession({
-      list,
-      mirrors: () => true,
-      attach,
-    });
-    expect([id, attach.mock.calls.length, list.mock.calls.length]).toEqual([
+    expect([id, attach.mock.calls.length, drop.mock.calls.length]).toEqual([
       null,
       0,
       0,
@@ -41,25 +37,106 @@ describe("mirroring the desktop on launch", () => {
 
   it("opens no tab when the desktop has no session to mirror", async () => {
     const attach = vi.fn();
-    const id = await mirrorDesktopSession({
+    const id = await syncDesktopTabs({
       list: () => Promise.resolve([]),
-      mirrors: () => false,
+      tabs: () => [],
       attach,
+      drop: vi.fn(),
     });
     expect([id, attach.mock.calls.length]).toEqual([null, 0]);
   });
 
   it("does not attach twice when a tab mirrored one while the list was in flight", async () => {
     const attach = vi.fn();
-    let mirrored = false;
-    const id = await mirrorDesktopSession({
+    let tabs: DesktopTab[] = [];
+    const id = await syncDesktopTabs({
       list: () => {
-        mirrored = true;
+        tabs = [tab(1, 5, 105)];
         return Promise.resolve([session(5)]);
       },
-      mirrors: () => mirrored,
+      tabs: () => tabs,
       attach,
+      drop: vi.fn(),
     });
     expect([id, attach.mock.calls.length]).toEqual([null, 0]);
+  });
+});
+
+function tab(tabId: number, sessionId: number, shellPid?: number): DesktopTab {
+  return { tabId, sessionId, shellPid, name: `desktop ${sessionId}` };
+}
+
+describe("desktop tabs the desktop no longer has", () => {
+  it("a tab whose session the desktop does not list is gone", () => {
+    expect(
+      goneDesktopTabs([tab(1, 1, 101), tab(2, 2, 102)], [session(1)]),
+    ).toEqual([tab(2, 2, 102)]);
+  });
+
+  /** The desktop restarts its ids at 1, so the same number is another shell. */
+  it("a tab whose number now belongs to another shell is gone", () => {
+    expect(
+      goneDesktopTabs([tab(1, 1, 999)], [session(1)]).map((t) => t.tabId),
+    ).toEqual([1]);
+  });
+
+  it("a tab saved before the shell was recorded is judged by its number", () => {
+    expect(goneDesktopTabs([tab(1, 1)], [session(1)])).toEqual([]);
+  });
+
+  it("drops the dead tabs, saying so, and keeps the live one", async () => {
+    const drop = vi.fn();
+    const attach = vi.fn();
+    const out = await syncDesktopTabs({
+      list: () => Promise.resolve([session(1)]),
+      tabs: () => [tab(1, 1, 101), tab(2, 2, 102)],
+      attach,
+      drop,
+    });
+    expect({
+      dropped: drop.mock.calls.map(([t]) => t.tabId),
+      attached: attach.mock.calls.length,
+      out,
+    }).toEqual({ dropped: [2], attached: 0, out: null });
+  });
+
+  it("with every tab dead, mirrors the newest session before dropping them", async () => {
+    const order: string[] = [];
+    const out = await syncDesktopTabs({
+      list: () => Promise.resolve([session(1), session(3)]),
+      tabs: () => [tab(7, 2, 102)],
+      attach: (s) => order.push(`attach ${s.id} pid ${s.shell_pid}`),
+      drop: (t) => order.push(`drop ${t.tabId}`),
+    });
+    expect({ order, out }).toEqual({
+      order: ["attach 3 pid 103", "drop 7"],
+      out: 3,
+    });
+  });
+
+  it("a phone with no desktop tab mirrors the newest, as on launch", async () => {
+    const attach = vi.fn();
+    const out = await syncDesktopTabs({
+      list: () => Promise.resolve([session(2), session(5)]),
+      tabs: () => [],
+      attach,
+      drop: vi.fn(),
+    });
+    expect([out, attach.mock.calls[0][0].id]).toEqual([5, 5]);
+  });
+
+  it("reads the tabs after the listing, not before it", async () => {
+    let tabs: DesktopTab[] = [];
+    const drop = vi.fn();
+    await syncDesktopTabs({
+      list: () => {
+        tabs = [tab(4, 4, 104)];
+        return Promise.resolve([session(1)]);
+      },
+      tabs: () => tabs,
+      attach: vi.fn(),
+      drop,
+    });
+    expect(drop.mock.calls.map(([t]) => t.tabId)).toEqual([4]);
   });
 });
