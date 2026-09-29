@@ -5,6 +5,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { loadNoticeBoard, openQuestion } from "@/modules/notices/open";
 import {
   CheckmarkCircle02Icon,
   Loading03Icon,
@@ -75,6 +76,8 @@ const NOTIF_LABEL: Record<AgentNotification["kind"], string> = {
   attention: "needs input",
   finished: "finished",
   error: "failed",
+  command: "finished",
+  question: "· board question",
 };
 
 const HOOK_AGENTS = ["claude", "codex", "gemini"] as const;
@@ -147,7 +150,7 @@ function NotificationRow({
       className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-accent"
     >
       <span className="flex w-4 shrink-0 items-center justify-center">
-        {n.kind === "finished" ? (
+        {n.kind === "finished" || n.kind === "command" ? (
           <HugeiconsIcon
             icon={CheckmarkCircle02Icon}
             size={15}
@@ -164,7 +167,7 @@ function NotificationRow({
         )}
       </span>
       <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-        {displayAgent(n.agent)}{" "}
+        {n.title ?? displayAgent(n.agent)}{" "}
         <span className="text-muted-foreground">{NOTIF_LABEL[n.kind]}</span>
       </span>
       <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
@@ -236,7 +239,10 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
 
   const activateNotification = (n: AgentNotification) => {
     if (n.source === "local") activateLocal();
-    else activate(n.tabId, n.leafId);
+    else if (n.questionId !== undefined) {
+      setOpen(false);
+      void openQuestion(n.questionId, loadNoticeBoard);
+    } else activate(n.tabId, n.leafId);
   };
 
   const empty = activeCount === 0 && notifications.length === 0;

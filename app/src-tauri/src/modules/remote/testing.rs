@@ -45,6 +45,13 @@ impl Served {
         drop(server);
         dir
     }
+
+    /// Stops the server as a settings save does before serving again.
+    pub(crate) fn stop_to_restart(self) -> tempfile::TempDir {
+        let Self { server, dir } = self;
+        server.stop_to_restart();
+        dir
+    }
 }
 
 impl Deref for Served {

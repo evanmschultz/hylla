@@ -19,7 +19,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, env_guard,
-    exact_pins, fmt_gate, foundation, prepush, test_doubles_guard, tree_leaks, workflow_drift,
+    exact_pins, fmt_gate, foundation, licences, prepush, test_doubles_guard, tree_leaks,
+    workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -449,6 +450,12 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             "python3",
             &["-B", ".claude/hooks/cargo_target_guard_test.py"],
         ),
+        // The hook that keeps API keys out of commands and process listings.
+        cmd(
+            root,
+            "python3",
+            &["-B", ".claude/hooks/secret_guard_test.py"],
+        ),
     ]
 }
 
@@ -513,6 +520,9 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 // for byte.
                 in_dir(cmd(root, bin.join("biome"), &["lint", "."]), app.clone()),
                 in_dir(cmd(root, bin.join("biome"), &["format", "."]), app),
+                // Here because this job is Always and has pnpm and node_modules: a lockfile bump
+                // that leaves the About page's licence lists behind fails the push.
+                task("licence lists current", licences::check),
             ]
         }
         // `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run
@@ -1391,6 +1401,24 @@ mod tests {
         );
     }
 
+    /// A licence list no gate checks drifts from the lockfiles on the first bump.
+    #[test]
+    fn frontend_static_checks_the_licence_lists_are_current() {
+        let steps = steps(job("frontend-static").unwrap(), &root());
+        let step = steps
+            .iter()
+            .find(|s| s.label == "licence lists current")
+            .expect("frontend-static has no licence lists step");
+        // A label is only a name; the step must run the check itself.
+        let Action::Task(f) = step.action else {
+            panic!("the licence lists step is not a task");
+        };
+        assert!(
+            std::ptr::fn_addr_eq(f, licences::check as fn(&Path) -> Result<()>),
+            "the licence lists step does not run licences::check"
+        );
+    }
+
     #[test]
     fn a_docs_only_change_selects_every_job_but_tauri_suites() {
         assert_eq!(
@@ -1460,6 +1488,7 @@ mod tests {
             ".claude/tools/targetgc_test.py",
             ".claude/tools/devices_test.py",
             ".claude/hooks/cargo_target_guard_test.py",
+            ".claude/hooks/secret_guard_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");

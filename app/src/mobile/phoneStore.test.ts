@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ALIVE_KEY, type LinkDeclaration, RETRY_KEYS } from "./reconnect";
+import {
+  ALIVE_KEY,
+  type LinkDeclaration,
+  RETRY_KEYS,
+  SETTING_WORDS,
+} from "./reconnect";
 
 const store = vi.hoisted(() => ({
   opened: [] as string[],
@@ -88,14 +93,16 @@ describe("the phone reads its own declaration", () => {
     const noAlive = await load();
     expect(noAlive.alive).toEqual({
       ok: false,
-      problem: `\`${ALIVE_KEY}\` is not set`,
+      problem: `${SETTING_WORDS[ALIVE_KEY]} is not set`,
     });
     expect(noAlive.retry.ok).toBe(true);
 
     store.values = shipped();
     delete store.values[RETRY_KEYS.attempts];
     const noRetry = await load();
-    expect(problemOf(noRetry.retry)).toContain(RETRY_KEYS.attempts);
+    expect(problemOf(noRetry.retry)).toContain(
+      SETTING_WORDS[RETRY_KEYS.attempts],
+    );
     expect(noRetry.alive.ok).toBe(true);
   });
 
@@ -104,7 +111,7 @@ describe("the phone reads its own declaration", () => {
       store.values = { ...shipped(), [ALIVE_KEY]: bad };
       const read = await load();
       expect(read.alive.ok, `${ALIVE_KEY}=${String(bad)}`).toBe(false);
-      expect(problemOf(read.alive)).toContain(ALIVE_KEY);
+      expect(problemOf(read.alive)).toContain(SETTING_WORDS[ALIVE_KEY]);
       expect(read.retry.ok).toBe(true);
     }
   });

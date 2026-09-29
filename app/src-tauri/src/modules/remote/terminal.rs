@@ -159,7 +159,8 @@ pub(super) async fn serve_authenticated(
         device_id,
         label,
     });
-    let sessions = match serde_json::to_vec(&remote_sessions()) {
+    let phone = revocation.phone();
+    let sessions = match serde_json::to_vec(&remote_sessions(phone)) {
         Ok(json) => json,
         Err(e) => {
             log::error!("remote: SESSIONS did not serialize: {e}");
@@ -175,8 +176,10 @@ pub(super) async fn serve_authenticated(
         Next::Closed => return socket.finish().await,
         Next::Gone => return,
     };
-    let Some(attach) = remote_attach(id) else {
-        log::debug!("remote: ATTACH to id={id} refused, not a shared live session");
+    // Another phone's terminal is refused as unknown, as it was never listed
+    // to this phone.
+    let Some(attach) = remote_attach(id).filter(|a| a.owner.viewable_by(phone)) else {
+        log::debug!("remote: ATTACH to id={id} refused, not a shared live session of this phone's");
         return socket.close(CLOSE_UNKNOWN_SESSION).await;
     };
     let typist = Typist::viewing(id, connection);
@@ -582,6 +585,61 @@ mod tests {
             String::from_utf8_lossy(&phone),
         );
         drop(pty);
+    }
+
+    fn listed(sessions: &serde_json::Value, id: u32) -> bool {
+        sessions
+            .as_array()
+            .expect("SESSIONS is an array")
+            .iter()
+            .any(|s| s["id"] == id)
+    }
+
+    /// A terminal a phone opened is listed to, and attached by, that phone
+    /// alone: another paired phone neither sees it nor reaches it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_phones_own_terminal_is_neither_listed_nor_attachable() {
+        const ID: u32 = 4343;
+        let server = server().await;
+        let paired = Phone::pair(&server, "/ws").await;
+        let (key, desktop) = (paired.key.clone(), paired.desktop());
+        drop(paired);
+        let (channel, _sink) = desktop_channel();
+        let pty = test_support::spawn_phone(
+            ID,
+            crate::modules::pty::PhoneKey(*key.public()),
+            CommandBuilder::new("/bin/cat"),
+            channel,
+        );
+
+        let mut mine = Phone::try_resume(server.addr(), &desktop, key, "/ws")
+            .await
+            .expect("the enrolled phone resumes");
+        let mine_sessions = serde_json::from_slice::<serde_json::Value>(
+            &next_binary(&mut mine).await.expect("SESSIONS")[1..],
+        )
+        .expect("SESSIONS json");
+        let (mut other, other_sessions) = authed(&server).await;
+
+        let other_attach = attach(&mut other, ID).await;
+        let mine_attach = attach(&mut mine, ID).await;
+
+        assert_eq!(
+            (
+                listed(&mine_sessions, ID),
+                listed(&other_sessions, ID),
+                other_attach,
+                mine_attach,
+                pty.alive(),
+            ),
+            (
+                true,
+                false,
+                Err((4004, "unknown_session".to_owned())),
+                Ok(()),
+                true
+            ),
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

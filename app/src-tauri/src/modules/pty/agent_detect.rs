@@ -80,6 +80,8 @@ pub struct AgentDetector {
     osc: Vec<u8>,
     armed: bool,
     status: Status,
+    /// The person typed into this terminal while it waited.
+    answered: bool,
 }
 
 impl AgentDetector {
@@ -94,6 +96,17 @@ impl AgentDetector {
             osc: Vec::new(),
             armed: false,
             status: Status::Working,
+            answered: false,
+        }
+    }
+
+    /// The person typed into this terminal. A wait they answered is over, so
+    /// the agent asking again is a new wait: it reads as working first. That
+    /// is what separates a second approval prompt in one turn from a hook
+    /// repeating the first one, which carries no answer in between.
+    pub fn person_answered(&mut self) {
+        if self.armed && self.status == Status::Waiting {
+            self.answered = true;
         }
     }
 
@@ -162,6 +175,15 @@ impl AgentDetector {
     fn disarm(&mut self) {
         self.armed = false;
         self.status = Status::Working;
+        self.answered = false;
+    }
+
+    fn attention<F: FnMut(Transition)>(&mut self, emit: &mut F) {
+        if std::mem::take(&mut self.answered) {
+            emit(Transition::Working);
+        }
+        self.status = Status::Waiting;
+        emit(Transition::Attention);
     }
 
     fn finish_osc<F: FnMut(Transition)>(&mut self, emit: &mut F) {
@@ -202,12 +224,12 @@ impl AgentDetector {
                 }
                 b"attention" => {
                     self.ensure_armed(agent, emit);
-                    self.status = Status::Waiting;
-                    emit(Transition::Attention);
+                    self.attention(emit);
                 }
                 b"finished" => {
                     self.ensure_armed(agent, emit);
                     self.status = Status::Waiting;
+                    self.answered = false;
                     emit(Transition::Finished);
                 }
                 _ => {}
@@ -249,6 +271,7 @@ impl AgentDetector {
     }
 
     fn set_working<F: FnMut(Transition)>(&mut self, emit: &mut F) {
+        self.answered = false;
         if self.status != Status::Working {
             self.status = Status::Working;
             emit(Transition::Working);
@@ -257,8 +280,7 @@ impl AgentDetector {
 
     fn generic_attention<F: FnMut(Transition)>(&mut self, emit: &mut F) {
         if self.armed {
-            self.status = Status::Waiting;
-            emit(Transition::Attention);
+            self.attention(emit);
         }
     }
 
@@ -368,6 +390,30 @@ mod tests {
             run(&mut d, &osc("777;notify;Hylla;finished")),
             vec![Transition::Finished]
         );
+    }
+
+    #[test]
+    fn an_answer_separates_two_waits_and_nothing_else_does() {
+        let mut d = AgentDetector::new();
+        run(&mut d, &osc("133;C;claude"));
+        let ask = osc("777;notify;Hylla;attention");
+
+        // Typing while the agent works answers nothing.
+        d.person_answered();
+        assert_eq!(run(&mut d, &ask), vec![Transition::Attention]);
+        assert_eq!(run(&mut d, &ask), vec![Transition::Attention]);
+
+        d.person_answered();
+        assert_eq!(
+            run(&mut d, &ask),
+            vec![Transition::Working, Transition::Attention]
+        );
+        assert_eq!(run(&mut d, &osc("9;done")), vec![Transition::Attention]);
+
+        // A finished turn closes the wait the answer belonged to.
+        d.person_answered();
+        run(&mut d, &osc("777;notify;Hylla;finished"));
+        assert_eq!(run(&mut d, &ask), vec![Transition::Attention]);
     }
 
     #[test]

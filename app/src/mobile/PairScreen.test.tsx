@@ -109,6 +109,19 @@ describe("the pair screen a reader meets first", () => {
     ]).toEqual([true, "Paste the pairing link first."]);
   });
 
+  // The link carries a one-time secret. A field drawn as dots still hands its
+  // whole value to VoiceOver and every other accessibility client; the
+  // platform's secure field is the one that reads them dots too.
+  it("keeps the pasted link from accessibility tools, not just from sight", () => {
+    show();
+    const field = screen.getByLabelText(/pairing link/i) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "http://10.0.0.2:4960/p#k" } });
+    expect([field.type, field.getAttribute("autocomplete")]).toEqual([
+      "password",
+      "off",
+    ]);
+  });
+
   it("scans even with the name cleared, sending the platform name instead", async () => {
     const onPair = vi.fn(async (_link: string, _label: string) => {});
     show({ onPair, scanner: camera({ scan: async () => "LINK" }) });

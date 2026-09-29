@@ -31,6 +31,11 @@ fn main() -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
+    // The app carries the CLI: "Install hylla command" links this binary onto PATH as `hylla`,
+    // and under that name it is the CLI and never opens a window.
+    if hylla_cli::host::invoked_as_command(&argv) {
+        return hylla_cli::host::main_with(argv);
+    }
     if let Some(code) = hylla_cli::host::serve_main(argv) {
         return code;
     }

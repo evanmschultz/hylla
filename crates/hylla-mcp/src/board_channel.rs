@@ -432,6 +432,42 @@ mod tests {
         assert!(watcher.poll().await.expect("poll").is_empty(), "no repeat");
     }
 
+    /// A card that entered a column needing the developer asks as its author,
+    /// so his answer reaches the asker as the same answer event any question's
+    /// does.
+    #[tokio::test]
+    async fn an_answer_to_a_cards_own_question_is_an_answer_event() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let board_card = card(&work, "c1").await;
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut c = Cascade::new();
+            c.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+            c
+        })
+        .expect("limits");
+        let asked = work
+            .ask_about_card(&board_card, author("orchestrator"), &limits)
+            .await
+            .expect("the card asks");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work))
+            .await
+            .expect("start");
+
+        let answer = work
+            .answer(&asked, author("evan"), "go")
+            .await
+            .expect("answer");
+
+        let events = watcher.poll().await.expect("poll");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["kind"], "answer");
+        assert_eq!(events[0].meta["card_id"], "c1");
+        assert_eq!(events[0].meta["question_id"], asked.id.to_string());
+        assert_eq!(events[0].meta["answer_id"], answer.id.to_string());
+        assert_eq!(events[0].content, "evan answered: c1\ngo");
+    }
+
     #[tokio::test]
     async fn a_follow_up_from_someone_else_is_an_event() {
         let dir = tempfile::tempdir().expect("tempdir");

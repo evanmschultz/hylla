@@ -141,7 +141,11 @@ class BoardRoundTrip(unittest.TestCase):
             failed(self, board(self.dir, "comment", key, "--body", blank, author="agent-x"), "body-empty")
         self.assertEqual(len(ok(self, board(self.dir, "get", key))["comments"]), 1, "a blank comment writes nothing")
 
-        asked = ok(self, board(self.dir, "ask", "--card", key, "--title", "Q?", "--body", "why"))
+        r = board(self.dir, "ask", "--card", key, "--title", "Q?", "--body", "why")
+        self.assertEqual(r.returncode, 3, f"stdout={r.stdout}\nstderr={r.stderr}")
+        self.assertIn("QUESTION PUSH NOT SENT", r.stderr)
+        self.assertIn("'disabled'", r.stderr)
+        asked = json.loads(r.stdout)
         self.assertEqual(asked["notify"]["status"], "disabled")
         ok(self, board(self.dir, "answer", asked["node_id"], "--body", "because", author="evan"))
         q = ok(self, board(self.dir, "get", key))["questions"][0]
@@ -320,6 +324,79 @@ class ArchivedFlag(unittest.TestCase):
                 [c["arguments"] for c in calls],
                 [{}, {}, {"include_archived": True}, {"include_archived": True}],
             )
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+# A server answering every tool call with the notify object stored in
+# `notify.json` in the data dir (absent file: no notify field at all), so a test
+# can put each push outcome in front of `ask`.
+NOTIFY_SERVER = '''\
+import json, os, sys
+path = os.path.join(os.environ["HYLLA_DATA_DIR"], "notify.json")
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg["method"] == "tools/call":
+        out = {"node_id": "q-1", "card_id": "c-1"}
+        if os.path.exists(path):
+            out["notify"] = json.load(open(path))
+        result = {"structuredContent": out, "content": []}
+    else:
+        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "stub"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+'''
+
+
+class AskPush(unittest.TestCase):
+    def ask(self, d: Path, notify: object | None, *flags: str) -> subprocess.CompletedProcess:
+        stub = d / "stub-serve"
+        stub.write_text(f"#!{sys.executable}\n{NOTIFY_SERVER}", encoding="utf-8")
+        stub.chmod(0o755)
+        path = d / "notify.json"
+        if notify is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(json.dumps(notify), encoding="utf-8")
+        argv = [sys.executable, "-B", str(BOARD), "--data-dir", str(d), "--hylla", str(stub), *flags]
+        argv += ["ask", "--card", "c-1", "--title", "Q?", "--body", "why"]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=60)
+
+    def test_a_sent_push_exits_zero_and_says_nothing_on_stderr(self):
+        d = scratch_dir("asksent")
+        try:
+            for flags in ((), ("--json",)):
+                r = self.ask(d, {"status": "sent"}, *flags)
+                self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
+                self.assertEqual(r.stderr, "")
+                self.assertIn("q-1", r.stdout)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_every_unsent_push_exits_three_and_says_why(self):
+        missing = "the `notices` setting is missing, so nothing was sent"
+        cases = [
+            ({"status": "failed", "error": missing}, missing),
+            ({"status": "off"}, "'off'"),
+            ({"status": "disabled"}, "'disabled'"),
+            ({"status": "something-new"}, "'something-new'"),
+            ({}, "no notify status"),
+            (None, "no notify status"),
+        ]
+        d = scratch_dir("askunsent")
+        try:
+            for notify, why in cases:
+                for flags in ((), ("--json",)):
+                    with self.subTest(notify=notify, flags=flags):
+                        r = self.ask(d, notify, *flags)
+                        self.assertEqual(r.returncode, 3, f"stdout={r.stdout}\nstderr={r.stderr}")
+                        self.assertIn("QUESTION PUSH NOT SENT", r.stderr)
+                        self.assertIn(why, r.stderr)
+                        self.assertIn("q-1", r.stderr, "names the question that was written")
+                        self.assertIn("q-1", r.stdout, "the written question is still reported")
+                        if flags:
+                            self.assertEqual(json.loads(r.stdout)["node_id"], "q-1")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

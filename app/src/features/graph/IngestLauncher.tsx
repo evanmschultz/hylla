@@ -65,7 +65,10 @@ export function splitRefusal(message: string): {
   return { headline, sections, lineCount };
 }
 
-/** Each section's heading as a line of its own, its items as a list. */
+/**
+ * Each section's heading as a line of its own, its items as a list. A line
+ * with no items under it heads nothing, so it reads as a plain sentence.
+ */
 function RefusalSections({
   sections,
 }: {
@@ -76,7 +79,10 @@ function RefusalSections({
       {sections.map((s, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: sections are positional and never reordered.
         <div key={i} className="mt-2">
-          {s.heading && (
+          {s.heading && s.items.length === 0 && (
+            <div data-testid="ingest-error-line">{withCode(s.heading)}</div>
+          )}
+          {s.heading && s.items.length > 0 && (
             // A div: the alert's `p` spacing would part a heading from its items.
             <div className="font-semibold" data-testid="ingest-error-heading">
               {withCode(s.heading)}

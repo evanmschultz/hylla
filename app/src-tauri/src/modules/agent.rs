@@ -637,7 +637,10 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert!(migrate_hooks_at(&link, spec("claude")).unwrap());
         assert!(
-            std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(),
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
             "the link was replaced by a regular file"
         );
         assert!(!carries_legacy(&std::fs::read_to_string(&real).unwrap()));

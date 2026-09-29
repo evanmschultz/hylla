@@ -443,7 +443,11 @@ impl DeclaredColumns {
         Ok(Self(set))
     }
 
-    fn admit(&self, column: &str) -> Result<(), WorkError> {
+    /// Refuses `column` unless it is declared, as a card write would.
+    ///
+    /// # Errors
+    /// [`WorkError::UndeclaredColumn`] naming what is declared.
+    pub fn admit(&self, column: &str) -> Result<(), WorkError> {
         if self.0.contains(column) {
             Ok(())
         } else {
@@ -689,6 +693,27 @@ impl Payload {
             archived: node.archived,
         }
     }
+}
+
+/// The title and text of the question a board card asks about itself. A card
+/// with no text asks its title alone, since a question needs a body.
+///
+/// # Errors
+/// [`WorkError::EmptyTitle`] for a card with no title: only a run's card lacks
+/// one, and it answers through its gate.
+pub fn card_question_text(title: Option<&str>, body: &str) -> Result<(String, String), WorkError> {
+    let title = title.ok_or(WorkError::EmptyTitle)?;
+    let body = if body.trim().is_empty() { title } else { body };
+    Ok((title.to_owned(), body.to_owned()))
+}
+
+/// Refuses a repeated corpus ref, as every write carrying refs does; public so
+/// a batch can be checked whole before any of it lands.
+///
+/// # Errors
+/// [`WorkError::DuplicateRef`].
+pub fn check_corpus_refs(refs: &[CorpusRef]) -> Result<(), WorkError> {
+    refuse_duplicate_refs(refs)
 }
 
 /// Refuses a repeated corpus ref; a second copy would read as two pointers.
@@ -1042,8 +1067,75 @@ impl WorkGraph {
         limits: &WorkLimits,
         related: &[NodeId],
     ) -> Result<WorkNode, WorkError> {
-        self.insert_question(card.clone(), None, new, limits, related)
+        self.insert_question(card.clone(), Vec::new(), new, limits, related)
             .await
+    }
+
+    /// Raises the question a board card asks about ITSELF: the card's title
+    /// and text as the question's, hung on the card and `caused_by` it, so the
+    /// card is answerable exactly as any question on it is.
+    ///
+    /// Keyed by the card version that raised it: one arrival claims one id, so
+    /// a retry of the same arrival is refused rather than asked twice.
+    ///
+    /// # Errors
+    /// As [`card_question_text`] and [`ask`](Self::ask).
+    pub async fn ask_about_card(
+        &self,
+        card: &WorkNode,
+        author: Author,
+        limits: &WorkLimits,
+    ) -> Result<WorkNode, WorkError> {
+        expect_kind(card, WorkNodeKind::Card)?;
+        let (title, body) = card_question_text(card.title.as_deref(), &card.body)?;
+        let new = NewQuestion {
+            key: format!("card-{}", card.uuid),
+            author,
+            title,
+            body,
+            refs: Vec::new(),
+        };
+        let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
+        self.insert_question(card.id.clone(), caused_by, new, limits, &[])
+            .await
+    }
+
+    /// The unanswered question `card` raised about itself, if any: one hung on
+    /// it and `caused_by` it, as [`ask_about_card`](Self::ask_about_card)
+    /// writes. Lowest id first when, through a race, there are several.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn open_card_question(&self, card: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        let rows: Vec<Edge> = self
+            .storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope.clone()),
+                to: Some(card.clone()),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let mut raised: Vec<NodeId> = rows
+            .into_iter()
+            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::CausedBy.as_str()))
+            .map(|e| e.from)
+            .collect();
+        raised.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        for question in raised {
+            if self.read_node(&question).await?.kind != WorkNodeKind::Question {
+                continue;
+            }
+            let on_card = self
+                .edges_from(&question)
+                .await?
+                .iter()
+                .any(|e| e.kind == WorkEdgeKind::On && e.to == *card);
+            if on_card && self.answer_of(&question).await?.is_none() {
+                return Ok(Some(question));
+            }
+        }
+        Ok(None)
     }
 
     /// Raises a question that replies to `question` rather than answering it:
@@ -1073,14 +1165,15 @@ impl WorkGraph {
                 reason: "question hangs on no card".to_owned(),
             })?
             .to;
-        self.insert_question(card, Some(question.clone()), new, limits, related)
+        let replies_to = vec![(WorkEdgeKind::CausedBy, question.clone())];
+        self.insert_question(card, replies_to, new, limits, related)
             .await
     }
 
     async fn insert_question(
         &self,
         card: NodeId,
-        replies_to: Option<NodeId>,
+        caused_by: Vec<(WorkEdgeKind, NodeId)>,
         new: NewQuestion,
         limits: &WorkLimits,
         related: &[NodeId],
@@ -1094,9 +1187,7 @@ impl WorkGraph {
         limits.check_body("body", &new.body)?;
         refuse_duplicate_refs(&new.refs)?;
         let mut links = vec![(WorkEdgeKind::On, card)];
-        if let Some(prior) = replies_to {
-            links.push((WorkEdgeKind::CausedBy, prior));
-        }
+        links.extend(caused_by);
         self.push_related(&mut links, related).await?;
         let fresh = WorkNode {
             id: self.id_for(WorkNodeKind::Question, &new.key)?,
@@ -1120,6 +1211,28 @@ impl WorkGraph {
         links: &mut Vec<(WorkEdgeKind, NodeId)>,
         related: &[NodeId],
     ) -> Result<(), WorkError> {
+        self.check_related(related, &[]).await?;
+        links.extend(
+            related
+                .iter()
+                .map(|id| (WorkEdgeKind::RefersTo, id.clone())),
+        );
+        Ok(())
+    }
+
+    /// Refuses `related` work refs a write would refuse: a repeat, an id outside
+    /// the work graph, or a node that does not exist. `pending` names nodes a
+    /// caller will have written before the write that carries these refs, so a
+    /// batch can be checked whole before any of it lands.
+    ///
+    /// # Errors
+    /// [`WorkError::DuplicateRef`], [`WorkError::InvalidRef`],
+    /// [`WorkError::UnknownRef`], or storage failure.
+    pub async fn check_related(
+        &self,
+        related: &[NodeId],
+        pending: &[NodeId],
+    ) -> Result<(), WorkError> {
         for (i, id) in related.iter().enumerate() {
             if related[..i].contains(id) {
                 return Err(WorkError::DuplicateRef {
@@ -1132,6 +1245,9 @@ impl WorkGraph {
                     reason: format!("work ref {id} is not a work node id (under {root:?})"),
                 });
             }
+            if pending.contains(id) {
+                continue;
+            }
             match self.storage.get_node(&self.scope, id).await {
                 Ok(_) => {}
                 Err(StorageError::NodeNotFound { .. }) => {
@@ -1139,7 +1255,6 @@ impl WorkGraph {
                 }
                 Err(other) => return Err(other.into()),
             }
-            links.push((WorkEdgeKind::RefersTo, id.clone()));
         }
         Ok(())
     }
@@ -1937,6 +2052,83 @@ mod tests {
                 "{body:?}"
             );
         }
+    }
+
+    /// A card's question about itself hangs on it and names it as its cause;
+    /// it is the card's open question until answered, and one arrival asks once.
+    #[tokio::test]
+    async fn a_card_asks_about_itself_once_per_arrival_until_answered() {
+        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let author = || Author::new("orch").expect("author");
+        let columns = DeclaredColumns::new(["todo", "ask"]).expect("columns");
+        let card = work
+            .create_card(
+                NewCard {
+                    key: "c".into(),
+                    author: author(),
+                    title: "Pick one".into(),
+                    column: "todo".into(),
+                    body: String::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        assert_eq!(work.open_card_question(&card.id).await.expect("read"), None);
+        let other = work
+            .ask(
+                &card.id,
+                NewQuestion {
+                    key: "q-plain".into(),
+                    author: author(),
+                    title: "plain".into(),
+                    body: "b".into(),
+                    refs: Vec::new(),
+                },
+                &limits(),
+                &[],
+            )
+            .await
+            .expect("a plain question");
+        assert_eq!(
+            work.open_card_question(&card.id).await.expect("read"),
+            None,
+            "a question asked ON the card is not the card's own"
+        );
+
+        let moved = work
+            .move_card(&card, author(), "ask", &columns)
+            .await
+            .expect("move");
+        let asked = work
+            .ask_about_card(&moved, author(), &limits())
+            .await
+            .expect("ask");
+        assert_eq!(asked.title.as_deref(), Some("Pick one"));
+        assert_eq!(asked.body, "Pick one", "no text: the title is the ask");
+        let edges = work.edges_from(&asked.id).await.expect("edges");
+        assert!(edges.contains(&WorkEdge {
+            from: asked.id.clone(),
+            kind: WorkEdgeKind::CausedBy,
+            to: card.id.clone(),
+        }));
+        assert_eq!(
+            work.open_card_question(&card.id).await.expect("read"),
+            Some(asked.id.clone())
+        );
+        assert!(matches!(
+            work.ask_about_card(&moved, author(), &limits()).await,
+            Err(WorkError::AlreadyExists { .. })
+        ));
+
+        work.answer(&asked, author(), "done").await.expect("answer");
+        assert_eq!(work.open_card_question(&card.id).await.expect("read"), None);
+        assert_ne!(other.id, asked.id);
     }
 
     #[tokio::test]

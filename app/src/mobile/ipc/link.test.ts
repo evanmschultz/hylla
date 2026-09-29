@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
 import type { SocketEventMap, WebSocketLike } from "@/lib/remote/connection";
 import { createRpcClient } from "@/lib/remote/rpcClient";
 import {
@@ -9,6 +7,8 @@ import {
   encodeDesktopFrame,
   type PhoneFrame,
 } from "@/lib/remote/rpcFrames";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it } from "vitest";
 import * as shim from "./core";
 import { installRpcLink } from "./link";
 import {
@@ -118,6 +118,66 @@ describe("mobile rpc link", () => {
       expect(listens(second)).toEqual([{ event: OWNER, handler: HANDLER }]);
       answer(second, 42);
       emit(second);
+      expect(heard.map(([h]) => h)).toEqual([HANDLER]);
+    });
+
+    /**
+     * A desktop that breaks the protocol ends the link exactly as a drop does,
+     * and the phone redials the same way; the next link's re-registration
+     * answers a listen that link ended, as it does for a drop. Counted as the
+     * desktop refusing the listen instead, the listener is forgotten and no
+     * later link ever hears that event again.
+     */
+    it("a listen in flight when the desktop breaks the protocol is heard on the next link", async () => {
+      const first = socketPair();
+      linked(first);
+      const listening = shim
+        .invoke<number>("plugin:event|listen", {
+          event: OWNER,
+          handler: HANDLER,
+        })
+        .catch((e: unknown) => e);
+      first.fire("message", {
+        data: encodeDesktopFrame({ kind: "OK_JSON", id: 999, value: null })
+          .buffer,
+      });
+      await listening;
+
+      const second = socketPair();
+      const heard = linked(second);
+      expect(listens(second)).toEqual([{ event: OWNER, handler: HANDLER }]);
+      answer(second, 42);
+      emit(second);
+      expect(heard.map(([h]) => h)).toEqual([HANDLER]);
+    });
+
+    // The same for a listen the new link is still re-registering when the
+    // desktop breaks the protocol on it.
+    it("a re-registration the desktop's protocol break ended is made again on the link after", async () => {
+      const first = socketPair();
+      linked(first);
+      const listening = shim.invoke<number>("plugin:event|listen", {
+        event: OWNER,
+        handler: HANDLER,
+      });
+      answer(first, 41);
+      await listening;
+      first.fire("close", { code: 1006, reason: "" });
+
+      const second = socketPair();
+      linked(second);
+      expect(listens(second)).toEqual([{ event: OWNER, handler: HANDLER }]);
+      second.fire("message", {
+        data: encodeDesktopFrame({ kind: "OK_JSON", id: 999, value: null })
+          .buffer,
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      const third = socketPair();
+      const heard = linked(third);
+      expect(listens(third)).toEqual([{ event: OWNER, handler: HANDLER }]);
+      answer(third, 43);
+      emit(third);
       expect(heard.map(([h]) => h)).toEqual([HANDLER]);
     });
 

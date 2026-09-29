@@ -72,6 +72,26 @@ describe("relaunch keeps phone tabs", () => {
     expect(tab.cold).toBe(true);
   });
 
+  it("keeps which shell a desktop tab showed, so a reused number is caught", () => {
+    const connection = {} as RemoteTarget["connection"];
+    const saved = serializeTabs([
+      term({ id: 1, remote: { connection, sessionId: 1, shellPid: 4242 } }),
+    ]);
+    expect(saved).toEqual([
+      { kind: "desktop-session", sessionId: 1, shellPid: 4242 },
+    ]);
+    const asked: [number, number | undefined][] = [];
+    const back = hydrateTabs(saved, "s1", counter(), (sessionId, shellPid) => {
+      asked.push([sessionId, shellPid]);
+      return { connection, sessionId, shellPid };
+    });
+    const tab = back[0];
+    expect({
+      asked,
+      pid: tab.kind === "terminal" ? tab.remote?.shellPid : null,
+    }).toEqual({ asked: [[1, 4242]], pid: 4242 });
+  });
+
   it("restore_without_a_desktop_link_skips_session_tabs", () => {
     const back = hydrateTabs(
       [{ kind: "desktop-session", sessionId: 7 }],

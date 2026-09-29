@@ -1,5 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { endPairing } from "@/lib/remote/linkStatus";
 import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
@@ -303,7 +304,9 @@ export function MobileApp(): React.ReactElement {
         );
       }
       // The computer's owner allowed this phone: that is the check, so the
-      // app opens straight away.
+      // app opens straight away. What the old link lost was lost on another
+      // pairing, and would read as this one's.
+      endPairing();
       setState({ kind: "paired", desktop });
     } catch (e) {
       setState({ kind: "unpaired", error: pairFailure(e, await appName()) });
@@ -321,6 +324,9 @@ export function MobileApp(): React.ReactElement {
   async function forget(): Promise<void> {
     try {
       await invoke("link_forget");
+      // After, never before: a forget that failed leaves the pairing, and the
+      // typing it lost is still the reader's to see.
+      endPairing();
       setState({ kind: "unpaired", error: null });
     } catch (e) {
       setState(failed(e, true));

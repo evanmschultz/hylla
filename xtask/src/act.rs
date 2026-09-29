@@ -3298,8 +3298,17 @@ version = "0.0.0"
             root
         };
         let cargo_test = |root: &Path| {
+            // Colour off: CI declares `CARGO_TERM_COLOR=always`, which splits "Compiling probe"
+            // with escape codes and hides the words this test reads.
             Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
-                .args(["test", "--offline", "-v", "--target-dir"])
+                .args([
+                    "test",
+                    "--offline",
+                    "-v",
+                    "--color",
+                    "never",
+                    "--target-dir",
+                ])
                 .arg(&target)
                 .current_dir(root)
                 .env_remove("CARGO_TARGET_DIR")
