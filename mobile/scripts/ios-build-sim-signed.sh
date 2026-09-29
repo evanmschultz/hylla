@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Build a SIGNED debug simulator app ("Sign to Run Locally" under the team in
-# APPLE_DEVELOPMENT_TEAM).
+# Build a SIGNED iOS app: a debug simulator app by default, or with --device
+# the device build `tauri ios build` makes.
 #
-#   APPLE_DEVELOPMENT_TEAM=<team> ios-build-sim-signed.sh <product name> [tauri args...]
+#   ios-build-sim-signed.sh <product name> [tauri args...]
+#   ios-build-sim-signed.sh --device [tauri args...]
 #   e.g. ios-build-sim-signed.sh 'Hylla Dev' --config src-tauri/tauri.dev.conf.json
 #
 # Exists because a `--no-sign` build carries no keychain entitlement: every
 # Keychain call fails with OSStatus -34018, so the phone's device key cannot
 # be stored and the link cannot pair.
 #
-# The team id is read from the environment only. tauri writes it into the
-# tracked project.pbxproj and ExportOptions.plist while it builds, so the
-# gen/apple files are restored from git HEAD on exit and the script fails if the
+# The team id comes from scripts/apple-team.sh on every run: an explicit
+# APPLE_DEVELOPMENT_TEAM, else the signing certificate in this Mac's keychain.
+# It is handed to tauri through the environment and never printed. Both builds
+# share every guard below, because both stamp the id into the same files.
+#
+# tauri writes the id into the tracked project.pbxproj and ExportOptions.plist
+# while it builds, so the gen/apple files are restored from git HEAD on exit and the script fails if the
 # id is left anywhere a commit could pick it up. That scope is the working tree
 # AND the index, tracked and untracked alike: an ignored file cannot reach
 # history, an untracked one is a `git add` away from it, and a staged one is
@@ -27,7 +32,7 @@
 # Restoring from HEAD can only be discarding THIS build's writes if nothing
 # under gen/apple differed from HEAD before it started, so a dirty gen/apple is
 # refused up front rather than overwritten: a leaked team id is recoverable from
-# the environment, an overwritten uncommitted edit is not. The restore names
+# the keychain, an overwritten uncommitted edit is not. The restore names
 # every file it rewrites, because a guard that acts in silence is one nobody can
 # audit after the fact.
 #
@@ -42,18 +47,27 @@
 # repository as a clean one and lets the build start.
 set -euo pipefail
 
-if [[ -z "${APPLE_DEVELOPMENT_TEAM:-}" ]]; then
-  echo "ios-build-sim-signed: APPLE_DEVELOPMENT_TEAM is unset or empty; a signed build needs it" >&2
-  exit 2
-fi
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <product-name> [tauri ios build args...]" >&2
+  echo "usage: $0 <product-name> | --device [tauri ios build args...]" >&2
   exit 2
 fi
-product=$1
+device=0
+product=""
+if [[ $1 == --device ]]; then
+  device=1
+else
+  product=$1
+fi
 shift
 
 cd "$(dirname "$0")/.."
+
+APPLE_DEVELOPMENT_TEAM=$(bash scripts/apple-team.sh) || {
+  echo "ios-build-sim-signed: not starting: a signed build needs the Apple team id, and apple-team.sh said why above" >&2
+  exit 2
+}
+export APPLE_DEVELOPMENT_TEAM
+
 repo=$(git rev-parse --show-toplevel)
 gen=src-tauri/gen/apple
 build="$gen/build"
@@ -201,6 +215,12 @@ restore() {
   exit "$status"
 }
 trap restore EXIT
+
+if ((device)); then
+  echo "ios-build-sim-signed: building for a device, signed"
+  node_modules/.bin/tauri ios build "$@"
+  exit 0
+fi
 
 echo "ios-build-sim-signed: clearing previous '$product' simulator output"
 bash scripts/ios-clear-sim-output.sh "$build" "$product"
