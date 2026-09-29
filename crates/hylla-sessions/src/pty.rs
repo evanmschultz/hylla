@@ -434,23 +434,23 @@ pub fn wait_exited(pid: u32) -> io::Result<()> {
 }
 
 fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut size = libc::winsize {
+    let size = libc::winsize {
         ws_row: rows,
         ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
+    // Apple's openpty takes the terminal settings and size as `*mut`,
+    // glibc's as `*const`; both only read them.
+    #[cfg(target_os = "macos")]
+    let mut size = size;
+    #[cfg(target_os = "macos")]
+    let (termp, winp) = (ptr::null_mut::<libc::termios>(), &mut size);
+    #[cfg(not(target_os = "macos"))]
+    let (termp, winp) = (ptr::null::<libc::termios>(), &size);
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: every pointer is to a live local or null, as openpty(3) allows.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            ptr::null_mut(),
-            ptr::null_mut::<libc::termios>(),
-            &mut size,
-        )
-    };
+    let rc = unsafe { libc::openpty(&mut master, &mut slave, ptr::null_mut(), termp, winp) };
     if rc != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -581,9 +581,42 @@ mod tests {
         );
     }
 
+    /// How much input a raw PTY queues before refusing more. It differs by
+    /// kernel (measured: about 1 KiB on macOS, 18 KiB on Linux), so a test
+    /// that must outlast the queue sizes its input from this.
+    fn raw_input_queue() -> usize {
+        let (master, slave) = open_pty(80, 24).expect("openpty");
+        // SAFETY: termios calls on a descriptor this test owns, into a zeroed
+        // live local.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut t), 0, "tcgetattr");
+            libc::cfmakeraw(&mut t);
+            assert_eq!(
+                libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &t),
+                0,
+                "tcsetattr"
+            );
+        }
+        set_nonblocking(master.as_raw_fd()).expect("nonblocking");
+        let mut master = File::from(master);
+        let mut queued = 0;
+        loop {
+            match master.write(&[b'a'; 256]) {
+                Ok(n) => queued += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return queued,
+                Err(e) => panic!("filling the PTY: {e}"),
+            }
+        }
+    }
+
     /// The timeout bounds a shell that takes nothing, never one that is slow:
     /// this shell takes a little input every 100ms, so the whole write lasts
     /// several timeouts and must still arrive whole.
+    ///
+    /// Each read is 1 KiB because Linux frees room in the queue a kernel
+    /// buffer at a time, not per byte read: measured, 256-byte reads at this
+    /// pace leave a writer waiting past the timeout between two frees.
     #[test]
     fn input_a_slow_but_reading_shell_takes_is_never_cut_off() {
         let Pty {
@@ -593,7 +626,7 @@ mod tests {
             "/bin/sh",
             "-c",
             "stty raw -echo; echo ready; \
-             while :; do dd bs=256 count=1 of=/dev/null 2>/dev/null; sleep 0.1; done",
+             while :; do dd bs=1024 count=1 of=/dev/null 2>/dev/null; sleep 0.1; done",
         ]))
         .expect("spawn");
         let mut seen = Vec::new();
@@ -604,8 +637,11 @@ mod tests {
             seen.extend_from_slice(&buf[..n]);
         }
         let timeout = Duration::from_millis(400);
+        // 16 KiB past what the queue holds is at least 16 of the shell's
+        // reads, several timeouts at its pace.
+        let input = vec![b'a'; raw_input_queue() + 16 * 1024];
         let started = Instant::now();
-        let result = write_input(&mut master, &[b'a'; 8 * 1024], timeout);
+        let result = write_input(&mut master, &input, timeout);
         let took = started.elapsed();
         child.kill().expect("kill");
         child.wait().expect("reap");

@@ -425,5 +425,19 @@ export default defineConfig({
         viewport: { width: 1280, height: 800 },
       },
     },
+    // WebKit, the engine the desktop app renders with, for the specs whose
+    // subject is scrolling and layout, where the engines differ.
+    ...[
+      [375, 667],
+      [768, 1024],
+      [1280, 800],
+    ].map(([width, height]) => ({
+      name: `webkit-${width}x${height}`,
+      testMatch: /board-long-question\.spec\.ts$/,
+      use: {
+        ...devices["Desktop Safari"],
+        viewport: { width, height },
+      },
+    })),
   ],
 });

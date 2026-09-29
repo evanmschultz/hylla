@@ -139,19 +139,27 @@ pub(crate) mod test_support {
 pub(crate) fn session_name(owner: super::Owner, id: u32) -> String {
     match owner {
         super::Owner::Desktop => format!("desktop-{id}"),
-        super::Owner::Remote => format!("phone-{id}"),
+        super::Owner::Remote(_) => format!("phone-{id}"),
     }
 }
 
+/// Whose a daemon-held terminal is, as far as its name says: which phone is
+/// not in it, since no phone reattaches after a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    Desktop,
+    Phone,
+}
+
 /// The inverse of [`session_name`]; `None` for a name this app never gives.
-pub(crate) fn parse_name(name: &str) -> Option<(super::Owner, u32)> {
+pub(crate) fn parse_name(name: &str) -> Option<(Named, u32)> {
     if let Some(id) = name.strip_prefix("desktop-") {
-        return id.parse().ok().map(|id| (super::Owner::Desktop, id));
+        return id.parse().ok().map(|id| (Named::Desktop, id));
     }
     name.strip_prefix("phone-")?
         .parse()
         .ok()
-        .map(|id| (super::Owner::Remote, id))
+        .map(|id| (Named::Phone, id))
 }
 
 impl Link {
@@ -543,7 +551,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
-    use crate::modules::pty::Owner;
+    use crate::modules::pty::{Owner, PhoneKey};
     use hylla_sessions::proto::{self, Tag};
 
     fn ms(n: u64) -> NonZeroU64 {
@@ -819,8 +827,11 @@ mod tests {
 
     #[test]
     fn a_name_carries_its_owner_and_id_and_reads_back() {
-        for (owner, id) in [(Owner::Desktop, 7), (Owner::Remote, 42)] {
-            assert_eq!(parse_name(&session_name(owner, id)), Some((owner, id)));
+        for (owner, named, id) in [
+            (Owner::Desktop, Named::Desktop, 7),
+            (Owner::Remote(PhoneKey([3; 32])), Named::Phone, 42),
+        ] {
+            assert_eq!(parse_name(&session_name(owner, id)), Some((named, id)));
         }
         for foreign in ["desktop-", "desktop-x", "phone--1", "s", "desktop-7-extra"] {
             assert_eq!(parse_name(foreign), None, "{foreign}");

@@ -35,7 +35,6 @@ use std::path::{Path, PathBuf};
 /// bars shipping one nobody has run and looked at, so the pair is named here
 /// rather than wired to a surface invented to satisfy this lock.
 const NO_CALLER_YET: &[&str] = &[
-    "ai_http_request",
     "hylla_enrichment_claim_policy_get",
     "hylla_enrichment_claim_policy_set",
     "hylla_group_create",
@@ -62,6 +61,30 @@ const NOT_A_TAURI_COMMAND: &[&str] = &[
     "remote_pty_attach",
     "remote_sessions",
 ];
+
+/// The in-app AI chat's commands: its keychain, its direct model proxy and its
+/// provider ping. The chat is off in every build, and with no ACL manifest the
+/// shipped handler IS the IPC allowlist, so these stay defined for the chat's
+/// kept code but are served to no webview. The chat's frontend still names
+/// them, behind its own off switch, so they are excused from `required` here
+/// and nowhere else.
+const CHAT_ONLY_UNSERVED: &[&str] = &[
+    "ai_http_request",
+    "ai_http_stream",
+    "lm_ping",
+    "secrets_delete",
+    "secrets_get",
+    "secrets_get_all",
+    "secrets_set",
+];
+
+/// A name the chat owns by family, so a new keychain or proxy command cannot
+/// slip into the handler under a name this list does not spell yet.
+fn chat_only(name: &str) -> bool {
+    name.starts_with("secrets_")
+        || name.starts_with("ai_http_")
+        || CHAT_ONLY_UNSERVED.contains(&name)
+}
 
 fn crate_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -116,10 +139,14 @@ fn registered(source: &str) -> Vec<String> {
         body.push(ch);
     }
     assert_eq!(depth, 0, "the handler list closes");
+    // Split on commas, not lines: a path that shares a line with another must
+    // be read too, or it is served where no lock can see it.
     body.lines()
-        .map(|l| l.trim().trim_end_matches(',').trim())
-        .filter(|l| !l.is_empty() && !l.starts_with("//"))
-        .map(|l| l.rsplit("::").next().expect("a command path").to_owned())
+        .map(|l| l.split_once("//").map_or(l, |(code, _)| code))
+        .flat_map(|l| l.split(','))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| p.rsplit("::").next().expect("a command path").to_owned())
         .collect()
 }
 
@@ -239,6 +266,7 @@ fn required(root: &Path, phone_defined: &BTreeSet<String>) -> BTreeSet<String> {
     want.extend(rpc_dispatched(&root.join("src/modules/remote/rpc")));
     want.difference(phone_defined)
         .filter(|c| !NOT_A_TAURI_COMMAND.contains(&c.as_str()))
+        .filter(|c| !CHAT_ONLY_UNSERVED.contains(&c.as_str()))
         .cloned()
         .collect()
 }
@@ -266,13 +294,70 @@ fn every_command_this_crate_defines_is_registered_in_the_shipped_handler() {
     );
     assert_eq!(
         (
-            defined.difference(&registered).collect::<Vec<_>>(),
+            defined
+                .difference(&registered)
+                .filter(|c| !CHAT_ONLY_UNSERVED.contains(&c.as_str()))
+                .collect::<Vec<_>>(),
             registered.difference(&defined).collect::<Vec<_>>(),
             duplicated,
         ),
         (Vec::new(), Vec::new(), Vec::new()),
         "left: defined but never registered — every caller of these breaks at \
          runtime; middle: registered but defined nowhere; right: listed twice"
+    );
+}
+
+/// Every lock above reads the handler through `registered`, so a path it skips
+/// is a command no lock can see: a chat command placed before another on one
+/// line would be served while every assertion stayed green.
+#[test]
+fn the_handler_reader_sees_every_path_on_a_shared_line() {
+    let source = "tauri::generate_handler![\n\
+                  a::first,\n\
+                  secrets::secrets_get, history::history_suggest,\n\
+                  b::last // trailing note, c::not_a_command\n\
+                  ]";
+    assert_eq!(
+        registered(source),
+        ["first", "secrets_get", "history_suggest", "last"]
+    );
+}
+
+/// No MVP build serves the in-app chat's keychain, model proxy
+/// or provider ping over IPC. The real-app refusal is `real_app_ipc.rs`; this
+/// is the lock every test run reads.
+#[test]
+fn the_in_app_chat_commands_are_not_served() {
+    let root = crate_root();
+    let registered = registered(&read(&root.join("src/lib.rs")));
+    let defined = command_fns(&root.join("src"));
+
+    // Control: the scan sees each of them, so an empty result below means
+    // "left out", not "never looked".
+    let unseen: Vec<&&str> = CHAT_ONLY_UNSERVED
+        .iter()
+        .filter(|c| !defined.contains(**c))
+        .collect();
+    assert!(
+        unseen.is_empty(),
+        "{unseen:?} are not defined in this crate any more; drop them from \
+         CHAT_ONLY_UNSERVED"
+    );
+    let unlisted: Vec<&String> = defined
+        .iter()
+        .filter(|c| chat_only(c) && !CHAT_ONLY_UNSERVED.contains(&c.as_str()))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "{unlisted:?} belong to the chat's command family; name them in \
+         CHAT_ONLY_UNSERVED"
+    );
+
+    let served: Vec<&String> = registered.iter().filter(|c| chat_only(c)).collect();
+    assert!(
+        served.is_empty(),
+        "the shipped handler serves {served:?}, so any webview can reach the \
+         keychain or a direct model call"
     );
 }
 

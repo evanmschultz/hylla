@@ -147,9 +147,10 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
                     .map_err(|e| format!("pty_write: pty {id}: {e}"))?;
                 return Ok(Reply::Json(Value::Null));
             }
+            let phone = out.phone;
             blocking(move || {
                 let state = managed::<PtyState, _>(&app)?;
-                desktop::remote_write(&state, id, &bytes)?;
+                desktop::remote_write(&state, id, &bytes, phone)?;
                 Ok(Reply::Json(Value::Null))
             })
             .await
@@ -168,9 +169,10 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
                 share::phone_size(id, &me, cols, rows);
                 return Ok(Reply::Json(Value::Null));
             }
+            let phone = out.phone;
             blocking(move || {
                 let state = managed::<PtyState, _>(&app)?;
-                desktop::remote_resize(&state, id, cols, rows)?;
+                desktop::remote_resize(&state, id, cols, rows, phone)?;
                 Ok(Reply::Json(Value::Null))
             })
             .await
@@ -178,13 +180,13 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
     });
 
     let held = app.clone();
-    table.add("pty_close", move |args, _| {
+    table.add("pty_close", move |args, out| {
         let app = held.clone();
         async move {
             let args = json("pty_close", args)?;
             let id = arg("pty_close", &args, "id")?;
             let state = managed::<PtyState, _>(&app)?;
-            desktop::remote_close(&state, id)?;
+            desktop::remote_close(&state, id, out.phone)?;
             Ok(Reply::Json(Value::Null))
         }
     });
@@ -207,7 +209,14 @@ async fn open<R: Runtime>(app: AppHandle<R>, args: Args, out: &Outbound) -> Resu
     };
     let state = managed::<PtyState, _>(&app)?;
     let registry = managed::<WorkspaceRegistry, _>(&app)?;
-    let id = desktop::open(app.clone(), &state, &registry, Owner::Remote, request).await?;
+    let id = desktop::open(
+        app.clone(),
+        &state,
+        &registry,
+        Owner::Remote(out.phone),
+        request,
+    )
+    .await?;
     Ok(Reply::Json(Value::from(id)))
 }
 
@@ -352,12 +361,17 @@ fn raw_write(args: Args) -> Result<(u32, Vec<u8>), String> {
     let Args::Raw { headers, body } = args else {
         return Err("pty_write: expected raw body".to_owned());
     };
-    let id = headers
+    let id = written_pty(&headers)
+        .ok_or_else(|| format!("pty_write: missing {PTY_ID_HEADER} header"))?;
+    Ok((id, body))
+}
+
+/// The PTY a `pty_write` names.
+pub(super) fn written_pty(headers: &[(String, String)]) -> Option<u32> {
+    headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(PTY_ID_HEADER))
         .and_then(|(_, value)| value.parse().ok())
-        .ok_or_else(|| format!("pty_write: missing {PTY_ID_HEADER} header"))?;
-    Ok((id, body))
 }
 
 fn json(cmd: &str, args: Args) -> Result<Map<String, Value>, String> {

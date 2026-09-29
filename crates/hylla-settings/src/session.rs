@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsql::Value;
 
-use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
+use crate::retry::count_returned_with_lock_retry;
 use crate::util;
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -92,7 +92,7 @@ impl SettingsDb {
     /// owner `generation` on the row (finding 3):
     ///
     /// - `INSERT ... ON CONFLICT DO NOTHING` is the atomic bind primitive: exactly
-    ///   one racing first-writer's insert lands (`affected == 1` ⇒
+    ///   one racing first-writer's insert lands (a returned row ⇒
     ///   [`SessionBind::Bound`], stamping this call's generation);
     /// - on conflict, a single `UPDATE ... WHERE <identity matches> RETURNING
     ///   generation` claims a fresh generation for the SAME-identity continuation
@@ -131,13 +131,14 @@ impl SettingsDb {
             Value::Text(now.clone()),
             Value::Integer(generation),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "INSERT INTO gdd_sessions
                      (artifact_id, branch, band, session_id, shadow_id, bound_at, generation)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(artifact_id, branch, band) DO NOTHING",
+                 ON CONFLICT(artifact_id, branch, band) DO NOTHING
+                 RETURNING generation",
                     bind_params.clone(),
                 )
             },
@@ -162,7 +163,7 @@ impl SettingsDb {
             Value::Text(now),
             Value::Integer(generation),
         ];
-        let updated = query_first_row_with_lock_retry(
+        let updated = count_returned_with_lock_retry(
             || {
                 self.conn().query(
                     "UPDATE gdd_sessions
@@ -176,7 +177,7 @@ impl SettingsDb {
             |_| std::future::ready(()),
         )
         .await?;
-        if updated.is_some() {
+        if updated == 1 {
             return Ok(SessionBind::Matched { generation });
         }
         // No row updated: either a DIFFERENT identity holds the band, or a
@@ -234,11 +235,12 @@ impl SettingsDb {
             Value::Text(branch.to_string()),
             Value::Integer(band),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "DELETE FROM gdd_sessions
-                 WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3",
+                 WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3
+                 RETURNING band",
                     params.clone(),
                 )
             },
@@ -274,12 +276,13 @@ impl SettingsDb {
             Value::Integer(band),
             Value::Integer(generation),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "DELETE FROM gdd_sessions
                  WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3
-                   AND generation = ?4",
+                   AND generation = ?4
+                 RETURNING band",
                     params.clone(),
                 )
             },

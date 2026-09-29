@@ -35,6 +35,8 @@
 //!   doc-counts the §10 crate table (docs/constitution/crates.md) must match the workspace (DL-203)
 //!   doc-foundation
 //!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
+//!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
+//!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
 //!              NETWORK-BOUND, so it is deliberately not part of `ci`.
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
@@ -69,6 +71,7 @@ mod exact_pins;
 mod fmt_gate;
 mod foundation;
 mod hooks;
+mod licences;
 mod owned_pins;
 mod prepush;
 mod reclaim;
@@ -107,6 +110,17 @@ fn main() -> Result<()> {
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
+        Some("licences") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match args.as_slice() {
+                [] => licences::generate(&workspace_root()?),
+                [flag] if flag == "--check" => licences::check(&workspace_root()?),
+                _ => anyhow::bail!(
+                    "cargo xtask licences takes only --check, not {args:?}\n\
+                     usage: cargo xtask licences [--check]"
+                ),
+            }
+        }
         Some("foundation") => foundation::check(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -138,8 +152,9 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks|exact-pins\
-                 |unused-deps|duplicate-deps|doc-counts|doc-foundation|owned-pins|foundation [nextest args]|reclaim [--execute]\
+                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
+                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|owned-pins\
+                 |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |install-hooks [--uninstall]|doctor|setup>",
                 other.unwrap_or("<none>")

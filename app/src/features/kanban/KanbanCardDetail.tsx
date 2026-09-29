@@ -8,7 +8,10 @@
  * answer is only recorded. Either way the board then re-reads the work graph.
  *
  * Each question leads with one line; the full text is on request, so a long
- * question never lands on the reader first (HYLLA.md Rule Zero).
+ * question never lands on the reader first (HYLLA.md Rule Zero). Opened, it
+ * scrolls under its answer box, which stays pinned in view, so the developer
+ * reads and types at once. The box and the panel are sized to preference, by
+ * drag or by keyboard, and the choice is remembered.
  *
  * ERROR SURFACE (HYLLA.md §9): a refused answer renders `[role="alert"]
  * [data-tone="error"]` with the server's message and keeps the typed text, so
@@ -18,6 +21,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { clampSize, ResizeHandle } from "@/components/ui/resize-handle";
 import {
   Sheet,
   SheetContent,
@@ -26,30 +30,145 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
-import type {
-  CardAnswerOutcome,
-  HyllaClient,
-  KanbanCard,
-  KanbanEntry,
-  KanbanFreeCard,
-  KanbanQuestion,
-} from "@/lib/hylla";
 import {
+  type CardAnswerOutcome,
+  type HyllaClient,
+  HyllaClientError,
+  type KanbanCard,
+  type KanbanEntry,
+  type KanbanFreeCard,
+  type KanbanQuestion,
+} from "@/lib/hylla";
+import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { usePreferredSize } from "@/modules/workbench/usePreferredSize";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import {
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
   type Ref,
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { isBoardCard, questionText } from "./board";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
+
+/** Where the sizes the developer chose are kept, beside the sidebar widths. */
+export const ANSWER_HEIGHT_KEY = "kanban.answer.height";
+export const SHEET_WIDTH_KEY = "kanban.card-sheet.width";
+
+/** About four lines: room to start typing, and the smallest the box goes. */
+export const ANSWER_MIN_PX = 96;
+/** An untouched box grows with its text to here, then scrolls. */
+export const ANSWER_AUTO_MAX_PX = 240;
+/** About four lines of the question, kept on screen above a pinned box. */
+export const QUESTION_MIN_PX = 96;
+/** The panel's own width, and the narrowest it can be dragged to. */
+export const SHEET_DEFAULT_PX = 448;
+export const SHEET_MIN_PX = 360;
+
+/** Leaves a strip of the board showing, so the panel still reads as a panel. */
+function sheetMax(windowWidth: number): number {
+  return Math.max(SHEET_MIN_PX, windowWidth - 48);
+}
+
+function onWindowResize(onChange: () => void): () => void {
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
+}
+
+/** The window's width, re-read whenever the window is resized. */
+function useWindowWidth(): number {
+  return useSyncExternalStore(onWindowResize, () => window.innerWidth);
+}
+
+/** Whether the answer form is pinned, and the tallest its box may be. */
+export interface AnswerLimits {
+  pinned: boolean;
+  cap: number;
+}
+
+/**
+ * From the height of the scroller the form sits in and of the form's own rows
+ * around the box (grip, label, Send). Pinned, the box always leaves
+ * `QUESTION_MIN_PX` of question above it. A scroller too short for both —
+ * the app's shortest window is — does not pin the box: it scrolls with the
+ * question, which the reader can then see whole, and fits the scroller.
+ */
+export function answerLimits(
+  scrollerPx: number,
+  chromePx: number,
+): AnswerLimits {
+  const room = Math.floor(scrollerPx - chromePx - QUESTION_MIN_PX);
+  if (room >= ANSWER_MIN_PX) return { pinned: true, cap: room };
+  return {
+    pinned: false,
+    cap: Math.max(ANSWER_MIN_PX, Math.floor(scrollerPx - chromePx)),
+  };
+}
+
+/**
+ * The answer box's height. Untouched, it fits its text between the minimum
+ * and the auto limit. Once the developer chooses a height, that is its
+ * height, even below what the text needs, which then scrolls inside: a box
+ * that will not shrink cannot give room back to the question. Always within
+ * `cap`.
+ */
+export function answerBoxHeight(
+  contentPx: number,
+  chosen: number | null,
+  cap: number,
+): number {
+  if (chosen !== null) return clampSize(chosen, ANSWER_MIN_PX, cap);
+  return clampSize(contentPx, ANSWER_MIN_PX, Math.min(ANSWER_AUTO_MAX_PX, cap));
+}
+
+/**
+ * The height the box's text needs, measured on a hidden copy beside it.
+ * Collapsing the box itself to measure it shortens the scroller for a moment,
+ * and WebKit then pulls the scroll position back to fit, moving the question
+ * the developer is reading on every key.
+ */
+function textHeight(el: HTMLTextAreaElement): number {
+  const copy = el.cloneNode(false) as HTMLTextAreaElement;
+  copy.removeAttribute("id");
+  copy.setAttribute("aria-hidden", "true");
+  copy.tabIndex = -1;
+  copy.value = el.value;
+  Object.assign(copy.style, {
+    position: "absolute",
+    top: "0",
+    left: "0",
+    visibility: "hidden",
+    pointerEvents: "none",
+    height: "0px",
+    width: `${el.offsetWidth}px`,
+  });
+  el.after(copy);
+  try {
+    // The border is added back because the box sizes its border too.
+    return copy.scrollHeight + (el.offsetHeight - el.clientHeight);
+  } finally {
+    copy.remove();
+  }
+}
+
+function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+  if (typeof ref === "function") ref(value);
+  else if (ref != null) (ref as { current: T | null }).current = value;
+}
 
 function Entry({ entry }: { entry: KanbanEntry }): ReactElement {
   return (
@@ -125,11 +244,50 @@ export function refusalReason(message: string): string {
   return message;
 }
 
+/**
+ * Each state belongs to one attempt. `checking` is a send that got no reply:
+ * it timed out, or the link dropped after it left. The desktop may still have
+ * recorded it, so the board is read again before anything turns red, and
+ * `reads` and `misses` are the board's counts then. `boardError` is set when
+ * the wait ended on a board read failing rather than landing.
+ */
 type AnswerState =
   | { kind: "idle" }
   | { kind: "sending" }
-  | { kind: "failed"; message: string }
+  | {
+      kind: "checking";
+      reads: number;
+      misses: number;
+      message: string;
+      dropped: boolean;
+    }
+  | {
+      kind: "failed";
+      message: string;
+      unsure: boolean;
+      away?: boolean;
+      boardError?: string;
+    }
   | { kind: "answered" };
+
+/** Gave up waiting, which says nothing about whether the answer landed. */
+function noReply(err: unknown): boolean {
+  return err instanceof HyllaClientError && err.timeoutMs !== undefined;
+}
+
+/** The link dropped with the answer already sent: it may have landed. */
+function droppedUnderway(err: unknown): boolean {
+  return (
+    err instanceof HyllaClientError &&
+    isLinkFailure(err.cause) &&
+    !neverSent(err.cause)
+  );
+}
+
+/** The phone's link was down, so the answer never left the phone. */
+function linkAway(err: unknown): boolean {
+  return err instanceof HyllaClientError && neverSent(err.cause);
+}
 
 /** The answer box for one open question. */
 function AnswerForm({
@@ -138,6 +296,10 @@ function AnswerForm({
   headline,
   client,
   onAnswered,
+  onStale,
+  reads,
+  misses,
+  boardError,
   boxRef,
 }: {
   cardId: string;
@@ -145,14 +307,88 @@ function AnswerForm({
   headline: string;
   client: HyllaClient;
   onAnswered: (outcome: CardAnswerOutcome) => void;
+  onStale?: () => void;
+  reads: number;
+  misses: number;
+  boardError: string | null;
   boxRef?: Ref<HTMLTextAreaElement>;
 }): ReactElement | null {
   const boxId = useId();
   const [text, setText] = useState("");
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
-  const sending = state.kind === "sending";
+  const [chosen, choose] = usePreferredSize(ANSWER_HEIGHT_KEY);
+  const form = useRef<HTMLFormElement | null>(null);
+  const box = useRef<HTMLTextAreaElement | null>(null);
+  const [contentPx, setContentPx] = useState(0);
+  const [limits, setLimits] = useState<AnswerLimits>({
+    pinned: true,
+    cap: ANSWER_AUTO_MAX_PX,
+  });
+  const height = answerBoxHeight(contentPx, chosen, limits.cap);
+  const attachBox = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      box.current = el;
+      setRef(boxRef, el);
+    },
+    [boxRef],
+  );
+
+  // What the text needs, and what room the panel leaves, read from the real
+  // layout: the text, the panel's width, the window and the rows around the
+  // box all change them.
+  const measure = useCallback(() => {
+    const el = box.current;
+    const outer = form.current;
+    if (el === null || outer === null) return;
+    setContentPx(textHeight(el));
+    const scroller = outer.closest<HTMLElement>(
+      '[data-testid="kanban-card-body"]',
+    );
+    if (scroller === null) return;
+    const next = answerLimits(
+      scroller.clientHeight,
+      outer.offsetHeight - el.offsetHeight,
+    );
+    setLimits((was) =>
+      was.pinned === next.pinned && was.cap === next.cap ? was : next,
+    );
+  }, []);
+  useLayoutEffect(measure);
+  useEffect(() => {
+    const scroller = form.current?.closest('[data-testid="kanban-card-body"]');
+    const observer =
+      typeof ResizeObserver === "undefined" || scroller == null
+        ? null
+        : new ResizeObserver(measure);
+    if (scroller != null) observer?.observe(scroller);
+    const stop = onWindowResize(measure);
+    return () => {
+      stop();
+      observer?.disconnect();
+    };
+  }, [measure]);
+  // The board keeps polling through a slow send, so the counts that matter are
+  // the ones when the send gave up, not when it began.
+  const countsNow = useRef({ reads, misses });
+  countsNow.current = { reads, misses };
+  const sending = state.kind === "sending" || state.kind === "checking";
   // The server refuses a blank answer too; refusing here spares the round trip.
   const sendable = text.trim() !== "" && !sending;
+
+  // A read after the timeout that leaves this box on screen is the answer: the
+  // board does not hold it. One that holds it unmounts this form instead.
+  // A read that failed with the link up ends the wait too: the board may stay
+  // unreadable, and waiting on it would hold the box locked indefinitely.
+  if (state.kind === "checking" && reads !== state.reads) {
+    setState({ kind: "failed", message: state.message, unsure: true });
+  } else if (state.kind === "checking" && misses !== state.misses) {
+    setState({
+      kind: "failed",
+      message: state.message,
+      unsure: true,
+      boardError: boardError ?? undefined,
+    });
+  }
 
   const submit = async (): Promise<void> => {
     if (!sendable) return;
@@ -162,10 +398,16 @@ function AnswerForm({
       setState({ kind: "answered" });
       onAnswered(outcome);
     } catch (err) {
-      setState({
-        kind: "failed",
-        message: err instanceof Error ? err.message : String(err),
-      });
+      const message = err instanceof Error ? err.message : String(err);
+      const dropped = droppedUnderway(err);
+      setState(
+        noReply(err) || dropped
+          ? { kind: "checking", ...countsNow.current, message, dropped }
+          : { kind: "failed", message, unsure: false, away: linkAway(err) },
+      );
+      // A refusal can be the board moving on under this box, as a timeout
+      // can be an answer that landed late: either way the board is re-read.
+      onStale?.();
     }
   };
 
@@ -185,31 +427,104 @@ function AnswerForm({
   // The panel announces the outcome; the question re-renders answered on the next read.
   if (state.kind === "answered") return null;
 
+  // Pinned to the bottom of the panel's scroller while its question is on
+  // screen, so a long question can be read and answered at once. Its own
+  // background hides the text scrolling under it.
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-2">
+    <form
+      ref={form}
+      onSubmit={onSubmit}
+      data-testid="kanban-answer-form"
+      className={`${
+        limits.pinned ? "sticky bottom-0 z-10" : "relative"
+      } -mx-3 flex flex-col gap-1.5 border-t bg-popover px-3 pb-2`}
+    >
+      <ResizeHandle
+        label="Resize answer box"
+        value={height}
+        min={ANSWER_MIN_PX}
+        max={limits.cap}
+        grows="up"
+        onResize={choose}
+      />
       <Label htmlFor={boxId}>Your answer</Label>
       <Textarea
         id={boxId}
-        ref={boxRef}
+        ref={attachBox}
         aria-label={`Your answer to: ${headline}`}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKeyDown}
         disabled={sending}
         aria-describedby={`${boxId}-hint`}
+        style={{ height }}
+        className="min-h-0 overflow-y-auto field-sizing-fixed"
       />
-      <p id={`${boxId}-hint`} className="text-xs text-muted-foreground">
-        Ctrl+Enter or ⌘+Enter sends.
-      </p>
+      {state.kind === "checking" && (
+        <p
+          role="status"
+          data-testid="kanban-answer-checking"
+          className="text-sm text-muted-foreground"
+        >
+          {state.dropped
+            ? "The link dropped before your computer replied. Checking the board once it's back…"
+            : "No reply yet. Checking the board…"}
+        </p>
+      )}
       {state.kind === "failed" && (
-        <Alert variant="destructive" data-tone="error">
-          <AlertTitle>Answer refused</AlertTitle>
-          <AlertDescription>{refusalReason(state.message)}</AlertDescription>
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          className="flex items-start gap-2"
+        >
+          <div className="min-w-0 flex-1">
+            <AlertTitle>
+              {state.away
+                ? "Not sent"
+                : state.unsure
+                  ? "Answer did not arrive"
+                  : "Answer refused"}
+            </AlertTitle>
+            <AlertDescription>
+              {state.away
+                ? "The phone can't reach your computer right now. Your text is kept; send it again once it's back."
+                : state.unsure
+                  ? state.boardError !== undefined
+                    ? "The desktop did not reply, and the board could not be read to check. Your text is kept; send it again."
+                    : "The desktop did not reply, and the board does not show it. Your text is kept; send it again."
+                  : refusalReason(state.message)}
+            </AlertDescription>
+            {state.boardError !== undefined && (
+              <p className="text-sm break-words">
+                Board read failed: {state.boardError}
+              </p>
+            )}
+            {state.unsure && <More summary="Details">{state.message}</More>}
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Dismiss this error"
+            className="size-11 shrink-0"
+            onClick={() => setState({ kind: "idle" })}
+          >
+            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+          </Button>
         </Alert>
       )}
-      <Button type="submit" disabled={!sendable} className="self-start">
-        {sending ? "Sending…" : "Send answer"}
-      </Button>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button type="submit" disabled={!sendable}>
+          {state.kind === "checking"
+            ? "Checking…"
+            : state.kind === "sending"
+              ? "Sending…"
+              : "Send answer"}
+        </Button>
+        <p id={`${boxId}-hint`} className="text-xs text-muted-foreground">
+          Ctrl+Enter or ⌘+Enter sends.
+        </p>
+      </div>
     </form>
   );
 }
@@ -250,6 +565,10 @@ function QuestionItem({
   questions,
   client,
   onAnswered,
+  onStale,
+  reads,
+  misses,
+  boardError,
   boxRef,
   linked,
 }: {
@@ -259,6 +578,10 @@ function QuestionItem({
   questions: KanbanQuestion[];
   client: HyllaClient;
   onAnswered: (outcome: CardAnswerOutcome) => void;
+  onStale?: () => void;
+  reads: number;
+  misses: number;
+  boardError: string | null;
   boxRef?: Ref<HTMLTextAreaElement>;
   /** The question a tapped push opened. */
   linked: boolean;
@@ -314,6 +637,10 @@ function QuestionItem({
           headline={headline}
           client={client}
           onAnswered={onAnswered}
+          onStale={onStale}
+          reads={reads}
+          misses={misses}
+          boardError={boardError}
           boxRef={boxRef}
         />
       ) : (
@@ -356,6 +683,11 @@ function Entries({
  * @param card the card shown; `null` closes the panel
  * @param onClose the developer dismissed the panel (Esc, overlay, close button)
  * @param onAnswered an answer was accepted, so the board is stale
+ * @param onStale an answer failed or went unanswered, so the board may be stale
+ * @param reads board reads landed so far; a send that got no reply waits for the next
+ * @param misses board reads failed with the link up; one after a send that got no
+ *   reply ends the wait, since the board may not be readable again soon
+ * @param boardError why the last board read failed, shown when the wait ends on it
  * @param onCloseAutoFocus where focus goes on close; defaults to Radix's own
  * @param focusQuestionId the question a tapped push opened; focus lands on it
  */
@@ -364,6 +696,10 @@ export function KanbanCardDetail({
   client,
   onClose,
   onAnswered,
+  onStale,
+  reads = 0,
+  misses = 0,
+  boardError = null,
   onCloseAutoFocus,
   focusQuestionId = null,
 }: {
@@ -371,11 +707,24 @@ export function KanbanCardDetail({
   client: HyllaClient;
   onClose: () => void;
   onAnswered: () => void;
+  onStale?: () => void;
+  reads?: number;
+  misses?: number;
+  boardError?: string | null;
   onCloseAutoFocus?: (e: Event) => void;
   focusQuestionId?: string | null;
 }): ReactElement {
   const firstBox = useRef<HTMLTextAreaElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // The phone's panel is the whole screen; a width is a desktop choice.
+  const widthChoice = !isPhoneBuild();
+  const [chosenWidth, chooseWidth] = usePreferredSize(SHEET_WIDTH_KEY);
+  const widthMax = sheetMax(useWindowWidth());
+  const width = clampSize(
+    chosenWidth ?? SHEET_DEFAULT_PX,
+    SHEET_MIN_PX,
+    widthMax,
+  );
   // Keyed by card: a message belongs to the card it was sent from.
   const [saved, setSaved] = useState<{ cardId: string; text: string } | null>(
     null,
@@ -408,7 +757,20 @@ export function KanbanCardDetail({
           data-testid="kanban-card-detail"
           data-card-id={card.id}
           data-card-kind={board ? "board" : "step"}
-          className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-md"
+          // Only the body scrolls: with the keyboard up the panel is short,
+          // and a scrolling header slides the title and Close under the
+          // status bar, out of reach.
+          // Below `sm` the panel is the whole width whatever was chosen.
+          className={
+            widthChoice
+              ? "data-[side=right]:w-full data-[side=right]:sm:w-(--card-sheet-w) data-[side=right]:sm:max-w-[calc(100vw-3rem)]"
+              : "data-[side=right]:w-full data-[side=right]:sm:max-w-md"
+          }
+          style={
+            widthChoice
+              ? ({ "--card-sheet-w": `${width}px` } as CSSProperties)
+              : undefined
+          }
           onOpenAutoFocus={(e) => {
             // A tapped push named one question: land there first.
             if (
@@ -426,7 +788,7 @@ export function KanbanCardDetail({
           }}
           onCloseAutoFocus={onCloseAutoFocus}
         >
-          <SheetHeader className="pr-12">
+          <SheetHeader className="pr-16">
             {isBoardCard(card) ? (
               <>
                 <SheetTitle className="text-lg break-words">
@@ -456,7 +818,13 @@ export function KanbanCardDetail({
               {savedText}
             </p>
           </SheetHeader>
-          <div className="flex flex-col gap-4 px-6 pb-6">
+          <div
+            data-testid="kanban-card-body"
+            // No bottom padding: a pinned answer box sticks to the padding's
+            // edge, which would leave the question showing below it. The
+            // spacer at the end gives the same room.
+            className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6"
+          >
             {isBoardCard(card) && card.body.trim() !== "" && (
               <More summary="About this card">{card.body}</More>
             )}
@@ -474,6 +842,10 @@ export function KanbanCardDetail({
                       questions={card.questions}
                       client={client}
                       onAnswered={(outcome) => answered(card.id, outcome)}
+                      onStale={onStale}
+                      reads={reads}
+                      misses={misses}
+                      boardError={boardError}
                       boxRef={q === firstOpen ? firstBox : undefined}
                       linked={q.id === focusQuestionId}
                     />
@@ -492,7 +864,19 @@ export function KanbanCardDetail({
               entries={card.outcomes}
               empty={board ? null : "No outcome yet."}
             />
+            <div aria-hidden className="h-2 shrink-0" />
           </div>
+          {widthChoice && (
+            <ResizeHandle
+              label="Resize panel"
+              value={width}
+              min={SHEET_MIN_PX}
+              max={widthMax}
+              grows="left"
+              onResize={chooseWidth}
+              className="absolute inset-y-0 left-0 z-20 hidden -translate-x-1/2 sm:flex"
+            />
+          )}
         </SheetContent>
       )}
     </Sheet>

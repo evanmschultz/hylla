@@ -4,6 +4,9 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const doc = vi.hoisted(() => ({ save: vi.fn(async () => true) }));
+const inline = vi.hoisted(() => ({
+  getPrefs: null as null | (() => { enabled: boolean; provider: string }),
+}));
 
 vi.mock("./lib/useDocument", () => ({
   FORCE_READ_LIMIT: 1,
@@ -26,6 +29,11 @@ vi.mock("@/modules/settings/preferences", () => {
     editorAutoSaveMode: "onFocusChange",
     editorFormatOnSave: false,
     autocompleteProvider: "ollama",
+    // A saved "on" from before the chat was switched off.
+    autocompleteEnabled: true,
+    autocompleteTrigger: "auto",
+    customEndpoints: [],
+    ollamaModelId: "qwen",
     vimMode: false,
     editorWordWrap: false,
   };
@@ -55,7 +63,10 @@ vi.mock("@/modules/lsp", () => ({
 vi.mock("@replit/codemirror-vim", () => ({ vim: () => [] }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p }));
 vi.mock("./lib/autocomplete/inlineExtension", () => ({
-  inlineCompletion: () => [],
+  inlineCompletion: (opts: { getPrefs: typeof inline.getPrefs }) => {
+    inline.getPrefs = opts.getPrefs;
+    return [];
+  },
   triggerInlineCompletion: () => {},
 }));
 vi.mock("./lib/diagnosticsReporter", () => ({ diagnosticsReporter: () => [] }));
@@ -90,6 +101,7 @@ vi.mock("./lib/vim", () => ({
   vimHandlersExtension: () => [],
 }));
 
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { EditorPane } from "./EditorPane";
 
 function Screen({ active }: { active: boolean }) {
@@ -120,5 +132,18 @@ describe("editor pane, save when you leave the editor", () => {
     expect(doc.save).not.toHaveBeenCalled();
     view.rerender(<Screen active={false} />);
     await waitFor(() => expect(doc.save).toHaveBeenCalledTimes(1));
+  });
+});
+
+// AI autocomplete calls a model straight from the chat's keys, so it is off
+// wherever the chat is, whatever an older saved setting says.
+describe("editor pane, AI autocomplete", () => {
+  it("stays off even when a saved setting says on", () => {
+    expect(AI_CHAT_ON_THIS_BUILD).toBe(false);
+    render(<Screen active />);
+    const prefs = inline.getPrefs?.();
+    // Control: the pane handed its real settings to the extension.
+    expect(prefs?.provider).toBe("ollama");
+    expect(prefs?.enabled).toBe(false);
   });
 });

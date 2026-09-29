@@ -38,6 +38,11 @@ function zustand<S extends object>(state: S) {
 }
 
 vi.mock("../lib/keyring", () => keyring);
+// No build ships the chat; this covers the kept code as it runs once one does.
+vi.mock("../lib/availability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/availability")>()),
+  AI_CHAT_ON_THIS_BUILD: true,
+}));
 vi.mock("../store/chatStore", () => ({ useChatStore: zustand(chat) }));
 vi.mock("@/modules/settings/preferences", () => ({
   usePreferencesStore: zustand(prefs),

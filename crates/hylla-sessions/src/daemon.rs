@@ -160,6 +160,9 @@ struct GateState {
     /// until it attaches again.
     held: bool,
     stopped: bool,
+    /// What the worker takes from will bring no more of its own: it takes
+    /// what is already queued, then stops.
+    ended: bool,
     parked: bool,
     finished: bool,
 }
@@ -247,6 +250,15 @@ impl Gate {
         lock(&self.state).stopped = true;
         self.changed.notify_all();
         self.wake.ring();
+    }
+
+    pub(crate) fn end(&self) {
+        lock(&self.state).ended = true;
+        self.wake.ring();
+    }
+
+    pub(crate) fn ended(&self) -> bool {
+        lock(&self.state).ended
     }
 }
 
@@ -1301,28 +1313,47 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
     Ok((session, true))
 }
 
+/// How much a reader still takes once its shell is gone. The queue is first in,
+/// first out and a PTY queues far less than this (measured: about 18 KiB on
+/// Linux, 1 KiB on macOS), so every byte the shell wrote is taken before it
+/// runs out; the bound only stops a job the shell left running from holding
+/// the exit back for as long as it keeps printing.
+const AFTER_EXIT_READ: usize = 1024 * 1024;
+
 /// Reads the shell's output into the ring and to the attached client, until
-/// the terminal closes or the session is hung up. Parks between reads while
-/// paused or held, so a handover sees every byte read in the ring.
+/// the terminal closes, the session is hung up, or the shell is gone and what
+/// it left queued is read. Parks between reads while paused or held, so a
+/// handover sees every byte read in the ring.
+///
+/// The end of output alone cannot mark the shell's end: macOS revokes the
+/// terminal when the shell exits, but Linux leaves it open for as long as a
+/// job the shell started in the background holds it.
 pub(crate) fn start_reader(session: &Arc<Session>, mut output: File) -> io::Result<JoinHandle<()>> {
     let session = session.clone();
     thread::Builder::new()
         .name(format!("hylla-sessions-read-{}", session.pid))
         .spawn(move || {
             let mut buf = [0u8; 16 * 1024];
+            let mut after_exit = 0;
             loop {
                 if !session.reader.checkpoint() {
                     break;
                 }
-                match pty::wait_output(output.as_fd(), session.reader.wake.fd()) {
-                    Ok(Woke::Told) => {
-                        session.reader.wake.drain();
-                        continue;
-                    }
-                    Ok(Woke::Output) => {}
-                    Err(e) => {
-                        log!("hylla-sessions: reading pid {}: {e}", session.pid);
-                        break;
+                // Read before the wait, so an end told during it is seen on
+                // the next turn; once ended, the master's non-blocking read
+                // says when the queue is empty.
+                let ended = session.reader.ended();
+                if !ended {
+                    match pty::wait_output(output.as_fd(), session.reader.wake.fd()) {
+                        Ok(Woke::Told) => {
+                            session.reader.wake.drain();
+                            continue;
+                        }
+                        Ok(Woke::Output) => {}
+                        Err(e) => {
+                            log!("hylla-sessions: reading pid {}: {e}", session.pid);
+                            break;
+                        }
                     }
                 }
                 match output.read(&mut buf) {
@@ -1331,7 +1362,15 @@ pub(crate) fn start_reader(session: &Arc<Session>, mut output: File) -> io::Resu
                         let mut sink = lock(&session.sink);
                         sink.ring.push(&buf[..n]);
                         sink.send(Tag::Output, &buf[..n]);
+                        drop(sink);
+                        if ended {
+                            after_exit += n;
+                            if after_exit >= AFTER_EXIT_READ {
+                                break;
+                            }
+                        }
                     }
+                    Err(e) if ended && e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(e)
                         if matches!(
                             e.kind(),
@@ -1428,6 +1467,7 @@ pub(crate) fn start_waiter(
                 }
             };
             // The last output reaches the client before the exit does.
+            for_waiter.reader.end();
             if reader.join().is_err() {
                 log!("hylla-sessions: reader for pid {pid} panicked");
             }
@@ -1754,7 +1794,17 @@ mod tests {
                 pid: std::process::id(),
             }
         );
-        assert!(proto::read_frame(&mut client_end).unwrap().is_none());
+        // Nothing follows the mismatch. Linux reports a socket closed with a
+        // request still unread in it as a reset rather than an end, so there
+        // the reset is itself the proof the `Open` was never read.
+        let after = proto::read_frame(&mut client_end);
+        #[cfg(target_os = "linux")]
+        assert!(
+            matches!(&after, Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset),
+            "{after:?}"
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert!(matches!(after, Ok(None)), "{after:?}");
     }
 
     #[test]
