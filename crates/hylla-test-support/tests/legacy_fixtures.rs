@@ -1116,6 +1116,38 @@ async fn libsql_stores_a_float32_vector_as_raw_little_endian_floats() {
     }
 }
 
+/// The fixtures are the baseline the move to stock SQLite is proven against,
+/// so they must hold the FINAL schema today's build writes. A migration step
+/// added after the last regeneration would otherwise leave the move proven
+/// against a database no user has; this names the gap and the fix.
+#[tokio::test]
+async fn the_committed_fixtures_hold_every_schema_step_todays_build_writes() {
+    let scratch = scratch_copy_of(&data_dir());
+    let mut behind = Vec::new();
+    for (name, today) in [
+        ("settings.db", hylla_settings::SCHEMA_VERSION),
+        ("audit.db", hylla_audit::SCHEMA_VERSION),
+    ] {
+        let conn = raw(&scratch.path().join(name)).await;
+        let held = match query_rows(&conn, "PRAGMA user_version", Vec::new()).await[0][0] {
+            libsql::Value::Integer(v) => v,
+            ref other => panic!("{name}: user_version answered {other:?}"),
+        };
+        if held != today {
+            behind.push(format!(
+                "{name} holds schema step {held}, today's build writes step {today}"
+            ));
+        }
+    }
+    assert!(
+        behind.is_empty(),
+        "the committed legacy fixtures are not at today's schema: {}. Regenerate them, with \
+         OPENROUTER_API_KEY in the environment: cargo nextest run -p hylla-test-support \
+         --test legacy_fixtures --run-ignored only",
+        behind.join("; ")
+    );
+}
+
 /// Every committed fixture is at the schema today's build writes: opening a
 /// copy through each production opener changes nothing any table holds.
 #[tokio::test]
