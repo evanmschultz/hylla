@@ -16,7 +16,10 @@ import {
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 
 /** Opens a fresh link to a desktop session; absent where no desktop is paired. */
-export type ReattachDesktopSession = (sessionId: number) => RemoteTarget | null;
+export type ReattachDesktopSession = (
+  sessionId: number,
+  shellPid?: number,
+) => RemoteTarget | null;
 
 const FEATURE_TITLE: Record<FeatureKind, string> = VIEW_NAME;
 
@@ -48,8 +51,16 @@ export type SerializedTab =
   | { kind: "preview"; url: string }
   | { kind: "markdown"; path: string }
   | { kind: "feature"; feature: FeatureKind }
-  /** Only the session id: the link it rode is gone after a relaunch. */
-  | { kind: "desktop-session"; sessionId: number; customTitle?: string };
+  /**
+   * The session id and the shell behind it: the link it rode is gone after a
+   * relaunch, and the desktop reuses ids across its own relaunches.
+   */
+  | {
+      kind: "desktop-session";
+      sessionId: number;
+      shellPid?: number;
+      customTitle?: string;
+    };
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -111,6 +122,9 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
         return {
           kind: "desktop-session",
           sessionId: tab.remote.sessionId,
+          ...(tab.remote.shellPid !== undefined && {
+            shellPid: tab.remote.shellPid,
+          }),
           ...(tab.customTitle !== undefined && {
             customTitle: tab.customTitle,
           }),
@@ -205,7 +219,10 @@ function hydrateTab(
   switch (s.kind) {
     case "desktop-session": {
       if (typeof s.sessionId !== "number") return null;
-      const remote = reattach?.(s.sessionId);
+      const remote = reattach?.(
+        s.sessionId,
+        typeof s.shellPid === "number" ? s.shellPid : undefined,
+      );
       if (!remote) return null;
       const leafId = allocId();
       const title = s.customTitle ?? `desktop ${s.sessionId}`;

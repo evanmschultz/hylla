@@ -206,6 +206,7 @@ async fn editing_a_seeded_summarize_body_replaces_the_delivered_task_in_full() {
     );
 
     db.prompt_upsert(
+        &[],
         &group(),
         SELECTED_NODE_TYPE,
         SELECTED_ACTION,

@@ -279,6 +279,8 @@ fn re_splitting_already_split_pieces_changes_nothing() {
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
         },
         version,
         enrichment: None,

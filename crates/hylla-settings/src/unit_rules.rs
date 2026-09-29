@@ -18,7 +18,7 @@ use hylla_model::{ContainerScope, LanguageContainer, ReExportRule, UnitClass, Un
 use libsql::{Row, Value};
 
 use crate::lsp::LSP_SEED_SET;
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{SeedRow, ShippedSeedReport, seed_set};
 use crate::{SealDriverError, SettingsDb, SettingsError, util};
 
@@ -273,10 +273,11 @@ impl SettingsDb {
             Value::Text(language.to_ascii_lowercase()),
             Value::Text(kind.to_string()),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM unit_kind_rules WHERE language = ?1 AND kind = ?2",
+                self.conn().query(
+                    "DELETE FROM unit_kind_rules WHERE language = ?1 AND kind = ?2
+                     RETURNING kind",
                     params.clone(),
                 )
             },
@@ -492,12 +493,13 @@ impl SettingsDb {
             Value::Text(util::now_rfc3339()?),
             Value::Text(language.to_ascii_lowercase()),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "UPDATE unit_language_rules
                         SET container_kind = ?1, container_scope = ?2, updated_at = ?3
-                      WHERE language = ?4",
+                      WHERE language = ?4
+                  RETURNING language",
                     params.clone(),
                 )
             },

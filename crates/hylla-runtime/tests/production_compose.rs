@@ -263,7 +263,7 @@ async fn declared_databases(base: &str, settings_path: &str) -> (SettingsDb, Aud
         .await
         .expect("register the prompt group");
     settings
-        .prompt_upsert(&group, AGENT_TYPE, "summarize", PROMPT_BODY)
+        .prompt_upsert(&[], &group, AGENT_TYPE, "summarize", PROMPT_BODY)
         .await
         .expect("persist the step's prompt body");
     settings

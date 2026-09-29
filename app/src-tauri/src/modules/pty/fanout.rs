@@ -144,6 +144,14 @@ impl ReplayRing {
         self.bytes.extend(chunk);
     }
 
+    /// Starts from a replay another holder kept. A replay that holder had
+    /// already cut stays marked cut, so the next snapshot opens at a clean
+    /// start and says older output is gone.
+    pub fn seed(&mut self, replay: &[u8], truncated: bool) {
+        self.push(replay);
+        self.truncated |= truncated;
+    }
+
     /// A truncated replay opens at [`clean_start`]; an untruncated one is
     /// everything written, as written.
     pub fn snapshot(&self) -> Replay {
@@ -225,6 +233,12 @@ impl Fanout {
         ring.replay.push(&chunk);
         // Err only means nobody is attached; the ring already holds the bytes.
         let _ = ring.tx.send(chunk);
+    }
+
+    /// Fills the ring from a replay before any viewer can attach; nothing is
+    /// broadcast, since nobody has seen the bytes live.
+    pub fn seed(&self, replay: &[u8], truncated: bool) {
+        lock(&self.ring).replay.seed(replay, truncated);
     }
 
     pub fn attach(&self) -> (Replay, Subscriber) {

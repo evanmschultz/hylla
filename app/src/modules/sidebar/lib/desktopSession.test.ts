@@ -29,7 +29,13 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
 }));
 
-import { setLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  clearLinkNotices,
+  endPairing,
+  linkNotices,
+  onLinkNotices,
+  setLinkStatus,
+} from "@/lib/remote/linkStatus";
 import {
   desktopSession,
   heldBy,
@@ -109,7 +115,20 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const s of open.splice(0)) s.connection.close();
+  clearLinkNotices();
 });
+
+/** Every line the link band holds, or null for none. */
+function linkNotice(): string | null {
+  const lines = linkNotices();
+  return lines.length === 0 ? null : lines.join("\n");
+}
+
+/** A drop the link caused: said where the link is, and never in the grid. */
+const LINK_DROP = `Typing in desktop ${PTY} was not sent: the link was away longer than`;
+
+/** Phone copy carries no raw setting key: a reader cannot act on one. */
+const RAW_KEY = /typing_wait_limit|remote_terminal\.|`/;
 
 describe("desktop session over the phone's link", () => {
   it("reattaches the pty when the link returns, and typing works again", async () => {
@@ -232,17 +251,239 @@ describe("desktop session over the phone's link", () => {
     setLinkStatus("lost");
     connection.sendInput("x");
     await vi.advanceTimersByTimeAsync(9_999);
-    const silent = painted.join("");
+    const silent = [painted.join(""), linkNotice()];
     await vi.advanceTimersByTimeAsync(2);
     await settle();
 
     expect([
       silent,
-      painted.join("").includes("your typing was not sent"),
+      painted.join(""),
+      linkNotice(),
       closes,
       connection.state,
-    ]).toEqual(["", true, [], "attached"]);
+    ]).toEqual([
+      ["", null],
+      "",
+      `Typing in desktop ${PTY} was not sent: the link was away longer than the 10s the desktop holds typing for.`,
+      [],
+      "attached",
+    ]);
     vi.useRealTimers();
+  });
+
+  // No declared bound with the link away is still the link's doing, so it is
+  // said where the link is too.
+  it("says a link-away drop with no declared wait where the link is, not in the grid", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve({ cols: 80, rows: 24 })
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    setLinkStatus("lost");
+    connection.sendInput("x");
+    await settle();
+
+    expect([painted.join(""), linkNotice()]).toEqual([
+      "",
+      `Typing in desktop ${PTY} was not sent: the link went away, and the desktop sets no time to hold typing for.`,
+    ]);
+  });
+
+  // Until the desktop answers the attach, a missing limit is one it has not
+  // said yet. Calling that "declared none" tells the reader something false
+  // about a desktop that may well have declared it.
+  it("never says the desktop declared no wait before the desktop has answered", async () => {
+    let answer: ((v: unknown) => void) | null = null;
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.reject(held(120)),
+    );
+    const { connection } = session();
+    const painted: string[] = [];
+    connection.on("frame", (f) => {
+      if (f.kind === "output") painted.push(new TextDecoder().decode(f.data));
+    });
+    connection.attach(PTY);
+    await settle();
+
+    // Typed before the answer: nothing is written against terms not yet known.
+    connection.sendInput("x");
+    await settle();
+    const beforeAnswer = writes().length;
+
+    setLinkStatus("lost");
+    await settle();
+
+    expect([beforeAnswer, painted.join(""), linkNotice()]).toEqual([
+      0,
+      "",
+      `Typing in desktop ${PTY} was not sent: the link went away before the desktop said how long to hold typing.`,
+    ]);
+    expect(answer).not.toBe(null);
+  });
+
+  // The answer is what releases typing held for it, in order.
+  it("writes what was typed before the attach answered once it answers", async () => {
+    let answer: ((v: unknown) => void) | null = null;
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    connection.attach(PTY);
+    connection.sendInput("l");
+    connection.sendInput("s\r");
+    await settle();
+    const beforeAnswer = typedBytes();
+
+    (answer as ((v: unknown) => void) | null)?.(mine());
+    await settle();
+    await settle();
+
+    expect([beforeAnswer, typedBytes()]).toEqual([[], ["l", "s\r"]]);
+  });
+
+  // Two mirrored terminals each lose their own typing; one line per terminal,
+  // named, so the second drop never hides the first.
+  it("names each terminal whose typing the link dropped, and keeps both", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve({ cols: 80, rows: 24 })
+        : Promise.resolve(null),
+    );
+    const a = session();
+    const b = session();
+    a.connection.attach(3);
+    b.connection.attach(11);
+    await settle();
+
+    setLinkStatus("lost");
+    a.connection.sendInput("x");
+    b.connection.sendInput("y");
+    await settle();
+
+    expect(linkNotices()).toEqual([
+      "Typing in desktop 3 was not sent: the link went away, and the desktop sets no time to hold typing for.",
+      "Typing in desktop 11 was not sent: the link went away, and the desktop sets no time to hold typing for.",
+    ]);
+  });
+
+  // A re-pair inside the declared wait is the case: the old session's clock
+  // must not post under the new desktop, and what it queued must not reach the
+  // new desktop's terminal that happens to carry the same number.
+  it("ends with the pairing: its armed wait never posts, and it never reattaches", async () => {
+    vi.useFakeTimers();
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const closes: unknown[] = [];
+    connection.on("close", (info) => closes.push(info));
+    connection.attach(PTY);
+    await settle();
+
+    setLinkStatus("lost");
+    connection.sendInput("x");
+    await vi.advanceTimersByTimeAsync(5_000);
+    endPairing();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const afterWait = linkNotices();
+    setLinkStatus("live");
+    await settle();
+
+    expect([
+      afterWait,
+      linkNotices(),
+      connection.state,
+      closes,
+      attaches().length,
+      writes().length,
+    ]).toEqual([
+      [],
+      [],
+      "closed",
+      [
+        {
+          kind: "normal",
+          code: 1000,
+          reason: "this phone is no longer paired with that desktop",
+        },
+      ],
+      1,
+      0,
+    ]);
+    vi.useRealTimers();
+  });
+
+  // A write already in flight when the pairing ends fails later, once the old
+  // link is gone. What it held ended with the pairing, so its failure may not
+  // arm a new wait that posts under the next desktop.
+  it("posts nothing when a write in flight at the pairing's end fails afterwards", async () => {
+    vi.useFakeTimers();
+    let refuseWrite: ((e: unknown) => void) | null = null;
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : new Promise((_, reject) => {
+            refuseWrite = reject;
+          }),
+    );
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    connection.sendInput("x");
+    await settle();
+    setLinkStatus("lost");
+    endPairing();
+    (refuseWrite as ((e: unknown) => void) | null)?.("link gone");
+    await settle();
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect([writes().length, connection.state, linkNotices()]).toEqual([
+      1,
+      "closed",
+      [],
+    ]);
+    vi.useRealTimers();
+  });
+
+  // Dismiss clears the lines; it is not the pairing ending, so a session it
+  // leaves attached still says what it drops afterwards.
+  it("keeps a session attached, and speaking, through a Dismiss", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve({ cols: 80, rows: 24 })
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    connection.attach(PTY);
+    await settle();
+
+    setLinkStatus("lost");
+    connection.sendInput("x");
+    await settle();
+    clearLinkNotices();
+    connection.sendInput("y");
+    await settle();
+
+    expect([connection.state, linkNotices().length]).toEqual(["attached", 1]);
   });
 
   it("still ends the session when the desktop closes it on a live link", async () => {
@@ -385,14 +626,15 @@ describe("desktop session over the phone's link", () => {
     // 3 999 ms more takes the total hold to 9 999 + 1 ms of the refusal's own
     // accounting: still inside the limit.
     await vi.advanceTimersByTimeAsync(3_999);
-    const inside = painted.join("");
+    const inside = linkNotice();
     await vi.advanceTimersByTimeAsync(2);
     await settle();
 
-    expect([
-      inside,
-      painted.join("").includes("your typing was not sent"),
-    ]).toEqual(["", true]);
+    expect([inside, painted.join(""), linkNotice()]).toEqual([
+      null,
+      "",
+      expect.stringContaining(LINK_DROP),
+    ]);
     vi.useRealTimers();
   });
 
@@ -501,19 +743,20 @@ describe("desktop session over the phone's link", () => {
 
     // Nine seconds of the declared ten pass with nothing queued at all.
     await vi.advanceTimersByTimeAsync(9_000);
-    const beforeTyping = painted.join("");
+    const beforeTyping = linkNotice();
 
     // Only now is something typed, so its own hold starts here.
     connection.sendInput("b");
     await vi.advanceTimersByTimeAsync(9_999);
-    const atLimit = painted.join("");
+    const atLimit = linkNotice();
     await vi.advanceTimersByTimeAsync(2);
     await settle();
 
-    expect([beforeTyping, atLimit, painted.join("")]).toEqual([
+    expect([beforeTyping, atLimit, linkNotice(), painted.join("")]).toEqual([
+      null,
+      null,
+      expect.stringContaining(LINK_DROP),
       "",
-      "",
-      expect.stringContaining("your typing was not sent"),
     ]);
     vi.useRealTimers();
   });
@@ -537,20 +780,30 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     setLinkStatus("lost");
+    const said: string[] = [];
+    const off = onLinkNotices(() => {
+      const now = linkNotice();
+      if (now !== null) said.push(now);
+    });
     let firstDropAtMs: number | null = null;
-    for (let second = 0; second < 20; second++) {
-      connection.sendInput("x");
-      await vi.advanceTimersByTimeAsync(1_000);
-      if (firstDropAtMs === null && painted.length > 0) {
-        firstDropAtMs = (second + 1) * 1_000;
+    try {
+      for (let second = 0; second < 20; second++) {
+        connection.sendInput("x");
+        await vi.advanceTimersByTimeAsync(1_000);
+        if (firstDropAtMs === null && said.length > 0) {
+          firstDropAtMs = (second + 1) * 1_000;
+        }
       }
+      await settle();
+    } finally {
+      off();
     }
-    await settle();
 
-    expect([
-      firstDropAtMs,
-      painted.join("").match(/not sent/g)?.length ?? 0,
-    ]).toEqual([11_000, 1]);
+    expect([firstDropAtMs, said.length, painted.join("")]).toEqual([
+      11_000,
+      1,
+      "",
+    ]);
     vi.useRealTimers();
   });
 
@@ -675,7 +928,10 @@ describe("desktop session over the phone's link", () => {
     connection.sendInput("x");
     await settle();
 
-    expect(painted.join("")).toContain("remote_terminal.typing_wait_limit_ms");
+    expect(painted.join("")).toContain(
+      "the desktop sets no time to hold typing for",
+    );
+    expect(painted.join("")).not.toMatch(RAW_KEY);
     expect(errors).toHaveLength(1);
   });
 

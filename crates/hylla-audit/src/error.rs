@@ -41,6 +41,14 @@ pub enum AuditError {
         run_id: String,
     },
 
+    /// A workflow run already has an audit report. A run is audited once; the
+    /// stored report is left untouched.
+    #[error("workflow run {workflow_run_id} already has an audit report")]
+    WorkflowAuditExists {
+        /// The run that was already audited.
+        workflow_run_id: String,
+    },
+
     /// A live run start reused an identity already present in `runs`.
     #[error("live audit run {run_id} already exists")]
     RunAlreadyExists {
@@ -179,6 +187,11 @@ pub enum AuditError {
         column: String,
     },
 
+    /// A [`crate::WorkflowAudit`] names a blank workflow definition, so the report
+    /// could never be found by the definition it audits. Refused before any write.
+    #[error("a workflow audit report must name its workflow definition")]
+    EmptyWorkflowId,
+
     /// An underlying storage-driver failure (SQL, IO, or a constraint violation
     /// — e.g. a duplicate `run_id` PK on a re-`promote`, or a `pct` CHECK
     /// violation surfaced by the storage-layer defense-in-depth). Callers cannot
@@ -202,6 +215,23 @@ pub struct BackendError(libsql::Error);
 impl BackendError {
     pub(crate) fn new(source: libsql::Error) -> Self {
         Self(source)
+    }
+
+    /// SQLite's own `(primary, extended)` result code, when the driver
+    /// reported one.
+    ///
+    /// Test-only because no production path here branches on a code: the
+    /// crate's contention answer is SQLite's own busy wait, not a classifier.
+    /// Tests read it so a refusal is pinned to the constraint that caused it
+    /// without naming the driver's error type.
+    #[cfg(test)]
+    pub(crate) fn code(&self) -> Option<(i32, i32)> {
+        match &self.0 {
+            libsql::Error::SqliteFailure(extended, _) if *extended >= 0 => {
+                Some((extended & 0xff, *extended))
+            }
+            _ => None,
+        }
     }
 }
 

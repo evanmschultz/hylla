@@ -94,7 +94,8 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
         />
         {/* aria-disabled, never disabled: a button that disables itself under
             the keyboard drops focus to the page, and the user loses their place. */}
-        <div className="flex items-center gap-2">
+        {/* Wraps: at a big zoom on a phone the three do not fit one row. */}
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"

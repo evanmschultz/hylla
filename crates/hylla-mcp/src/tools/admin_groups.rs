@@ -1,4 +1,4 @@
-//! `hylla_admin_group_{create,get,list,delete}` — orchestrator MCP surface for
+//! `hylla_admin_group_{create,update,get,list,delete}` — orchestrator MCP surface for
 //! prompt-group administration over the `settings.db` group registry.
 //!
 //! Orch-only authority is enforced once at the shared
@@ -9,7 +9,8 @@
 //! write a body, and a blank success collapses the two.
 
 use hylla_settings::{
-    Description, GroupDeleteError, ProfileName, PromptGroupError, ReferencingTemplate,
+    Description, GroupCreateError, GroupDeleteError, ProfileName, PromptGroupError,
+    ReferencingTemplate,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -37,6 +38,15 @@ pub(crate) enum AdminGroupToolError {
         /// Every referencing template's key halves, ascending.
         templates: Vec<ReferencingTemplate>,
     },
+    /// A create used a name that is taken (DL-383 item 2).
+    #[error(
+        "a prompt component named {name:?} already exists; pick another name, or change its \
+         description with hylla_admin_group_update"
+    )]
+    AlreadyExists {
+        /// The name the create used.
+        name: String,
+    },
     /// A delete targeted a group saved profiles still name.
     #[error("prompt group {name:?} is still named by profiles {profiles:?}")]
     NamedByProfiles {
@@ -54,6 +64,10 @@ pub(crate) enum AdminGroupToolError {
     /// No `settings.db` is wired, or it refused the operation.
     #[error(transparent)]
     Settings(#[from] crate::tools::settings::SettingsModelToolError),
+    /// The shipped prompt definitions a create is judged against did not
+    /// parse: a build defect, never the caller's.
+    #[error(transparent)]
+    Shipped(#[from] hylla_prompt::ProfileResolveError),
 }
 
 impl From<hylla_settings::SettingsError> for AdminGroupToolError {
@@ -75,6 +89,17 @@ impl From<PromptGroupError> for AdminGroupToolError {
                 templates,
             },
             PromptGroupError::Settings(inner) => inner.into(),
+        }
+    }
+}
+
+impl From<GroupCreateError> for AdminGroupToolError {
+    fn from(err: GroupCreateError) -> Self {
+        match err {
+            GroupCreateError::AlreadyExists { name } => Self::AlreadyExists {
+                name: name.as_str().to_string(),
+            },
+            GroupCreateError::Settings(inner) => inner.into(),
         }
     }
 }
@@ -116,6 +141,13 @@ impl From<AdminGroupToolError> for rmcp::ErrorData {
                         .collect::<Vec<_>>(),
                 })),
             ),
+            AdminGroupToolError::AlreadyExists { name } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "group-already-exists",
+                    "name": name,
+                })),
+            ),
             AdminGroupToolError::NamedByProfiles { name, profiles } => {
                 rmcp::ErrorData::invalid_params(
                     message,
@@ -135,6 +167,7 @@ impl From<AdminGroupToolError> for rmcp::ErrorData {
                 Some(serde_json::json!({ "hylla_error": "invalid-description" })),
             ),
             AdminGroupToolError::Settings(inner) => inner.into(),
+            AdminGroupToolError::Shipped(_) => rmcp::ErrorData::internal_error(message, None),
         }
     }
 }
@@ -199,7 +232,23 @@ impl HyllaServer {
         let name = ProfileName::parse(&params.name)?;
         let description = Description::parse(&params.description)?;
         self.settings_db()?
-            .group_create_described(&name, &description)
+            .group_create_described(hylla_prompt::shipped_components()?, &name, &description)
+            .await?;
+        Ok(AdminGroupNameOutput {
+            name: name.as_str().to_string(),
+        })
+    }
+
+    /// Changes an existing component's description; an absent one is refused,
+    /// never created.
+    async fn run_admin_group_update(
+        &self,
+        params: AdminGroupCreateParams,
+    ) -> Result<AdminGroupNameOutput, AdminGroupToolError> {
+        let name = ProfileName::parse(&params.name)?;
+        let description = Description::parse(&params.description)?;
+        self.settings_db()?
+            .group_set_description(&name, &description)
             .await?;
         Ok(AdminGroupNameOutput {
             name: name.as_str().to_string(),
@@ -249,16 +298,31 @@ impl HyllaServer {
 
 #[tool_router(router = admin_groups_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Registers a described group, replacing the description when it exists.
+    /// Registers a described group; a taken name is refused.
     #[tool(
         name = "hylla_admin_group_create",
-        description = "Orch-only: creates one prompt component with a required description, or replaces an existing one's description."
+        description = "Orch-only: creates one prompt component with a required description. A name that already exists is refused."
     )]
     async fn hylla_admin_group_create_tool(
         &self,
         Parameters(params): Parameters<AdminGroupCreateParams>,
     ) -> Result<Json<AdminGroupNameOutput>, rmcp::ErrorData> {
         self.run_admin_group_create(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Replaces an existing group's description.
+    #[tool(
+        name = "hylla_admin_group_update",
+        description = "Orch-only: changes the description of one existing prompt component."
+    )]
+    async fn hylla_admin_group_update_tool(
+        &self,
+        Parameters(params): Parameters<AdminGroupCreateParams>,
+    ) -> Result<Json<AdminGroupNameOutput>, rmcp::ErrorData> {
+        self.run_admin_group_update(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -307,5 +371,62 @@ impl HyllaServer {
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hylla_settings::SettingsDb;
+    use hylla_storage_libsql::LibsqlStorage;
+
+    use super::*;
+    use crate::ScopeBinding;
+
+    /// A create reusing the name of a shipped component is refused over MCP
+    /// even while that component has no row, since a body write and ingest
+    /// both find it existing. Nothing here seeds, so only the shipped layer
+    /// the tool passes can refuse it; the control is a fresh name.
+    #[tokio::test]
+    async fn a_create_reusing_a_shipped_component_name_is_refused() {
+        let db = SettingsDb::open_in_memory()
+            .await
+            .expect("in-memory settings.db");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_settings(db.clone());
+        let shipped = hylla_prompt::shipped_components()
+            .expect("shipped")
+            .first()
+            .expect("the shipped set holds a component")
+            .name
+            .as_str()
+            .to_owned();
+        let create = |name: &str| AdminGroupCreateParams {
+            name: name.to_owned(),
+            description: "my prompts".to_owned(),
+        };
+
+        let wire: rmcp::ErrorData = server
+            .run_admin_group_create(create(&shipped))
+            .await
+            .expect_err("a shipped component's name is taken")
+            .into();
+        assert_eq!(
+            wire.data,
+            Some(serde_json::json!({"hylla_error": "group-already-exists", "name": shipped})),
+            "{wire:?}"
+        );
+        assert!(
+            db.group_list(None).await.expect("list").items.is_empty(),
+            "a refused create wrote a row"
+        );
+
+        server
+            .run_admin_group_create(create("mine"))
+            .await
+            .expect("a fresh name is free");
     }
 }

@@ -223,7 +223,7 @@ async fn declare_prompts(settings: &SettingsDb) {
         .expect("register the prompt group");
     for (node_type, body) in [(NODE_TYPE_ONE, BODY_ONE), (NODE_TYPE_TWO, BODY_TWO)] {
         settings
-            .prompt_upsert(&group, node_type, PROMPT_ACTION, body)
+            .prompt_upsert(&[], &group, node_type, PROMPT_ACTION, body)
             .await
             .expect("persist a step body");
     }
@@ -781,7 +781,7 @@ async fn a_step_whose_prompt_key_is_undeclared_refuses_naming_step_and_key() {
     let settings = sandbox.settings().await;
     let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
     settings
-        .prompt_upsert(&group, UNDECLARED_NODE_TYPE, PROMPT_ACTION, BODY_ONE)
+        .prompt_upsert(&[], &group, UNDECLARED_NODE_TYPE, PROMPT_ACTION, BODY_ONE)
         .await
         .expect("declare the missing body");
     drop(settings);
@@ -816,6 +816,7 @@ async fn a_run_completes_with_no_lagom_anywhere_on_path() {
         .expect("register the prompt group");
     settings
         .prompt_upsert(
+            &[],
             &group,
             NODE_TYPE_ONE,
             PROMPT_ACTION,
@@ -896,6 +897,7 @@ async fn the_host_placeholder_serves_through_the_running_binary_with_nothing_on_
         .expect("register the prompt group");
     settings
         .prompt_upsert(
+            &[],
             &group,
             NODE_TYPE_ONE,
             PROMPT_ACTION,
@@ -1602,5 +1604,66 @@ async fn an_unset_declared_upstream_variable_refuses_naming_it() {
     assert!(
         events_for(&sandbox, WF_ID).await.is_empty(),
         "a run was driven despite the refusal"
+    );
+}
+
+/// GUARD. Every upstream the run starts for itself runs in a RunDir under the data dir's
+/// `agent-runs`, never under the dir the command was typed in: that dir is whatever checkout the
+/// operator stood in, and a server started there writes into it. The upstream appends its own
+/// working dir on every start, so the probe and any drive are both graded.
+#[tokio::test]
+async fn every_upstream_the_run_starts_runs_under_the_data_dir_not_the_cwd() {
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let seen = sandbox.dir.path().join("upstream-cwds.txt");
+    let upstream = stub_upstream_with(
+        sandbox.dir.path(),
+        "cwd-recording-upstream.sh",
+        &format!("pwd -P >> \"{}\"\n", seen.display()),
+    );
+
+    let settings = sandbox.settings().await;
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&settings, &harness, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let cwd = tempfile::tempdir().expect("cwd tempdir");
+    let mut command =
+        sandbox.workflow_command(&minted.token, Command::new(env!("CARGO_BIN_EXE_hylla")));
+    command.current_dir(cwd.path());
+    let json = report(&command.output().expect("spawn the hylla binary"));
+    assert_eq!(
+        json["status"], "completed",
+        "the run did not complete: {json}"
+    );
+
+    let runs = sandbox
+        .state()
+        .join("agent-runs/runs")
+        .canonicalize()
+        .expect("the run made its RunDir tree");
+    let starts = std::fs::read_to_string(&seen).expect("the probe spawned the upstream");
+    assert!(!starts.is_empty(), "no upstream start was recorded");
+    for start in starts.lines() {
+        assert!(
+            Path::new(start).starts_with(&runs),
+            "an upstream ran in {start}, not a RunDir under {}",
+            runs.display()
+        );
+    }
+    let left: Vec<_> = std::fs::read_dir(cwd.path())
+        .expect("read cwd")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the run wrote into its start dir: {left:?}"
     );
 }

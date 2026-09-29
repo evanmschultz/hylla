@@ -166,8 +166,9 @@ mod tests {
         path
     }
 
-    /// The committed fixture seeds a board card per viewport, each with a
-    /// follow-up the board reads back linked to its original.
+    /// The committed fixture seeds, per viewport, a board card with a follow-up
+    /// the board reads back linked to its original, a card holding one long
+    /// question, and a card to delete with no thread.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
@@ -180,8 +181,30 @@ mod tests {
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 3, "{:?}", board.free_cards);
-        for card in &board.free_cards {
+        assert_eq!(board.free_cards.len(), 9, "{:?}", board.free_cards);
+        let with_prefix = |prefix: &str| -> Vec<_> {
+            board
+                .free_cards
+                .iter()
+                .filter(|c| c.id.contains(prefix))
+                .collect()
+        };
+        let (long, delete, linked) = (
+            with_prefix("/e2e-long-"),
+            with_prefix("/e2e-delete-"),
+            with_prefix("/e2e-board-"),
+        );
+        assert_eq!((long.len(), delete.len(), linked.len()), (3, 3, 3));
+        for card in long {
+            let [only] = card.questions.as_slice() else {
+                panic!("one question per long card: {:?}", card.questions);
+            };
+            assert!(only.body.lines().count() > 40, "{}", only.body);
+        }
+        for card in delete {
+            assert!(card.questions.is_empty(), "{card:?}");
+        }
+        for card in linked {
             let [first, follow] = card.questions.as_slice() else {
                 panic!("two questions per card: {:?}", card.questions);
             };

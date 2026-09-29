@@ -16,11 +16,13 @@
 //! a `Storage`-shaped API.
 
 pub mod contract;
+pub mod data_compare;
 pub mod dev_route;
 pub mod fixture_server;
 pub mod fixtures;
 pub mod floor;
 pub mod gate_probe;
+pub mod pdf;
 
 pub use contract::storage_contract_suite;
 pub use fixtures::{embed_content_declaration, embed_content_rows};

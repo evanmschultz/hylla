@@ -82,7 +82,7 @@ pub struct VerdictOutcome {
 /// `judge_threshold`. Split out of [`judge_pairs`] so the threshold
 /// branching itself is unit-testable with zero IO and no LLM double of any
 /// kind — it is plain arithmetic over already-known inputs.
-fn classify(verdict: &Verdict, judge_threshold: f64) -> Option<RejectReason> {
+pub(crate) fn classify(verdict: &Verdict, judge_threshold: f64) -> Option<RejectReason> {
     if verdict.analogous && f64::from(verdict.confidence) >= judge_threshold {
         None
     } else if verdict.analogous {

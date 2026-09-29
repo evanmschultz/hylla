@@ -42,6 +42,8 @@ import { POLL_INTERVAL_MS } from "./useGraphData";
 export interface ArtifactRow {
   ref: ArtifactRef;
   displayName: string;
+  /** Its latest ingest was structure-only: it has no summaries and no embeddings. */
+  structuralOnly: boolean;
   /** `null` until {@link requestStats} resolves for this row (never fetched, in flight, or failed). */
   stats: GraphStats | null;
   /** `null` until {@link requestStats} resolves for this row (never fetched, in flight, or failed). */
@@ -123,6 +125,7 @@ export function useArtifacts(client?: HyllaClient): {
           artifacts.map((a) => ({
             ref: a.artifact,
             displayName: a.meta.display_name,
+            structuralOnly: a.meta.structural_only === true,
             stats: null,
             coverage: null,
           })),

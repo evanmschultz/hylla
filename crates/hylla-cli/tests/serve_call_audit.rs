@@ -291,6 +291,15 @@ async fn a_killed_pinned_serve_is_closed_by_whoever_killed_it() {
     assert_eq!(run.outcome, "killed");
 }
 
+/// The coverage run's profile path, for a server this test starts with a cleared environment.
+/// An instrumented binary with none writes its profile into its working dir, where the coverage
+/// report never reads it.
+fn coverage_env() -> Vec<(String, String)> {
+    std::env::var("LLVM_PROFILE_FILE")
+        .map(|path| vec![("LLVM_PROFILE_FILE".to_owned(), path)])
+        .unwrap_or_default()
+}
+
 /// A run's drive talks to its server through a session and then drops it. The server's audit run
 /// must end closed — the drop gives it EOF and time to close, and a kill that landed first would
 /// leave the row reading as running forever.
@@ -321,11 +330,13 @@ async fn a_dropped_drive_session_leaves_its_server_run_closed() {
             "--version-pin".to_owned(),
             PIN.to_owned(),
         ],
-        env: Vec::new(),
+        env: coverage_env(),
     };
+    let cwd = config_dir.path().to_path_buf();
     tokio::task::spawn_blocking(move || {
         let mut session = hylla_runtime::upstream::UpstreamSession::open(
             &upstream,
+            &cwd,
             std::time::Duration::from_secs(60),
         )
         .expect("the real serve answers the handshake");

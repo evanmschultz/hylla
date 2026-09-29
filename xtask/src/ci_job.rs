@@ -19,7 +19,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, env_guard,
-    exact_pins, fmt_gate, foundation, prepush, test_doubles_guard, workflow_drift,
+    exact_pins, fmt_gate, foundation, licences, prepush, test_doubles_guard, tree_leaks,
+    workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -449,6 +450,12 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             "python3",
             &["-B", ".claude/hooks/cargo_target_guard_test.py"],
         ),
+        // The hook that keeps API keys out of commands and process listings.
+        cmd(
+            root,
+            "python3",
+            &["-B", ".claude/hooks/secret_guard_test.py"],
+        ),
     ]
 }
 
@@ -513,6 +520,9 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 // for byte.
                 in_dir(cmd(root, bin.join("biome"), &["lint", "."]), app.clone()),
                 in_dir(cmd(root, bin.join("biome"), &["format", "."]), app),
+                // Here because this job is Always and has pnpm and node_modules: a lockfile bump
+                // that leaves the About page's licence lists behind fails the push.
+                task("licence lists current", licences::check),
             ]
         }
         // `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run
@@ -605,6 +615,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             ),
             // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
             task("foundation known-red ratchet", foundation_locked),
+            task("tree leaks", tree_leaks::check),
         ],
         // Clippy here and nowhere else: the lint job's clippy is `--workspace`, which cannot see a
         // workspace-excluded manifest, so deleting a Tauri crate's composition call leaves a dead
@@ -629,6 +640,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     out.push(with_sibling_target(cmd(root, "cargo", &args), suffix));
                 }
             }
+            out.push(task("tree leaks", tree_leaks::check));
             out
         }
         "coverage" => {
@@ -658,6 +670,8 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     "cargo",
                     &["llvm-cov", "report", "--fail-under-lines", &floor],
                 ),
+                // Instrumented binaries are the ones that write .profraw where they run.
+                task("tree leaks", tree_leaks::check),
             ]
         }
         other => unreachable!("job {other} is registered without steps"),
@@ -1387,6 +1401,24 @@ mod tests {
         );
     }
 
+    /// A licence list no gate checks drifts from the lockfiles on the first bump.
+    #[test]
+    fn frontend_static_checks_the_licence_lists_are_current() {
+        let steps = steps(job("frontend-static").unwrap(), &root());
+        let step = steps
+            .iter()
+            .find(|s| s.label == "licence lists current")
+            .expect("frontend-static has no licence lists step");
+        // A label is only a name; the step must run the check itself.
+        let Action::Task(f) = step.action else {
+            panic!("the licence lists step is not a task");
+        };
+        assert!(
+            std::ptr::fn_addr_eq(f, licences::check as fn(&Path) -> Result<()>),
+            "the licence lists step does not run licences::check"
+        );
+    }
+
     #[test]
     fn a_docs_only_change_selects_every_job_but_tauri_suites() {
         assert_eq!(
@@ -1423,6 +1455,28 @@ mod tests {
             .collect()
     }
 
+    /// Every job that runs a suite ends with the leak check, so a suite that wrote into the tree
+    /// turns its job red. Checked by behaviour, so a step swapped for another function is as red
+    /// as one deleted.
+    #[test]
+    fn every_suite_job_ends_with_the_tree_leak_check() {
+        for name in ["test", "tauri-suites", "coverage"] {
+            let s = steps(job(name).unwrap(), &root());
+            let last = s.last().unwrap_or_else(|| panic!("{name} runs nothing"));
+            assert_eq!(
+                last.label, "tree leaks",
+                "{name} does not end with the leak check"
+            );
+            let Action::Task(check) = &last.action else {
+                panic!("{name}: the last step is not a task");
+            };
+            assert!(
+                tree_leaks::behaves_as_the_leak_check(*check),
+                "{name}: the tree leaks step does not run the leak check"
+            );
+        }
+    }
+
     /// A Python suite dropped from `lint` is a set of refusals no gate runs.
     #[test]
     fn lint_runs_every_guard_suite() {
@@ -1434,6 +1488,7 @@ mod tests {
             ".claude/tools/targetgc_test.py",
             ".claude/tools/devices_test.py",
             ".claude/hooks/cargo_target_guard_test.py",
+            ".claude/hooks/secret_guard_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");

@@ -22,12 +22,14 @@ export function SidebarRail({
   if (panels.length === 0) return null;
   return (
     <div
-      style={{ height: SIDEBAR_RAIL_HEIGHT }}
+      // A minimum, not a height: at a big zoom in a narrow drawer the labels
+      // wrap to a second row instead of running off the drawer's edge.
+      style={{ minHeight: SIDEBAR_RAIL_HEIGHT }}
       // Toolbar, not tablist: these are toggles carrying aria-pressed. A real
       // tablist with roving tabindex is owed and is its own unit.
       role="toolbar"
       aria-label={label}
-      className="flex shrink-0 items-stretch gap-1 border-t border-border/60 bg-card/85 px-1.5 py-1 backdrop-blur"
+      className="flex shrink-0 flex-wrap items-stretch gap-1 border-t border-border/60 bg-card/85 px-1.5 py-1 backdrop-blur"
     >
       {panels.map((item) => {
         const isActive = item.id === activeView;
@@ -42,7 +44,7 @@ export function SidebarRail({
             aria-pressed={isActive}
             onClick={() => onSelectView(item.id)}
             className={cn(
-              "group relative flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)]",
+              "group relative flex min-h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1.5 text-[11px] font-medium whitespace-nowrap outline-none transition-colors duration-[var(--dur-base)]",
               "focus-visible:ring-2 focus-visible:ring-primary/40",
               isActive
                 ? "bg-foreground/[0.07] text-foreground dark:bg-foreground/[0.09]"

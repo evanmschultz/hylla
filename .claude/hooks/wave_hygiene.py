@@ -4,7 +4,8 @@ His standing rule is one sequence per finished unit: checks, merge, delete the d
 branch AND its worktree, push — immediately, never batched. Everything here is a
 state a human would otherwise have to notice: work stranded in a lane, a branch
 whose worktree is gone, commits that exist in one place only, development junk
-left in the tree.
+left in the tree (ignored files included, since `.gitignore` hides every PNG) and
+in the bare root beside it.
 
 Reports, never blocks. Wired to UserPromptSubmit, NEVER Stop: context emitted on
 Stop re-prompts the model, and because it is not a `decision: block` the documented
@@ -24,11 +25,23 @@ REPO = Path("/Users/evanschultz/Developer/hylla/hylla/main")
 # tools, or it imports a copy that does not yet carry the change under test.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 # ONE source of truth for lane naming — see the note in land.py.
-from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
+from reap import REGISTRY_NAME, WORKTREES_LOCK  # noqa: E402
+from worktrees import BRANCH_PREFIX, BUILD_DIRS, PREFIX  # noqa: E402
 
 LANES = REPO.parent / "lanes"
 BUILD_ROOT = Path("/Volumes/HyllaBuild")
 JUNK_SUFFIX = (".png", ".jpeg", ".jpg", ".gif", ".webp")
+# Ignored top-level entries of main/ that belong there: build output, and per-host state the
+# layout needs (`.hylla/MACHINE.md`, the downloaded native libs in `vendor/`).
+MAIN_EXPECTED = BUILD_DIRS | {".hylla", "vendor", ".DS_Store"}
+# Dirs whose images are a package's assets or a bundler's output, never a capture someone left.
+IMAGE_OWNERS = BUILD_DIRS | {"dist", "dist-mobile"}
+# A bare repository's own entries. `gk` is a git client's per-repository state.
+GIT_DIR_NAMES = frozenset({"HEAD", "config", "description", "hooks", "info", "objects", "refs",
+                           "packed-refs", "logs", "index", "COMMIT_EDITMSG", "FETCH_HEAD",
+                           "ORIG_HEAD", "worktrees", "gk"})
+# Shown per report; the rest is counted, never dropped silently.
+SHOWN = 8
 # A lane an agent holds keeps getting touched. Below this, assume it is live.
 IDLE_SECONDS = 45 * 60
 # The bare root: untracked, and shared by every worktree's session, so a report already
@@ -126,6 +139,51 @@ def _touched_within(lane: Path, seconds: float) -> bool:
     return (time.time() - newest) < seconds
 
 
+def ignored_junk(repo: Path) -> list[str]:
+    """What `.gitignore` hides that nobody meant to keep: any top-level entry of the tree that is
+    not in MAIN_EXPECTED, and an image anywhere, INSIDE an ignored dir too (`*.png` is ignored
+    repo-wide, so a capture never shows as untracked, and `git status` folds an ignored dir into one
+    line, which hid `.hylla/`'s evidence captures). Images under IMAGE_OWNERS are package or build
+    output and are not named."""
+    out = []
+    for line in git("status", "--porcelain", "--ignored", cwd=repo).splitlines():
+        if not line.startswith("!! "):
+            continue
+        path = line[3:]
+        name = path.rstrip("/")
+        if "/" not in name and name not in MAIN_EXPECTED and not name.lower().endswith(JUNK_SUFFIX):
+            out.append(path)
+    junk_dirs = {p.rstrip("/") for p in out if p.endswith("/")}
+    images = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+                 *(f":(icase)*{s}" for s in JUNK_SUFFIX), cwd=repo)
+    for path in images.split("\0"):
+        parts = path.split("/")
+        if not path or parts[0] in junk_dirs or IMAGE_OWNERS.intersection(parts[:-1]):
+            continue
+        out.append(path)
+    return out
+
+
+def bare_junk(bare: Path, keep: set[str]) -> list[str]:
+    """Entries of the bare root that are neither git's own nor in `keep`, the layout's."""
+    try:
+        names = sorted(p.name for p in bare.iterdir())
+    except OSError:
+        return []
+    return [n for n in names if n not in GIT_DIR_NAMES and n not in keep]
+
+
+def bare_layout(repo: Path, lanes: Path, last_report: Path) -> set[str]:
+    """What the orchestration layout keeps in the bare root beside git's own entries."""
+    return {repo.name, lanes.name, last_report.name, ".claude", "CLAUDE.md", ".mcp.json",
+            ".DS_Store", REGISTRY_NAME, REGISTRY_NAME + ".lock", WORKTREES_LOCK}
+
+
+def _shown(items: list[str]) -> str:
+    more = len(items) - SHOWN
+    return ", ".join(items[:SHOWN]) + (f" (+{more} more)" if more > 0 else "")
+
+
 def main() -> int:
     notes: list[str] = []
 
@@ -155,7 +213,15 @@ def main() -> int:
         if line.startswith("?? ") and line.lower().endswith(JUNK_SUFFIX)
     ]
     if junk:
-        notes.append("development captures left in the tree: " + ", ".join(junk[:6]))
+        notes.append("development captures left in the tree: " + _shown(junk))
+
+    hidden = ignored_junk(REPO)
+    if hidden:
+        notes.append(f"ignored junk in {REPO.name}/ (git status hides it): " + _shown(hidden))
+
+    stray = bare_junk(REPO.parent, bare_layout(REPO, LANES, LAST_REPORT))
+    if stray:
+        notes.append("stray files in the bare root: " + _shown(stray))
 
     report = " · ".join(notes)
     if not _changed_since_last(report):

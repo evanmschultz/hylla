@@ -43,7 +43,7 @@ export function TabSheet({
           side="bottom"
           showCloseButton={false}
           aria-describedby={undefined}
-          className="max-h-[70%] gap-0 rounded-t-xl pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+          className="max-h-[70%] gap-0 rounded-t-xl pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]"
         >
           <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/60 pr-1 pl-4">
             <SheetTitle className="text-sm">Tabs</SheetTitle>

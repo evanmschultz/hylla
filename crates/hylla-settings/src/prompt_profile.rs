@@ -7,17 +7,31 @@
 //! the same `IMMEDIATE` transaction as its write, so the two refusals cannot
 //! race past each other.
 //!
-//! The list is stored exactly as declared. When two components in one profile
-//! supply a body for the same kind is an OPEN ruling, so nothing here reads the
-//! list for bodies.
+//! The list is stored exactly as declared. Two components that would each give
+//! the profile a body for the same kind and action are refused at create and
+//! update, naming both (DL-383 item 2), so a profile is never WRITTEN holding
+//! two answers to one lookup. A body written into a component a stored profile
+//! already names is checked against that profile the same way, so the clash
+//! cannot arrive from the body side either.
+//!
+//! A body counts whether it is a row or a shipped body standing beneath the
+//! rows, because ingest resolves both: a check over rows alone would pass a
+//! clash with every shipped body nothing ever copied into a row.
+
+use std::collections::BTreeSet;
 
 use libsql::{Row, Transaction, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
-use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
+use crate::prompt_seed::{component_present, shipped_layer_on};
+use crate::retry::{
+    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
+};
 use crate::util::{self, Listing, list_drained};
-use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
+use crate::{
+    ComponentSeed, ProfileName, SealDriverError, SettingsDb, SettingsError, ShippedPromptLayer,
+};
 
 /// Why a string cannot be a description.
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
@@ -135,17 +149,182 @@ pub enum PromptProfileError {
         /// The repeated component.
         component: ProfileName,
     },
+    /// Two or more of the listed components hold a body for the same kind and
+    /// action (DL-383 item 2).
+    #[error("{}", overlap_message(name, overlaps))]
+    OverlappingBodies {
+        /// The profile being written.
+        name: ProfileName,
+        /// Every clashing coordinate, ordered by kind then action.
+        overlaps: Vec<BodyOverlap>,
+    },
     /// Storage, reconstruction or contention failure.
     #[error(transparent)]
     Settings(#[from] SettingsError),
 }
 
+/// One kind-and-action a profile would serve from more than one component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyOverlap {
+    /// The kind both bodies are for.
+    pub node_type: String,
+    /// The action both bodies are for.
+    pub action: String,
+    /// Every component holding a body here, in the profile's order.
+    pub components: Vec<ProfileName>,
+}
+
+fn overlap_message(name: &ProfileName, overlaps: &[BodyOverlap]) -> String {
+    let clashes = overlaps
+        .iter()
+        .map(|o| {
+            let holders = o
+                .components
+                .iter()
+                .map(|c| format!("{:?}", c.as_str()))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            format!("{} / {} from {holders}", o.node_type, o.action)
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "profile {:?} would have two bodies for one kind: {clashes}. Delete one of the \
+         bodies, or leave one of the components out.",
+        name.as_str()
+    )
+}
+
+/// One stored profile a body write would give two bodies for one kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileClash {
+    /// The profile.
+    pub profile: ProfileName,
+    /// Every component that would then hold a body there, in the profile's
+    /// order, the written one included.
+    pub components: Vec<ProfileName>,
+}
+
+pub(crate) fn clash_message(
+    group: &str,
+    node_type: &str,
+    action: &str,
+    clashes: &[ProfileClash],
+) -> String {
+    let broken = clashes
+        .iter()
+        .map(|c| {
+            let holders = c
+                .components
+                .iter()
+                .map(|n| format!("{:?}", n.as_str()))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            format!("{:?} (from {holders})", c.profile.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "a {node_type} / {action} body in {group:?} would give profile {broken} two bodies for \
+         one kind. Delete the other body, or leave one of the components out of the profile."
+    )
+}
+
+/// Every stored profile naming `group` in which another listed component
+/// already holds a body at `(node_type, action)`, as a row or as a shipped body
+/// standing beneath the rows in `layer`.
+///
+/// Read in the caller's transaction, so a profile or body written by a rival
+/// between this read and the body write cannot slip past it.
+pub(crate) async fn body_clashes(
+    tx: &Transaction,
+    layer: &ShippedPromptLayer,
+    group: &ProfileName,
+    node_type: &str,
+    action: &str,
+) -> Result<Vec<ProfileClash>, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT name, components FROM prompt_profiles
+             WHERE EXISTS (SELECT 1 FROM json_each(prompt_profiles.components) WHERE value = ?1)
+             ORDER BY name",
+            [Value::Text(group.as_str().to_owned())],
+        )
+        .await
+        .seal()?;
+    let mut profiles = Vec::new();
+    while let Some(row) = rows.next().await.seal()? {
+        let name: String = row.get(0).seal()?;
+        let components: String = row.get(1).seal()?;
+        let corrupt =
+            |what: &str| SettingsError::CorruptRow(format!("prompt_profiles row {name:?}: {what}"));
+        let raw: Vec<String> = serde_json::from_str(&components)
+            .map_err(|_| corrupt("components is not a name list"))?;
+        let listed = raw
+            .iter()
+            .map(|c| ProfileName::parse(c).map_err(|_| corrupt("unusable component name")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let profile = ProfileName::parse(&name).map_err(|_| corrupt("unusable name"))?;
+        profiles.push((profile, listed));
+    }
+    // Dropped before the next statement: an open cursor locks the caller's
+    // write.
+    drop(rows);
+
+    let mut clashes = Vec::new();
+    for (profile, listed) in profiles {
+        let mut held = tx
+            .query(
+                "SELECT prompt_group FROM prompt_templates
+                 WHERE node_type = ?1 AND action = ?2 AND prompt_group != ?3
+                   AND prompt_group IN (SELECT value FROM json_each(?4))",
+                [
+                    Value::Text(node_type.to_owned()),
+                    Value::Text(action.to_owned()),
+                    Value::Text(group.as_str().to_owned()),
+                    Value::Text(components_json(&listed)?),
+                ],
+            )
+            .await
+            .seal()?;
+        let mut holders = std::collections::BTreeSet::new();
+        while let Some(row) = held.next().await.seal()? {
+            let holder: String = row.get(0).seal()?;
+            holders.insert(holder);
+        }
+        drop(held);
+        for (holder, body) in &layer.bodies {
+            if holder != group
+                && body.node_type == node_type
+                && body.action == action
+                && listed.contains(holder)
+            {
+                holders.insert(holder.as_str().to_owned());
+            }
+        }
+        if holders.is_empty() {
+            continue;
+        }
+        let components = listed
+            .into_iter()
+            .filter(|c| c == group || holders.contains(c.as_str()))
+            .collect();
+        clashes.push(ProfileClash {
+            profile,
+            components,
+        });
+    }
+    Ok(clashes)
+}
+
 const PROFILE_COLUMNS: &str = "uuid, name, description, components, created_at, updated_at";
 
-/// Refuses an empty list, a repeated name, then any name `prompt_groups` does
-/// not hold.
+/// Refuses an empty list, a repeated name, any name that is not a component
+/// (stored, or shipped and standing in `layer`), then any kind-and-action two
+/// of the listed components both serve.
 async fn check_components(
     tx: &Transaction,
+    layer: &ShippedPromptLayer,
     name: &ProfileName,
     components: &[ProfileName],
 ) -> Result<(), PromptProfileError> {
@@ -163,25 +342,85 @@ async fn check_components(
     }
     let mut missing = Vec::new();
     for component in components {
-        let mut rows = tx
-            .query(
-                "SELECT 1 FROM prompt_groups WHERE name = ?1",
-                [Value::Text(component.as_str().to_owned())],
-            )
-            .await
-            .seal()?;
-        if rows.next().await.seal()?.is_none() {
+        if !component_present(tx, layer, component).await? {
             missing.push(component.clone());
         }
     }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(PromptProfileError::UnknownComponents {
+    if !missing.is_empty() {
+        return Err(PromptProfileError::UnknownComponents {
             name: name.clone(),
             missing,
+        });
+    }
+    let overlaps = body_overlaps(tx, layer, components).await?;
+    if overlaps.is_empty() {
+        Ok(())
+    } else {
+        Err(PromptProfileError::OverlappingBodies {
+            name: name.clone(),
+            overlaps,
         })
     }
+}
+
+/// Every kind-and-action more than one of `components` holds a body for, as a
+/// row or as a shipped body standing beneath the rows in `layer`.
+///
+/// Read in the caller's transaction, so a body written by a rival between
+/// this read and the profile write cannot slip past it.
+pub(crate) async fn body_overlaps(
+    tx: &Transaction,
+    layer: &ShippedPromptLayer,
+    components: &[ProfileName],
+) -> Result<Vec<BodyOverlap>, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT node_type, action, prompt_group FROM prompt_templates
+             WHERE prompt_group IN (SELECT value FROM json_each(?1))",
+            [Value::Text(components_json(components)?)],
+        )
+        .await
+        .seal()?;
+    // A set per coordinate: a body a seeding pass has just written is both a
+    // row and still in the layer it read first, and is one holder, not two.
+    let mut holders: std::collections::BTreeMap<(String, String), BTreeSet<usize>> =
+        std::collections::BTreeMap::new();
+    while let Some(row) = rows.next().await.seal()? {
+        let node_type: String = row.get(0).seal()?;
+        let action: String = row.get(1).seal()?;
+        let group: String = row.get(2).seal()?;
+        // The query matched this exact spelling out of the list, so it is there.
+        let position = components
+            .iter()
+            .position(|c| c.as_str() == group)
+            .ok_or_else(|| {
+                SettingsError::CorruptRow(format!(
+                    "prompt_templates row for group {group:?} matched no listed component"
+                ))
+            })?;
+        holders
+            .entry((node_type, action))
+            .or_default()
+            .insert(position);
+    }
+    drop(rows);
+    for (group, body) in &layer.bodies {
+        if let Some(position) = components.iter().position(|c| c == group) {
+            holders
+                .entry((body.node_type.clone(), body.action.clone()))
+                .or_default()
+                .insert(position);
+        }
+    }
+    Ok(holders
+        .into_iter()
+        .filter(|(_, held)| held.len() > 1)
+        .map(|((node_type, action), held)| BodyOverlap {
+            node_type,
+            action,
+            components: held.into_iter().map(|i| components[i].clone()).collect(),
+        })
+        .collect())
 }
 
 /// The ordered list as the stored JSON array.
@@ -205,7 +444,7 @@ async fn profile_present(tx: &Transaction, name: &ProfileName) -> Result<bool, S
     Ok(rows.next().await.seal()?.is_some())
 }
 
-async fn commit(tx: Transaction) -> Result<(), SettingsError> {
+pub(crate) async fn commit(tx: Transaction) -> Result<(), SettingsError> {
     // COMMIT upgrades to EXCLUSIVE; a concurrent reader refuses it, so it
     // acquires through the shared budget.
     execute_with_lock_retry(|| tx.execute("COMMIT", ()), |_| std::future::ready(())).await?;
@@ -213,14 +452,18 @@ async fn commit(tx: Transaction) -> Result<(), SettingsError> {
 }
 
 impl SettingsDb {
-    /// Stores a new profile.
+    /// Stores a new profile. `shipped` is the shipped prompt definitions
+    /// standing beneath the rows: a shipped component counts as existing, and
+    /// a shipped body counts as held, exactly as ingest resolves them.
     ///
     /// # Errors
     /// [`PromptProfileError::AlreadyExists`], [`PromptProfileError::NoComponents`],
     /// [`PromptProfileError::DuplicateComponent`],
-    /// [`PromptProfileError::UnknownComponents`], or storage failures.
+    /// [`PromptProfileError::UnknownComponents`],
+    /// [`PromptProfileError::OverlappingBodies`], or storage failures.
     pub async fn profile_create(
         &self,
+        shipped: &[ComponentSeed],
         name: &ProfileName,
         description: &Description,
         components: &[ProfileName],
@@ -233,7 +476,8 @@ impl SettingsDb {
         if profile_present(&tx, name).await? {
             return Err(PromptProfileError::AlreadyExists { name: name.clone() });
         }
-        check_components(&tx, name, components).await?;
+        let layer = shipped_layer_on(&tx, shipped).await?;
+        check_components(&tx, &layer, name, components).await?;
         tx.execute(
             "INSERT INTO prompt_profiles (name, description, components, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?4)",
@@ -291,14 +535,16 @@ impl SettingsDb {
     }
 
     /// Replaces a profile's description and component list, keeping its uuid
-    /// and `created_at`.
+    /// and `created_at`. `shipped` is read as in [`Self::profile_create`].
     ///
     /// # Errors
     /// [`PromptProfileError::NotFound`], [`PromptProfileError::NoComponents`],
     /// [`PromptProfileError::DuplicateComponent`],
-    /// [`PromptProfileError::UnknownComponents`], or storage failures.
+    /// [`PromptProfileError::UnknownComponents`],
+    /// [`PromptProfileError::OverlappingBodies`], or storage failures.
     pub async fn profile_update(
         &self,
+        shipped: &[ComponentSeed],
         name: &ProfileName,
         description: &Description,
         components: &[ProfileName],
@@ -311,7 +557,8 @@ impl SettingsDb {
         if !profile_present(&tx, name).await? {
             return Err(PromptProfileError::NotFound { name: name.clone() });
         }
-        check_components(&tx, name, components).await?;
+        let layer = shipped_layer_on(&tx, shipped).await?;
+        check_components(&tx, &layer, name, components).await?;
         tx.execute(
             "UPDATE prompt_profiles SET description = ?2, components = ?3, updated_at = ?4
              WHERE name = ?1",
@@ -335,10 +582,10 @@ impl SettingsDb {
     /// Contention past the budget or driver failures.
     pub async fn profile_delete(&self, name: &ProfileName) -> Result<bool, SettingsError> {
         let params = vec![Value::Text(name.as_str().to_owned())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM prompt_profiles WHERE name = ?1",
+                self.conn().query(
+                    "DELETE FROM prompt_profiles WHERE name = ?1 RETURNING name",
                     params.clone(),
                 )
             },
@@ -412,7 +659,7 @@ mod tests {
     async fn with_components(names: &[&str]) -> SettingsDb {
         let db = SettingsDb::open_in_memory().await.expect("open");
         for n in names {
-            db.group_create_described(&name(n), &describe(&format!("{n} prompts")))
+            db.group_create_described(&[], &name(n), &describe(&format!("{n} prompts")))
                 .await
                 .expect("component");
         }
@@ -428,6 +675,7 @@ mod tests {
 
         let created = db
             .profile_create(
+                &[],
                 &name("my-repo"),
                 &describe("Rust code and its docs."),
                 &order,
@@ -447,7 +695,7 @@ mod tests {
 
         let reordered = vec![name("book"), name("rust")];
         let updated = db
-            .profile_update(&name("my-repo"), &describe("Books first."), &reordered)
+            .profile_update(&[], &name("my-repo"), &describe("Books first."), &reordered)
             .await
             .expect("update");
         assert_eq!(updated.components, reordered);
@@ -473,16 +721,18 @@ mod tests {
     async fn a_bad_profile_write_is_refused_and_writes_nothing() {
         let db = with_components(&["rust"]).await;
         let first = db
-            .profile_create(&name("p"), &describe("first"), &[name("rust")])
+            .profile_create(&[], &name("p"), &describe("first"), &[name("rust")])
             .await
             .expect("create");
 
         assert!(matches!(
-            db.profile_create(&name("p"), &describe("again"), &[]).await,
+            db.profile_create(&[], &name("p"), &describe("again"), &[])
+                .await,
             Err(PromptProfileError::AlreadyExists { .. })
         ));
         match db
             .profile_create(
+                &[],
                 &name("q"),
                 &describe("q"),
                 &[name("ghost"), name("rust"), name("phantom")],
@@ -496,7 +746,12 @@ mod tests {
             other => panic!("an absent component must refuse, got {other:?}"),
         }
         match db
-            .profile_update(&name("p"), &describe("dup"), &[name("rust"), name("rust")])
+            .profile_update(
+                &[],
+                &name("p"),
+                &describe("dup"),
+                &[name("rust"), name("rust")],
+            )
             .await
         {
             Err(PromptProfileError::DuplicateComponent { component, .. }) => {
@@ -505,7 +760,7 @@ mod tests {
             other => panic!("a repeated component must refuse, got {other:?}"),
         }
         assert!(matches!(
-            db.profile_update(&name("absent"), &describe("x"), &[])
+            db.profile_update(&[], &name("absent"), &describe("x"), &[])
                 .await,
             Err(PromptProfileError::NotFound { .. })
         ));
@@ -521,7 +776,7 @@ mod tests {
     async fn a_profile_with_no_components_is_refused() {
         let db = with_components(&["rust"]).await;
         match db
-            .profile_create(&name("empty"), &describe("nothing"), &[])
+            .profile_create(&[], &name("empty"), &describe("nothing"), &[])
             .await
         {
             Err(PromptProfileError::NoComponents { name: n }) => assert_eq!(n, name("empty")),
@@ -530,11 +785,11 @@ mod tests {
         assert!(db.profile_list(None).await.expect("list").items.is_empty());
 
         let kept = db
-            .profile_create(&name("empty"), &describe("one"), &[name("rust")])
+            .profile_create(&[], &name("empty"), &describe("one"), &[name("rust")])
             .await
             .expect("one component is enough");
         match db
-            .profile_update(&name("empty"), &describe("emptied"), &[])
+            .profile_update(&[], &name("empty"), &describe("emptied"), &[])
             .await
         {
             Err(PromptProfileError::NoComponents { name: n }) => assert_eq!(n, name("empty")),
@@ -550,6 +805,412 @@ mod tests {
             )
             .await
             .expect_err("the table must refuse an empty component list");
+    }
+
+    /// Components `rust` and `markdown` both hold a `code.function` summarize
+    /// body; `docs` holds only a critique body for that kind.
+    async fn with_overlapping_bodies() -> SettingsDb {
+        let db = with_components(&["rust", "markdown", "docs"]).await;
+        for component in ["rust", "markdown"] {
+            db.prompt_upsert(
+                &[],
+                &name(component),
+                "code.function",
+                "summarize",
+                &format!("{component} body"),
+            )
+            .await
+            .expect("body");
+        }
+        db.prompt_upsert(&[], &name("docs"), "code.function", "critique", "docs body")
+            .await
+            .expect("body");
+        db
+    }
+
+    fn overlap(node_type: &str, action: &str, components: &[&str]) -> BodyOverlap {
+        BodyOverlap {
+            node_type: node_type.to_owned(),
+            action: action.to_owned(),
+            components: components.iter().map(|c| name(c)).collect(),
+        }
+    }
+
+    /// DL-383 item 2: a profile whose components would give one kind two bodies
+    /// is refused at create, naming both components in the profile's order, and
+    /// nothing is stored. Removing the clash lets the SAME create through.
+    #[tokio::test]
+    async fn a_profile_giving_one_kind_two_bodies_is_refused_naming_both() {
+        let db = with_overlapping_bodies().await;
+        let clashing = [name("markdown"), name("docs"), name("rust")];
+
+        let err = db
+            .profile_create(&[], &name("mixed"), &describe("mixed"), &clashing)
+            .await
+            .expect_err("two bodies for one kind must refuse");
+        match &err {
+            PromptProfileError::OverlappingBodies { name: n, overlaps } => {
+                assert_eq!(n, &name("mixed"));
+                assert_eq!(
+                    overlaps,
+                    &vec![overlap("code.function", "summarize", &["markdown", "rust"])]
+                );
+            }
+            other => panic!("expected OverlappingBodies, got {other:?}"),
+        }
+        let message = err.to_string();
+        for part in ["mixed", "code.function", "summarize", "markdown", "rust"] {
+            assert!(message.contains(part), "{part:?} missing from {message:?}");
+        }
+        assert!(db.profile_list(None).await.expect("list").items.is_empty());
+
+        assert!(
+            db.prompt_delete(&name("markdown"), "code.function", "summarize")
+                .await
+                .expect("delete the clash")
+        );
+        let created = db
+            .profile_create(&[], &name("mixed"), &describe("mixed"), &clashing)
+            .await
+            .expect("with the clash gone the same create is allowed");
+        assert_eq!(created.components, clashing.to_vec());
+    }
+
+    /// One kind under two DIFFERENT actions is two lookups, each with one body:
+    /// no clash. The control that the refusal keys on the whole coordinate.
+    #[tokio::test]
+    async fn one_kind_under_two_actions_is_no_overlap() {
+        let db = with_overlapping_bodies().await;
+        db.profile_create(
+            &[],
+            &name("split"),
+            &describe("split"),
+            &[name("rust"), name("docs")],
+        )
+        .await
+        .expect("summarize from rust, critique from docs");
+    }
+
+    /// An update that would bring in a clashing component is refused, and the
+    /// stored profile is unchanged. Every component holding the coordinate is
+    /// named, not only the first pair.
+    #[tokio::test]
+    async fn an_update_bringing_in_a_clash_is_refused_and_keeps_the_profile() {
+        let db = with_overlapping_bodies().await;
+        db.group_create_described(&[], &name("prose"), &describe("prose prompts"))
+            .await
+            .expect("component");
+        db.prompt_upsert(
+            &[],
+            &name("prose"),
+            "code.function",
+            "summarize",
+            "prose body",
+        )
+        .await
+        .expect("body");
+        let kept = db
+            .profile_create(
+                &[],
+                &name("p"),
+                &describe("p"),
+                &[name("rust"), name("docs")],
+            )
+            .await
+            .expect("create");
+
+        match db
+            .profile_update(
+                &[],
+                &name("p"),
+                &describe("widened"),
+                &[name("prose"), name("rust"), name("docs"), name("markdown")],
+            )
+            .await
+        {
+            Err(PromptProfileError::OverlappingBodies { name: n, overlaps }) => {
+                assert_eq!(n, name("p"));
+                assert_eq!(
+                    overlaps,
+                    vec![overlap(
+                        "code.function",
+                        "summarize",
+                        &["prose", "rust", "markdown"]
+                    )]
+                );
+            }
+            other => panic!("expected OverlappingBodies, got {other:?}"),
+        }
+        assert_eq!(db.profile_get(&name("p")).await.expect("get"), kept);
+    }
+
+    /// DL-383 item 2 from the body side: a body written into a component a
+    /// stored profile names, where another of that profile's components
+    /// already holds a body for the same kind and action, is refused naming
+    /// the profile and both components, and nothing is written. Controls: the
+    /// same kind under another action, and replacing the holder's own body,
+    /// are allowed; once the profile leaves the holder out, the same write is.
+    #[tokio::test]
+    async fn a_body_that_would_give_a_profile_two_bodies_is_refused() {
+        let db = with_components(&["rust", "docs", "prose"]).await;
+        db.prompt_upsert(
+            &[],
+            &name("rust"),
+            "code.function",
+            "summarize",
+            "rust body",
+        )
+        .await
+        .expect("body");
+        db.profile_create(
+            &[],
+            &name("p"),
+            &describe("p"),
+            &[name("docs"), name("prose"), name("rust")],
+        )
+        .await
+        .expect("create");
+
+        let err = db
+            .prompt_upsert(
+                &[],
+                &name("docs"),
+                "code.function",
+                "summarize",
+                "docs body",
+            )
+            .await
+            .expect_err("a second body for one kind in `p` must refuse");
+        match &err {
+            SettingsError::PromptBodyOverlap {
+                prompt_group,
+                node_type,
+                action,
+                clashes,
+            } => {
+                assert_eq!(prompt_group, "docs");
+                assert_eq!(node_type, "code.function");
+                assert_eq!(action, "summarize");
+                assert_eq!(
+                    clashes,
+                    &vec![ProfileClash {
+                        profile: name("p"),
+                        components: vec![name("docs"), name("rust")],
+                    }]
+                );
+            }
+            other => panic!("expected PromptBodyOverlap, got {other:?}"),
+        }
+        assert!(err.is_declaration_refusal(), "the caller's write to fix");
+        let message = err.to_string();
+        for part in ["\"p\"", "code.function", "summarize", "docs", "rust"] {
+            assert!(message.contains(part), "{part:?} missing from {message:?}");
+        }
+        assert!(matches!(
+            db.prompt_get(&name("docs"), "code.function", "summarize")
+                .await,
+            Err(SettingsError::PromptNotFound { .. })
+        ));
+
+        db.prompt_upsert(
+            &[],
+            &name("docs"),
+            "code.function",
+            "critique",
+            "docs critique",
+        )
+        .await
+        .expect("another action is another lookup");
+        db.prompt_upsert(
+            &[],
+            &name("rust"),
+            "code.function",
+            "summarize",
+            "rust body v2",
+        )
+        .await
+        .expect("the holder may replace its own body");
+
+        db.profile_update(
+            &[],
+            &name("p"),
+            &describe("p"),
+            &[name("docs"), name("prose")],
+        )
+        .await
+        .expect("leave the holder out");
+        db.prompt_upsert(
+            &[],
+            &name("docs"),
+            "code.function",
+            "summarize",
+            "docs body",
+        )
+        .await
+        .expect("with the clash gone the same write is allowed");
+    }
+
+    /// A shipped `rust` component holding a `code.function` summarize body that
+    /// was never copied into a row: it stands beneath the rows, as ingest reads it.
+    fn shipped_rust() -> Vec<ComponentSeed> {
+        vec![ComponentSeed {
+            name: name("rust"),
+            description: describe("shipped rust prompts"),
+            bodies: vec![crate::BodySeed {
+                node_type: "code.function".into(),
+                action: "summarize".into(),
+                template: "shipped rust body".into(),
+            }],
+        }]
+    }
+
+    /// DL-383 item 2 over the shipped layer, from the body side: a body added to
+    /// a component AFTER a profile joins it with a shipped component holding a
+    /// body for the same kind is refused, naming the profile and both
+    /// components, and nothing is written. Removing the clash lets the SAME
+    /// write through. The shipped component has no row at all, so a check over
+    /// rows alone passes this write.
+    #[tokio::test]
+    async fn a_body_clashing_with_a_shipped_body_is_refused_naming_both() {
+        let db = with_components(&["docs"]).await;
+        let shipped = shipped_rust();
+        assert!(
+            db.group_get(&name("rust")).await.is_err(),
+            "rust has no row"
+        );
+
+        match db
+            .profile_create(
+                &[],
+                &name("q"),
+                &describe("q"),
+                &[name("docs"), name("rust")],
+            )
+            .await
+        {
+            Err(PromptProfileError::UnknownComponents { missing, .. }) => {
+                assert_eq!(missing, vec![name("rust")]);
+            }
+            other => panic!("with no shipped layer, rust is no component: {other:?}"),
+        }
+        db.profile_create(
+            &shipped,
+            &name("p"),
+            &describe("p"),
+            &[name("docs"), name("rust")],
+        )
+        .await
+        .expect("a shipped component standing beneath the rows is a component");
+
+        let err = db
+            .prompt_upsert(
+                &shipped,
+                &name("docs"),
+                "code.function",
+                "summarize",
+                "docs body",
+            )
+            .await
+            .expect_err("the shipped rust body already answers this kind in `p`");
+        match &err {
+            SettingsError::PromptBodyOverlap {
+                prompt_group,
+                node_type,
+                action,
+                clashes,
+            } => {
+                assert_eq!(prompt_group, "docs");
+                assert_eq!(
+                    (node_type.as_str(), action.as_str()),
+                    ("code.function", "summarize")
+                );
+                assert_eq!(
+                    clashes,
+                    &vec![ProfileClash {
+                        profile: name("p"),
+                        components: vec![name("docs"), name("rust")],
+                    }]
+                );
+            }
+            other => panic!("expected PromptBodyOverlap, got {other:?}"),
+        }
+        let message = err.to_string();
+        for part in [
+            "\"p\"",
+            "\"docs\"",
+            "\"rust\"",
+            "code.function",
+            "summarize",
+        ] {
+            assert!(message.contains(part), "{part:?} missing from {message:?}");
+        }
+        assert!(
+            db.prompt_get(&name("docs"), "code.function", "summarize")
+                .await
+                .is_err(),
+            "a refused body still wrote a row"
+        );
+
+        db.profile_update(&shipped, &name("p"), &describe("p"), &[name("docs")])
+            .await
+            .expect("leave the shipped component out");
+        db.prompt_upsert(
+            &shipped,
+            &name("docs"),
+            "code.function",
+            "summarize",
+            "docs body",
+        )
+        .await
+        .expect("with the clash gone the same write is allowed");
+    }
+
+    /// DL-383 item 2 over the shipped layer, from the profile side: a profile
+    /// joining a user's row with a shipped body for the same kind is refused,
+    /// naming both in the profile's order, and nothing is stored. A shipped body
+    /// the user DELETED no longer stands, so once it is gone the same create is
+    /// allowed — the control that the refusal reads the layer, not the seeds.
+    #[tokio::test]
+    async fn a_profile_joining_a_row_and_a_shipped_body_for_one_kind_is_refused() {
+        let db = with_components(&["docs"]).await;
+        let shipped = shipped_rust();
+        db.prompt_upsert(
+            &shipped,
+            &name("docs"),
+            "code.function",
+            "summarize",
+            "docs body",
+        )
+        .await
+        .expect("no profile joins docs with rust yet");
+        let clashing = [name("docs"), name("rust")];
+
+        match db
+            .profile_create(&shipped, &name("p"), &describe("p"), &clashing)
+            .await
+        {
+            Err(PromptProfileError::OverlappingBodies { name: n, overlaps }) => {
+                assert_eq!(n, name("p"));
+                assert_eq!(
+                    overlaps,
+                    vec![overlap("code.function", "summarize", &["docs", "rust"])]
+                );
+            }
+            other => panic!("expected OverlappingBodies, got {other:?}"),
+        }
+        assert!(db.profile_list(None).await.expect("list").items.is_empty());
+
+        db.seed_prompt_defaults(&shipped, &[])
+            .await
+            .expect("seed the shipped rust");
+        assert!(
+            db.prompt_delete(&name("rust"), "code.function", "summarize")
+                .await
+                .expect("the user deletes the shipped body")
+        );
+        db.profile_create(&shipped, &name("p"), &describe("p"), &clashing)
+            .await
+            .expect("a deleted shipped body no longer stands, so the same create is allowed");
     }
 
     /// A hand-edited profile row fails loud NAMING the row.

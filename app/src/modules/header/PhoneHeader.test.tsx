@@ -106,6 +106,26 @@ describe("the phone header is not the desktop header", () => {
     expect(p.onOpenCommandPalette).not.toHaveBeenCalled();
   });
 
+  // A fixed 192 px field overran the row at 150% zoom (268 CSS px wide) and
+  // pushed More off the screen; the tab name steps aside instead.
+  it("an open search takes the tab name's room, never a fixed width", () => {
+    const p = props();
+    const { container } = render(<Header {...p} touch />);
+    fireEvent.click(screen.getByRole("button", { name: /^Search/ }));
+
+    const field = container.querySelector("input");
+    expect(field).not.toBeNull();
+    const box = field?.closest(".relative.h-7") as HTMLElement;
+    expect(box.className).toMatch(/\bflex-1\b/);
+    expect(box.style.width).toBe("");
+    expect(
+      screen.getByRole("button", { name: "Tabs (2)", hidden: true }).className,
+    ).toMatch(/(^|\s)hidden(\s|$)/);
+    // What the row must keep reachable while typing.
+    expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Menu" })).toBeTruthy();
+  });
+
   it("the desktop header keeps its own chrome", () => {
     const p = props();
     render(<Header {...p} />);

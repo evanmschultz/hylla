@@ -1,10 +1,12 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import { isLeaf, type PaneNode } from "./panes";
 
 /**
- * Shells this process kept running across a page reload. Empty after a
- * relaunch: a new process has no shells, so a saved binding matches nothing.
+ * Desktop shells still running when this page loaded: those kept across a
+ * page reload, and on a launch those the terminal service kept from the last
+ * one, ended shells included.
  */
 let live: ReadonlySet<number> = new Set();
 
@@ -25,6 +27,8 @@ export type Claimed = {
   tabs: Tab[];
   /** Leaf id to the live shell it takes over. */
   claims: Map<number, number>;
+  /** Leaves whose saved shell is gone: each starts a new one, and says so. */
+  gone: number[];
 };
 
 /**
@@ -37,12 +41,17 @@ export function claimLiveShells(
   liveIds: ReadonlySet<number>,
 ): Claimed {
   const claims = new Map<number, number>();
+  const gone: number[] = [];
   const taken = new Set<number>();
   const walk = (node: PaneNode): PaneNode => {
     if (isLeaf(node)) {
       if (node.pty === undefined) return node;
       const { pty, ...rest } = node;
-      if (!liveIds.has(pty) || taken.has(pty)) return rest;
+      if (!liveIds.has(pty)) {
+        gone.push(node.id);
+        return rest;
+      }
+      if (taken.has(pty)) return rest;
       taken.add(pty);
       claims.set(node.id, pty);
       return node;
@@ -54,7 +63,20 @@ export function claimLiveShells(
       ? { ...t, paneTree: walk(t.paneTree) }
       : t,
   );
-  return { tabs: out, claims };
+  return { tabs: out, claims, gone };
+}
+
+/**
+ * Tells the person, once, about the terminal service: that their terminals
+ * could not move to this version's, say. Nothing to say is the usual case.
+ */
+export async function sayTerminalServiceNotice(): Promise<void> {
+  const notice = await invoke<string | null>("pty_service_notice");
+  if (!notice) return;
+  toast.warning("Terminal service not updated", {
+    id: "terminal-service",
+    description: notice,
+  });
 }
 
 /**
@@ -75,12 +97,4 @@ export function restoredLaunches(tabs: Tab[]): Map<number, string> {
     if (t.kind === "terminal" && !t.remote) walk(t.paneTree);
   }
   return out;
-}
-
-/** Ends every desktop shell no restored leaf took, so none runs unseen. */
-export async function reapUnclaimed(keep: Iterable<number>): Promise<void> {
-  const closed = await invoke<number>("pty_reap_unclaimed", {
-    keep: [...keep],
-  });
-  if (closed > 0) console.info(`[hylla] closed ${closed} unclaimed shell(s)`);
 }

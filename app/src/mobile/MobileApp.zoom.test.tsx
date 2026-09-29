@@ -40,6 +40,9 @@ const { MobileApp } = await import("./MobileApp");
 
 beforeEach(() => {
   calls.length = 0;
+  // mobile.html's own viewport, which the zoom rescales.
+  document.head.innerHTML =
+    '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">';
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     switch (cmd) {
@@ -58,6 +61,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearMocks();
+  document.head.innerHTML = "";
+  document.documentElement.style.removeProperty("--app-zoom");
 });
 
 describe("the phone's screens before the app opens", () => {
@@ -67,10 +72,12 @@ describe("the phone's screens before the app opens", () => {
     render(<MobileApp />);
     await screen.findByRole("heading", { name: "Pair with your computer" });
     await waitFor(() =>
-      expect(calls).toContainEqual({
-        cmd: "phone_set_zoom",
-        args: { value: 1.5 },
-      }),
+      expect(
+        document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
+          ?.content,
+      ).toBe("initial-scale=1.5, minimum-scale=1.5, viewport-fit=cover"),
     );
+    // The page scales itself; nothing is asked of the shell.
+    expect(calls.map((c) => c.cmd)).not.toContain("phone_set_zoom");
   });
 });

@@ -2,57 +2,20 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isPhoneLocal } from "@/mobile/ipc/routes";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The phone shell's own Tauri answers `plugin:webview|…` (the phone IPC shim
-// keeps that whole plugin local). Tauri 2.11.5 registers these webview
-// commands only under `#[cfg(desktop)]` (tauri/src/webview/plugin.rs,
-// `invoke_handler`), so on iOS they do not exist and an invoke of one rejects.
-const DESKTOP_ONLY_WEBVIEW_COMMANDS = new Set([
-  "create_webview",
-  "webview_position",
-  "webview_size",
-  "webview_close",
-  "set_webview_size",
-  "set_webview_position",
-  "set_webview_focus",
-  "set_webview_auto_resize",
-  "set_webview_background_color",
-  "set_webview_zoom",
-  "webview_hide",
-  "webview_show",
-  "print",
-  "clear_all_browsing_data",
-  "reparent",
-]);
+const here = dirname(fileURLToPath(import.meta.url));
 
-// The phone shell's own commands, read from the handler list it ships, so a
-// name the app calls and the shell never registered fails here.
-function phoneShellCommands(): Set<string> {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const lib = readFileSync(
-    resolve(here, "../../../mobile/src-tauri/src/lib.rs"),
-    "utf8",
-  );
-  const shipped = lib.slice(lib.indexOf("fn shipped"));
-  const list = shipped.match(/generate_handler!\[([^\]]*)\]/);
-  if (!list) throw new Error("no handler list in the phone shell");
-  return new Set(
-    list[1]
-      .split(",")
-      .map((s) => s.trim().split("::").pop() ?? "")
-      .filter(Boolean),
-  );
+/** The viewport the phone page ships with, read from the page itself. */
+function shippedViewport(): string {
+  const html = readFileSync(resolve(here, "../../mobile.html"), "utf8");
+  const tag = html.match(/<meta\s+name="viewport"\s+content="([^"]*)"/);
+  if (!tag) throw new Error("mobile.html has no viewport meta");
+  return tag[1];
 }
 
-const PHONE_COMMANDS = phoneShellCommands();
-
-const phone = vi.hoisted(() => ({
-  invoked: [] as string[],
-  args: [] as unknown[],
-}));
+const phone = vi.hoisted(() => ({ invoked: [] as string[] }));
 const toasts = vi.hoisted(() => ({ errors: [] as unknown[] }));
 
 vi.mock("@/lib/hylla/transport", () => ({ isTauriRuntime: () => true }));
@@ -76,26 +39,14 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: async () => () => {},
 }));
 
-/** What the phone's Tauri does with a command the app sends it. */
-function phoneAnswers(cmd: string): void {
-  if (!isPhoneLocal(cmd)) {
-    // The shim would send it to the desktop, whose zoom is not this phone's.
-    throw `${cmd} went to the desktop`;
-  }
-  if (cmd.startsWith("plugin:")) {
-    const [plugin, name] = cmd.slice("plugin:".length).split("|");
-    if (plugin === "webview" && DESKTOP_ONLY_WEBVIEW_COMMANDS.has(name)) {
-      throw `${plugin}.${name} not found`;
-    }
-    return;
-  }
-  if (!PHONE_COMMANDS.has(cmd)) throw `command ${cmd} not found`;
+function viewport(): HTMLMetaElement | null {
+  return document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
 }
 
 beforeEach(() => {
   phone.invoked = [];
-  phone.args = [];
   toasts.errors = [];
+  document.head.innerHTML = `<meta name="viewport" content="${shippedViewport()}">`;
   document.documentElement.style.removeProperty("--app-zoom");
   vi.spyOn(console, "error").mockImplementation(() => {});
   (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ =
@@ -104,10 +55,11 @@ beforeEach(() => {
         currentWindow: { label: "main" },
         currentWebview: { label: "main" },
       },
-      async invoke(cmd: string, args: unknown) {
+      async invoke(cmd: string) {
         phone.invoked.push(cmd);
-        phone.args.push(args);
-        phoneAnswers(cmd);
+        // The phone's Tauri has no webview zoom command at all (Tauri
+        // registers those on desktop only); any zoom sent there fails.
+        if (cmd.includes("zoom")) throw `command ${cmd} not found`;
         return undefined;
       },
     };
@@ -115,31 +67,63 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  document.head.innerHTML = "";
 });
 
 describe("zoom on the phone", () => {
-  it("reads the shell's handler list, so the oracle can refuse", () => {
-    expect(PHONE_COMMANDS.has("phone_unlock")).toBe(true);
-    expect(() => phoneAnswers("plugin:webview|set_webview_zoom")).toThrow();
-    expect(() => phoneAnswers("no_such_command")).toThrow();
+  it("ships a viewport the zoom can rescale", () => {
+    expect(shippedViewport()).toContain("viewport-fit=cover");
   });
 
-  it("zooms through a command the phone's Tauri actually registers", async () => {
-    const { applyWebviewZoom, useWebviewZoom } = await import("./useZoom");
+  it("rescales the page's own viewport, asking the shell for nothing", async () => {
+    const { applyWebviewZoom, useWebviewZoom, phoneViewport } = await import(
+      "./useZoom"
+    );
     await expect(applyWebviewZoom(1.5)).resolves.toBeUndefined();
     expect(useWebviewZoom.getState()).toEqual({ applied: 1.5, error: null });
-    expect(phone.invoked).toEqual(["phone_set_zoom"]);
-    expect(phone.args).toEqual([{ value: 1.5 }]);
+    expect(viewport()?.content).toBe(phoneViewport(1.5));
+    expect(phone.invoked).toEqual([]);
+  });
+
+  // No `width`: iOS then lays the page out 1/z as wide, so it reflows and
+  // fills the screen instead of running off its right edge.
+  it("lays the page out narrower by the zoom, never at device width", async () => {
+    const { phoneViewport } = await import("./useZoom");
+    const v = phoneViewport(1.5);
+    expect(v).toContain("initial-scale=1.5");
+    expect(v).toContain("minimum-scale=1.5");
+    expect(v).not.toMatch(/\bwidth=/);
+    // A notch-to-edge page stays one; losing this letterboxes the app.
+    expect(v).toContain("viewport-fit=cover");
+  });
+
+  it("keeps the notch insets at their physical size under the zoom", () => {
+    const css = readFileSync(
+      resolve(here, "../styles/globals.css"),
+      "utf8",
+    ).replace(/\s+/g, " ");
+    for (const side of ["top", "right", "bottom", "left"]) {
+      expect(css).toContain(
+        `--safe-${side}: calc(env(safe-area-inset-${side}) / var(--app-zoom));`,
+      );
+    }
+  });
+
+  it("fails loud when the page has no viewport to scale", async () => {
+    document.head.innerHTML = "";
+    const { applyWebviewZoom, useWebviewZoom } = await import("./useZoom");
+    await expect(applyWebviewZoom(1.2)).rejects.toThrow(/no viewport/);
+    expect(useWebviewZoom.getState().error).toMatch(/no viewport/);
   });
 
   it("opens at 100% without an error toast", async () => {
     const { usePreferencesStore } = await import(
       "@/modules/settings/preferences"
     );
-    const { useApplyZoom } = await import("./useZoom");
+    const { useApplyZoom, phoneViewport } = await import("./useZoom");
     usePreferencesStore.setState({ zoomLevel: 1, hydrated: true });
     renderHook(() => useApplyZoom());
-    await waitFor(() => expect(phone.invoked.length).toBeGreaterThan(0));
+    await waitFor(() => expect(viewport()?.content).toBe(phoneViewport(1)));
     await new Promise((r) => setTimeout(r, 20));
     expect(toasts.errors).toEqual([]);
   });

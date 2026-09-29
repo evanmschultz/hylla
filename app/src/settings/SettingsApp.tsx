@@ -1,4 +1,4 @@
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WindowControls } from "@/components/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import { useSecondaryWindowZoom } from "@/lib/useZoom";
@@ -118,7 +118,7 @@ const TABS: {
   },
   {
     id: "about",
-    label: "About",
+    label: "About & licences",
     icon: InformationCircleIcon,
     component: AboutSection,
   },
@@ -190,16 +190,24 @@ export function SettingsApp({
     };
   }, [embedded]);
 
+  // The whole window is one Tabs root, so each tab's aria-controls names the
+  // panel that is really there.
+  const panel = (
+    <TabsContent value={active} className={PANEL_CLASS}>
+      {ActiveSection && <ActiveSection />}
+    </TabsContent>
+  );
+
   if (embedded) {
     return (
-      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground select-none">
+      <Tabs
+        value={active}
+        onValueChange={(v) => setActive(v as SettingsTab)}
+        orientation="horizontal"
+        className="flex h-full min-h-0 flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
+      >
         <header className="flex h-12 shrink-0 items-center border-b border-border/60 bg-card/60 pr-14 pl-3">
-          <Tabs
-            value={active}
-            onValueChange={(v) => setActive(v as SettingsTab)}
-            orientation="horizontal"
-            className="min-w-0 flex-1 items-center"
-          >
+          <div className="flex min-w-0 flex-1 flex-col items-center">
             <TabsList className="h-8 max-w-full justify-start overflow-x-auto bg-muted/40 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {VISIBLE_TABS.map((t) => (
                 <TabsTrigger
@@ -213,29 +221,31 @@ export function SettingsApp({
                 </TabsTrigger>
               ))}
             </TabsList>
-          </Tabs>
+          </div>
         </header>
-        <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
+        <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,var(--safe-bottom))]">
           <ShippedDefaultsNotice />
-          {ActiveSection && <ActiveSection />}
+          {panel}
         </main>
-      </div>
+      </Tabs>
     );
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground select-none">
+    <Tabs
+      value={active}
+      onValueChange={(v) => setActive(v as SettingsTab)}
+      orientation="horizontal"
+      className="flex h-screen flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
+    >
       <header
         data-tauri-drag-region
         className={`flex min-h-11 shrink-0 items-center border-b border-border/60 bg-card/60 py-1.5 ${
           IS_MAC ? "mac-window-buttons-gap-settings pr-3" : "pr-0 pl-3"
         }`}
       >
-        <Tabs
-          value={active}
-          onValueChange={(v) => setActive(v as SettingsTab)}
-          orientation="horizontal"
-          className="min-w-0 flex-1 items-center"
+        <div
+          className="flex min-w-0 flex-1 flex-col items-center"
           data-tauri-drag-region
         >
           {/* Wraps rather than scrolls: a tab off the edge is a tab nobody finds. */}
@@ -252,16 +262,20 @@ export function SettingsApp({
               </TabsTrigger>
             ))}
           </TabsList>
-        </Tabs>
+        </div>
         {USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />}
       </header>
 
       <main className="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div className="mx-auto w-full max-w-160">
           <ShippedDefaultsNotice />
-          {ActiveSection && <ActiveSection />}
+          {panel}
         </div>
       </main>
-    </div>
+    </Tabs>
   );
 }
+
+/** Sections set their own type sizes; the panel only adds a visible focus ring. */
+const PANEL_CLASS =
+  "flex-none rounded-md text-[length:inherit] focus-visible:ring-3 focus-visible:ring-ring/30";

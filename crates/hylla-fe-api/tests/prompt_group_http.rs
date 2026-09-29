@@ -86,7 +86,9 @@ fn request(addr: SocketAddr, method: &str, target: &str, body: Option<&str>) -> 
 /// Starts the real `devserver` bin on a free loopback port with a COMPLETE
 /// embedding declaration — Hylla ships no default route, so an incomplete one is
 /// a refusal to start, not a fallback. No `--settings-db`, so the process opens
-/// its own in-memory settings db and cannot observe another test's rows.
+/// its own in-memory settings db and cannot observe another test's rows. The two
+/// components every case writes into are created over the wire first: a body
+/// is written only into a component that exists.
 fn start_devserver() -> (ServerGuard, SocketAddr) {
     let port = free_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("literal addr");
@@ -116,11 +118,21 @@ fn start_devserver() -> (ServerGuard, SocketAddr) {
             panic!("devserver exited before binding: {st}");
         }
         if TcpStream::connect(addr).is_ok() {
+            for group in [GROUP_A, GROUP_B] {
+                let (status, body) = create_group(addr, group);
+                assert_eq!(status, 204, "POST /prompt_group for {group} failed: {body}");
+            }
             return (guard, addr);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("devserver never bound {addr}");
+}
+
+/// `POST /prompt_group` for one described component.
+fn create_group(addr: SocketAddr, group: &str) -> (u16, String) {
+    let payload = serde_json::json!({"name": group, "description": "Probe prompts."}).to_string();
+    request(addr, "POST", "/prompt_group", Some(&payload))
 }
 
 /// `POST /prompt` for one group; asserts the write itself succeeded so a later
@@ -274,6 +286,76 @@ fn a_group_miss_is_a_typed_refusal_not_an_empty_success() {
     assert_ne!(status, list_status);
 }
 
+/// No keyed route picks a component for the caller, and none writes into one
+/// that does not exist. A write, read or delete naming no `prompt_group` is a
+/// 400 naming the field; a write naming an absent component is a 404 naming it.
+/// Neither left a row: the list is exactly what it was.
+#[test]
+fn a_prompt_call_must_name_an_existing_component() {
+    let (_server, addr) = start_devserver();
+    let (_, before) = request(addr, "GET", "/prompt", None);
+
+    let unnamed = serde_json::json!({
+        "node_type": NODE_TYPE, "action": ACTION, "template": BODY_A,
+    })
+    .to_string();
+    let (status, body) = request(addr, "POST", "/prompt", Some(&unnamed));
+    assert_eq!(status, 400, "a write naming no component: {body}");
+    assert!(
+        body.contains("prompt_group"),
+        "the refusal must name the field: {body}"
+    );
+    for (method, target) in [("GET", "/prompt_template"), ("DELETE", "/prompt")] {
+        let target = format!("{target}?node_type={NODE_TYPE}&action={ACTION}");
+        let (status, body) = request(addr, method, &target, None);
+        assert_eq!(status, 400, "{method} {target} naming no component: {body}");
+    }
+
+    let absent = serde_json::json!({
+        "prompt_group": "no-such-component", "node_type": NODE_TYPE,
+        "action": ACTION, "template": BODY_A,
+    })
+    .to_string();
+    let (status, body) = request(addr, "POST", "/prompt", Some(&absent));
+    assert_eq!(status, 404, "a write into an absent component: {body}");
+    assert!(
+        body.contains("no-such-component"),
+        "the refusal must name it: {body}"
+    );
+
+    let (_, after) = request(addr, "GET", "/prompt", None);
+    assert_eq!(after, before, "a refused write left a row");
+}
+
+/// A component is created once, with a description (DL-383 item 2): a taken
+/// name is a 409 naming it, a blank description a 400, and a body written into
+/// the new component lands. The refused creates made no component: a body for
+/// the undescribed name is still refused 404.
+#[test]
+fn a_component_is_created_once_and_described() {
+    let (_server, addr) = start_devserver();
+
+    let (status, body) = create_group(addr, GROUP_A);
+    assert_eq!(status, 409, "a second create of {GROUP_A}: {body}");
+    assert!(body.contains(GROUP_A), "the refusal must name it: {body}");
+
+    let blank = serde_json::json!({"name": "undescribed", "description": "  "}).to_string();
+    let (status, body) = request(addr, "POST", "/prompt_group", Some(&blank));
+    assert_eq!(status, 400, "a blank description: {body}");
+
+    let (status, body) = create_group(addr, "fresh-component");
+    assert_eq!(status, 204, "a new name: {body}");
+    write_template(addr, "fresh-component", BODY_A);
+
+    let orphan = serde_json::json!({
+        "prompt_group": "undescribed", "node_type": NODE_TYPE,
+        "action": ACTION, "template": BODY_A,
+    })
+    .to_string();
+    let (status, body) = request(addr, "POST", "/prompt", Some(&orphan));
+    assert_eq!(status, 404, "the refused create made a component: {body}");
+}
+
 /// GUARD, not an oracle: the prompt routes answer FROM THE ROUTER.
 ///
 /// Routed-vs-unrouted, not handler success — a missing query parameter yields
@@ -289,6 +371,7 @@ fn prompt_routes_answer_from_the_router() {
         ("POST", "/prompt", Some("{}"), 400),
         ("DELETE", "/prompt", None, 400),
         ("GET", "/prompt_template", None, 400),
+        ("POST", "/prompt_group", Some("{}"), 400),
     ];
 
     for (method, target, body, want) in cases {

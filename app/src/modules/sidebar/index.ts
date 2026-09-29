@@ -1,4 +1,5 @@
 export { DesktopSessions } from "./DesktopSessions";
+export { drawerView } from "./drawerView";
 export { FeatureLaunchPanel } from "./FeatureLaunchPanel";
 export {
   LEGACY_LAYOUT_KEYS,

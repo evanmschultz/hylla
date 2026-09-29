@@ -13,6 +13,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { UnlockWithSetting } from "@/mobile/UnlockWithSetting";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { ThemePref } from "@/modules/settings/store";
@@ -32,10 +33,10 @@ import {
   setTerminalScrollback,
   setTerminalShell,
   setTerminalWebglEnabled,
-  terminalBaseFontSize,
   TERMINAL_FONT_SIZES,
   TERMINAL_FONT_WEIGHTS,
   TERMINAL_SCROLLBACK_PRESETS,
+  terminalBaseFontSize,
 } from "@/modules/settings/store";
 import { useTheme } from "@/modules/theme";
 import {
@@ -49,6 +50,7 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { useEffect, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { NoticesSettings } from "./NoticesSettings";
 import { ReplayRingSetting } from "./ReplayRingSetting";
 import { UpdatesSettings } from "./UpdatesSettings";
 import { ZoomSetting } from "./ZoomSetting";
@@ -165,6 +167,13 @@ export function GeneralSection() {
       </div>
 
       <ZoomSetting phone={phone} />
+
+      {phone && (
+        <div className="flex flex-col gap-2">
+          <Label>Phone lock</Label>
+          <UnlockWithSetting />
+        </div>
+      )}
 
       <div className="flex flex-col gap-2">
         <Label>Explorer</Label>
@@ -300,7 +309,7 @@ export function GeneralSection() {
         {(wslDistros.length > 0 || defaultWorkspaceEnv !== "local") && (
           <SettingRow
             title="Workspace environment"
-            description="Where new spaces run, terminal and AI agent alike: Windows or a WSL distro. Existing spaces keep theirs; switch any from the status bar."
+            description="Where new spaces run: Windows or a WSL distro. Existing spaces keep theirs; switch any from the status bar."
           >
             <Select
               value={defaultWorkspaceEnv}
@@ -420,13 +429,22 @@ export function GeneralSection() {
         {!phone && <ReplayRingSetting />}
       </div>
 
+      {/* The desktop sends every notice, so it holds both devices' choices. */}
+      {!phone && (
+        <div className="flex flex-col gap-2">
+          <Label>Notices</Label>
+          <NoticesSettings />
+        </div>
+      )}
+
       <div className="flex flex-col gap-2">
         <Label>Agents</Label>
         <SettingRow
           title="Coding agent notifications"
-          description="Alert when Claude Code or Codex running in a terminal needs your input or finishes. Desktop notification when Hylla is unfocused, in-app otherwise."
+          description="Alert when Claude Code or Codex running in a terminal needs your input or finishes. Off turns all of them off. Notices chooses where the ones that need you go."
         >
           <Switch
+            aria-label="Coding agent notifications"
             checked={agentNotifications}
             onCheckedChange={(v) => void setAgentNotifications(v)}
           />

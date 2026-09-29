@@ -229,8 +229,16 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
         let value = hylla_config::resolve_secret_from_env(&var)?;
         probed.env.push((var.as_str().to_owned(), value));
     }
+    // Claimed before the probe, so the probed server runs in the session's own workspace rather
+    // than wherever this command was typed.
+    let dirs = common::resolve_dirs(config_path)?;
+    let run = RunDir::new(dirs.agent_runs().path, format!("session-{}", args.session))
+        .seed()
+        .await
+        .context("claim the session run dir")?;
     let tools = hylla_runtime::upstream::probe_upstream_tools(
         &probed,
+        run.workspace().as_std_path(),
         Duration::from_millis(args.probe_timeout_ms),
     )?;
 
@@ -241,6 +249,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
         snapshot: SnapshotPin::Concrete(snapshot),
         card: None,
         node: None,
+        route: None,
     };
     if args.serve == ServeBinding::Bound {
         let kept = kept_tools(&tools, &base);
@@ -260,11 +269,6 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
         ServeBinding::Unbound => upstream.clone(),
     };
 
-    let dirs = common::resolve_dirs(config_path)?;
-    let run = RunDir::new(dirs.agent_runs().path, format!("session-{}", args.session))
-        .seed()
-        .await
-        .context("claim the session run dir")?;
     let gate = mint_and_seed(
         &run,
         args.session.clone(),

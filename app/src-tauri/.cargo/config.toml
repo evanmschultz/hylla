@@ -1,24 +1,22 @@
 # app/src-tauri is EXCLUDED from the cargo workspace (root Cargo.toml), so no
 # workspace command builds it and none of the workspace's target-dir discipline
-# reaches it. Pin its target dir here so EVERY invocation lands in the one
-# standing gate dir DL-168 designates, not in an in-repo tree.
+# reaches it. A build here with no CARGO_TARGET_DIR must still land in the
+# declared scratch root, never in an in-repo tree.
 #
-# WHY, measured 2026-09-07: a `cargo --manifest-path app/src-tauri/…` that did
-# not export CARGO_TARGET_DIR built 25 GiB into app/src-tauri/target. The machine
-# was carrying TWO Tauri build trees — that one and the 28 GiB standing dir — and
-# only the standing one is anything's job to watch. `cargo xtask reclaim` reports
-# on the standing dirs, so the in-repo tree was invisible to the very tool whose
-# job is to find it.
+# WHY, measured: a `cargo --manifest-path app/src-tauri/…` that did not export
+# CARGO_TARGET_DIR built 25 GiB into app/src-tauri/target, a tree nothing's job
+# was to watch.
 #
-# STATED LIMIT, measured rather than assumed: cargo discovers config relative to
-# the CURRENT WORKING DIRECTORY, not to --manifest-path. So this pin binds a
-# `cd app/src-tauri && cargo …` and does NOT bind a
-# `cargo … --manifest-path app/src-tauri/Cargo.toml` run from the repo root —
-# that one still finds only the root config and lands in-repo. Verified both ways
-# with `cargo metadata`.
+# WHY AN INCLUDE, NOT A PATH: the scratch root is per host, so this tracked file
+# cannot spell it. `python3 -B .claude/tools/reap.py cargo-pin` writes the
+# untracked `<checkout>/.hylla/cargo-tauri.toml` from the marker-verified root,
+# and `lanes.py new` writes a lane's own. Absent, nothing is pinned: cargo would
+# build in-repo, and `.claude/hooks/cargo_target_guard.py` refuses that build
+# from a Bash call.
 #
-# So this closes the common case and NOT the case that actually caused the 25 GiB.
-# The authoritative enforcement remains an explicit CARGO_TARGET_DIR on every
-# invocation, which is what HYLLA.md §2.1's recipe already does.
-[build]
-target-dir = "/private/tmp/hylla-gate-tauri"
+# STATED LIMIT: cargo discovers config relative to the CURRENT WORKING
+# DIRECTORY, not to --manifest-path. So this binds a `cd app/src-tauri && cargo …`
+# and the tauri CLI, and NOT a `cargo … --manifest-path app/src-tauri/Cargo.toml`
+# run from the repo root. The authoritative enforcement remains an explicit
+# CARGO_TARGET_DIR on every invocation.
+include = [{ path = "../../../.hylla/cargo-tauri.toml", optional = true }]

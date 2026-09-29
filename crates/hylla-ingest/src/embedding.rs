@@ -1285,7 +1285,10 @@ fn declared_name(node: &NodeCore) -> Result<Option<(String, &'static str)>, Embe
 fn file_holder_language(node: &NodeCore) -> Option<&'static str> {
     match crate::router::route(camino::Utf8Path::new(node.name.as_str()))? {
         crate::router::Route::Bage(lang) => Some(lang.name()),
-        crate::router::Route::Doc => None,
+        crate::router::Route::Doc
+        | crate::router::Route::PlainText
+        | crate::router::Route::Jsonl
+        | crate::router::Route::EnvTemplate => None,
     }
 }
 

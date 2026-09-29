@@ -3,7 +3,11 @@
  * 16px and never zooms back. Capping the viewport scale would stop it but
  * also blocks accessibility pinch-zoom, so field text is floored at 16px.
  * max() keeps a larger user choice. Loaded by the phone entry only.
+ *
+ * In `phone-floor` (phoneLayers.css), because Tailwind's utilities live in a
+ * layer and an important utility there outranks any unlayered !important.
  */
+@layer phone-floor {
 input:not(
     [type="checkbox"],
     [type="radio"],
@@ -20,6 +24,13 @@ textarea,
 select,
 [contenteditable]:not([contenteditable="false"]) {
   font-size: max(16px, 1em) !important;
+}
+
+/* Floored on the scroller, not only the content, so gutter numbers keep the
+ * same line box as the text they label. */
+.cm-editor .cm-scroller {
+  font-size: max(16px, var(--editor-font-size, 13px)) !important;
+}
 }
 
 /*
@@ -41,8 +52,28 @@ body {
   overscroll-behavior: none;
 }
 
-/* Floored on the scroller, not only the content, so gutter numbers keep the
- * same line box as the text they label. */
-.cm-editor .cm-scroller {
-  font-size: max(16px, var(--editor-font-size, 13px)) !important;
+/*
+ * Panels and dialogs portal out of the shell, which is what follows the
+ * keyboard (`viewport.ts`), so they are sized to the space it leaves here.
+ * Without this the lower part of a panel sits under the keyboard, and a field
+ * there can never be scrolled above it.
+ */
+[data-slot="sheet-content"][data-side="left"],
+[data-slot="sheet-content"][data-side="right"] {
+  top: var(--vv-top, 0px);
+  bottom: auto;
+  height: var(--vv-height, 100dvh);
+}
+
+[data-slot="sheet-content"][data-side="bottom"] {
+  bottom: var(--vv-bottom, 0px);
+  max-height: var(--vv-height, 100dvh);
+  overflow-y: auto;
+}
+
+[data-slot="dialog-content"],
+[data-slot="alert-dialog-content"] {
+  top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh) / 2);
+  max-height: var(--vv-height, 100dvh);
+  overflow-y: auto;
 }

@@ -755,7 +755,11 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
     // A board-state write names the board, not settings, in its refusal.
     let tag = if matches!(
         wire_name,
-        "hylla_card_move" | "hylla_card_archive" | "hylla_card_unarchive"
+        "hylla_card_move"
+            | "hylla_card_archive"
+            | "hylla_card_unarchive"
+            | "hylla_card_delete"
+            | "hylla_board_batch"
     ) {
         "board-write-forbidden"
     } else {

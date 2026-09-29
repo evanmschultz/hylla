@@ -25,10 +25,45 @@ impl BackendError {
         Self(source)
     }
 
-    /// The sealed driver error, for the in-crate classifiers that must read
-    /// SQLite's own result codes off it ([`crate::retry`]).
-    pub(crate) fn driver(&self) -> &libsql::Error {
-        &self.0
+    /// SQLite's own result code for this failure, for the in-crate classifiers
+    /// ([`crate::retry`]); `None` when the driver failed without one.
+    pub(crate) fn code(&self) -> Option<SqliteCode> {
+        SqliteCode::of(&self.0)
+    }
+}
+
+/// SQLite's result code for a failed call: the extended code and the primary
+/// family it belongs to.
+///
+/// Every classifier in this crate branches on this pair, never on the driver's
+/// error type, so [`SqliteCode::of`] is the only line that changes when the
+/// driver does. Both halves are kept because the busy/locked classifier reads
+/// the family (`SQLITE_BUSY_SNAPSHOT` is still busy) while a constraint check
+/// may need the exact kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SqliteCode {
+    /// The low byte of the extended code: `SQLITE_BUSY`, `SQLITE_CONSTRAINT`, …
+    pub(crate) primary: i32,
+    /// The full code as SQLite reported it, e.g. `SQLITE_BUSY_RECOVERY` (261).
+    pub(crate) extended: i32,
+}
+
+impl SqliteCode {
+    /// Splits an extended code. A negative value is a driver-internal marker,
+    /// not an SQLite result, so it has no code.
+    pub(crate) fn from_extended(extended: i32) -> Option<Self> {
+        (extended >= 0).then_some(Self {
+            primary: extended & 0xff,
+            extended,
+        })
+    }
+
+    /// The code the driver attached to `error`, if any.
+    pub(crate) fn of(error: &libsql::Error) -> Option<Self> {
+        match error {
+            libsql::Error::SqliteFailure(code, _) => Self::from_extended(*code),
+            _ => None,
+        }
     }
 }
 
@@ -175,6 +210,37 @@ pub enum SettingsError {
         /// because an unboxed one widens every `Result` in this crate.
         #[source]
         source: Box<hylla_llm::prompts::PromptError>,
+    },
+
+    /// A body written into a component that does not exist: no stored row and
+    /// no shipped component under that name. Refused so a body never lands in
+    /// a component nobody created, which no listing of components shows.
+    #[error(
+        "no prompt component named {:?}; create it, with a description, before writing a body into it",
+        prompt_group.as_str()
+    )]
+    UnknownPromptGroup {
+        /// The component the write targeted.
+        prompt_group: crate::ProfileName,
+    },
+
+    /// A body that would give a stored profile two bodies for one kind and
+    /// action (DL-383 item 2): another component that profile names already
+    /// holds one. Refused before the write, naming each profile and the
+    /// components that would both answer.
+    #[error(
+        "{}",
+        crate::prompt_profile::clash_message(prompt_group, node_type, action, clashes)
+    )]
+    PromptBodyOverlap {
+        /// The component the write targeted.
+        prompt_group: String,
+        /// Node type half of the key.
+        node_type: String,
+        /// Action half of the key.
+        action: String,
+        /// Every profile the write would break, ordered by name.
+        clashes: Vec<crate::prompt_profile::ProfileClash>,
     },
 
     /// A trust API call was handed a RELATIVE path. Trust decisions gate
@@ -588,6 +654,8 @@ impl SettingsError {
             | Self::BlankNodeTypeDeclaration { .. }
             | Self::BlankPromptTemplate { .. }
             | Self::UnservablePromptTemplate { .. }
+            | Self::UnknownPromptGroup { .. }
+            | Self::PromptBodyOverlap { .. }
             | Self::RelativeTrustPath { .. }
             | Self::RelativeArtifactRoot { .. }
             | Self::UnknownTrustDecision { .. }

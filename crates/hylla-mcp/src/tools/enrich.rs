@@ -216,7 +216,7 @@ impl From<EnrichToolError> for rmcp::ErrorData {
 /// type ( `Storage::apply`/`get_node` already return the concrete
 /// `hylla_storage::StorageError`, which is exactly what `Self::Error` is set
 /// to here).
-struct StorageAdapter<'a>(&'a dyn hylla_storage::Storage);
+pub(crate) struct StorageAdapter<'a>(pub(crate) &'a dyn hylla_storage::Storage);
 
 #[async_trait]
 impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
@@ -323,6 +323,7 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
         // NO wildcard arm: a new reason must be given its own wire tag here,
         // never silently collapse into a neighbouring one.
         hylla_enrich::IneligibleReason::Bookkeeping => "bookkeeping",
+        hylla_enrich::IneligibleReason::StructuralOnly => "structural_only",
     }
 }
 
@@ -969,7 +970,7 @@ impl HyllaServer {
     /// The profile this artifact's nodes are asked under: the one it was
     /// ingested under, else the serve's pin. Both present and different is a
     /// refusal, never a silent pick.
-    async fn enrichment_prompt_profile(
+    pub(crate) async fn enrichment_prompt_profile(
         &self,
         artifact: &hylla_model::ArtifactRef,
     ) -> Result<Option<hylla_settings::ProfileName>, EnrichToolError> {
@@ -1484,6 +1485,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
@@ -1610,6 +1613,7 @@ mod tests {
             .await
             .expect("the shipped defaults seed");
         db.prompt_upsert(
+            &[],
             &hylla_settings::DEFAULT_PROFILE,
             "code.function",
             SUMMARIZE_ACTION,
@@ -1786,9 +1790,15 @@ mod tests {
     ) {
         db.group_create(group).await.expect("create profile");
         for (node_type, action) in shipped_taxonomy().required_coordinates() {
-            db.prompt_upsert(group, &node_type, &action, &format!("{mark} {node_type}"))
-                .await
-                .expect("seed body");
+            db.prompt_upsert(
+                &[],
+                group,
+                &node_type,
+                &action,
+                &format!("{mark} {node_type}"),
+            )
+            .await
+            .expect("seed body");
         }
         // A seeded install holds the types; a bare one does not, and serving is
         // then not asked of it.
@@ -2218,6 +2228,7 @@ mod tests {
 
         let err = settings
             .prompt_upsert(
+                &[],
                 &profile("math-books"),
                 "code.function",
                 SUMMARIZE_ACTION,
@@ -2235,6 +2246,7 @@ mod tests {
 
         settings
             .prompt_upsert(
+                &[],
                 &profile("math-books"),
                 "code.function",
                 SUMMARIZE_ACTION,
@@ -2294,6 +2306,7 @@ mod tests {
         seed_marked_profile(&settings, &profile("math-books"), "MATH").await;
         settings
             .prompt_upsert(
+                &[],
                 &profile("math-books"),
                 "code.function",
                 SUMMARIZE_ACTION,
@@ -4366,7 +4379,7 @@ mod tests {
         use std::num::NonZeroU64;
         use std::time::Duration;
 
-        use hylla_settings::{EnrichmentClaimPolicy, SettingsDb};
+        use hylla_settings::{EnrichmentClaimPolicy, OpenLockBudget, SettingsDb};
         use pretty_assertions::assert_eq;
 
         use super::*;
@@ -4425,8 +4438,22 @@ mod tests {
         }
 
         impl World {
+            /// Opened as `hylla serve` opens it, under the shipped
+            /// `storage.write.*` declaration: several of these handles write
+            /// one file at once, and a plain open declares no wait on a
+            /// rival's lock, which no serving handle runs without.
             async fn settings(&self) -> SettingsDb {
-                SettingsDb::open(&self.path).await.expect("open settings")
+                let mut cascade = hylla_config::Cascade::new();
+                cascade.push(
+                    hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                        .expect("the shipped definition"),
+                );
+                let declared = hylla_config::resolve_storage_write_contention(&cascade)
+                    .expect("the shipped declaration");
+                let budget = OpenLockBudget::from_declared(&declared).expect("the declared budget");
+                SettingsDb::open_with_lock_budget(&self.path, budget)
+                    .await
+                    .expect("open settings")
             }
 
             async fn server(&self) -> HyllaServer {

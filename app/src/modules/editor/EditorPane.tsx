@@ -1,4 +1,5 @@
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
+import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -315,7 +316,9 @@ export const EditorPane = memo(
                         ? s.openrouterModelId
                         : s.autocompleteModelId;
             return {
-              enabled: s.autocompleteEnabled,
+              // The setting lives with the in-app chat; while that is off, a
+              // saved "on" must not start direct model calls nobody can see.
+              enabled: AI_CHAT_ON_THIS_BUILD && s.autocompleteEnabled,
               trigger: s.autocompleteTrigger,
               provider: p,
               modelId,

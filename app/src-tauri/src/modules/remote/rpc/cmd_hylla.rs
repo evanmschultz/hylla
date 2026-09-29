@@ -186,6 +186,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_provider_settings_delete("providerId"),
         settings_cmds::hylla_workflow_events("after", "runId", "limit"),
         settings_cmds::hylla_kanban_board(),
+        settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
         settings_cmds::hylla_workflow_get("id"),
@@ -253,7 +254,7 @@ mod tests {
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
-        let (out, _queued) = super::super::Outbound::new(1);
+        let (out, _queued) = super::super::Outbound::new(1, crate::modules::pty::PhoneKey([0; 32]));
         let got = arm(super::super::Args::Json(serde_json::Map::new()), out).await;
         assert!(
             matches!(&got, Err(m) if m.contains("graph backend is not running")),
@@ -679,7 +680,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_upsert(
                 st(),
-                Some("math-books".into()),
+                "math-books".into(),
                 "code.function".into(),
                 "summarize".into(),
                 "desk ⟪HYLLA_DATA⟫".into(),
@@ -696,7 +697,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_get(
                 st(),
-                Some("rust-project".into()),
+                "rust-project".into(),
                 "code.function".into(),
                 "summarize".into(),
             )
@@ -710,12 +711,17 @@ mod tests {
         let r = p
             .call(
                 "hylla_prompt_get",
-                json!({"nodeType": "code.nothing", "action": "summarize"}),
+                json!({"promptGroup": "rust-project", "nodeType": "code.nothing", "action": "summarize"}),
             )
             .await;
         let d = seen(
-            settings_cmds::hylla_prompt_get(st(), None, "code.nothing".into(), "summarize".into())
-                .await,
+            settings_cmds::hylla_prompt_get(
+                st(),
+                "rust-project".into(),
+                "code.nothing".into(),
+                "summarize".into(),
+            )
+            .await,
         );
         pairs.push(("hylla_prompt_get(missing)", r, d));
         let r = p.call("hylla_prompt_list", json!({})).await;
@@ -730,7 +736,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_delete(
                 st(),
-                Some("rust-project".into()),
+                "rust-project".into(),
                 "code.function".into(),
                 "summarize".into(),
             )
@@ -856,6 +862,15 @@ mod tests {
         let r = p.call("hylla_kanban_board", json!({})).await;
         let d = seen(settings_cmds::hylla_kanban_board(st()).await);
         pairs.push(("hylla_kanban_board", r, d));
+        let gone = json!({
+            "card_id": "hylla.work@main/card/no-such-card",
+            "card_version": "",
+            "thread": [],
+        });
+        let r = p.call("hylla_card_delete", json!({"request": gone})).await;
+        let d = seen(settings_cmds::hylla_card_delete(st(), from(&gone)).await);
+        assert!(r.is_err(), "an unknown card is refused: {r:?}");
+        pairs.push(("hylla_card_delete", r, d));
 
         // Argument handling matches Tauri's own refusals.
         let r = p.call("hylla_search", json!({})).await;
@@ -867,13 +882,25 @@ mod tests {
         let r = p
             .call(
                 "hylla_prompt_get",
-                json!({"node_type": "code.function", "action": "summarize"}),
+                json!({"promptGroup": "rust-project", "node_type": "code.function", "action": "summarize"}),
             )
             .await;
         pairs.push((
             "hylla_prompt_get(snake_case key)",
             r,
             Err("invalid args `nodeType` for command `hylla_prompt_get`: command hylla_prompt_get missing required key nodeType".to_owned()),
+        ));
+        // No prompt command picks a component for the caller.
+        let r = p
+            .call(
+                "hylla_prompt_upsert",
+                json!({"nodeType": "code.function", "action": "summarize", "template": "x"}),
+            )
+            .await;
+        pairs.push((
+            "hylla_prompt_upsert(no group)",
+            r,
+            Err("invalid args `promptGroup` for command `hylla_prompt_upsert`: command hylla_prompt_upsert missing required key promptGroup".to_owned()),
         ));
         let r = p.raw("hylla_trust_check").await;
         pairs.push((

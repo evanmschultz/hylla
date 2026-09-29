@@ -45,8 +45,6 @@ const LOCAL_COMMANDS = new Set([
   "phone_lock_state",
   // The link iOS opened THIS app with; the desktop never saw it.
   "question_link_take",
-  // The phone zooms its own page; sent to the desktop, it would zoom nothing here.
-  "phone_set_zoom",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [
@@ -96,11 +94,37 @@ const desktopListeners = new Map<number, DesktopListener>();
 let nextListenerId = 1;
 let linkGeneration = 0;
 
-/** A dropped link, which the next link's re-registration answers. */
-function isDrop(e: unknown): boolean {
+/**
+ * A command that failed because the link is away, not because the desktop
+ * answered no: the next link is what answers it.
+ */
+function isLinkDrop(e: unknown): boolean {
   if (e instanceof RemoteNotConnected) return true;
   const err = e as { name?: unknown; kind?: unknown } | null;
   return err?.name === "RemoteError" && err.kind === "disconnected";
+}
+
+/**
+ * A command that failed with the link itself: away, or ended because the
+ * desktop broke the protocol. Either way the link's own close carries the
+ * reason to the link dot, so the command's caller has nothing to add, and the
+ * phone redials, so the next link is what answers it.
+ */
+export function isLinkFailure(e: unknown): boolean {
+  if (isLinkDrop(e)) return true;
+  const err = e as { name?: unknown; kind?: unknown } | null;
+  return err?.name === "RemoteError" && err.kind === "protocol";
+}
+
+/**
+ * A command that failed before it left the phone, so the desktop never ran
+ * it. A link that dropped under a command already sent is NOT this: the
+ * desktop may have run it.
+ */
+export function neverSent(e: unknown): boolean {
+  if (e instanceof RemoteNotConnected) return true;
+  const err = e as { name?: unknown; unsent?: unknown } | null;
+  return err?.name === "RemoteError" && err.unsent === true;
 }
 
 function register(id: number, entry: DesktopListener): Promise<void> {
@@ -127,7 +151,9 @@ function listenOnDesktop(args: DesktopListener["args"]): Promise<number> {
   return register(id, entry).then(
     () => id,
     (e: unknown) => {
-      if (isDrop(e)) return id;
+      // A link the desktop ended by breaking the protocol is redialled like a
+      // dropped one, and the next link's re-registration answers this listen.
+      if (isLinkFailure(e)) return id;
       desktopListeners.delete(id);
       throw e;
     },
@@ -160,7 +186,7 @@ export function setRemoteInvoker(invoker: Invoker | null): void {
   if (invoker === null) return;
   for (const [id, entry] of desktopListeners) {
     register(id, entry).catch((e: unknown) => {
-      if (isDrop(e)) return;
+      if (isLinkFailure(e)) return;
       desktopListeners.delete(id);
       console.error(
         `desktop listener for ${entry.args.event} was refused on the new link`,

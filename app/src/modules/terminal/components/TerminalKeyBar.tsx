@@ -6,6 +6,8 @@ import {
   viewportBox,
 } from "@/mobile/viewport";
 import type { Tab } from "@/modules/tabs";
+import { KeyboardIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type RefObject,
   useEffect,
@@ -30,6 +32,13 @@ import {
 } from "../lib/keyBar";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
+import {
+  applySoftKeyboard,
+  hideSoftKeyboard,
+  showSoftKeyboard,
+  softKeyboardHidden,
+  subscribeSoftKeyboard,
+} from "../lib/softKeyboard";
 import {
   readTerminalClipboard,
   writeTerminalClipboard,
@@ -265,6 +274,67 @@ function ArrowKey({
   );
 }
 
+/**
+ * iOS's own dismiss glyph (SF Symbol `keyboard.chevron.compact.down`), drawn
+ * here because the icon set has no keyboard-down, and a reader looks for the
+ * shape the system taught them rather than for a word.
+ */
+function KeyboardDownGlyph() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      width={22}
+      height={22}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="2.5" y="3" width="19" height="12.5" rx="2.2" />
+      <path d="M6 7h.01M9.3 7h.01M12.6 7h.01M15.9 7h.01M18 7h.01M6.6 10h.01M9.9 10h.01M13.2 10h.01M16.5 10h.01M8 12.6h8" />
+      <path d="M9 18.5l3 2.3 3-2.3" />
+    </svg>
+  );
+}
+
+/**
+ * Hides the soft keyboard while it is up and brings it back while it is down.
+ * The label follows the keyboard itself, so it never offers what already is.
+ */
+function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
+  const hidden = useSyncExternalStore(
+    subscribeSoftKeyboard,
+    softKeyboardHidden,
+  );
+  const field = () => getSlotForLeaf(leafId)?.term.textarea;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `hidden` is the trigger; the field is read fresh because a rebound leaf has a new one.
+  useEffect(() => {
+    applySoftKeyboard(getSlotForLeaf(leafId)?.term.textarea);
+  }, [leafId, hidden]);
+  const label = up ? "Hide keyboard" : "Show keyboard";
+  return (
+    <Button
+      variant="outline"
+      className={cn(KEY, "px-0")}
+      aria-label={label}
+      title={label}
+      onMouseDown={keepFocus}
+      onClick={() => {
+        if (up) hideSoftKeyboard(field());
+        else showSoftKeyboard(field(), () => focusSlot(leafId));
+      }}
+    >
+      {up ? (
+        <KeyboardDownGlyph />
+      ) : (
+        <HugeiconsIcon icon={KeyboardIcon} size={22} strokeWidth={1.6} />
+      )}
+    </Button>
+  );
+}
+
 type Props = { leafId: number };
 
 /**
@@ -312,8 +382,8 @@ export function TerminalKeyBar({ leafId }: Props) {
         floating && box
           ? {
               top: box.top + box.height,
-              paddingLeft: "env(safe-area-inset-left)",
-              paddingRight: "env(safe-area-inset-right)",
+              paddingLeft: "var(--safe-left)",
+              paddingRight: "var(--safe-right)",
             }
           : undefined
       }
@@ -356,102 +426,96 @@ export function TerminalKeyBar({ leafId }: Props) {
         </div>
       ) : null}
       <div
-        ref={keyRow}
         role="toolbar"
         aria-label="Terminal keys"
-        data-overflow={edges}
-        className={cn(
-          ROW_HEIGHT,
-          "flex items-center gap-1.5 overflow-x-auto overscroll-x-contain px-1 py-1 [-webkit-touch-callout:none]",
-          "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-          "data-[overflow=end]:[mask-image:linear-gradient(to_right,#000_calc(100%-2rem),transparent)]",
-          "data-[overflow=start]:[mask-image:linear-gradient(to_left,#000_calc(100%-2rem),transparent)]",
-          "data-[overflow=both]:[mask-image:linear-gradient(to_right,transparent,#000_2rem,#000_calc(100%-2rem),transparent)]",
-        )}
+        className={cn(ROW_HEIGHT, "flex items-center gap-1.5 py-1 pr-1")}
       >
-        <Button
-          variant="outline"
-          className={KEY}
-          onMouseDown={keepFocus}
-          onClick={() => sendKey(leafId, "esc")}
+        <div
+          ref={keyRow}
+          data-overflow={edges}
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-1.5 self-stretch overflow-x-auto overscroll-x-contain pl-1 [-webkit-touch-callout:none]",
+            "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+            "data-[overflow=end]:[mask-image:linear-gradient(to_right,#000_calc(100%-2rem),transparent)]",
+            "data-[overflow=start]:[mask-image:linear-gradient(to_left,#000_calc(100%-2rem),transparent)]",
+            "data-[overflow=both]:[mask-image:linear-gradient(to_right,transparent,#000_2rem,#000_calc(100%-2rem),transparent)]",
+          )}
         >
-          Esc
-        </Button>
-        {/* The phone cannot force a repaint, so a desynced grid would stay broken. */}
-        <Button
-          variant="outline"
-          className={KEY}
-          title="Repaint the screen"
-          onMouseDown={keepFocus}
-          onClick={() => writeToSession(leafId, REDRAW)}
-        >
-          Redraw
-        </Button>
-        <ModifierKey name="ctrl" label="Ctrl" />
-        <ModifierKey name="alt" label="Alt" />
-        <Button
-          variant="outline"
-          className={KEY}
-          onMouseDown={keepFocus}
-          onClick={() => sendKey(leafId, "tab")}
-        >
-          Tab
-        </Button>
-        <Button
-          variant="outline"
-          className={KEY}
-          aria-label="Shift-Tab"
-          onMouseDown={keepFocus}
-          onClick={() => sendKey(leafId, "shift-tab")}
-        >
-          ⇧Tab
-        </Button>
-        {ARROWS.map((a) => (
-          <ArrowKey key={a.key} leafId={leafId} arrow={a} />
-        ))}
-        {SYMBOLS.map((s) => (
           <Button
-            key={s.label}
             variant="outline"
             className={KEY}
-            aria-label={s.label}
             onMouseDown={keepFocus}
-            onClick={() => writeToSession(leafId, applyTypedModifiers(s.text))}
+            onClick={() => sendKey(leafId, "esc")}
           >
-            {s.text}
+            Esc
           </Button>
-        ))}
-        <Button
-          variant="outline"
-          className={KEY}
-          onMouseDown={keepFocus}
-          onClick={() => {
-            void readTerminalClipboard().then((t) => sendPaste(leafId, t));
-          }}
-        >
-          Paste
-        </Button>
-        <Button
-          variant={composing ? "default" : "outline"}
-          className={KEY}
-          aria-expanded={composing}
-          onClick={() => (composing ? closeCompose() : openCompose())}
-        >
-          Compose
-        </Button>
-        {/* iOS gives a terminal no dismiss gesture; without this the keyboard covers half the grid. */}
-        <Button
-          variant="outline"
-          className={KEY}
-          aria-label="Hide keyboard"
-          onMouseDown={keepFocus}
-          onClick={() => {
-            const el = document.activeElement;
-            if (el instanceof HTMLElement) el.blur();
-          }}
-        >
-          Hide
-        </Button>
+          {/* The phone cannot force a repaint, so a desynced grid would stay broken. */}
+          <Button
+            variant="outline"
+            className={KEY}
+            title="Repaint the screen"
+            onMouseDown={keepFocus}
+            onClick={() => writeToSession(leafId, REDRAW)}
+          >
+            Redraw
+          </Button>
+          <ModifierKey name="ctrl" label="Ctrl" />
+          <ModifierKey name="alt" label="Alt" />
+          <Button
+            variant="outline"
+            className={KEY}
+            onMouseDown={keepFocus}
+            onClick={() => sendKey(leafId, "tab")}
+          >
+            Tab
+          </Button>
+          <Button
+            variant="outline"
+            className={KEY}
+            aria-label="Shift-Tab"
+            onMouseDown={keepFocus}
+            onClick={() => sendKey(leafId, "shift-tab")}
+          >
+            ⇧Tab
+          </Button>
+          {ARROWS.map((a) => (
+            <ArrowKey key={a.key} leafId={leafId} arrow={a} />
+          ))}
+          {SYMBOLS.map((s) => (
+            <Button
+              key={s.label}
+              variant="outline"
+              className={KEY}
+              aria-label={s.label}
+              onMouseDown={keepFocus}
+              onClick={() =>
+                writeToSession(leafId, applyTypedModifiers(s.text))
+              }
+            >
+              {s.text}
+            </Button>
+          ))}
+          <Button
+            variant="outline"
+            className={KEY}
+            onMouseDown={keepFocus}
+            onClick={() => {
+              void readTerminalClipboard().then((t) => sendPaste(leafId, t));
+            }}
+          >
+            Paste
+          </Button>
+          <Button
+            variant={composing ? "default" : "outline"}
+            className={KEY}
+            aria-expanded={composing}
+            onClick={() => (composing ? closeCompose() : openCompose())}
+          >
+            Compose
+          </Button>
+        </div>
+        {/* Outside the scroller: the one key that must never be past the edge. */}
+        <KeyboardKey leafId={leafId} up={box?.keyboard === true} />
       </div>
     </div>
   );

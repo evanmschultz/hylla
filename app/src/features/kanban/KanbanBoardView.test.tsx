@@ -114,6 +114,7 @@ function freeCard(id: string, column: string): KanbanFreeCard {
     column,
     branch: null,
     body: "",
+    version: `${id}-v1`,
     comments: [],
     questions: [
       {

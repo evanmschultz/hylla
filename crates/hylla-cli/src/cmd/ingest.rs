@@ -166,9 +166,10 @@ pub enum IngestMode {
     Full,
     /// Structural + embeddings, no summaries.
     Embeddings,
-    /// Structural only — no vector rows. Content that is embedding-ELIGIBLE
-    /// still fails loud in the pipeline rather than publishing vector-less, so
-    /// this tier serves artifacts whose nodes carry no embeddable content.
+    /// Structural only: nodes and edges, NO embeddings and NO summaries (DL-320
+    /// item 4). Vector search cannot find the result by meaning, so every node
+    /// and the artifact metadata carry `structural_only: true` and the report
+    /// warns. Refused over a graph that already holds embeddings or summaries.
     Structural,
 }
 
@@ -487,9 +488,8 @@ pub async fn run(
     // a client and stores strings).
     //
     // `--mode structural` WITHHOLDS the runtime even when the declaration
-    // resolves, which is the whole content of that tier. It does not weaken the
-    // guard: eligible content still fails loud below, so structural serves only
-    // walks that carry none.
+    // resolves, and DECLARES the ingest structural-only, which is what lets
+    // eligible content publish vector-less under a label rather than refuse.
     let pipeline = match embedding_dim.as_ref().filter(|_| embed_content) {
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
@@ -514,7 +514,11 @@ pub async fn run(
             if args.split_max_chars.is_some() {
                 return Err(SplitSizeUnusable::NoEmbeddingRoute.into());
             }
-            pipeline
+            if embed_content {
+                pipeline
+            } else {
+                pipeline.with_structural_only()
+            }
         }
     };
     // The mapping publishes in the SAME transaction as the graph head, so a
@@ -544,6 +548,7 @@ pub async fn run(
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
             IngestError::Unparseable(refusal) => anyhow::Error::new(refusal),
             IngestError::TypeDoesNotCover(refusal) => anyhow::Error::new(refusal),
+            IngestError::TypeSplitMismatch(refusal) => anyhow::Error::new(refusal),
             IngestError::PlanRefused(refusal) => {
                 match refusal.downcast::<hylla_prompt::ProfileResolveError>() {
                     Ok(refused) => anyhow::Error::new(*refused),
@@ -2033,6 +2038,8 @@ mod tests {
                     veracity: None,
                     embedding_rejected: false,
                     external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
@@ -2498,8 +2505,9 @@ mod tests {
     /// Both narrow tiers are driven, because each fails differently under a
     /// refusal widened to every mode. `embeddings` is the arm that COMPLETES
     /// over real eligible content and lands rows. `structural` runs a walk
-    /// carrying no embeddable content — the artifacts that tier exists for —
-    /// and completes with the embedder withheld.
+    /// carrying no embeddable content and completes with the embedder
+    /// withheld; its eligible-content arm is
+    /// `structural_mode_publishes_eligible_content_labelled`.
     #[tokio::test]
     async fn the_narrow_modes_are_not_refused_and_still_complete() {
         let repo_dir = tempfile::tempdir().unwrap();
@@ -2531,10 +2539,9 @@ mod tests {
         .node_count;
         assert!(published > 0, "the report's count must be backed by rows");
 
-        // No source file: nothing embeddable, which is exactly the walk
-        // `structural` serves. The declaration stays PRESENT, so a completion
-        // here proves the tier WITHHELD the embedder rather than never having
-        // had one.
+        // No source file: nothing embeddable. The declaration stays PRESENT,
+        // so a completion here proves the tier WITHHELD the embedder rather
+        // than never having had one.
         let structural_repo = tempfile::tempdir().unwrap();
         let structural_config = tempfile::tempdir().unwrap();
         let (empty, structural_path) =
@@ -2547,6 +2554,61 @@ mod tests {
         run(Some(&structural_path), args)
             .await
             .expect("structural over content with nothing embeddable must complete");
+    }
+
+    /// DL-320 item 4 through the CLI entry: `--mode structural` over a real
+    /// Rust crate WITH eligible content completes, and what it published says
+    /// so on every node and on the artifact. Read back from the corpus, never
+    /// the report. The embedding declaration stays present, so the ingest
+    /// really withheld it.
+    #[tokio::test]
+    async fn structural_mode_publishes_eligible_content_labelled() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let (repo, config_path) = repo_and_config(&repo_dir, &config_dir, &embed_declaration());
+        let artifact_id = "github.com/hylla-io/cli-structural-labelled-fixture";
+        let mut args = ingest_args(repo, artifact_id);
+        args.mode = IngestMode::Structural;
+        let report = run(Some(&config_path), args)
+            .await
+            .expect("structural over eligible content completes");
+        assert!(report.ingest.structural_only.is_some(), "{report:?}");
+        assert!(report.ingest.embedding.is_vectorless(), "{report:?}");
+
+        let storage = reopen_corpus(&config_path).await;
+        let artifact = ArtifactRef::new(artifact_id, "main").unwrap();
+        let page = Storage::nodes_page(
+            &storage,
+            hylla_model::NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(1000).unwrap(),
+            None,
+        )
+        .await
+        .expect("read the published nodes");
+        assert!(!page.truncated, "the read must see every node");
+        let nodes = page.items;
+        assert!(
+            nodes.iter().any(|n| matches!(
+                n.core.embedding_eligibility(),
+                hylla_model::EmbeddingEligibility::Eligible
+            )),
+            "the fixture must carry eligible content or it proves nothing: {nodes:?}"
+        );
+        let unlabelled: Vec<&str> = nodes
+            .iter()
+            .filter(|n| !n.core.structural_only)
+            .map(|n| n.core.id.as_str())
+            .collect();
+        assert!(unlabelled.is_empty(), "unlabelled nodes: {unlabelled:?}");
+        assert!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .expect("artifact metadata")
+                .structural_only
+        );
     }
 
     /// The selector is DECLARED on the command line, so an operator discovers it
@@ -2659,9 +2721,15 @@ mod tests {
             .await
             .expect("the taxonomy this ingest will read");
         for (node_type, action) in taxonomy.required_coordinates() {
-            db.prompt_upsert(&name, &node_type, &action, &format!("{group} {node_type}"))
-                .await
-                .expect("seed body");
+            db.prompt_upsert(
+                &[],
+                &name,
+                &node_type,
+                &action,
+                &format!("{group} {node_type}"),
+            )
+            .await
+            .expect("seed body");
         }
         db.prompt_group_types_set(
             &name,
@@ -2760,7 +2828,7 @@ mod tests {
                 node_type, DECLARED_KEY,
                 "the shipped taxonomy already names it"
             );
-            db.prompt_upsert(&name, &node_type, &action, "shipped body")
+            db.prompt_upsert(&[], &name, &node_type, &action, "shipped body")
                 .await
                 .expect("seed body");
         }

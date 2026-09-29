@@ -32,8 +32,9 @@ use hylla_config::resolve_workflow_run_bounds;
 use hylla_model::ArtifactRef;
 use hylla_runtime::admission::admit;
 use hylla_runtime::run::{
-    RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted_projected,
+    RunComposition, SpawnerComposition, admit_run, drive_projected, resolve_spawner,
 };
+use hylla_runtime::run_audit::audit_drive_end;
 use hylla_runtime::serve_binding::RunServe;
 use hylla_runtime::step::{probe_route_inputs, render_step_prompts};
 use hylla_runtime::work_projection::WorkProjection;
@@ -265,11 +266,13 @@ pub async fn run(
     )
     .await
     .context("resolve what this run binds on every server it starts")?;
+    let run_root = dirs.agent_runs().path.into_string();
     let route_inputs = probe_route_inputs(
         &db,
         admitted.definition(),
         Duration::from_millis(bounds.upstream_probe_ms.value),
         &serve,
+        &run_root,
     )
     .await
     .context("probe the declared routes' upstream tool schemas")?;
@@ -278,8 +281,8 @@ pub async fn run(
         SpawnerComposition {
             settings: db.clone(),
             prompts,
-            audit,
-            run_root: dirs.agent_runs().path.into_string(),
+            audit: audit.clone(),
+            run_root,
             route_inputs,
             spawn_concurrency: bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
             serve,
@@ -308,17 +311,18 @@ pub async fn run(
         admitted.record().workflow_run_id.clone(),
     );
 
-    let emitter = EventEmitter::new(
+    let emitter = Arc::new(EventEmitter::new(
         db,
         bound(&bounds.emitter_capacity.value, "emitter_capacity")?,
-    );
-    let (driven, _projection) = run_admitted_projected(
+    ));
+    let run_id = admitted.run_id().to_owned();
+    let drive = drive_projected(
         &admitted,
         RunComposition {
             spawner,
             step_cache_root: dirs.step_cache().path.into_std_path_buf(),
             step_concurrency: bound(&bounds.step_concurrency.value, "step_concurrency")?,
-            emitter: Arc::new(emitter),
+            emitter: emitter.clone(),
             hook_seed: args.hook_seed,
             retry: RetryPolicy {
                 max_retries: bounds.max_retries.value,
@@ -329,8 +333,34 @@ pub async fn run(
         projection,
         CancelToken::new(),
     )
-    .await
-    .with_context(|| format!("drive admitted run of workflow {id} and project it into work.db"))?;
+    .await;
+    let audited = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(now) => {
+            let now_ms = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
+            audit_drive_end(&audit, drive.end(&run_id), &id, now_ms)
+                .await
+                .map_err(anyhow::Error::new)
+        }
+        Err(clock) => Err(anyhow::Error::new(clock).context("read the clock")),
+    };
+    let driven = match (drive.into_result(), audited) {
+        (Ok((driven, _projection)), Ok(_)) => driven,
+        (Ok((driven, _)), Err(audit_err)) => {
+            return Err(audit_err.context(unaudited(&driven.run_id, &id, driven.status)));
+        }
+        (Err(drive_err), Ok(_)) => {
+            return Err(anyhow::Error::new(drive_err).context(format!(
+                "drive admitted run of workflow {id} and project it into work.db"
+            )));
+        }
+        (Err(drive_err), Err(audit_err)) => {
+            return Err(audit_err.context(format!(
+                "workflow run {run_id} of {id} ended in error ({:#}) and its audit report was \
+                 not recorded",
+                anyhow::Error::new(drive_err)
+            )));
+        }
+    };
 
     Ok(WorkflowRunReport {
         workflow_id: id,
@@ -341,6 +371,15 @@ pub async fn run(
         error: driven.error,
         suspended: driven.suspended,
     })
+}
+
+/// The refusal for a run that finished but was not audited. It names the run and its disposition,
+/// so the caller does not run finished work again.
+fn unaudited(run_id: &str, workflow_id: &str, status: hylla_workflow::RunStatus) -> String {
+    format!(
+        "workflow run {run_id} of {workflow_id} finished {status:?} but its audit report was not \
+         recorded"
+    )
 }
 
 /// Narrows a resolved `u64` bound to the `usize` its consumer takes, fail-loud.
@@ -370,7 +409,7 @@ mod tests {
         let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
         settings.group_create(&group).await.expect("create group");
         settings
-            .prompt_upsert(&group, "enrichment", "summarize", "Summarize.\n")
+            .prompt_upsert(&[], &group, "enrichment", "summarize", "Summarize.\n")
             .await
             .expect("persist body");
     }
@@ -830,6 +869,112 @@ mod tests {
         assert_eq!(report.run_id, minted.record.workflow_run_id);
     }
 
+    /// A run whose drive ends on an ENGINE error — here a predicate that throws after
+    /// the agent ran — is audited over that agent, and the command still fails with
+    /// the engine's own error.
+    #[tokio::test]
+    async fn a_run_that_ends_on_an_engine_error_is_audited_and_still_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("open the real settings.db");
+        let mut thrown = declared(WF_ID, "Thrown");
+        let mut inputs = Inputs::new();
+        inputs.insert(
+            "answer".to_owned(),
+            hylla_workflow::Selector {
+                step: "a".to_owned(),
+                field: None,
+            },
+        );
+        let empty = || Graph {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+        thrown.graph.nodes.push(Node::Conditional {
+            id: "check".to_owned(),
+            inputs,
+            arms: vec![
+                hylla_workflow::Arm {
+                    predicate: Some("(() => { throw new Error('bad answer'); })()".to_owned()),
+                    hook_kind: None,
+                    body: empty(),
+                },
+                hylla_workflow::Arm {
+                    predicate: None,
+                    hook_kind: None,
+                    body: empty(),
+                },
+            ],
+        });
+        thrown.graph.edges.push(hylla_workflow::Edge {
+            from: "a".to_owned(),
+            to: "check".to_owned(),
+        });
+        thrown
+            .persist(&settings)
+            .await
+            .expect("declare the workflow");
+        declare_prompt(&settings).await;
+        declare_route(dir.path(), &settings).await;
+        drop(settings);
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("open the real audit.db");
+        let minted = mint_and_record_root(&audit, WF_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+            .await
+            .expect("mint the grant");
+        drop(audit);
+
+        let err = run(Some(&config), args(&minted.token))
+            .await
+            .expect_err("the predicate throws");
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_runtime::RuntimeError>(),
+                Some(hylla_runtime::RuntimeError::Engine(
+                    hylla_workflow::EngineError::ConditionalHook { .. }
+                ))
+            ),
+            "the engine's own error surfaces: {}",
+            rendered_chain(&err)
+        );
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("reopen the real audit.db");
+        let run_id = &minted.record.workflow_run_id;
+        let spawned: Vec<String> = audit
+            .runs_by_workflow_run(run_id, None)
+            .await
+            .expect("the run's agents")
+            .items
+            .into_iter()
+            .map(|a| a.agent_id)
+            .collect();
+        assert_eq!(spawned.len(), 1, "the one agent before the throw ran");
+        let row = audit
+            .workflow_audit(run_id)
+            .await
+            .expect("read")
+            .expect("the run that ended on an engine error was audited");
+        let recorded: hylla_workflow::AuditReport =
+            serde_json::from_str(&row.report_json).expect("the report decodes");
+        let audited: Vec<String> = recorded
+            .contributions
+            .into_iter()
+            .map(|c| c.agent_id)
+            .collect();
+        assert_eq!(audited, spawned);
+    }
+
     /// THE ORACLE FOR THE ENRICHMENT ENTRY POINT: on a FRESH install, with no
     /// definition anyone authored, `hylla workflow run enrich` resolves the
     /// SHIPPED definition, renders its shipped prompt, compiles the enrichment
@@ -902,6 +1047,49 @@ mod tests {
             marker.exists(),
             "no agent was spawned — the entry point resolved a declaration and stopped short"
         );
+
+        // The finished run is audited over the agents its fan-out spawned inside one step —
+        // agents the run's event log never names one by one.
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("reopen the real audit.db");
+        let agents = audit
+            .runs_by_workflow_run(&report.run_id, None)
+            .await
+            .expect("the run's agents")
+            .items;
+        assert!(!agents.is_empty(), "the fan-out's agents name their run");
+        let row = audit
+            .workflow_audit(&report.run_id)
+            .await
+            .expect("read")
+            .expect("the finished run was audited");
+        assert_eq!(row.workflow_id, ENRICH_ID);
+        let recorded: hylla_workflow::AuditReport =
+            serde_json::from_str(&row.report_json).expect("the report decodes");
+        let mut audited: Vec<&str> = recorded
+            .contributions
+            .iter()
+            .map(|c| c.agent_id.as_str())
+            .collect();
+        let mut spawned: Vec<&str> = agents.iter().map(|a| a.agent_id.as_str()).collect();
+        audited.sort_unstable();
+        spawned.sort_unstable();
+        spawned.dedup();
+        assert_eq!(
+            audited, spawned,
+            "one contribution per agent the fan-out spawned, however many times"
+        );
+        let produced: i64 = agents
+            .iter()
+            .map(|a| a.output_bytes.expect("a promoted agent records its bytes"))
+            .sum();
+        recorded
+            .validate_partition(
+                spawned.len(),
+                u64::try_from(produced).expect("non-negative"),
+            )
+            .expect("the recorded report is a partition over the run's agents");
     }
 
     /// THE ORACLE FOR THE SHIPPED ROUTE: on a fresh install nobody declares a

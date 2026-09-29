@@ -14,7 +14,7 @@
 //!   ci         env-guard → test-doubles-guard → exact-pins → unused-dep ignore reasons
 //!              → duplicate-deps
 //!              → doc-counts → doc-foundation → fmt --check → clippy -D warnings
-//!              → test+coverage (floor 70%) → doctests → size (report only)
+//!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
@@ -29,11 +29,14 @@
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (INV-010)
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
+//!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
 //!   exact-pins deny a dependency requirement that admits more than one version, in the
 //!              Cargo tree AND the package.json tree
 //!   doc-counts the §10 crate table (docs/constitution/crates.md) must match the workspace (DL-203)
 //!   doc-foundation
 //!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
+//!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
+//!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
 //!              NETWORK-BOUND, so it is deliberately not part of `ci`.
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
@@ -68,11 +71,13 @@ mod exact_pins;
 mod fmt_gate;
 mod foundation;
 mod hooks;
+mod licences;
 mod owned_pins;
 mod prepush;
 mod reclaim;
 mod size;
 mod test_doubles_guard;
+mod tree_leaks;
 mod workflow_drift;
 
 use std::path::{Path, PathBuf};
@@ -98,12 +103,24 @@ fn main() -> Result<()> {
         Some("size") => size::size(&workspace_root()?),
         Some("env-guard") => env_guard::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
+        Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
         Some("exact-pins") => exact_pins::check(&workspace_root()?),
         Some("unused-deps") => dep_hygiene::unused(&workspace_root()?),
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
+        Some("licences") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match args.as_slice() {
+                [] => licences::generate(&workspace_root()?),
+                [flag] if flag == "--check" => licences::check(&workspace_root()?),
+                _ => anyhow::bail!(
+                    "cargo xtask licences takes only --check, not {args:?}\n\
+                     usage: cargo xtask licences [--check]"
+                ),
+            }
+        }
         Some("foundation") => foundation::check(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -135,8 +152,9 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|exact-pins\
-                 |unused-deps|duplicate-deps|doc-counts|doc-foundation|owned-pins|foundation [nextest args]|reclaim [--execute]\
+                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
+                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|owned-pins\
+                 |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |install-hooks [--uninstall]|doctor|setup>",
                 other.unwrap_or("<none>")
@@ -146,37 +164,53 @@ fn main() -> Result<()> {
     }
 }
 
+/// One `cargo xtask ci` step: its banner label, and the check it runs against the workspace root.
+type CiStep = (&'static str, fn(&Path) -> Result<()>);
+
+/// The local aggregate merge gate's steps, in the order they run. A list rather than a sequence
+/// of calls, so a test can see which checks the gate holds and where.
+fn ci_steps() -> Vec<CiStep> {
+    vec![
+        ("env-guard", env_guard::check),
+        ("test-doubles-guard", test_doubles_guard::check),
+        ("exact-pins", exact_pins::check),
+        // Reasons only: cargo-shear is not a gate until approved (DL-382).
+        (
+            "unused-dep ignore reasons",
+            dep_hygiene::ignore_reasons_check,
+        ),
+        ("duplicate-deps", dep_hygiene::duplicates),
+        ("doc-counts", doc_counts::check),
+        ("doc-foundation", doc_foundation::check),
+        ("fmt --check", fmt_gate::check),
+        ("clippy -D warnings", |_| {
+            run(
+                "cargo",
+                &[
+                    "clippy",
+                    "--all-targets",
+                    "--all-features",
+                    "--workspace",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+            )
+        }),
+        ("test + coverage", |_| coverage()),
+        ("doctests", |_| doctests()),
+        // After every suite, since any of them could have written into the tree.
+        ("tree-leaks", tree_leaks::check),
+        ("size report", size::size),
+    ]
+}
+
 /// The local aggregate merge gate; root hosted CI does not invoke this command.
 fn ci() -> Result<()> {
     let root = workspace_root()?;
-    step("env-guard", || env_guard::check(&root))?;
-    step("test-doubles-guard", || test_doubles_guard::check(&root))?;
-    step("exact-pins", || exact_pins::check(&root))?;
-    // Reasons only: cargo-shear is not a gate until approved (DL-382).
-    step("unused-dep ignore reasons", || {
-        dep_hygiene::ignore_reasons_check(&root)
-    })?;
-    step("duplicate-deps", || dep_hygiene::duplicates(&root))?;
-    step("doc-counts", || doc_counts::check(&root))?;
-    step("doc-foundation", || doc_foundation::check(&root))?;
-    step("fmt --check", || fmt_gate::check(&root))?;
-    step("clippy -D warnings", || {
-        run(
-            "cargo",
-            &[
-                "clippy",
-                "--all-targets",
-                "--all-features",
-                "--workspace",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        )
-    })?;
-    step("test + coverage", coverage)?;
-    step("doctests", doctests)?;
-    step("size report", || size::size(&root))?;
+    for (label, check) in ci_steps() {
+        step(label, || check(&root))?;
+    }
     println!("\n\x1b[32m✔ cargo xtask ci: all gates green\x1b[0m");
     Ok(())
 }
@@ -364,6 +398,32 @@ pub(crate) fn have_cargo_subcommand(sub: &str) -> bool {
         .stderr(std::process::Stdio::null())
         .output()
         .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+#[cfg(test)]
+mod ci_tests {
+    use super::*;
+
+    /// The leak check runs after every suite, since any of them could write into the tree, and it
+    /// is the real check: a step swapped for another function is as red as one deleted.
+    #[test]
+    fn ci_runs_the_tree_leak_check_after_every_suite() {
+        let steps = ci_steps();
+        let at = |label: &str| {
+            steps
+                .iter()
+                .position(|(l, _)| *l == label)
+                .unwrap_or_else(|| panic!("cargo xtask ci has no {label:?} step"))
+        };
+        let leaks = at("tree-leaks");
+        for suite in ["test + coverage", "doctests"] {
+            assert!(at(suite) < leaks, "tree-leaks runs before {suite}");
+        }
+        assert!(
+            tree_leaks::behaves_as_the_leak_check(steps[leaks].1),
+            "the tree-leaks step does not run the leak check"
+        );
+    }
 }
 
 #[cfg(test)]

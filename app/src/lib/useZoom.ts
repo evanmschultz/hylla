@@ -3,7 +3,6 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { clampZoomLevel, setZoomLevel } from "@/modules/settings/store";
 import { useGlobalShortcuts } from "@/modules/shortcuts";
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useCallback, useEffect, useMemo } from "react";
 import { toast } from "sonner";
@@ -44,10 +43,21 @@ export function appliedZoom(): number {
 }
 
 /**
- * The phone shell's own zoom command. Tauri registers its webview zoom
- * command on desktop only, while the webview under it zooms on iOS too.
+ * The phone page's viewport at zoom `z`. iOS lays the page out `1/z` as wide
+ * and scales it by `z`, so it reflows and still fills the screen. WKWebView's
+ * page zoom does not: fixed layers keep the unzoomed width and run off the
+ * screen, and taps land beside what they hit. `minimum-scale` keeps a pinch
+ * from shrinking the page below the chosen size; pinching in still works.
  */
-export const PHONE_ZOOM_COMMAND = "phone_set_zoom";
+export function phoneViewport(z: number): string {
+  return `initial-scale=${z}, minimum-scale=${z}, viewport-fit=cover`;
+}
+
+function setPhoneViewport(z: number): void {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (!meta) throw new Error("the phone page has no viewport to scale");
+  meta.content = phoneViewport(z);
+}
 
 /**
  * One zoom command to this webview, through the one route this build has.
@@ -58,9 +68,8 @@ export const PHONE_ZOOM_COMMAND = "phone_set_zoom";
  * settled loop left there would swallow every later zoom.
  */
 async function setWebviewZoom(z: number): Promise<void> {
-  return isPhoneBuild()
-    ? invoke<void>(PHONE_ZOOM_COMMAND, { value: z })
-    : getCurrentWebview().setZoom(z);
+  if (isPhoneBuild()) return setPhoneViewport(z);
+  return getCurrentWebview().setZoom(z);
 }
 
 /** The newest level asked for and not yet sent. */

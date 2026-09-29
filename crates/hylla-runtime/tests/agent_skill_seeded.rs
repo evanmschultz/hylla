@@ -221,7 +221,7 @@ async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
     let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
     settings.group_create(&group).await.expect("prompt group");
     settings
-        .prompt_upsert(&group, AGENT_TYPE, "summarize", PROMPT_BODY)
+        .prompt_upsert(&[], &group, AGENT_TYPE, "summarize", PROMPT_BODY)
         .await
         .expect("persist the prompt body");
     settings

@@ -6,15 +6,27 @@
 //! and a user declares their own. Nothing here is read as a default by an
 //! ingest; the per-type prompt set is read only by a surface that shows it,
 //! pre-filled and visible.
+//!
+//! A type also declares its break points (DL-395 item 3): the splitter and the
+//! size its content is cut at. Every write path requires them; a row without
+//! them is one an older release wrote, and it reads back as `split: None` so
+//! an ingest can refuse it by name rather than guess.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 
+use hylla_model::{Splitter, TypeSplit};
 use libsql::{Row, Transaction, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
-use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
-use crate::seed::{SeedRow, seed_rows};
+use crate::retry::{
+    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
+};
+use crate::seed::{
+    Conffile, SeedRow, ShippedDifference, canonical_hash, conffile_verdict, record_shipped,
+    seed_rows, shipped_row_id, unreadable,
+};
 use crate::util::{self, Listing, list_drained};
 use crate::{Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
@@ -31,6 +43,9 @@ pub struct ArtifactType {
     pub description: Description,
     /// The language and format names this type covers, sorted.
     pub covers: Vec<String>,
+    /// The splitter and size the type declares; `None` only on a row an
+    /// earlier release wrote and nobody has declared them on since.
+    pub split: Option<TypeSplit>,
     /// First write (UTC).
     pub created_at: OffsetDateTime,
     /// Last write (UTC).
@@ -65,6 +80,14 @@ pub enum ArtifactTypeError {
         name: ProfileName,
         /// The rejected entry.
         cover: String,
+    },
+    /// The declared split size is larger than the store can hold.
+    #[error("Artifact type \"{name}\": a split size of {max_chars} chars is too large to store.")]
+    SplitTooLarge {
+        /// The type being written.
+        name: ProfileName,
+        /// The declared size.
+        max_chars: NonZeroUsize,
     },
     /// Prompt sets still serve this type, so deleting it would leave them
     /// naming nothing.
@@ -106,7 +129,22 @@ pub enum ArtifactTypeError {
     Settings(#[from] SettingsError),
 }
 
-const TYPE_COLUMNS: &str = "uuid, name, description, covers, created_at, updated_at";
+const TYPE_COLUMNS: &str =
+    "uuid, name, description, covers, created_at, updated_at, splitter, split_max_chars";
+
+/// The two split columns as bound parameters, refusing a size the column
+/// cannot hold rather than clamping it.
+fn split_params(name: &ProfileName, split: &TypeSplit) -> Result<[Value; 2], ArtifactTypeError> {
+    let chars =
+        i64::try_from(split.max_chars.get()).map_err(|_| ArtifactTypeError::SplitTooLarge {
+            name: name.clone(),
+            max_chars: split.max_chars,
+        })?;
+    Ok([
+        Value::Text(split.splitter.name().to_owned()),
+        Value::Integer(chars),
+    ])
+}
 
 /// Sorted, deduplicated covers, refusing an empty list or an entry that is not
 /// a lowercase name of `a-z`, `0-9` and `-`.
@@ -166,18 +204,21 @@ fn parse_name(table: &str, raw: &str) -> Result<ProfileName, SettingsError> {
 }
 
 impl SettingsDb {
-    /// Stores a new artifact type.
+    /// Stores a new artifact type with its declared break points.
     ///
     /// # Errors
     /// [`ArtifactTypeError::AlreadyExists`], [`ArtifactTypeError::NoCovers`],
-    /// [`ArtifactTypeError::BadCover`], or storage failures.
+    /// [`ArtifactTypeError::BadCover`], [`ArtifactTypeError::SplitTooLarge`],
+    /// or storage failures.
     pub async fn artifact_type_create(
         &self,
         name: &ProfileName,
         description: &Description,
         covers: &[String],
+        split: TypeSplit,
     ) -> Result<ArtifactType, ArtifactTypeError> {
         let covers = checked_covers(name, covers)?;
+        let [splitter, max_chars] = split_params(name, &split)?;
         let now = util::now_rfc3339()?;
         let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
             std::future::ready(())
@@ -187,13 +228,16 @@ impl SettingsDb {
             return Err(ArtifactTypeError::AlreadyExists { name: name.clone() });
         }
         tx.execute(
-            "INSERT INTO artifact_types (name, description, covers, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)",
+            "INSERT INTO artifact_types
+                (name, description, covers, created_at, updated_at, splitter, split_max_chars)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
             [
                 Value::Text(name.as_str().to_owned()),
                 Value::Text(description.as_str().to_owned()),
                 Value::Text(serde_json::to_string(&covers).map_err(SettingsError::from)?),
                 Value::Text(now),
+                splitter,
+                max_chars,
             ],
         )
         .await
@@ -242,19 +286,22 @@ impl SettingsDb {
         .await
     }
 
-    /// Replaces a type's description and covers, keeping its uuid and
-    /// `created_at`.
+    /// Replaces a type's description, covers and break points, keeping its
+    /// uuid and `created_at`.
     ///
     /// # Errors
     /// [`ArtifactTypeError::NotFound`], [`ArtifactTypeError::NoCovers`],
-    /// [`ArtifactTypeError::BadCover`], or storage failures.
+    /// [`ArtifactTypeError::BadCover`], [`ArtifactTypeError::SplitTooLarge`],
+    /// or storage failures.
     pub async fn artifact_type_update(
         &self,
         name: &ProfileName,
         description: &Description,
         covers: &[String],
+        split: TypeSplit,
     ) -> Result<ArtifactType, ArtifactTypeError> {
         let covers = checked_covers(name, covers)?;
+        let [splitter, max_chars] = split_params(name, &split)?;
         let now = util::now_rfc3339()?;
         let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
             std::future::ready(())
@@ -264,13 +311,16 @@ impl SettingsDb {
             return Err(ArtifactTypeError::NotFound { name: name.clone() });
         }
         tx.execute(
-            "UPDATE artifact_types SET description = ?2, covers = ?3, updated_at = ?4
+            "UPDATE artifact_types SET description = ?2, covers = ?3, updated_at = ?4,
+                splitter = ?5, split_max_chars = ?6
              WHERE name = ?1",
             [
                 Value::Text(name.as_str().to_owned()),
                 Value::Text(description.as_str().to_owned()),
                 Value::Text(serde_json::to_string(&covers).map_err(SettingsError::from)?),
                 Value::Text(now),
+                splitter,
+                max_chars,
             ],
         )
         .await
@@ -503,10 +553,11 @@ impl SettingsDb {
         artifact_type: &ProfileName,
     ) -> Result<bool, SettingsError> {
         let params = vec![Value::Text(artifact_type.as_str().to_owned())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM artifact_type_default_prompt WHERE artifact_type = ?1",
+                self.conn().query(
+                    "DELETE FROM artifact_type_default_prompt WHERE artifact_type = ?1
+                     RETURNING artifact_type",
                     params.clone(),
                 )
             },
@@ -516,9 +567,12 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
-    /// Seeds the shipped artifact types and the shipped prompt set's served
-    /// types, each ONCE PER KEY: a deleted or edited row stays as the user left
-    /// it. Returns the count of rows written.
+    /// Seeds the shipped artifact types under the dpkg conffile rule, then the
+    /// shipped prompt set's served types once per key. A type never seeded
+    /// lands; an unedited one (its seeded body, or one listed as
+    /// `previously_shipped`) moves to this release's covers, so a kind a
+    /// release adds reaches an existing install; an edited one is kept; a
+    /// deleted one stays deleted. Returns the count of rows written.
     ///
     /// # Errors
     /// A malformed shipped seed ([`SettingsError::CorruptRow`]), or storage
@@ -526,20 +580,6 @@ impl SettingsDb {
     pub async fn seed_default_artifact_types(&self) -> Result<usize, SettingsError> {
         let (types, served) = shipped_artifact_types()?;
         let now = util::now_rfc3339()?;
-        let type_rows = types
-            .iter()
-            .map(|t| {
-                Ok(SeedRow {
-                    key: t.name.as_str().to_owned(),
-                    params: vec![
-                        Value::Text(t.name.as_str().to_owned()),
-                        Value::Text(t.description.as_str().to_owned()),
-                        Value::Text(serde_json::to_string(&t.covers)?),
-                        Value::Text(now.clone()),
-                    ],
-                })
-            })
-            .collect::<Result<Vec<_>, SettingsError>>()?;
         let served_rows = served
             .iter()
             .map(|(group, t)| SeedRow {
@@ -551,15 +591,27 @@ impl SettingsDb {
             })
             .collect();
         let tx = crate::migrate::begin_migration_tx(self.conn()).await?;
-        let mut written = seed_rows(
-            &tx,
-            "artifact_types",
-            "INSERT INTO artifact_types (name, description, covers, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT(name) DO NOTHING",
-            type_rows,
-            &now,
-        )
-        .await?;
+        let mut written = 0;
+        for t in &types {
+            let shipped = canonical_hash(&seed_body(t))?;
+            let current = current_type_hash(&tx, &t.name).await?;
+            let verdict = conffile_verdict(
+                &tx,
+                ARTIFACT_TYPE_SEED_SET,
+                t.name.as_str(),
+                &shipped,
+                &t.previously_shipped,
+                current.as_deref(),
+                &now,
+            )
+            .await?;
+            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                tx.execute(TYPE_UPSERT, type_params(t, &now)?)
+                    .await
+                    .seal()?;
+                written += 1;
+            }
+        }
         // A served row whose type the user deleted cannot land; it is skipped
         // by the WHERE and still recorded, so the deletion holds.
         written += seed_rows(
@@ -575,6 +627,143 @@ impl SettingsDb {
         crate::migrate::commit_migration_tx(tx).await?;
         Ok(written)
     }
+
+    /// Every shipped type whose stored row is not this release's body. A type
+    /// the user deleted is not listed: deleting it was their choice.
+    pub(crate) async fn artifact_types_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for t in shipped_artifact_types()?.0 {
+            let shipped = seed_body(&t);
+            let yours = match self.artifact_type_get(&t.name).await {
+                Ok(stored) => stored_body(&stored),
+                Err(ArtifactTypeError::NotFound { .. }) => continue,
+                Err(ArtifactTypeError::Settings(
+                    e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_)),
+                )) => unreadable(&e),
+                Err(ArtifactTypeError::Settings(e)) => return Err(e),
+                Err(e) => return Err(SettingsError::CorruptRow(e.to_string())),
+            };
+            if canonical_hash(&yours)? != canonical_hash(&shipped)? {
+                out.push(ShippedDifference::new(
+                    ARTIFACT_TYPE_SEED_SET,
+                    t.name.as_str(),
+                    yours,
+                    shipped,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes this release's type `name` over the stored row, bringing back one
+    /// the user deleted, and records it as shipped so the next release moves it
+    /// again.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped type has this name; seed,
+    /// timestamp or driver failures.
+    pub(crate) async fn artifact_type_reset_to_shipped(
+        &self,
+        name: &str,
+    ) -> Result<(), SettingsError> {
+        let t = shipped_artifact_types()?
+            .0
+            .into_iter()
+            .find(|t| t.name.as_str() == name)
+            .ok_or_else(|| SettingsError::NotShipped {
+                id: shipped_row_id(ARTIFACT_TYPE_SEED_SET, name),
+            })?;
+        let hash = canonical_hash(&seed_body(&t))?;
+        let now = util::now_rfc3339()?;
+        let tx = crate::migrate::begin_migration_tx(self.conn()).await?;
+        tx.execute(TYPE_UPSERT, type_params(&t, &now)?)
+            .await
+            .seal()?;
+        record_shipped(&tx, ARTIFACT_TYPE_SEED_SET, name, &hash, &now).await?;
+        crate::migrate::commit_migration_tx(tx).await?;
+        Ok(())
+    }
+}
+
+/// The `shipped_seed_rows` set the shipped types are recorded under.
+pub(crate) const ARTIFACT_TYPE_SEED_SET: &str = "artifact_types";
+
+/// Writes a whole shipped type, keeping an existing row's uuid and
+/// `created_at`.
+const TYPE_UPSERT: &str = "INSERT INTO artifact_types
+        (name, description, covers, created_at, updated_at, splitter, split_max_chars)
+     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)
+     ON CONFLICT(name) DO UPDATE SET
+        description = excluded.description, covers = excluded.covers,
+        updated_at = excluded.updated_at, splitter = excluded.splitter,
+        split_max_chars = excluded.split_max_chars";
+
+fn type_params(t: &ArtifactTypeSeed, now: &str) -> Result<Vec<Value>, SettingsError> {
+    let [splitter, max_chars] =
+        split_params(&t.name, &t.split).map_err(|e| SettingsError::CorruptRow(e.to_string()))?;
+    Ok(vec![
+        Value::Text(t.name.as_str().to_owned()),
+        Value::Text(t.description.as_str().to_owned()),
+        Value::Text(serde_json::to_string(&t.covers)?),
+        Value::Text(now.to_owned()),
+        splitter,
+        max_chars,
+    ])
+}
+
+/// The body the conffile hash covers: everything but the key and the
+/// timestamps. Covers are sorted and deduplicated on every write path, so one
+/// set of covers has one body.
+///
+/// A row with no declared split hashes exactly as the releases before split
+/// declarations did, so an unedited row those releases seeded is still known
+/// unedited and takes this release's body.
+fn type_body(
+    description: &Description,
+    covers: &[String],
+    split: Option<&TypeSplit>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({ "description": description.as_str(), "covers": covers });
+    if let Some(split) = split {
+        body["splitter"] = serde_json::json!(split.splitter.name());
+        body["split_max_chars"] = serde_json::json!(split.max_chars.get());
+    }
+    body
+}
+
+fn seed_body(t: &ArtifactTypeSeed) -> serde_json::Value {
+    type_body(&t.description, &t.covers, Some(&t.split))
+}
+
+fn stored_body(t: &ArtifactType) -> serde_json::Value {
+    type_body(&t.description, &t.covers, t.split.as_ref())
+}
+
+/// The conffile hash of the stored type `name`, if a row exists. A row that
+/// does not read hashes as no shipped body can, so it is kept as an edit.
+async fn current_type_hash(
+    tx: &Transaction,
+    name: &ProfileName,
+) -> Result<Option<String>, SettingsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {TYPE_COLUMNS} FROM artifact_types WHERE name = ?1"),
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .await
+        .seal()?;
+    let Some(row) = rows.next().await.seal()? else {
+        return Ok(None);
+    };
+    match row_to_type(&row) {
+        Ok(stored) => Ok(Some(canonical_hash(&stored_body(&stored))?)),
+        Err(SettingsError::CorruptRow(_) | SettingsError::Json(_)) => {
+            Ok(Some("unreadable".to_owned()))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// One shipped type.
@@ -586,17 +775,36 @@ pub struct ArtifactTypeSeed {
     pub description: Description,
     /// Language and format names it covers.
     pub covers: Vec<String>,
+    /// The splitter and size it declares.
+    pub split: TypeSplit,
+    /// Conffile hashes of the bodies earlier releases wrote, so a row still
+    /// holding one is known unedited although no hash was recorded for it.
+    pub previously_shipped: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SeedFile {
     types: Vec<SeedType>,
     served: Vec<SeedServed>,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SeedType {
     name: String,
+    description: String,
+    covers: Vec<String>,
+    splitter: String,
+    split_max_chars: NonZeroUsize,
+    #[serde(default)]
+    previously_shipped: Vec<SeedTypeBody>,
+}
+
+/// One earlier shipped body of a type, from before types declared a split.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedTypeBody {
     description: String,
     covers: Vec<String>,
 }
@@ -622,10 +830,26 @@ pub fn shipped_artifact_types() -> Result<(Vec<ArtifactTypeSeed>, Vec<ServedType
     for t in file.types {
         let name = ProfileName::parse(&t.name).map_err(|e| bad(e.to_string()))?;
         let covers = checked_covers(&name, &t.covers).map_err(|e| bad(e.to_string()))?;
+        let previously_shipped = t
+            .previously_shipped
+            .iter()
+            .map(|body| {
+                let description =
+                    Description::parse(&body.description).map_err(|e| bad(e.to_string()))?;
+                let covers = checked_covers(&name, &body.covers).map_err(|e| bad(e.to_string()))?;
+                canonical_hash(&type_body(&description, &covers, None))
+            })
+            .collect::<Result<Vec<_>, SettingsError>>()?;
+        let split = TypeSplit {
+            splitter: Splitter::parse(&t.splitter).map_err(|e| bad(e.to_string()))?,
+            max_chars: t.split_max_chars,
+        };
         types.push(ArtifactTypeSeed {
             description: Description::parse(&t.description).map_err(|e| bad(e.to_string()))?,
             name,
             covers,
+            split,
+            previously_shipped,
         });
     }
     let mut served = Vec::new();
@@ -655,11 +879,27 @@ fn row_to_type(row: &Row) -> Result<ArtifactType, SettingsError> {
     let covers: String = row.get(3).seal()?;
     let created_at: String = row.get(4).seal()?;
     let updated_at: String = row.get(5).seal()?;
+    let splitter: Option<String> = row.get(6).seal()?;
+    let max_chars: Option<i64> = row.get(7).seal()?;
+    // Both or neither: every write path sets the pair, so one without the
+    // other is a hand edit, and reading it as "no split" would hide it.
+    let split = match (splitter, max_chars) {
+        (None, None) => None,
+        (Some(splitter), Some(max_chars)) => Some(TypeSplit {
+            splitter: Splitter::parse(&splitter).map_err(|e| corrupt(&e.to_string()))?,
+            max_chars: usize::try_from(max_chars)
+                .ok()
+                .and_then(NonZeroUsize::new)
+                .ok_or_else(|| corrupt("split_max_chars is not a positive size"))?,
+        }),
+        _ => return Err(corrupt("splitter and split_max_chars must be set together")),
+    };
     Ok(ArtifactType {
         uuid,
         name: ProfileName::parse(&name).map_err(|_| corrupt("unusable name"))?,
         description: Description::parse(&description).map_err(|_| corrupt("blank description"))?,
         covers: serde_json::from_str(&covers).map_err(|_| corrupt("covers is not a name list"))?,
+        split,
         created_at: util::parse_rfc3339(&created_at)?,
         updated_at: util::parse_rfc3339(&updated_at)?,
     })
@@ -675,6 +915,13 @@ mod tests {
 
     fn describe(raw: &str) -> Description {
         Description::parse(raw).expect("description")
+    }
+
+    fn split(splitter: Splitter, chars: usize) -> TypeSplit {
+        TypeSplit {
+            splitter,
+            max_chars: NonZeroUsize::new(chars).expect("positive"),
+        }
     }
 
     async fn seeded() -> SettingsDb {
@@ -724,6 +971,118 @@ mod tests {
                 .expect("served")
                 .contains(&name("ebook"))
         );
+    }
+
+    /// The covers the first release wrote for `code`, before any hash was
+    /// recorded.
+    const FIRST_CODE_COVERS: &[&str] = &[
+        "go",
+        "typescript",
+        "tsx",
+        "javascript",
+        "python",
+        "rust",
+        "java",
+        "c",
+        "cpp",
+        "csharp",
+        "ruby",
+        "json",
+        "html",
+        "css",
+        "yaml",
+        "toml",
+        "xml",
+        "makefile",
+        "bash",
+        "markdown",
+        "dockerfile",
+        "github-actions",
+        "lockfile",
+    ];
+
+    /// Puts `code` back as the first release left it: its covers, and a seed
+    /// record with no hash.
+    async fn as_the_first_release_seeded_it(db: &SettingsDb, covers: &[&str]) {
+        let covers: Vec<String> = covers.iter().map(|c| (*c).to_owned()).collect();
+        let covers = checked_covers(&name("code"), &covers).expect("covers");
+        db.conn()
+            .execute(
+                "UPDATE artifact_types SET covers = ?1, splitter = NULL, split_max_chars = NULL
+                 WHERE name = 'code'",
+                [Value::Text(serde_json::to_string(&covers).expect("json"))],
+            )
+            .await
+            .expect("old covers");
+        db.conn()
+            .execute(
+                "UPDATE shipped_seed_rows SET seeded_hash = NULL
+                 WHERE seed_set = 'artifact_types' AND seed_key = 'code'",
+                (),
+            )
+            .await
+            .expect("no recorded hash");
+    }
+
+    /// An install seeded before `code` covered `dotenv` and `jsonl` gets them
+    /// on the next seed, keeping the row's identity; the other shipped types
+    /// are already current and are not rewritten.
+    #[tokio::test]
+    async fn an_unedited_code_type_takes_the_covers_a_release_adds() {
+        let db = seeded().await;
+        let before = db.artifact_type_get(&name("code")).await.expect("code");
+        as_the_first_release_seeded_it(&db, FIRST_CODE_COVERS).await;
+
+        assert_eq!(db.seed_default_artifact_types().await.expect("re-seed"), 1);
+        let after = db.artifact_type_get(&name("code")).await.expect("code");
+        for kind in ["dotenv", "jsonl"] {
+            assert!(after.covers.iter().any(|c| c == kind), "{kind}");
+        }
+        assert_eq!(after.covers, before.covers);
+        assert_eq!(after.uuid, before.uuid);
+        assert_eq!(after.created_at, before.created_at);
+        assert_eq!(db.shipped_differences().await.expect("review"), []);
+        assert_eq!(db.seed_default_artifact_types().await.expect("again"), 0);
+    }
+
+    /// A `code` type the user edited is kept, listed for review, and a reset
+    /// takes the shipped covers.
+    #[tokio::test]
+    async fn an_edited_code_type_is_kept_and_listed_for_review() {
+        let db = seeded().await;
+        let code = db.artifact_type_get(&name("code")).await.expect("code");
+        let mut edited: Vec<String> = FIRST_CODE_COVERS.iter().map(|c| (*c).to_owned()).collect();
+        edited.push("zig".to_owned());
+        db.artifact_type_update(
+            &name("code"),
+            &code.description,
+            &edited,
+            code.split.expect("seeded split"),
+        )
+        .await
+        .expect("edit");
+
+        assert_eq!(db.seed_default_artifact_types().await.expect("re-seed"), 0);
+        let kept = db.artifact_type_get(&name("code")).await.expect("code");
+        assert!(kept.covers.iter().any(|c| c == "zig"), "the edit is kept");
+        assert!(!kept.covers.iter().any(|c| c == "jsonl"));
+        let review = db.shipped_differences().await.expect("review");
+        let [diff] = review.as_slice() else {
+            panic!("one difference: {review:?}");
+        };
+        assert_eq!(diff.id, "artifact_types/code");
+
+        db.reset_to_shipped("artifact_types/code")
+            .await
+            .expect("reset");
+        assert_eq!(
+            db.artifact_type_get(&name("code"))
+                .await
+                .expect("code")
+                .covers,
+            code.covers
+        );
+        assert_eq!(db.shipped_differences().await.expect("review"), []);
     }
 
     #[tokio::test]
@@ -785,34 +1144,147 @@ mod tests {
                 &name("notebooks"),
                 &describe("Jupyter work."),
                 &["python".into(), "markdown".into(), "python".into()],
+                split(Splitter::Paragraphs, 1200),
             )
             .await
             .expect("create");
         assert_eq!(made.covers, ["markdown", "python"]);
+        assert_eq!(made.split, Some(split(Splitter::Paragraphs, 1200)));
         let updated = db
             .artifact_type_update(
                 &name("notebooks"),
                 &describe("Notes."),
                 &["markdown".into()],
+                split(Splitter::Lines, 800),
             )
             .await
             .expect("update");
         assert_eq!(updated.uuid, made.uuid);
+        assert_eq!(updated.split, Some(split(Splitter::Lines, 800)));
+        let any = split(Splitter::Lines, 10);
         assert!(matches!(
-            db.artifact_type_create(&name("x"), &describe("x"), &[])
+            db.artifact_type_create(&name("x"), &describe("x"), &[], any)
                 .await,
             Err(ArtifactTypeError::NoCovers { .. })
         ));
         assert!(matches!(
-            db.artifact_type_create(&name("x"), &describe("x"), &["Py thon".into()])
+            db.artifact_type_create(&name("x"), &describe("x"), &["Py thon".into()], any)
                 .await,
             Err(ArtifactTypeError::BadCover { .. })
         ));
         assert!(matches!(
-            db.artifact_type_create(&name("notebooks"), &describe("x"), &["md".into()])
+            db.artifact_type_create(&name("notebooks"), &describe("x"), &["md".into()], any)
                 .await,
             Err(ArtifactTypeError::AlreadyExists { .. })
         ));
+    }
+
+    /// Every shipped type declares its break points (DL-395 item 3).
+    #[tokio::test]
+    async fn every_shipped_type_declares_a_splitter_and_size() {
+        let db = seeded().await;
+        for t in db.artifact_type_list(None).await.expect("list").items {
+            assert_eq!(
+                t.split,
+                Some(split(Splitter::Lines, 4000)),
+                "{} declares no split",
+                t.name
+            );
+        }
+    }
+
+    /// A size the column cannot hold is refused, never clamped.
+    #[tokio::test]
+    async fn a_split_size_too_large_to_store_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let huge = TypeSplit {
+            splitter: Splitter::Lines,
+            max_chars: NonZeroUsize::MAX,
+        };
+        assert!(matches!(
+            db.artifact_type_create(&name("x"), &describe("x"), &["md".into()], huge)
+                .await,
+            Err(ArtifactTypeError::SplitTooLarge { .. })
+        ));
+        assert!(matches!(
+            db.artifact_type_get(&name("x")).await,
+            Err(ArtifactTypeError::NotFound { .. })
+        ));
+    }
+
+    /// Puts `name` back as a release before split declarations left it: no
+    /// split, and the seed record holding that body's hash.
+    async fn as_a_release_before_splits_seeded_it(db: &SettingsDb, name: &str) {
+        let t = db
+            .artifact_type_get(&ProfileName::parse(name).expect("name"))
+            .await
+            .expect("type");
+        db.conn()
+            .execute(
+                "UPDATE artifact_types SET splitter = NULL, split_max_chars = NULL
+                 WHERE name = ?1",
+                [Value::Text(name.to_owned())],
+            )
+            .await
+            .expect("drop the split");
+        let old = canonical_hash(&type_body(&t.description, &t.covers, None)).expect("hash");
+        db.conn()
+            .execute(
+                "UPDATE shipped_seed_rows SET seeded_hash = ?1
+                 WHERE seed_set = 'artifact_types' AND seed_key = ?2",
+                [Value::Text(old), Value::Text(name.to_owned())],
+            )
+            .await
+            .expect("record the old body");
+    }
+
+    /// An install whose shipped types predate split declarations: an unedited
+    /// one takes this release's split on the next seed; one the user edited
+    /// is kept with no split, reads back as `None`, and is listed for review.
+    #[tokio::test]
+    async fn an_unedited_type_takes_the_split_and_an_edited_one_is_kept_without() {
+        let db = seeded().await;
+        as_a_release_before_splits_seeded_it(&db, "paper").await;
+        as_a_release_before_splits_seeded_it(&db, "docs").await;
+        db.conn()
+            .execute(
+                "UPDATE artifact_types SET covers = '[\"markdown\",\"org\"]' WHERE name = 'docs'",
+                (),
+            )
+            .await
+            .expect("the user's edit");
+
+        assert_eq!(db.seed_default_artifact_types().await.expect("re-seed"), 1);
+        let paper = db.artifact_type_get(&name("paper")).await.expect("paper");
+        assert_eq!(paper.split, Some(split(Splitter::Lines, 4000)));
+        let docs = db.artifact_type_get(&name("docs")).await.expect("docs");
+        assert_eq!(docs.split, None, "an edited type is never rewritten");
+        let review = db.shipped_differences().await.expect("review");
+        assert_eq!(
+            review.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            ["artifact_types/docs"]
+        );
+    }
+
+    /// A row with one split column and not the other, or an unknown splitter,
+    /// is a hand edit: it reads as corrupt, never as "no split".
+    #[tokio::test]
+    async fn a_half_declared_or_unknown_split_reads_as_corrupt() {
+        let db = seeded().await;
+        for sql in [
+            "UPDATE artifact_types SET split_max_chars = NULL WHERE name = 'paper'",
+            "UPDATE artifact_types SET splitter = 'sentences', split_max_chars = 10
+             WHERE name = 'paper'",
+        ] {
+            db.conn().execute(sql, ()).await.expect("hand edit");
+            assert!(
+                matches!(
+                    db.artifact_type_get(&name("paper")).await,
+                    Err(ArtifactTypeError::Settings(SettingsError::CorruptRow(_)))
+                ),
+                "{sql}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -832,7 +1304,9 @@ mod tests {
                 .unwrap(),
             None
         );
-        db.group_create(&name("books")).await.expect("again");
+        db.group_create(&name("books"))
+            .await
+            .expect("a deleted name is free again");
         assert!(
             db.prompt_group_types(&name("books"))
                 .await

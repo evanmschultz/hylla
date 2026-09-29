@@ -22,6 +22,8 @@ hylla-ingest = { path = "../hylla-ingest" }
 # agent reaches it, over MCP.
 hylla-mcp = { path = "../hylla-mcp" }
 hylla-model = { path = "../hylla-model" }
+# Community detection is run over the real ingested fixture.
+hylla-search = { path = "../hylla-search" }
 hylla-settings = { path = "../hylla-settings" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }

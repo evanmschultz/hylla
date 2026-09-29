@@ -10,7 +10,7 @@
 cargo xtask ci      # merge gate, in the order `ci()` in xtask/src/main.rs runs them:
                     #   env-guard · test-doubles-guard · exact-pins · doc-counts · doc-foundation ·
                     #   fmt --check · clippy -D warnings ·
-                    #   test + coverage (70% floor) · doctests · size regression tripwire
+                    #   test + coverage (70% floor) · doctests · tree-leaks · size regression tripwire
                     #   Coverage floor is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs). Nightly
                     #   .github/workflows/coverage.yml IS blocking where it runs.
@@ -50,7 +50,8 @@ REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicit
 `std::env::args().nth(1)` match with no clap. Valid tasks: `ci`, `fmt`, `lint`, `test`, `coverage`, `doctests`, `doc-counts`,
 `doc-foundation` (HYLLA/SPEC/plan carry DL-348's clauses and its credit, and none of the wording it
 superseded; `xtask/src/doc_foundation.rs`), `size`, `env-guard`, `test-doubles-guard` (no production dependency edge may enable the
-`test-doubles` feature; `xtask/src/test_doubles_guard.rs`), `reclaim`.
+`test-doubles` feature; `xtask/src/test_doubles_guard.rs`), `tree-leaks` (no `*.profraw` and no
+nested `.hylla/` dir in the source tree; `xtask/src/tree_leaks.rs`), `reclaim`.
 
 ```bash
 set -o pipefail
@@ -115,6 +116,10 @@ if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
 else
   echo "SKIPPED TIER: tauri + e2e (GATE_BLIND_SURFACES=0)"
 fi
+
+# LAST, after every suite: a .profraw or a nested .hylla/ dir in the tree is a run that wrote
+# where it should not. Both are gitignored, so git status never shows them.
+step tree-leaks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask tree-leaks
 
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false

@@ -209,6 +209,92 @@ pub(crate) enum ConceptToolError {
         /// The declared value.
         value: u64,
     },
+    /// The prefilter/verdict queue failed.
+    #[error(transparent)]
+    Queue(#[from] hylla_concept::handlers::AnalogyQueueError),
+    /// A refine was refused by the live registry or by storage.
+    #[error(transparent)]
+    Refine(#[from] hylla_concept::handlers::RefineConceptsError),
+    /// A call that needs a `settings.db` row reached a server with none wired.
+    #[error("{purpose} needs a settings store; none is wired to this server")]
+    SettingsNotConfigured {
+        /// What the store was needed for.
+        purpose: &'static str,
+    },
+    /// Pairs are waiting to be scored or a verdict to be thresholded, and no
+    /// analogy policy is declared. Nothing is compiled to stand in for it.
+    #[error(
+        "concept analogy needs a declared policy: set settings `{key}` to \
+         {{\"thresholds\": {{\"<model id>\": {{\"embed\": <0..1>, \"judge\": <0..1>}}}}, \
+         \"budget\": <pairs per submission>}}"
+    )]
+    AnalogyPolicyUndeclared {
+        /// The settings key to declare.
+        key: &'static str,
+    },
+    /// The stored analogy policy row is not a complete policy.
+    #[error("settings `{key}` is not a concept analogy policy: {source}")]
+    AnalogyPolicyCorrupt {
+        /// The settings key read.
+        key: &'static str,
+        /// Why it did not parse.
+        source: serde_json::Error,
+    },
+    /// The refine committed, and queueing the pairs that opened for the
+    /// senses it took members from failed afterwards.
+    #[error(
+        "the refine landed, but queueing the analogy pairs of the sense it took members from \
+         failed: {source}. Resubmitting that sense with an exact selection queues them"
+    )]
+    RefineRequeueFailed {
+        /// Why the prefilter failed.
+        source: Box<ConceptToolError>,
+    },
+    /// A verdict names a blank route or model, so there is no model to hold
+    /// it to.
+    #[error("a verdict must name the route and model that judged it; `{field}` is blank")]
+    BlankJudgeRoute {
+        /// The blank field.
+        field: &'static str,
+    },
+    /// A concept names a node other than the one this call is pinned to.
+    #[error("concept `{concept}` names node {node_id}; this call may only write on {pinned}")]
+    NodeOutOfPin {
+        /// The concept's name.
+        concept: String,
+        /// The node it named.
+        node_id: hylla_model::NodeId,
+        /// The node the call is pinned to.
+        pinned: hylla_model::NodeId,
+    },
+    /// The item is not one the named feed offers now.
+    #[error("`{item}` is not offered by {feed} now")]
+    NotOffered {
+        /// The item asked about.
+        item: String,
+        /// The feed that would offer it.
+        feed: &'static str,
+    },
+    /// A string that is not an analogy pair id.
+    #[error(transparent)]
+    InvalidPair(hylla_concept::handlers::AnalogyPairIdError),
+    /// Neither end of the pair is expressed in the bound artifact.
+    #[error("analogy pair {pair} concerns no sense artifact {artifact} expresses")]
+    PairOutOfScope {
+        /// The pair.
+        pair: String,
+        /// The bound artifact.
+        artifact: hylla_model::ArtifactRef,
+    },
+    /// A refine crosses artifacts, so only an unbound caller may run one.
+    #[error(
+        "`hylla_concept_refine` rewrites memberships across artifacts and is orchestrator-only"
+    )]
+    RefineForbidden,
+    /// Resolving the artifact's prompt profile or its context failed; the
+    /// enrichment tools' own classification applies unchanged.
+    #[error(transparent)]
+    Enrich(#[from] super::enrich::EnrichToolError),
 }
 
 impl From<ConceptToolError> for rmcp::ErrorData {
@@ -296,6 +382,44 @@ impl From<ConceptToolError> for rmcp::ErrorData {
             other
             @ ConceptToolError::Link(LinkCorpusError::Prefilter(AnalogyError::EmptyBatch)) => {
                 caller_submit_error(other.to_string(), "empty-concept-batch")
+            }
+            ConceptToolError::Enrich(inner) => inner.into(),
+            ConceptToolError::Queue(inner) => queue_error_data(inner),
+            ConceptToolError::Refine(inner) => refine_error_data(inner),
+            other @ ConceptToolError::NodeOutOfPin { .. } => {
+                caller_submit_error(other.to_string(), "node-out-of-scope")
+            }
+            other @ (ConceptToolError::NotOffered { .. }
+            | ConceptToolError::ExtractReady(
+                hylla_concept::handlers::ExtractReadyError::NotAContainer { .. }
+                | hylla_concept::handlers::ExtractReadyError::NotInArtifact { .. },
+            )) => caller_submit_error(other.to_string(), "item-not-offered"),
+            other @ ConceptToolError::InvalidPair(_) => {
+                caller_submit_error(other.to_string(), "invalid-analogy-pair")
+            }
+            other @ ConceptToolError::PairOutOfScope { .. } => {
+                caller_submit_error(other.to_string(), "analogy-pair-out-of-scope")
+            }
+            other @ ConceptToolError::RefineForbidden => {
+                caller_submit_error(other.to_string(), "corpus-admin-forbidden")
+            }
+            // The operator's declarations, not the request's bytes: the agent
+            // cannot fix them, so they are internal, but tagged so the report
+            // names the row to fix.
+            other @ ConceptToolError::AnalogyPolicyUndeclared { .. } => {
+                internal_tagged(other.to_string(), "concept-analogy-policy-undeclared")
+            }
+            other @ ConceptToolError::AnalogyPolicyCorrupt { .. } => {
+                internal_tagged(other.to_string(), "concept-analogy-policy-invalid")
+            }
+            other @ ConceptToolError::BlankJudgeRoute { .. } => {
+                caller_submit_error(other.to_string(), "invalid-judge-route")
+            }
+            other @ ConceptToolError::RefineRequeueFailed { .. } => {
+                internal_tagged(other.to_string(), "concept-refine-requeue-failed")
+            }
+            other @ ConceptToolError::SettingsNotConfigured { .. } => {
+                internal_tagged(other.to_string(), "settings-not-configured")
             }
             // INTERNAL FAULT, named rather than fallen through: a store, corpus
             // or provider failure no request can fix. A fired declared timeout is
@@ -530,6 +654,71 @@ fn caller_submit_error(message: String, tag: &'static str) -> rmcp::ErrorData {
     rmcp::ErrorData::invalid_params(message, Some(serde_json::json!({ "hylla_error": tag })))
 }
 
+fn internal_tagged(message: String, tag: &'static str) -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error(message, Some(serde_json::json!({ "hylla_error": tag })))
+}
+
+/// Split by who can fix it, as every other arm here is: the pair and the
+/// confidence are the request's own bytes; the thresholds and the embedding
+/// model are the operator's declarations; the rest is the store or provider.
+/// Exhaustive with no wildcard, so a new variant must be classified here.
+fn queue_error_data(error: hylla_concept::handlers::AnalogyQueueError) -> rmcp::ErrorData {
+    use hylla_concept::analogy::AnalogyError;
+    use hylla_concept::handlers::AnalogyQueueError as Queue;
+
+    let message = error.to_string();
+    match error {
+        Queue::NotPending { .. } => caller_submit_error(message, "analogy-pair-not-pending"),
+        Queue::NotLive { .. } => caller_submit_error(message, "analogy-pair-stale"),
+        Queue::InvalidConfidence { .. } => {
+            caller_submit_error(message, "invalid-verdict-confidence")
+        }
+        Queue::Pair(_) => caller_submit_error(message, "invalid-analogy-pair"),
+        Queue::InvalidThreshold { .. }
+        | Queue::Prefilter(AnalogyError::Config(_) | AnalogyError::Fallback(_)) => {
+            internal_tagged(message, "concept-analogy-policy-invalid")
+        }
+        Queue::Prefilter(AnalogyError::Llm(hylla_llm::LlmError::Timeout { connect_phase })) => {
+            rmcp::ErrorData::internal_error(
+                message,
+                Some(serde_json::json!({
+                    "hylla_error": "llm-timeout",
+                    "connect_phase": connect_phase,
+                })),
+            )
+        }
+        Queue::Storage(_)
+        | Queue::SenseRef(_)
+        | Queue::FocusNotLive { .. }
+        | Queue::EmbeddingWidthMismatch { .. }
+        | Queue::CorruptVerdictRecord { .. }
+        | Queue::Prefilter(
+            AnalogyError::Llm(_)
+            | AnalogyError::EmptyBatch
+            | AnalogyError::EmbeddingCountMismatch { .. }
+            | AnalogyError::EmbeddingWidthMismatch { .. },
+        ) => rmcp::ErrorData::internal_error(message, None),
+    }
+}
+
+/// A refine the live registry refuses is the caller's to rethink; a band that
+/// is not committed is the request's own bytes; the rest is the store.
+fn refine_error_data(error: hylla_concept::handlers::RefineConceptsError) -> rmcp::ErrorData {
+    use hylla_concept::handlers::RefineConceptsError as Refine;
+
+    let message = error.to_string();
+    match error {
+        Refine::Refine(_) => caller_submit_error(message, "concept-refine-refused"),
+        Refine::UncommittedBand { .. } => caller_submit_error(message, "invalid-edge-version"),
+        Refine::Storage(_)
+        | Refine::SenseRef(_)
+        | Refine::AliasRef(_)
+        | Refine::SenseId(_)
+        | Refine::AliasProjection { .. }
+        | Refine::Lower(_) => rmcp::ErrorData::internal_error(message, None),
+    }
+}
+
 /// Caller-selected exact-sense behavior for one concept request.
 ///
 /// This is deliberately MCP-local: named variant fields produce an explicit
@@ -630,6 +819,34 @@ pub struct SubmitConceptsParams {
     pub edge_version: i64,
     /// The candidates to submit.
     pub concepts: Vec<ConceptRequestParam>,
+    /// The ONE container this call extracts. Present, every concept is
+    /// expressed on it (a concept naming no node takes it; one naming another
+    /// node is refused `node-out-of-scope`), and a landed call marks the
+    /// container extracted. An extract agent's mint pins it.
+    #[serde(default)]
+    pub node_id: Option<String>,
+}
+
+/// What the embeddings prefilter did for one submission — every narrowing
+/// counted, never a bare count of what survived.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct PrefilterReportDto {
+    /// Cross-artifact pairs written as candidates, now awaiting a verdict.
+    pub queued: u64,
+    /// Pairs at or above the embed threshold before the budget cut.
+    pub considered: u64,
+    /// Whether the declared budget cut pairs that cleared the threshold.
+    pub truncated: bool,
+    /// Pairs scored below the threshold.
+    pub below_threshold: u64,
+    /// Pairs not scored because a summary was over the embedding cap.
+    pub unscored: u64,
+    /// Pairs already queued by an earlier submission, not scored again.
+    pub already_queued: u64,
+    /// Submitted senses no artifact expresses, which pair with nothing.
+    pub unexpressed: Vec<String>,
+    /// Every over-cap summary, reported.
+    pub fallback_events: Vec<FallbackEventDto>,
 }
 
 /// One concept's submission outcome, wire-shaped.
@@ -650,6 +867,11 @@ pub struct SubmitConceptOutcomeDto {
 pub struct SubmitConceptsOutput {
     /// Per-concept outcomes, in request order.
     pub outcomes: Vec<SubmitConceptOutcomeDto>,
+    /// The embeddings prefilter run over the submitted senses.
+    pub prefilter: PrefilterReportDto,
+    /// With `node_id`: `true` if this call marked the container extracted,
+    /// `false` if it already was. Absent without `node_id`.
+    pub container_marked: Option<bool>,
 }
 
 /// One concept card to run the analogy pipeline over, wire-shaped.
@@ -969,7 +1191,7 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
-    async fn run_submit_concepts(
+    pub(crate) async fn run_submit_concepts(
         &self,
         params: SubmitConceptsParams,
     ) -> Result<SubmitConceptsOutput, ConceptToolError> {
@@ -1029,12 +1251,36 @@ impl HyllaServer {
         )
         .map_err(|e| ConceptToolError::Authority(e.into()))?;
 
+        let pinned = params.node_id.map(super::search::parse_node_id);
+        if let Some(pinned) = &pinned
+            && !source_id_is_within_artifact(pinned, &artifact)
+        {
+            return Err(ConceptToolError::SourceOutsideArtifact {
+                node_id: pinned.clone(),
+                artifact: artifact.clone(),
+            });
+        }
+        // Only a live container is an extract item, so anything else is
+        // refused before a concept is written on it.
+        let grounding = match &pinned {
+            Some(container) => Some(
+                hylla_concept::handlers::container_grounding(
+                    self.storage(),
+                    self.eligibility()?,
+                    &artifact,
+                    container,
+                    bounded.at,
+                )
+                .await?,
+            ),
+            None => None,
+        };
         let requests: Vec<hylla_concept::handlers::SelectedSubmitConceptRequest> = params
             .concepts
             .into_iter()
             .map(|c| {
                 let selection = parse_sense_selection(c.selection)?;
-                let node_ids = c
+                let mut node_ids = c
                     .node_ids
                     .into_iter()
                     .map(super::search::parse_node_id)
@@ -1047,6 +1293,16 @@ impl HyllaServer {
                         node_id: node_id.clone(),
                         artifact: artifact.clone(),
                     });
+                }
+                if let Some(pinned) = &pinned {
+                    if let Some(other) = node_ids.iter().find(|id| *id != pinned) {
+                        return Err(ConceptToolError::NodeOutOfPin {
+                            concept: c.name,
+                            node_id: other.clone(),
+                            pinned: pinned.clone(),
+                        });
+                    }
+                    node_ids = vec![pinned.clone()];
                 }
                 Ok(hylla_concept::handlers::SelectedSubmitConceptRequest {
                     name: c.name.into(),
@@ -1066,6 +1322,32 @@ impl HyllaServer {
         )
         .await?;
 
+        // The prefilter runs over what just landed, so a sense first minted by
+        // this call is compared too. A failure here leaves the senses written
+        // and the container unmarked: the drive offers it again, a retry
+        // converges on the same senses, and pairs already queued are skipped.
+        let focus: Vec<hylla_concept::ConceptSenseId> =
+            outcomes.iter().map(|o| o.sense_id.clone()).collect();
+        let prefilter = self
+            .queue_analogy_candidates(format!("hylla_submit_concepts:{artifact}"), &focus)
+            .await?;
+
+        // Last, so a container is marked only once its concepts and their
+        // candidate pairs are durable.
+        // The cut is recorded on the marker, so the feed's totals — what a
+        // drive reports — carry it after this response is gone.
+        let container_marked = match &grounding {
+            Some(grounding) => Some(
+                hylla_concept::handlers::mark_container_extracted(
+                    self.storage(),
+                    grounding,
+                    prefilter.considered - prefilter.queued,
+                )
+                .await?,
+            ),
+            None => None,
+        };
+
         Ok(SubmitConceptsOutput {
             outcomes: outcomes
                 .into_iter()
@@ -1076,6 +1358,99 @@ impl HyllaServer {
                     expresses_written: o.expresses_written,
                 })
                 .collect(),
+            prefilter,
+            container_marked,
+        })
+    }
+
+    /// Runs the embeddings prefilter for `focus` and queues every kept pair.
+    ///
+    /// The graph is read first: when no cross-artifact pair exists, nothing is
+    /// embedded and no policy is needed. Otherwise the declared policy and the
+    /// server's declared embedder are required — the same embedder every
+    /// summary here is embedded with, so one corpus has one embedding model.
+    pub(crate) async fn queue_analogy_candidates(
+        &self,
+        run_id: String,
+        focus: &[hylla_concept::ConceptSenseId],
+    ) -> Result<PrefilterReportDto, ConceptToolError> {
+        let plan = hylla_concept::handlers::plan_candidates(self.storage(), focus).await?;
+        if plan.is_empty() {
+            return Ok(PrefilterReportDto {
+                already_queued: plan.already_queued() as u64,
+                unexpressed: plan.unexpressed().iter().map(ToString::to_string).collect(),
+                ..PrefilterReportDto::default()
+            });
+        }
+        let policy = self.concept_analogy_policy().await?;
+        let runtime = self.content_embedding();
+        let embed_threshold =
+            hylla_concept::analogy::thresholds_for(&policy.thresholds, runtime.model())
+                .map_err(hylla_concept::handlers::AnalogyQueueError::from)?
+                .embed;
+        let fallback_policy = match runtime.fallback() {
+            hylla_ingest::embedding::ContentFallback::Split => hylla_llm::FallbackPolicy::Split,
+            hylla_ingest::embedding::ContentFallback::Reject => hylla_llm::FallbackPolicy::Reject,
+        };
+        let guard = hylla_concept::analogy::EmbedGuard {
+            config: *runtime.guard(),
+            counter: *runtime.token_counter(),
+            fallback_policy: fallback_policy.as_str().into(),
+            run_id: run_id.into(),
+            resummarize_attempt: 1,
+        };
+        let outcome = plan
+            .queue(
+                self.storage(),
+                &hylla_concept::handlers::PrefilterRun {
+                    embedder: runtime.embedder().as_ref(),
+                    embed_threshold,
+                    budget: usize::try_from(policy.budget.get()).unwrap_or(usize::MAX),
+                    guard: &guard,
+                },
+            )
+            .await?;
+        Ok(PrefilterReportDto {
+            queued: outcome.queued.len() as u64,
+            considered: outcome.considered as u64,
+            truncated: outcome.truncated,
+            below_threshold: outcome.below_threshold as u64,
+            unscored: outcome.unscored as u64,
+            already_queued: outcome.already_queued as u64,
+            unexpressed: outcome
+                .unexpressed
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            fallback_events: outcome
+                .fallback_events
+                .iter()
+                .map(fallback_event_dto)
+                .collect(),
+        })
+    }
+
+    /// The declared analogy policy; absent or unreadable is a loud refusal.
+    pub(crate) async fn concept_analogy_policy(
+        &self,
+    ) -> Result<hylla_concept::policy::ConceptAnalogyPolicy, ConceptToolError> {
+        use hylla_concept::policy::{CONCEPT_ANALOGY_POLICY_KEY, ConceptAnalogyPolicy};
+        let db = self
+            .settings
+            .as_ref()
+            .ok_or(ConceptToolError::SettingsNotConfigured {
+                purpose: "the concept analogy policy",
+            })?;
+        let row = db.setting_get(CONCEPT_ANALOGY_POLICY_KEY).await?.ok_or(
+            ConceptToolError::AnalogyPolicyUndeclared {
+                key: CONCEPT_ANALOGY_POLICY_KEY,
+            },
+        )?;
+        ConceptAnalogyPolicy::from_json(row.value).map_err(|source| {
+            ConceptToolError::AnalogyPolicyCorrupt {
+                key: CONCEPT_ANALOGY_POLICY_KEY,
+                source,
+            }
         })
     }
 
@@ -1537,6 +1912,8 @@ mod tests {
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: enriched.then(|| Enrichment {
@@ -1608,6 +1985,7 @@ mod tests {
             branch: artifact.branch.to_string(),
             edge_version,
             concepts,
+            node_id: None,
         }
     }
 
@@ -2532,6 +2910,7 @@ mod tests {
                         mint_key: "not-a-uuid".into(),
                     },
                 }],
+                node_id: None,
             })
             .await
             .expect_err("a bound spawn must not submit concepts for a divergent artifact");
@@ -2621,6 +3000,7 @@ mod tests {
                     node_ids: vec![expressing_node.to_string()],
                     selection: SenseSelectionParam::Auto {},
                 }],
+                node_id: None,
             })
             .await
             .expect("submit_concepts");
@@ -2762,6 +3142,8 @@ mod tests {
                         veracity: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
+                        split_label: None,
+                        structural_only: false,
                     },
                     version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
                     enrichment: None,
@@ -2842,6 +3224,7 @@ mod tests {
                     node_ids: vec![expressing_node.to_string()],
                     selection: SenseSelectionParam::Auto {},
                 }],
+                node_id: None,
             })
             .await
             .expect("submit_concepts");
@@ -2957,6 +3340,7 @@ mod tests {
                 node_ids: vec![node_id.to_string()],
                 selection: SenseSelectionParam::Auto {},
             }],
+            node_id: None,
         };
 
         // band == ceiling → passes and mints.
@@ -3030,6 +3414,7 @@ mod tests {
                     node_ids: vec![node_id.to_string()],
                     selection: SenseSelectionParam::Auto {},
                 }],
+                node_id: None,
             })
             .await
             .expect("an unbound serve mints at any band");
@@ -3061,6 +3446,7 @@ mod tests {
                 node_ids: vec![node_id],
                 selection: SenseSelectionParam::Auto {},
             }],
+            node_id: None,
         };
 
         let first = server
@@ -3123,7 +3509,7 @@ mod tests {
             .settings
             .as_ref()
             .expect("settings wired")
-            .prompt_upsert(&group, &key.node_type, &key.action, &edited)
+            .prompt_upsert(&[], &group, &key.node_type, &key.action, &edited)
             .await
             .expect("replace the seeded body");
 
