@@ -52,7 +52,6 @@ import {
   type KanbanQuestion,
 } from "@/lib/hylla";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
-import { requestReveal } from "@/mobile/viewport";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { usePreferredSize } from "@/modules/workbench/usePreferredSize";
 import { Cancel01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
@@ -380,14 +379,6 @@ function AnswerForm({
     );
   }, []);
   useLayoutEffect(measure);
-  // The keyboard shortens the panel, which can unpin the box and drop it to
-  // its place below the question, off screen, with focus still in it. Nothing
-  // reports that move, so the box asks to be brought back into view.
-  useLayoutEffect(() => {
-    if (box.current !== null && document.activeElement === box.current) {
-      requestReveal();
-    }
-  }, [limits.pinned, limits.cap, height]);
   useEffect(() => {
     const scroller = form.current?.closest('[data-testid="kanban-card-body"]');
     const observer =
@@ -959,6 +950,9 @@ export function KanbanCardDetail({
             data-testid="kanban-card-detail"
             data-card-id={card.id}
             data-card-kind={board ? "board" : "step"}
+            // Gives way to the answer where the keyboard leaves too little
+            // room for both (`phoneInputs.css`).
+            data-card-panel=""
             // Only the body scrolls: with the keyboard up the panel is short,
             // and a scrolling header slides the title and Close under the
             // status bar, out of reach.
@@ -1005,7 +999,10 @@ export function KanbanCardDetail({
                     never under the pinned answer box, and taking no height
                     from the question. Only a board card is deleted; a run's
                     card is its run's projection. */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    data-card-head-extra=""
+                    className="flex flex-wrap items-center justify-between gap-2"
+                  >
                     <SheetDescription className="min-w-0 flex-1">
                       In {card.column}
                       {card.branch !== null && <> · branch {card.branch}</>}

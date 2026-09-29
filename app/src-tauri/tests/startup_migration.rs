@@ -5,11 +5,17 @@
 //! Unix only: the binary finds HOME through `dirs`, which reads `$HOME` there
 //! and the Windows known-folder API, which no variable redirects. On Windows
 //! these launches would read and edit the real user's files.
+//!
+//! The app runs its event loop here, so it starts in the background
+//! (`background::launch`), never exec'd from the test.
 #![cfg(unix)]
 
+mod background;
+
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+use background::Reaped;
 
 /// Legacy names an older build wrote; this file's only reason to hold them is
 /// to prove they are carried forward.
@@ -57,20 +63,21 @@ impl Launch {
         path
     }
 
-    fn spawn(&self) -> Child {
-        Command::new(env!("CARGO_BIN_EXE_hylla-app"))
-            .env("HOME", self.home.path())
-            .env_remove("XDG_DATA_HOME")
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("RUST_LOG")
-            .env("HYLLA_DATA_DIR", self.data_root.path())
-            .env("HYLLA_DESKTOP__REFUSAL_DIALOG", "record")
-            .env("HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD", &self.record_file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the built binary spawns")
+    fn spawn(&self) -> Reaped {
+        let path = |p: &Path| p.to_str().expect("a utf-8 temp dir").to_owned();
+        background::launch(
+            Path::new(env!("CARGO_BIN_EXE_hylla-app")),
+            &[
+                ("HOME", path(self.home.path())),
+                ("HYLLA_DATA_DIR", path(self.data_root.path())),
+                ("HYLLA_DESKTOP__REFUSAL_DIALOG", "record".to_owned()),
+                (
+                    "HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD",
+                    path(&self.record_file),
+                ),
+            ],
+            None,
+        )
     }
 }
 
@@ -84,26 +91,20 @@ fn app_data_under(home: &Path) -> PathBuf {
     base.join("app.hylla")
 }
 
-/// Polls until `done` holds or the child exits; returns whether it held. A
+/// Polls until `done` holds or the app exits; returns whether it held. A
 /// launch that never calls the migration waits out the deadline and fails.
-fn wait_for(child: &mut Child, done: impl Fn() -> bool) -> bool {
+fn wait_for(app: &mut Reaped, done: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline {
         if done() {
             return true;
         }
-        if child.try_wait().expect("the child is waitable").is_some() {
+        if !app.alive() {
             return done();
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     done()
-}
-
-fn stop(mut child: Child) {
-    // Tidy-up of a child the assertions are already about.
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 fn read(path: &Path) -> String {
@@ -116,15 +117,15 @@ fn a_forked_agent_hook_is_rewritten_when_the_app_starts() {
     let claude = launch.plant(".claude/settings.json", FORKED_CLAUDE);
     let codex = launch.plant(".codex/hooks.json", FORKED_CODEX);
 
-    let mut child = launch.spawn();
+    let mut app = launch.spawn();
     let rewritten = || {
         !read(&claude).contains(LEGACY_MARKER_NAME)
             && !read(&codex).contains(LEGACY_MARKER_NAME)
             && read(&claude).contains("notify;Hylla;finished")
             && read(&codex).contains("notify;Hylla;codex;finished")
     };
-    let seen = wait_for(&mut child, rewritten);
-    stop(child);
+    let seen = wait_for(&mut app, rewritten);
+    drop(app);
 
     let claude_text = read(&claude);
     let codex_text = read(&codex);
@@ -155,22 +156,28 @@ fn an_unreadable_forked_store_refuses_the_launch_and_says_what_to_do() {
     let forked = app_data.join(LEGACY_SETTINGS_FILE);
     std::fs::write(&forked, "{ not json").expect("a forked store");
 
-    let mut child = launch.spawn();
+    let mut app = launch.spawn();
     let deadline = Instant::now() + Duration::from_secs(90);
-    let mut status = None;
-    while status.is_none() && Instant::now() < deadline {
-        status = child.try_wait().expect("the child is waitable");
+    while app.alive() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
-    stop(child);
+    let exited = !app.alive();
+    // A background launch is launchd's child, so its exit code is not
+    // observable here: on macOS the verdict is that it ended ON ITS OWN and
+    // left the refusal in both places. Where it is this test's child, the
+    // code is asserted as well.
+    let code = app.exit_code();
+    drop(app);
 
     let refusal = read(&launch.data_root.path().join("startup-refusal.txt"));
     let shown = read(&launch.record_file);
-    assert_eq!(
-        status.map(|s| s.code()),
-        Some(Some(1)),
-        "refusal: {refusal}\ndialog: {shown}"
+    assert!(
+        exited,
+        "the refused launch was still running after 90s\nrefusal: {refusal}\ndialog: {shown}"
     );
+    if let Some(code) = code {
+        assert_eq!(code, Some(1), "refusal: {refusal}\ndialog: {shown}");
+    }
     for text in [&refusal, &shown] {
         assert!(text.contains(LEGACY_SETTINGS_FILE), "{text}");
         assert!(

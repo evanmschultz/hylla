@@ -80,6 +80,41 @@ describe("sheet on the phone build", () => {
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+
+  it("leaves a bottom sheet to its own dismissal", () => {
+    vi.stubEnv("MODE", "mobile");
+    const onOpenChange = panel("bottom", vi.fn(), { phoneShell: true });
+    swipe(4, 140);
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The swipe that leaves a bottom sheet open must not close what it covers:
+   * the reader would lose the screen they were on without seeing it go.
+   */
+  it("a swipe over a bottom sheet closes nothing under it either", () => {
+    vi.stubEnv("MODE", "mobile");
+    const card = vi.fn();
+    const settings = vi.fn();
+    render(
+      <>
+        <PhoneBackSwipe />
+        <Sheet open onOpenChange={card}>
+          <SheetContent side="right" aria-describedby={undefined}>
+            <SheetTitle>Card</SheetTitle>
+          </SheetContent>
+        </Sheet>
+        <Sheet open onOpenChange={settings}>
+          <SheetContent side="bottom" aria-describedby={undefined}>
+            <SheetTitle>Settings</SheetTitle>
+          </SheetContent>
+        </Sheet>
+      </>,
+    );
+    swipe(4, 140);
+    expect(settings).not.toHaveBeenCalled();
+    expect(card).not.toHaveBeenCalled();
+  });
 });
 
 describe("sheet on the desktop build", () => {

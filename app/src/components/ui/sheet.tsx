@@ -3,7 +3,7 @@ import { Dialog as SheetPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { CloseOnBack } from "@/components/ui/close-on-back";
+import { CloseOnBack, HoldOnBack } from "@/components/ui/close-on-back";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -73,7 +73,11 @@ function SheetContent({
         {...props}
       >
         {children}
-        <CloseOnBack as={SheetPrimitive.Close} />
+        {side === "bottom" ? (
+          <HoldOnBack />
+        ) : (
+          <CloseOnBack as={SheetPrimitive.Close} />
+        )}
         {showCloseButton && (
           <SheetPrimitive.Close data-slot="sheet-close" asChild>
             <Button

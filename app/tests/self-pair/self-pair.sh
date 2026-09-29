@@ -46,6 +46,7 @@ desktop_pid=""
 udid=""
 cleanup() {
   [[ -n "$desktop_pid" ]] && kill "$desktop_pid" 2>/dev/null || true
+  [[ -n "${bin:-}" ]] && rm -rf "$(dirname "$bin")/hylla-app.bg.app" || true
   if [[ -n "$udid" ]]; then
     xcrun simctl shutdown "$udid" 2>/dev/null || true
     xcrun simctl delete "$udid" 2>/dev/null || true
@@ -80,9 +81,17 @@ codesign --verify --strict "$app"
 wd_port=$(free_port)
 link_port=$(free_port)
 
-say "starting the desktop (webdriver $wd_port)"
-HYLLA_DATA_DIR="$data" TAURI_WEBDRIVER_PORT="$wd_port" "$bin" >"$work/desktop.log" 2>&1 &
-desktop_pid=$!
+# In the BACKGROUND: its window shows behind whatever the developer is using and
+# never takes his keyboard. focus.py wraps the binary in a bundle, launches it
+# with `open -g`, and fails if it takes the front anyway.
+say "starting the desktop in the background (webdriver $wd_port)"
+focus_rc=0
+launched=$(python3 -B "$repo/.claude/tools/focus.py" open-binary "$bin" \
+  --bundle-id "app.hylla.test.selfpair" --log "$work/desktop.log" \
+  --env "HYLLA_DATA_DIR=$data" --env "TAURI_WEBDRIVER_PORT=$wd_port" --seconds 5) || focus_rc=$?
+desktop_pid=${launched#pid }
+[[ "$desktop_pid" =~ ^[0-9]+$ ]] || desktop_pid=""
+(( focus_rc == 0 )) || { echo "self-pair: the desktop failed to launch or took focus" >&2; exit 1; }
 until curl -fsS -m 2 "http://127.0.0.1:$wd_port/status" >/dev/null 2>&1; do sleep 1; done
 
 session=$(curl -fsS -X POST "http://127.0.0.1:$wd_port/session" \

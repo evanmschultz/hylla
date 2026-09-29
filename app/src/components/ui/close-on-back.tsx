@@ -26,3 +26,14 @@ export function CloseOnBack({ as: Close }: { as: CloseControl }) {
     />
   );
 }
+
+/**
+ * Takes back while its overlay shows and does nothing with it. A bottom sheet
+ * is dismissed its own way, by its close or a tap outside; back from the left
+ * edge is not one of them, and it must not reach the screen under the sheet
+ * either, which the sheet hides.
+ */
+export function HoldOnBack() {
+  useBack(() => {});
+  return null;
+}

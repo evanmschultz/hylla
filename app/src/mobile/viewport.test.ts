@@ -1,22 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  requestReveal,
-  trackVisualViewport as startTracking,
-} from "./viewport";
-
-/** Trackers still running, stopped after each test even when it fails. */
-const running = new Set<() => void>();
-
-function trackVisualViewport(root: HTMLElement): () => void {
-  const stop = startTracking(root);
-  const once = () => {
-    running.delete(once);
-    stop();
-  };
-  running.add(once);
-  return once;
-}
+import { trackVisualViewport } from "./viewport";
 
 type Listener = () => void;
 
@@ -72,10 +56,6 @@ vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
 vi.stubGlobal("cancelAnimationFrame", () => {});
 
 afterEach(() => {
-  // A failed test leaves its tracker listening, which would move the next
-  // test's fields; stopping them all keeps one failure from hiding in many.
-  for (const stop of [...running]) stop();
-  document.body.replaceChildren();
   frames = [];
 });
 
@@ -177,7 +157,11 @@ describe("trackVisualViewport", () => {
  * A pane that scrolls, holding a field at `fieldTop` inside 1000px of content.
  * jsdom lays nothing out, so the boxes are drawn here from the scroll offset.
  */
-function pane(fieldTop: number, make: () => HTMLElement = () => textarea()) {
+function pane(
+  fieldTop: number,
+  make: () => HTMLElement = () => textarea(),
+  contentHeight = 1000,
+) {
   const scroller = document.createElement("div");
   scroller.style.overflowY = "auto";
   let scrollTop = 0;
@@ -188,7 +172,7 @@ function pane(fieldTop: number, make: () => HTMLElement = () => textarea()) {
     },
     configurable: true,
   });
-  Object.defineProperty(scroller, "scrollHeight", { value: 1000 });
+  Object.defineProperty(scroller, "scrollHeight", { value: contentHeight });
   Object.defineProperty(scroller, "clientHeight", { value: 874 });
   scroller.getBoundingClientRect = () => new DOMRect(0, 0, 390, 874);
   const field = make();
@@ -346,120 +330,483 @@ describe("the focused field and the keyboard", () => {
     stop();
     p.remove();
   });
+});
 
-  /**
-   * The answer box on a card unpins when the keyboard shortens its panel and
-   * drops to its place below the question, with focus still in it. No focus
-   * or keyboard event reports that move.
-   */
-  it("brings a field that moved under the keyboard back when asked", () => {
+/** The height of one line of text in the boxes drawn below. */
+const LINE = 24;
+
+/**
+ * jsdom lays out no text, so the caret's line is drawn here as a browser
+ * would place it: each newline before the caret starts a line `LINE` tall.
+ * The hidden copy the caret is read from ends in a marker span, and its
+ * offset is what a real layout reports.
+ */
+function layOutCaretLines(): () => void {
+  const proto = HTMLSpanElement.prototype;
+  const top = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "offsetTop",
+  );
+  const height = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "offsetHeight",
+  );
+  Object.defineProperty(proto, "offsetTop", {
+    configurable: true,
+    get(this: HTMLElement) {
+      const before = this.parentElement?.textContent ?? "";
+      return (before.split("\n").length - 1) * LINE;
+    },
+  });
+  Object.defineProperty(proto, "offsetHeight", {
+    configurable: true,
+    get: () => LINE,
+  });
+  return () => {
+    delete (proto as unknown as Record<string, unknown>).offsetTop;
+    delete (proto as unknown as Record<string, unknown>).offsetHeight;
+    if (top) Object.defineProperty(HTMLElement.prototype, "offsetTop", top);
+    if (height)
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
+  };
+}
+
+/**
+ * A text area at `fieldTop` in a scrolling pane that grows a line per line of
+ * text, as the board's answer box does. `pinned` draws it where
+ * `position: sticky` holds it: in place whatever the pane's scroll.
+ */
+function drawGrowingBox(fieldTop: number, pinned = false) {
+  const p = pane(fieldTop);
+  const box = p.field as HTMLTextAreaElement;
+  box.getBoundingClientRect = () => {
+    const lines = Math.max(4, box.value.split("\n").length);
+    const top = pinned ? fieldTop : fieldTop - p.scroller.scrollTop;
+    return new DOMRect(0, top, 390, lines * LINE);
+  };
+  return { ...p, box };
+}
+
+function type(box: HTMLTextAreaElement, text: string): void {
+  box.value += text;
+  box.setSelectionRange(box.value.length, box.value.length);
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** Where the caret's line is on screen, drawn the way `layOutCaretLines` lays it. */
+function caretLineBottom(box: HTMLTextAreaElement): number {
+  const upTo = box.value.slice(0, box.selectionEnd);
+  return box.getBoundingClientRect().top + upTo.split("\n").length * LINE;
+}
+
+describe("the line being typed and the keyboard", () => {
+  // Released after every test, passing or not: a tracker left listening
+  // scrolls the next test's pane and fails it for a reason not its own.
+  let undo: (() => void)[] = [];
+  let restore: () => void = () => {};
+  afterEach(() => {
+    for (const fn of undo.reverse()) fn();
+    undo = [];
+    restore();
+    restore = () => {};
+  });
+
+  function keyboardUp() {
     const fake = install(874);
     const stop = trackVisualViewport(document.createElement("div"));
-    let top = 300;
-    const p = pane(0);
-    p.field.getBoundingClientRect = () =>
-      new DOMRect(0, top - p.scroller.scrollTop, 390, 40);
-    p.field.focus();
+    undo.push(stop);
     fake.vv.height = 520;
     fake.fire("resize");
     runFrames();
     runFrames();
-    expect(p.scroller.scrollTop).toBe(0);
+    return stop;
+  }
 
-    top = 800;
-    requestReveal();
+  function growingBox(fieldTop: number, pinned = false) {
+    const p = drawGrowingBox(fieldTop, pinned);
+    undo.push(p.remove);
+    return p;
+  }
+
+  it("typing line after line keeps the newest line above the keyboard", () => {
+    restore = layOutCaretLines();
+    const stop = keyboardUp();
+    const p = growingBox(300);
+    p.box.focus();
     runFrames();
 
-    const box = p.field.getBoundingClientRect();
-    expect(box.bottom).toBeLessThanOrEqual(520);
-    expect(box.top).toBeGreaterThanOrEqual(0);
-    stop();
-    p.remove();
-  });
-
-  it("asking with the keyboard down, or no tracker, moves nothing", () => {
-    install(874);
-    const p = pane(800);
-    p.field.focus();
-    requestReveal();
-    expect(runFrames()).toBe(0);
-
-    const stop = trackVisualViewport(document.createElement("div"));
-    requestReveal();
-    runFrames();
-    expect(p.scroller.scrollTop).toBe(0);
-    stop();
-    p.remove();
-  });
-
-  /** Typing grows the box and wraps new lines onto its bottom edge. */
-  it("an edit that takes the field under the keyboard brings it back", () => {
-    const fake = install(874);
-    const stop = trackVisualViewport(document.createElement("div"));
-    let height = 40;
-    const p = pane(0);
-    p.field.getBoundingClientRect = () =>
-      new DOMRect(0, 420 - p.scroller.scrollTop, 390, height);
-    p.field.focus();
-    fake.vv.height = 520;
-    fake.fire("resize");
-    runFrames();
-    runFrames();
-    expect(p.scroller.scrollTop).toBe(0);
-
-    height = 160;
-    p.field.dispatchEvent(new Event("input", { bubbles: true }));
-    runFrames();
-
-    expect(p.field.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
-    stop();
-    p.remove();
-  });
-
-  /**
-   * A box taller than the space above the keyboard: its top in view would
-   * leave the line being typed, at its end, under the keyboard.
-   */
-  it("keeps the line being typed in view in a field taller than the space", () => {
-    const LINE = 20;
-    // jsdom lays nothing out; a text box's own height here is its line count.
-    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", {
-      configurable: true,
-      get(this: HTMLTextAreaElement) {
-        return this.value.split("\n").length * LINE;
-      },
-    });
-    try {
-      const fake = install(874);
-      const stop = trackVisualViewport(document.createElement("div"));
-      const p = pane(0);
-      const field = p.field as HTMLTextAreaElement;
-      field.style.lineHeight = `${LINE}px`;
-      field.value = Array.from({ length: 30 }, (_, i) => `line ${i}`).join(
-        "\n",
-      );
-      field.getBoundingClientRect = () =>
-        new DOMRect(0, 100 - p.scroller.scrollTop, 390, 30 * LINE);
-      field.focus();
-      field.setSelectionRange(field.value.length, field.value.length);
-
-      fake.vv.height = 520;
-      fake.fire("resize");
+    for (let i = 0; i < 12; i++) {
+      type(p.box, `line ${i}\n`);
       runFrames();
-      runFrames();
-
-      // The last line sits at 100 + 600 before any scroll.
-      const caretBottom = 100 + 30 * LINE - p.scroller.scrollTop;
-      expect(caretBottom).toBeLessThanOrEqual(520);
-      expect(caretBottom).toBeGreaterThan(0);
-      stop();
-      p.remove();
-    } finally {
-      // The override is an own property; removing it restores jsdom's getter.
-      Reflect.deleteProperty(HTMLTextAreaElement.prototype, "scrollHeight");
+      expect(caretLineBottom(p.box)).toBeLessThanOrEqual(520);
     }
+    type(p.box, "the last line");
+    runFrames();
+    expect(caretLineBottom(p.box)).toBeLessThanOrEqual(520);
+    // And the line before it, for context.
+    expect(caretLineBottom(p.box) - 2 * LINE).toBeGreaterThanOrEqual(0);
+    stop();
+    p.remove();
   });
 
+  it("a caret moved down a long answer brings its line up", () => {
+    restore = layOutCaretLines();
+    const stop = keyboardUp();
+    const p = growingBox(100);
+    // Taller than the space above the keyboard, so focus alone brings up
+    // only the line the caret starts on, the first.
+    p.box.value = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
+    p.box.setSelectionRange(0, 0);
+    p.box.focus();
+    runFrames();
+    expect(p.scroller.scrollTop).toBe(0);
+
+    p.box.setSelectionRange(p.box.value.length, p.box.value.length);
+    document.dispatchEvent(new Event("selectionchange"));
+    runFrames();
+
+    expect(caretLineBottom(p.box)).toBeLessThanOrEqual(520);
+    expect(caretLineBottom(p.box)).toBeGreaterThan(0);
+    stop();
+    p.remove();
+  });
+
+  it("a box taller than the space opens on the caret's line, not its top", () => {
+    restore = layOutCaretLines();
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    undo.push(stop);
+    const p = growingBox(100);
+    p.box.value = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
+    p.box.setSelectionRange(p.box.value.length, p.box.value.length);
+    p.box.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(caretLineBottom(p.box)).toBeLessThanOrEqual(520);
+    expect(caretLineBottom(p.box)).toBeGreaterThan(0);
+    stop();
+    p.remove();
+  });
+
+  it("typing where the line already shows moves nothing", () => {
+    restore = layOutCaretLines();
+    const stop = keyboardUp();
+    const p = growingBox(100);
+    p.box.focus();
+    runFrames();
+
+    type(p.box, "a short answer");
+    runFrames();
+
+    expect(p.scroller.scrollTop).toBe(0);
+    stop();
+    p.remove();
+  });
+
+  it("a pinned box is never scrolled under: what the reader reads stays put", () => {
+    restore = layOutCaretLines();
+    const stop = keyboardUp();
+    // Held at the keyboard's edge by `sticky`, so scrolling cannot move it.
+    const p = growingBox(430, true);
+    p.box.focus();
+    runFrames();
+
+    type(p.box, "one\ntwo\nthree\nfour\nfive");
+    runFrames();
+
+    expect(p.scroller.scrollTop).toBe(0);
+    stop();
+    p.remove();
+  });
+
+  it("a box that stops being pinned after the keyboard opens is brought back up", async () => {
+    restore = layOutCaretLines();
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    undo.push(stop);
+    // Pinned, the box sits at the pane's bottom edge whatever the scroll;
+    // unpinned, it falls back to its place after a long question.
+    const p = pane(700, () => {
+      const form = document.createElement("form");
+      form.className = "sticky";
+      form.append(document.createElement("textarea"));
+      return form;
+    });
+    undo.push(p.remove);
+    const form = p.field as HTMLFormElement;
+    const box = form.querySelector("textarea") as HTMLTextAreaElement;
+    box.getBoundingClientRect = () =>
+      form.className === "sticky"
+        ? new DOMRect(0, 400, 390, 4 * LINE)
+        : new DOMRect(0, 900 - p.scroller.scrollTop, 390, 4 * LINE);
+    box.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    expect(p.scroller.scrollTop).toBe(0);
+
+    // The panel re-measured with the keyboard up and unpinned the box.
+    form.className = "relative";
+    await Promise.resolve();
+    runFrames();
+
+    expect(caretLineBottom(box)).toBeLessThanOrEqual(520);
+    expect(box.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+  });
+
+  it("stops following typing once released", () => {
+    restore = layOutCaretLines();
+    const stop = keyboardUp();
+    const p = growingBox(300);
+    p.box.focus();
+    runFrames();
+    stop();
+
+    for (let i = 0; i < 12; i++) type(p.box, `line ${i}\n`);
+    runFrames();
+
+    expect(p.scroller.scrollTop).toBe(0);
+    p.remove();
+  });
+});
+
+/**
+ * A text box of fixed height, `rows` lines tall, whose text is longer than it
+ * and so scrolls inside itself, as the board's answer box does once its
+ * answer outgrows it. Its own scroll starts at the top, where a box left after
+ * its width changed can hold it: turned sideways and back, its text wraps anew
+ * and the scroll that showed the caret no longer does.
+ */
+function drawScrollingBox(
+  fieldTop: number,
+  rows: number,
+  lines: number,
+  contentHeight = 1000,
+) {
+  const p = pane(fieldTop, textarea, contentHeight);
+  const box = p.field as HTMLTextAreaElement;
+  let own = 0;
+  Object.defineProperty(box, "scrollTop", {
+    get: () => own,
+    set: (v: number) => {
+      own = Math.max(0, Math.min(v, lines * LINE - rows * LINE));
+    },
+    configurable: true,
+  });
+  Object.defineProperty(box, "scrollHeight", { get: () => lines * LINE });
+  Object.defineProperty(box, "clientHeight", { get: () => rows * LINE });
+  box.getBoundingClientRect = () =>
+    new DOMRect(0, fieldTop - p.scroller.scrollTop, 390, rows * LINE);
+  box.value = Array.from({ length: lines }, (_, i) => `line ${i}`).join("\n");
+  box.setSelectionRange(box.value.length, box.value.length);
+  return { ...p, box };
+}
+
+/**
+ * The caret's line, and the line above it, in viewport px, read from the
+ * box's own scroll as a browser draws it, with what of the box shows.
+ */
+function caretInBox(box: HTMLTextAreaElement) {
+  const upTo = box.value.slice(0, box.selectionEnd);
+  const lineTop = (upTo.split("\n").length - 1) * LINE;
+  const rect = box.getBoundingClientRect();
+  return {
+    top: rect.top + lineTop - LINE - box.scrollTop,
+    bottom: rect.top + lineTop + LINE - box.scrollTop,
+    boxTop: rect.top,
+    boxBottom: rect.top + box.clientHeight,
+  };
+}
+
+function expectCaretShown(box: HTMLTextAreaElement, band: number): void {
+  const at = caretInBox(box);
+  // Inside the box's own visible part...
+  expect(at.bottom).toBeLessThanOrEqual(at.boxBottom);
+  expect(at.top).toBeGreaterThanOrEqual(at.boxTop);
+  // ...and inside what the keyboard leaves of the screen.
+  expect(at.bottom).toBeLessThanOrEqual(band);
+  expect(at.top).toBeGreaterThanOrEqual(0);
+}
+
+describe("the caret inside a box that scrolls itself", () => {
+  let undo: (() => void)[] = [];
+  let restore: () => void = () => {};
+  afterEach(() => {
+    for (const fn of undo.reverse()) fn();
+    undo = [];
+    restore();
+    restore = () => {};
+  });
+
+  function tracked() {
+    const fake = install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    return fake;
+  }
+
+  function scrollingBox(
+    fieldTop: number,
+    rows: number,
+    lines: number,
+    contentHeight?: number,
+  ) {
+    const p = drawScrollingBox(fieldTop, rows, lines, contentHeight);
+    undo.push(p.remove);
+    return p;
+  }
+
+  it("the keyboard opening scrolls the box itself to the caret's line", () => {
+    restore = layOutCaretLines();
+    const fake = tracked();
+    const p = scrollingBox(100, 4, 30);
+    p.box.focus();
+    runFrames();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expectCaretShown(p.box, 520);
+  });
+
+  it("turning the phone with the keyboard up brings the caret's line back", () => {
+    restore = layOutCaretLines();
+    const fake = tracked();
+    const p = scrollingBox(100, 4, 30);
+    p.box.focus();
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    // Sideways: the text re-wraps and the box's own scroll is left behind.
+    p.box.scrollTop = 0;
+    fake.vv.height = 300;
+    fake.fire("resize");
+    window.dispatchEvent(new Event("orientationchange"));
+    runFrames();
+    runFrames();
+    expectCaretShown(p.box, 300);
+
+    // And back upright.
+    p.box.scrollTop = 0;
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    expectCaretShown(p.box, 520);
+  });
+
+  it("a turn that leaves the visual viewport's box as it was still brings it back", () => {
+    restore = layOutCaretLines();
+    const fake = tracked();
+    const p = scrollingBox(100, 4, 30);
+    p.box.focus();
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    p.box.scrollTop = 0;
+    window.dispatchEvent(new Event("resize"));
+    runFrames();
+    runFrames();
+    expectCaretShown(p.box, 520);
+  });
+
+  it("the keyboard put away with the box still focused keeps the caret's line", () => {
+    restore = layOutCaretLines();
+    const fake = tracked();
+    const p = scrollingBox(100, 4, 30);
+    p.box.focus();
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    p.box.scrollTop = 0;
+    fake.vv.height = 874;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    expectCaretShown(p.box, 874);
+  });
+
+  it("focusing the box again, caret at the end, shows the caret's line", () => {
+    restore = layOutCaretLines();
+    const fake = tracked();
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    const p = scrollingBox(100, 4, 30);
+
+    p.box.focus();
+    runFrames();
+    expectCaretShown(p.box, 520);
+  });
+
+  it("a caret already showing in the box moves nothing", () => {
+    restore = layOutCaretLines();
+    const fake = tracked();
+    const p = scrollingBox(100, 4, 30);
+    // The last four lines show: the caret's line and the one above it too.
+    p.box.scrollTop = 26 * LINE;
+    p.box.focus();
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(p.box.scrollTop).toBe(26 * LINE);
+    expect(p.scroller.scrollTop).toBe(0);
+  });
+
+  it("a box partly under the keyboard shows the caret's line in the part above it", () => {
+    restore = layOutCaretLines();
+    const fake = tracked();
+    // Its pane cannot scroll: nothing but the box's own scroll can move it.
+    // The caret sits mid-answer, as the box's own scroll cannot lift its
+    // last line above the box's bottom edge.
+    const p = scrollingBox(400, 8, 30, 874);
+    const mid = p.box.value.indexOf("line 21");
+    p.box.setSelectionRange(mid, mid);
+    p.box.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    const at = caretInBox(p.box);
+    expect(at.bottom).toBeLessThanOrEqual(520);
+    expect(at.top).toBeGreaterThanOrEqual(400);
+  });
+
+  it("stops following turns once released", () => {
+    restore = layOutCaretLines();
+    install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = scrollingBox(100, 4, 30);
+    p.box.focus();
+    runFrames();
+    stop();
+
+    p.box.scrollTop = 0;
+    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("orientationchange"));
+    runFrames();
+    expect(p.box.scrollTop).toBe(0);
+  });
+});
+
+describe("the focused field once released", () => {
   it("stops following focus once released", () => {
     const fake = install(874);
     const stop = trackVisualViewport(document.createElement("div"));
