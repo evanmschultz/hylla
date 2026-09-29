@@ -18,7 +18,9 @@ use libsql::{Row, Transaction, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
-use crate::retry::{begin_with_lock_retry, execute_with_lock_retry};
+use crate::retry::{
+    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
+};
 use crate::util::{self, Listing, list_drained};
 use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
@@ -548,10 +550,10 @@ impl SettingsDb {
     /// Contention past the budget or driver failures.
     pub async fn profile_delete(&self, name: &ProfileName) -> Result<bool, SettingsError> {
         let params = vec![Value::Text(name.as_str().to_owned())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM prompt_profiles WHERE name = ?1",
+                self.conn().query(
+                    "DELETE FROM prompt_profiles WHERE name = ?1 RETURNING name",
                     params.clone(),
                 )
             },

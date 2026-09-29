@@ -27,7 +27,7 @@ use serde_json::Value as Json;
 use time::OffsetDateTime;
 
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
     Conffile, ShippedDifference, canonical_hash, conffile_verdict, record_shipped, unreadable,
 };
@@ -268,10 +268,10 @@ impl SettingsDb {
     /// Driver failures.
     pub async fn composite_delete(&self, name: &str) -> Result<bool, SettingsError> {
         let params = vec![Value::Text(name.to_string())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM workflow_composites WHERE name = ?1",
+                self.conn().query(
+                    "DELETE FROM workflow_composites WHERE name = ?1 RETURNING name",
                     params.clone(),
                 )
             },

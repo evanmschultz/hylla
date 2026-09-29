@@ -16,7 +16,9 @@ use libsql::{Row, TransactionBehavior, Value};
 use time::OffsetDateTime;
 
 use crate::prompt_profile::{body_clashes, commit};
-use crate::retry::{begin_with_lock_retry, execute_with_lock_retry, query_cursor_with_lock_retry};
+use crate::retry::{
+    begin_with_lock_retry, count_returned_with_lock_retry, query_cursor_with_lock_retry,
+};
 use crate::util::{self, Listing, PREALLOC_CAP};
 use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
@@ -199,11 +201,12 @@ impl SettingsDb {
             Value::Text(node_type.to_string()),
             Value::Text(action.to_string()),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "DELETE FROM prompt_templates
-                     WHERE prompt_group = ?1 AND node_type = ?2 AND action = ?3",
+                     WHERE prompt_group = ?1 AND node_type = ?2 AND action = ?3
+                     RETURNING action",
                     params.clone(),
                 )
             },

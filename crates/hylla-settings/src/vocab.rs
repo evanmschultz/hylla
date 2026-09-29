@@ -13,7 +13,7 @@
 
 use libsql::{Row, Value};
 
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -84,10 +84,11 @@ impl SettingsDb {
             Value::Text(name.to_string()),
             Value::Integer(i64::from(needs_human)),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "UPDATE workflow_board_columns SET needs_human = ?2 WHERE name = ?1",
+                self.conn().query(
+                    "UPDATE workflow_board_columns SET needs_human = ?2 WHERE name = ?1
+                     RETURNING name",
                     params.clone(),
                 )
             },
@@ -138,10 +139,10 @@ impl SettingsDb {
     /// Driver failures.
     pub async fn vocab_event_retire(&self, name: &str) -> Result<bool, SettingsError> {
         let params = vec![Value::Text(name.to_string())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM workflow_event_names WHERE name = ?1",
+                self.conn().query(
+                    "DELETE FROM workflow_event_names WHERE name = ?1 RETURNING name",
                     params.clone(),
                 )
             },

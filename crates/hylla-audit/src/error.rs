@@ -216,6 +216,23 @@ impl BackendError {
     pub(crate) fn new(source: libsql::Error) -> Self {
         Self(source)
     }
+
+    /// SQLite's own `(primary, extended)` result code, when the driver
+    /// reported one.
+    ///
+    /// Test-only because no production path here branches on a code: the
+    /// crate's contention answer is SQLite's own busy wait, not a classifier.
+    /// Tests read it so a refusal is pinned to the constraint that caused it
+    /// without naming the driver's error type.
+    #[cfg(test)]
+    pub(crate) fn code(&self) -> Option<(i32, i32)> {
+        match &self.0 {
+            libsql::Error::SqliteFailure(extended, _) if *extended >= 0 => {
+                Some((extended & 0xff, *extended))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for BackendError {
