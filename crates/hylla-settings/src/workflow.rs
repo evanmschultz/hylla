@@ -15,7 +15,7 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
@@ -107,12 +107,13 @@ impl SettingsDb {
             Value::Text(def_text),
             Value::Text(now),
         ];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn().execute(
+                self.conn().query(
                     "INSERT INTO workflow_defs (id, name, schema_version, definition, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-                 ON CONFLICT(id) DO NOTHING",
+                 ON CONFLICT(id) DO NOTHING
+                 RETURNING id",
                     params.clone(),
                 )
             },
@@ -148,10 +149,12 @@ impl SettingsDb {
     /// Driver failures.
     pub async fn workflow_delete(&self, id: &str) -> Result<bool, SettingsError> {
         let params = vec![Value::Text(id.to_string())];
-        let affected = execute_with_lock_retry(
+        let affected = count_returned_with_lock_retry(
             || {
-                self.conn()
-                    .execute("DELETE FROM workflow_defs WHERE id = ?1", params.clone())
+                self.conn().query(
+                    "DELETE FROM workflow_defs WHERE id = ?1 RETURNING id",
+                    params.clone(),
+                )
             },
             |_| std::future::ready(()),
         )

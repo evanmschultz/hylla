@@ -166,7 +166,8 @@ fn canonical_confidence(confidence: f32) -> f32 {
 fn is_pk_unique_violation(err: &LibsqlError) -> bool {
     matches!(
         err,
-        LibsqlError::Backend(source) if matches!(source.sqlite_code(), Some(1555 | 2067))
+        LibsqlError::Backend(source)
+            if matches!(source.code().map(|code| code.extended), Some(1555 | 2067))
     )
 }
 
