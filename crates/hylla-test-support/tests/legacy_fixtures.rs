@@ -465,6 +465,11 @@ async fn write_settings(path: &Path) {
         .await
         .expect("artifact type seed");
     db.seed_default_unit_rules().await.expect("unit rule seed");
+    // A body is refused into a component that does not exist, and this writer
+    // passes no shipped layer, so the component must stand as a row.
+    db.group_create(&hylla_settings::DEFAULT_PROFILE)
+        .await
+        .expect("prompt group");
     db.prompt_upsert(
         &[],
         &hylla_settings::DEFAULT_PROFILE,
@@ -936,6 +941,40 @@ async fn regenerate_legacy_fixtures() {
         serde_json::to_string_pretty(&baseline).expect("json") + "\n",
     )
     .expect("write baseline");
+}
+
+/// The settings writer the regeneration uses runs against today's settings
+/// API. Regeneration is ignored and run by hand, so without this a change to
+/// that API breaks it unseen until the day the fixtures must be rebuilt.
+#[tokio::test]
+async fn the_fixture_settings_writer_runs_on_a_fresh_database() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("settings.db");
+    write_settings(&path).await;
+
+    let db = hylla_settings::SettingsDb::open(&Utf8PathBuf::from_path_buf(path).expect("utf8"))
+        .await
+        .expect("settings");
+    let group = db
+        .group_get(&hylla_settings::DEFAULT_PROFILE)
+        .await
+        .expect("the fixture's prompt group");
+    assert_eq!(group.name, *hylla_settings::DEFAULT_PROFILE);
+    let prompt = db
+        .prompt_get(
+            &hylla_settings::DEFAULT_PROFILE,
+            "code.Function",
+            "summarize",
+        )
+        .await
+        .expect("the fixture's prompt");
+    assert!(
+        prompt
+            .template
+            .contains("⟪HYLLA_DATA⟫{{content}}⟪/HYLLA_DATA⟫"),
+        "{}",
+        prompt.template
+    );
 }
 
 /// The committed baseline was recorded from real model vectors; a stand-in
