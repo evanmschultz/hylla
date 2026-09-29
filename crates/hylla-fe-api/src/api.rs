@@ -3866,7 +3866,7 @@ mod tests {
             .required_coordinates()
         {
             settings
-                .prompt_upsert(&full, &node_type, &action, "body")
+                .prompt_upsert(&[], &full, &node_type, &action, "body")
                 .await
                 .expect("seed body");
         }

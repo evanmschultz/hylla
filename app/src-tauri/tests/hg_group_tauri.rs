@@ -6,6 +6,39 @@ use hylla_app_lib::settings_groups::{
 };
 use hylla_settings::{Description, ProfileName, SettingsDb};
 
+/// A create reusing a shipped component's name is refused even while that
+/// component has no row, since a body write and ingest both find it existing.
+/// Nothing here seeds, so only the shipped layer the core passes can refuse it.
+#[tokio::test]
+async fn a_create_reusing_a_shipped_component_name_is_refused() {
+    let settings = SettingsDb::open_in_memory()
+        .await
+        .expect("open settings.db");
+    let shipped = hylla_workflow::shipped_prompt_components()
+        .expect("shipped")
+        .first()
+        .expect("the shipped set holds a component")
+        .name
+        .as_str()
+        .to_owned();
+
+    assert_eq!(
+        group_create_impl(&settings, &shipped, "My prompts.")
+            .await
+            .expect_err("a shipped component's name is taken"),
+        GroupCommandError::AlreadyExists { name: shipped }
+    );
+    assert!(
+        settings
+            .group_list(None)
+            .await
+            .expect("list")
+            .items
+            .is_empty(),
+        "a refused create wrote a row"
+    );
+}
+
 /// The complete group-command sequence uses one real settings database.  Its
 /// final listing is compared with an independently declared set, while the
 /// referenced-group branch proves deletion returns structured refusal data and
@@ -24,6 +57,7 @@ async fn group_cores_drive_one_real_database_and_refuse_orphaning() {
     }
     settings
         .prompt_upsert(
+            &[],
             &referenced,
             "code.function",
             "summarize",
@@ -43,6 +77,23 @@ async fn group_cores_drive_one_real_database_and_refuse_orphaning() {
             .description,
         Some(Description::parse("Core prompts.").expect("description")),
         "the create must store the description it was given"
+    );
+    assert_eq!(
+        group_create_impl(&settings, "created-through-core", "Someone else's text.")
+            .await
+            .expect_err("a taken name must refuse"),
+        GroupCommandError::AlreadyExists {
+            name: "created-through-core".to_owned(),
+        }
+    );
+    assert_eq!(
+        settings
+            .group_get(&ProfileName::parse("created-through-core").expect("name"))
+            .await
+            .expect("still there")
+            .description,
+        Some(Description::parse("Core prompts.").expect("description")),
+        "a refused create must keep the stored description"
     );
 
     let persisted_fetched = settings
@@ -121,6 +172,7 @@ async fn a_component_named_by_a_profile_refuses_deletion_by_name() {
     for profile in ["zeta-books", "alpha-books"] {
         settings
             .profile_create(
+                &[],
                 &ProfileName::parse(profile).expect("name"),
                 &describe(profile),
                 std::slice::from_ref(&component),
@@ -144,6 +196,7 @@ async fn a_component_named_by_a_profile_refuses_deletion_by_name() {
     for profile in ["zeta-books", "alpha-books"] {
         settings
             .profile_update(
+                &[],
                 &ProfileName::parse(profile).expect("name"),
                 &describe(profile),
                 std::slice::from_ref(&other),

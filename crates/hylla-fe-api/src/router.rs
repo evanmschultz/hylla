@@ -26,10 +26,10 @@ use hylla_config::{AlgoModelSetting, ProviderSetting};
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
-    AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
-    NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
-    TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
-    provider_setting_key, strip_model_setting_prefix, strip_provider_setting_prefix,
+    AgentRouteRow, ApiAuthMode, EventRow, GranularityError, HarnessProfile, NodeTypeGranularity,
+    OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError, TrustDecision, TrustKind,
+    WorkbenchError, WorkbenchLayout, model_setting_key, provider_setting_key,
+    strip_model_setting_prefix, strip_provider_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::WorkGraph;
@@ -215,6 +215,7 @@ pub fn router(state: RouterState) -> Router {
             get(prompt_list).post(prompt_upsert).delete(prompt_delete),
         )
         .route("/prompt_template", get(prompt_get))
+        .route("/prompt_group", post(prompt_group_create))
         .route("/granularity", get(granularity_get).post(granularity_set))
         .route(
             "/model_settings",
@@ -684,6 +685,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidLagomAsset { .. }
                     | SettingsError::UnknownLagomAsset { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
+                    // A body written into a component nobody created: the
+                    // component the request names is absent.
+                    | SettingsError::UnknownPromptGroup { .. }
                     | SettingsError::LspNotRegistered { .. }
                     | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
@@ -1249,15 +1253,11 @@ impl From<PromptTemplate> for PromptRow {
 
 /// Wire group → the key a single-row repo call uses.
 ///
-/// Absent = [`DEFAULT_PROFILE`], which is what "the caller named no group"
-/// means, exactly as an absent temporal pin means HEAD. A PRESENT but unusable
-/// name is a loud 400: coercing it to the default would silently serve another
-/// group's bodies, which the registry exists to prevent.
-fn wire_group(raw: Option<&str>) -> Result<ProfileName, SettingsHttpError> {
-    match raw {
-        Some(s) => ProfileName::parse(s).map_err(|e| SettingsHttpError::Bad(e.to_string())),
-        None => Ok(DEFAULT_PROFILE.clone()),
-    }
+/// Every keyed route REQUIRES the group: no component is picked for a caller
+/// who named none. An unusable name is a loud 400: coercing it to another
+/// group would silently serve that group's bodies.
+fn wire_group(raw: &str) -> Result<ProfileName, SettingsHttpError> {
+    ProfileName::parse(raw).map_err(|e| SettingsHttpError::Bad(e.to_string()))
 }
 
 /// `?prompt_group=` for `GET /prompt`.
@@ -1286,13 +1286,12 @@ async fn prompt_list(
 /// `?prompt_group=&node_type=&action=` for `GET /prompt_template`.
 #[derive(Deserialize)]
 struct PromptGetParams {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
 }
 
-/// `GET /prompt_template?[prompt_group=&]node_type=&action=`: ONE template.
+/// `GET /prompt_template?prompt_group=&node_type=&action=`: ONE template.
 ///
 /// Distinct from the `/prompt` list because a miss must be ANSWERABLE. An empty
 /// list is a successful response, so a list surface cannot tell a client that
@@ -1304,7 +1303,7 @@ async fn prompt_get(
     State(state): State<RouterState>,
     Query(q): Query<PromptGetParams>,
 ) -> Result<Json<PromptRow>, SettingsHttpError> {
-    let group = wire_group(q.prompt_group.as_deref())?;
+    let group = wire_group(&q.prompt_group)?;
     let found = state
         .settings
         .prompt_get(&group, &q.node_type, &q.action)
@@ -1312,26 +1311,27 @@ async fn prompt_get(
     Ok(Json(PromptRow::from(found)))
 }
 
-/// `{ "prompt_group"?, "node_type", "action", "template" }` for `POST /prompt`.
+/// `{ "prompt_group", "node_type", "action", "template" }` for `POST /prompt`.
 #[derive(Deserialize)]
 struct PromptUpsertReq {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
     template: String,
 }
 
-/// `POST /prompt`: upserts a `(prompt_group, node_type, action)` template.
+/// `POST /prompt`: upserts a `(prompt_group, node_type, action)` template,
+/// judged against the shipped prompt layer ingest resolves beneath the rows.
 async fn prompt_upsert(
     State(state): State<RouterState>,
     WireJson(req): WireJson<PromptUpsertReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let group = wire_group(req.prompt_group.as_deref())?;
+    let group = wire_group(&req.prompt_group)?;
+    let shipped = hylla_workflow::shipped_prompt_components()?;
     let _write = state.settings_write.lock().await;
     state
         .settings
-        .prompt_upsert(&group, &req.node_type, &req.action, &req.template)
+        .prompt_upsert(shipped, &group, &req.node_type, &req.action, &req.template)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1339,19 +1339,18 @@ async fn prompt_upsert(
 /// `?prompt_group=&node_type=&action=` for `DELETE /prompt`.
 #[derive(Deserialize)]
 struct PromptKeyParam {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
 }
 
-/// `DELETE /prompt?[prompt_group=&]node_type=&action=`: 204 if removed, 404 if
+/// `DELETE /prompt?prompt_group=&node_type=&action=`: 204 if removed, 404 if
 /// absent. Scoped to the group, so a delete can never reach a sibling's body.
 async fn prompt_delete(
     State(state): State<RouterState>,
     Query(q): Query<PromptKeyParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let group = wire_group(q.prompt_group.as_deref())?;
+    let group = wire_group(&q.prompt_group)?;
     let _write = state.settings_write.lock().await;
     if state
         .settings
@@ -1366,6 +1365,41 @@ async fn prompt_delete(
             q.node_type,
             q.action
         )))
+    }
+}
+
+/// `{ "name", "description" }` for `POST /prompt_group`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptGroupCreateReq {
+    name: String,
+    description: String,
+}
+
+/// `POST /prompt_group`: creates one described prompt component — the same
+/// write the desktop's `hylla_group_create` makes. 204 once created; 400 for an
+/// unusable name or a blank description; 409 when the name is taken — by a row
+/// or by a shipped component standing beneath the rows — which is refused
+/// rather than merged (DL-383 item 2).
+async fn prompt_group_create(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<PromptGroupCreateReq>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let name = wire_group(&req.name)?;
+    let description = hylla_settings::Description::parse(&req.description)
+        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
+    let shipped = hylla_workflow::shipped_prompt_components()?;
+    let _write = state.settings_write.lock().await;
+    match state
+        .settings
+        .group_create_described(shipped, &name, &description)
+        .await
+    {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(e @ hylla_settings::GroupCreateError::AlreadyExists { .. }) => {
+            Err(SettingsHttpError::Conflict(e.to_string()))
+        }
+        Err(hylla_settings::GroupCreateError::Settings(e)) => Err(e.into()),
     }
 }
 
@@ -1421,27 +1455,25 @@ impl From<GranularityError> for SettingsHttpError {
 /// `?prompt_group=&node_type=` for `GET /granularity`.
 #[derive(Deserialize)]
 struct GranularityGetParams {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
 }
 
-/// `GET /granularity?[prompt_group=&]node_type=`: the granularity declared for
+/// `GET /granularity?prompt_group=&node_type=`: the granularity declared for
 /// ONE `(group, node type)`, or a 404 when the user declared none.
 async fn granularity_get(
     State(state): State<RouterState>,
     Query(q): Query<GranularityGetParams>,
 ) -> Result<Json<GranularityRow>, SettingsHttpError> {
-    let group = wire_group(q.prompt_group.as_deref())?;
+    let group = wire_group(&q.prompt_group)?;
     let found = state.settings.granularity_get(&group, &q.node_type).await?;
     Ok(Json(GranularityRow::from(found)))
 }
 
-/// `{ "prompt_group"?, "node_type", "granularity" }` for `POST /granularity`.
+/// `{ "prompt_group", "node_type", "granularity" }` for `POST /granularity`.
 #[derive(Deserialize)]
 struct GranularitySetReq {
-    #[serde(default)]
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     granularity: String,
 }
@@ -1454,7 +1486,7 @@ async fn granularity_set(
     State(state): State<RouterState>,
     WireJson(req): WireJson<GranularitySetReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
-    let group = wire_group(req.prompt_group.as_deref())?;
+    let group = wire_group(&req.prompt_group)?;
     let _write = state.settings_write.lock().await;
     state
         .settings
@@ -2162,6 +2194,96 @@ mod tests {
         assert_eq!(body, serde_json::Value::Null);
     }
 
+    /// Both prompt writes are judged against the shipped layer beneath the
+    /// rows, as ingest resolves it. Nothing here seeds prompts, so a shipped
+    /// component has no row and only the layer makes it exist: a body written
+    /// into it lands, and a create reusing its name is a 409 naming it. A route
+    /// judging the rows alone answers 404 to the body and 204 to the create.
+    /// The devserver seeds at start, so its socket tests cannot see this.
+    #[tokio::test]
+    async fn prompt_writes_see_a_shipped_component_beneath_the_rows() {
+        let component = hylla_workflow::shipped_prompt_components()
+            .expect("shipped prompt set")
+            .first()
+            .expect("the shipped set holds a component")
+            .name
+            .as_str()
+            .to_owned();
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let post = |uri: &str, body: serde_json::Value| {
+            let request = axum::http::Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            oneshot(app.clone(), request)
+        };
+        let text = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        };
+        assert!(
+            settings
+                .group_list(None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "the shipped component must have no row, or the rows alone decide"
+        );
+
+        let (status, body) = text(
+            post(
+                "/prompt",
+                serde_json::json!({
+                    "prompt_group": component, "node_type": "code.fn",
+                    "action": "summarize", "template": "summarize it.",
+                }),
+            )
+            .await
+            .expect("infallible"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "body into {component}: {body}"
+        );
+
+        let (status, body) = text(
+            post(
+                "/prompt_group",
+                serde_json::json!({"name": component, "description": "mine"}),
+            )
+            .await
+            .expect("infallible"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "create of {component}: {body}"
+        );
+        assert!(
+            body.contains(&component),
+            "the refusal must name it: {body}"
+        );
+    }
+
     /// `POST /card_answer` on a host with no runner is a typed 501 naming why, never a 200 for an
     /// answer nothing would act on.
     #[tokio::test]
@@ -2520,7 +2642,7 @@ mod tests {
         );
         assert_eq!(
             status(SettingsHttpError::Settings(SettingsError::PromptNotFound {
-                prompt_group: DEFAULT_PROFILE.clone(),
+                prompt_group: ProfileName::parse("any").expect("name"),
                 node_type: "n".into(),
                 action: "a".into(),
             })),

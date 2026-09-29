@@ -282,15 +282,11 @@ pub async fn hylla_harness_delete(
 
 /// Wire group → the key a single-row repo call uses.
 ///
-/// Absent = the reserved default, which is what "the caller named no group"
-/// means. A PRESENT but unusable name is a loud error: coercing it to the
-/// default would silently serve another group's bodies, which the registry
-/// exists to prevent.
-fn wire_group(raw: Option<&str>) -> Result<hylla_settings::ProfileName, String> {
-    match raw {
-        Some(s) => hylla_settings::ProfileName::parse(s).map_err(|e| e.to_string()),
-        None => Ok(hylla_settings::DEFAULT_PROFILE.clone()),
-    }
+/// Every keyed command REQUIRES the group: no component is picked for a caller
+/// who named none. An unusable name is a loud error: coercing it to another
+/// group would silently serve that group's bodies.
+fn wire_group(raw: &str) -> Result<hylla_settings::ProfileName, String> {
+    hylla_settings::ProfileName::parse(raw).map_err(|e| e.to_string())
 }
 
 /// Off-Tauri core of [`hylla_prompt_list`]: one group's templates, or — with
@@ -321,7 +317,8 @@ pub async fn hylla_prompt_list(
     prompt_list_impl(state.settings(), group.as_ref()).await
 }
 
-/// Off-Tauri core of [`hylla_prompt_upsert`].
+/// Off-Tauri core of [`hylla_prompt_upsert`], judged against the shipped
+/// prompt layer ingest resolves beneath the rows.
 async fn prompt_upsert_impl(
     settings: &SettingsDb,
     group: &hylla_settings::ProfileName,
@@ -329,8 +326,9 @@ async fn prompt_upsert_impl(
     action: &str,
     template: &str,
 ) -> Result<(), String> {
+    let shipped = hylla_workflow::shipped_prompt_components().map_err(|e| e.to_string())?;
     settings
-        .prompt_upsert(group, node_type, action, template)
+        .prompt_upsert(shipped, group, node_type, action, template)
         .await
         .map_err(|e| e.to_string())
 }
@@ -340,12 +338,12 @@ async fn prompt_upsert_impl(
 #[tauri::command]
 pub async fn hylla_prompt_upsert(
     state: State<'_, HyllaState>,
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
     template: String,
 ) -> Result<(), String> {
-    let group = wire_group(prompt_group.as_deref())?;
+    let group = wire_group(&prompt_group)?;
     prompt_upsert_impl(state.settings(), &group, &node_type, &action, &template).await
 }
 
@@ -370,11 +368,11 @@ async fn prompt_get_impl(
 #[tauri::command]
 pub async fn hylla_prompt_get(
     state: State<'_, HyllaState>,
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
 ) -> Result<PromptTemplateWire, String> {
-    let group = wire_group(prompt_group.as_deref())?;
+    let group = wire_group(&prompt_group)?;
     prompt_get_impl(state.settings(), &group, &node_type, &action).await
 }
 
@@ -396,11 +394,11 @@ async fn prompt_delete_impl(
 #[tauri::command]
 pub async fn hylla_prompt_delete(
     state: State<'_, HyllaState>,
-    prompt_group: Option<String>,
+    prompt_group: String,
     node_type: String,
     action: String,
 ) -> Result<bool, String> {
-    let group = wire_group(prompt_group.as_deref())?;
+    let group = wire_group(&prompt_group)?;
     prompt_delete_impl(state.settings(), &group, &node_type, &action).await
 }
 
@@ -1464,8 +1462,14 @@ mod tests {
     #[tokio::test]
     async fn prompt_crud_roundtrip_and_miss_fails_loud() {
         let db = db().await;
-        let default = wire_group(None).expect("reserved default");
-        let math = wire_group(Some("math-books")).expect("user group");
+        // `default` is the shipped component, standing beneath the rows with
+        // none of its own here; `math-books` is the user's, created first.
+        let default = wire_group("default").expect("shipped component");
+        let math = wire_group("math-books").expect("user group");
+        prompt_upsert_impl(&db, &math, "function", "summarize", "M0")
+            .await
+            .expect_err("a body for a component that does not exist is refused");
+        db.group_create(&math).await.expect("create the user group");
 
         prompt_upsert_impl(&db, &default, "function", "summarize", "T1")
             .await
