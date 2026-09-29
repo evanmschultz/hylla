@@ -271,7 +271,10 @@ async fn a_container_whose_grounding_changed_is_offered_again() {
     assert_eq!(frontier.ready, vec![id(&a, "pkg"), id(&a, "pkg/f.rs")]);
     assert_eq!(frontier.done, 0);
     assert_eq!(frontier.changed, 1);
-    assert_eq!(frontier.pairs_cut, 0, "a stale extract's cut no longer counts");
+    assert_eq!(
+        frontier.pairs_cut, 0,
+        "a stale extract's cut no longer counts"
+    );
 
     assert!(
         mark(&store, &a, "pkg/f.rs", 0).await.expect("re-extract"),

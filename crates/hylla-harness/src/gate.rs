@@ -2701,9 +2701,15 @@ mod tests {
         };
         let c = compile_authority_overlay(&scope, &route_base(), &route_upstream()).unwrap();
         let args = &c.overlay.tools["hylla_submit_concept_verdict"].args;
-        assert_eq!(args["spawn_agent_type"], ArgPolicy::Pin(json!("concept-judge")));
+        assert_eq!(
+            args["spawn_agent_type"],
+            ArgPolicy::Pin(json!("concept-judge"))
+        );
         assert_eq!(args["spawn_model"], ArgPolicy::Pin(json!("sonnet")));
-        assert!(!args.contains_key("confidence"), "only scope args are pinned");
+        assert!(
+            !args.contains_key("confidence"),
+            "only scope args are pinned"
+        );
 
         let (_tmp, run) = seeded().await;
         let gate = mint_and_seed(

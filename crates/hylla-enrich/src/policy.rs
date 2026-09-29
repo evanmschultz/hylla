@@ -322,7 +322,9 @@ impl EligibilityPolicy for DeclaredEligibilityPolicy {
         // (a section, a page, a chunk, a record); only a parser kind can be
         // declared a container.
         match kind.strip_prefix(PARSER_KIND_PREFIX) {
-            Some(parser_kind) => Ok(self.declared_class(node, parser_kind)? == UnitClass::Container),
+            Some(parser_kind) => {
+                Ok(self.declared_class(node, parser_kind)? == UnitClass::Container)
+            }
             None => Ok(false),
         }
     }

@@ -59,8 +59,8 @@ struct ResolvedConcept<'a> {
     concept: &'a LinkConcept,
 }
 
-pub use crate::handlers::verdict::{ANALOGOUS_TO, ANALOGOUS_TO_CANDIDATE};
 use crate::handlers::verdict::ANALOGY_VERSION;
+pub use crate::handlers::verdict::{ANALOGOUS_TO, ANALOGOUS_TO_CANDIDATE};
 
 /// Counts describing what [`link_corpus`] did.
 ///

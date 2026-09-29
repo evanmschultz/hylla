@@ -759,7 +759,13 @@ impl Embedder for Ragged {
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
         Ok(inputs
             .iter()
-            .map(|s| if *s == SEARCH { vec![1.0, 0.0] } else { vec![1.0, 0.0, 0.0] })
+            .map(|s| {
+                if *s == SEARCH {
+                    vec![1.0, 0.0]
+                } else {
+                    vec![1.0, 0.0, 0.0]
+                }
+            })
             .collect())
     }
 

@@ -62,9 +62,8 @@ use crate::adapters::{AdapterError, HarnessKind, SeedFile, adapter_for};
 use crate::deny::BuiltinDenySet;
 use crate::gate::{
     CardScope, GateError, NodeScope, Policy, RouteScope, SnapshotPin, SpawnScope, ToolDef,
-    UpstreamCommand,
-    compile_authority_overlay, load_mint, materialize_authority_upstream, mint_and_seed,
-    verify_authority_pins, verify_upstream_authority,
+    UpstreamCommand, compile_authority_overlay, load_mint, materialize_authority_upstream,
+    mint_and_seed, verify_authority_pins, verify_upstream_authority,
 };
 use crate::lagom_gate::GateProgram;
 use crate::outcome::{OutcomeStatus, RunOutcome};
