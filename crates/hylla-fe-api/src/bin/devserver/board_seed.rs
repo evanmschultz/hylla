@@ -5,13 +5,16 @@
 //! Test-only by construction: the questions stand in for what an agent would
 //! ask, which is why the file carries an `honesty` field read back into the log.
 //! A follow-up is a question with a `caused_by` edge to the question it replies
-//! to, declared by that question's key.
+//! to, declared by that question's key. A card's `attachments` are files it
+//! links to, by path relative to the seed file, recorded as the card tools
+//! record them: by reference, never copied.
 
 use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
 use hylla_fe_api::{
-    Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind,
+    AttachPolicy, AttachmentFile, Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind,
+    WorkGraph, WorkNodeKind, probe_all,
 };
 use hylla_model::NodeId;
 use hylla_settings::SettingsDb;
@@ -36,6 +39,9 @@ struct CardDecl {
     column: String,
     body: String,
     questions: Vec<QuestionDecl>,
+    /// Files the card links to, relative to the seed file's own directory.
+    #[serde(default)]
+    attachments: Vec<Utf8PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,6 +100,7 @@ pub(crate) async fn seed_board(
     let decl: BoardSeedDecl = serde_json::from_slice(&bytes)
         .map_err(|e| format!("--seed-board cannot decode {path}: {e}"))?;
     check_follow_ups(&decl)?;
+    let files = probe_attachments(&decl, settings, path).await?;
     let columns = DeclaredColumns::new(
         settings
             .vocab_column_list(None)
@@ -104,7 +111,7 @@ pub(crate) async fn seed_board(
     )?;
     let author = Author::new(decl.author)?;
 
-    for card in decl.cards {
+    for (card, files) in decl.cards.into_iter().zip(files) {
         let made = work
             .create_card(
                 NewCard {
@@ -136,10 +143,57 @@ pub(crate) async fn seed_board(
                 .await?;
             asked.insert(question.key, node.id);
         }
-        tracing::info!(card = %made.id, questions = asked.len(), "seeded board card");
+        let linked = files.len();
+        for file in files {
+            work.attach(&made.id, author.clone(), file).await?;
+        }
+        tracing::info!(
+            card = %made.id,
+            questions = asked.len(),
+            attachments = linked,
+            "seeded board card"
+        );
     }
     tracing::info!(honesty = %decl.honesty, "board seed landed");
     Ok(())
+}
+
+/// Every card's files, probed against the declared size limit before any
+/// write, in card order, so a missing file refuses the seed with nothing
+/// written. No attachments needs no limit.
+async fn probe_attachments(
+    decl: &BoardSeedDecl,
+    settings: &SettingsDb,
+    seed: &Utf8PathBuf,
+) -> Result<Vec<Vec<AttachmentFile>>, BoxError> {
+    if decl.cards.iter().all(|c| c.attachments.is_empty()) {
+        return Ok(decl.cards.iter().map(|_| Vec::new()).collect());
+    }
+    let limits = settings
+        .attachment_limits()
+        .await?
+        .ok_or("--seed-board declares attachments, but no attachment size limit is declared")?;
+    // Absolute, since an attachment is recorded by the path it was probed at,
+    // and the seed is often named relative to where the server started.
+    let seed = seed
+        .canonicalize_utf8()
+        .map_err(|e| format!("--seed-board cannot resolve {seed}: {e}"))?;
+    let base = seed
+        .parent()
+        .ok_or_else(|| format!("--seed-board {seed} has no parent directory"))?;
+    let mut out = Vec::with_capacity(decl.cards.len());
+    for card in &decl.cards {
+        let paths = card
+            .attachments
+            .iter()
+            .map(|p| base.join(p).into_std_path_buf())
+            .collect();
+        let files = probe_all(paths, AttachPolicy::new(limits.max_bytes))
+            .await
+            .map_err(|e| format!("--seed-board card {:?}: {e}", card.key))?;
+        out.push(files);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -168,20 +222,26 @@ mod tests {
 
     /// The committed fixture seeds, per viewport, a board card with a follow-up
     /// the board reads back linked to its original, a card holding one long
-    /// question, and a card to delete with no thread.
+    /// question, a card to delete with no thread, and a card linking to files.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
-        let fixture = Utf8PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/e2e-seed-board.json"
-        ));
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        // Relative, as the e2e tier names it: the test runs in the crate dir.
+        assert_eq!(
+            std::env::current_dir().expect("cwd"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        );
+        let fixture = Utf8PathBuf::from("../../fixtures/e2e-seed-board.json");
         seed_board(&work, &settings, &fixture).await.expect("seed");
 
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 9, "{:?}", board.free_cards);
+        assert_eq!(board.free_cards.len(), 12, "{:?}", board.free_cards);
         let with_prefix = |prefix: &str| -> Vec<_> {
             board
                 .free_cards
@@ -189,12 +249,30 @@ mod tests {
                 .filter(|c| c.id.contains(prefix))
                 .collect()
         };
-        let (long, delete, linked) = (
+        let (long, delete, linked, files) = (
             with_prefix("/e2e-long-"),
             with_prefix("/e2e-delete-"),
             with_prefix("/e2e-board-"),
+            with_prefix("/e2e-attach-"),
         );
-        assert_eq!((long.len(), delete.len(), linked.len()), (3, 3, 3));
+        assert_eq!(
+            (long.len(), delete.len(), linked.len(), files.len()),
+            (3, 3, 3, 3)
+        );
+        for card in files {
+            // The board lists attachments by id, which is minted, not by file.
+            let mut kinds: Vec<_> = card
+                .attachments
+                .iter()
+                .map(|a| (a.file_name.as_str(), a.media_type.as_str()))
+                .collect();
+            kinds.sort_unstable();
+            assert_eq!(
+                kinds,
+                [("128x128.png", "image/png"), ("README.md", "text/markdown")],
+                "{card:?}"
+            );
+        }
         for card in long {
             let [only] = card.questions.as_slice() else {
                 panic!("one question per long card: {:?}", card.questions);
@@ -227,6 +305,37 @@ mod tests {
             .await
             .expect_err("dangling follow-up refused");
         assert!(err.to_string().contains("\"q1\""), "{err}");
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
+            .await
+            .expect("board");
+        assert!(board.free_cards.is_empty(), "a refused seed writes nothing");
+    }
+
+    /// A missing file refuses the whole seed before any card lands, as does an
+    /// attachment with no declared size limit to check it against.
+    #[tokio::test]
+    async fn a_missing_attachment_or_limit_refuses_with_nothing_written() {
+        let (work, settings) = stores().await;
+        let decl = r#"{"author": "seed", "honesty": "test", "cards": [
+            {"key": "a", "title": "A", "column": "backlog", "body": "", "questions": []},
+            {"key": "b", "title": "B", "column": "backlog", "body": "", "questions": [],
+             "attachments": ["gone.png"]}
+        ]}"#;
+        let path = write_decl(decl);
+
+        let err = seed_board(&work, &settings, &path)
+            .await
+            .expect_err("no limit declared");
+        assert!(err.to_string().contains("size limit"), "{err}");
+
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        let err = seed_board(&work, &settings, &path)
+            .await
+            .expect_err("missing file refused");
+        assert!(err.to_string().contains("gone.png"), "{err}");
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
             .await
             .expect("board");

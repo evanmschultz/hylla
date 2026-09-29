@@ -5,8 +5,12 @@
 //! query cannot return a work node because the corpus connection never sees
 //! this file. That is the whole separation; there is no filter to forget.
 
+mod attachment;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -46,10 +50,12 @@ pub enum WorkNodeKind {
     Outcome,
     /// A line of development a card's work happens on.
     Branch,
+    /// A reference to a file on this machine, never a copy of it.
+    Attachment,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -57,6 +63,7 @@ impl WorkNodeKind {
         Self::Answer,
         Self::Outcome,
         Self::Branch,
+        Self::Attachment,
     ];
 
     /// Storage `kind` token.
@@ -70,6 +77,7 @@ impl WorkNodeKind {
             Self::Answer => "work.answer",
             Self::Outcome => "work.outcome",
             Self::Branch => "work.branch",
+            Self::Attachment => "work.attachment",
         }
     }
 
@@ -101,10 +109,12 @@ pub enum WorkEdgeKind {
     RefersTo,
     /// card -> card: the card this one's work belongs to.
     ChildOf,
+    /// attachment -> card | comment | question | answer | outcome.
+    AttachedTo,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
@@ -112,6 +122,7 @@ impl WorkEdgeKind {
         Self::OnBranch,
         Self::RefersTo,
         Self::ChildOf,
+        Self::AttachedTo,
     ];
 
     /// Storage `relation_kind` token.
@@ -125,6 +136,7 @@ impl WorkEdgeKind {
             Self::OnBranch => "on_branch",
             Self::RefersTo => "refers_to",
             Self::ChildOf => "child_of",
+            Self::AttachedTo => "attached_to",
         }
     }
 
@@ -142,6 +154,13 @@ impl WorkEdgeKind {
             Self::CausedBy | Self::RefersTo => true,
             Self::OnBranch => from == K::Card && to == K::Branch,
             Self::ChildOf => from == K::Card && to == K::Card,
+            Self::AttachedTo => {
+                from == K::Attachment
+                    && matches!(
+                        to,
+                        K::Card | K::Comment | K::Question | K::Answer | K::Outcome
+                    )
+            }
         }
     }
 }
@@ -206,6 +225,8 @@ pub struct WorkNode {
     /// A board card hidden from the default board read. Its versions and
     /// everything hanging on it stay stored and readable.
     pub archived: bool,
+    /// The file an attachment node refers to; `None` on every other kind.
+    pub attachment: Option<AttachmentFile>,
 }
 
 /// A pointer from a work node to one corpus node.
@@ -674,6 +695,68 @@ pub enum WorkError {
         /// What was wrong.
         reason: String,
     },
+    /// A file to attach is not an absolute path to a readable regular file.
+    #[error("cannot attach {path}: {reason}")]
+    AttachmentPath {
+        /// The path as given.
+        path: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// A declared media type is not `type/subtype`.
+    #[error("media type {media_type:?} is not type/subtype")]
+    AttachmentMediaType {
+        /// The refused value.
+        media_type: String,
+    },
+    /// An attached file can no longer be read where it was attached.
+    #[error(
+        "the attached file {path} is gone ({reason}); it was moved or deleted after it was attached"
+    )]
+    AttachmentGone {
+        /// Where it was.
+        path: String,
+        /// Why it cannot be read.
+        reason: String,
+    },
+    /// A file larger than the declared limit, refused by its size before any
+    /// of it is read.
+    #[error(
+        "{path} is {}, larger than the {} a board attachment may be; raise \"Largest attachment\" in Settings, or call hylla_settings_attachment_limits_set",
+        attachment::plain_size(*size),
+        attachment::plain_size(*max_bytes)
+    )]
+    AttachmentTooLarge {
+        /// The file.
+        path: String,
+        /// Its size in bytes.
+        size: u64,
+        /// The declared limit in bytes.
+        max_bytes: u64,
+    },
+    /// An id named no attachment node.
+    #[error("{id} is not an attachment")]
+    UnknownAttachment {
+        /// The id asked for.
+        id: String,
+    },
+    /// An attached file's bytes differ from the ones attached.
+    #[error(
+        "the attached file {path} changed since it was attached; attach it again to share the new version"
+    )]
+    AttachmentChanged {
+        /// The file.
+        path: String,
+    },
+    /// An attached file now lies where the attach policy refuses to read,
+    /// such as inside `~/.ssh`.
+    #[error("Hylla will not read the attached file {path}: {reason}")]
+    AttachmentRefused {
+        /// The file.
+        path: String,
+        /// Which rule refuses it.
+        reason: String,
+    },
     /// The storage write-contention declaration is absent or invalid.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -704,6 +787,8 @@ struct Payload {
     refs: Vec<CorpusRef>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachment: Option<AttachmentFile>,
 }
 
 impl Payload {
@@ -717,6 +802,7 @@ impl Payload {
             branch: node.branch.clone(),
             refs: node.refs.clone(),
             archived: node.archived,
+            attachment: node.attachment.clone(),
         }
     }
 }
@@ -813,6 +899,14 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     for r in &payload.refs {
         r.validate().map_err(|e| corrupt(e.to_string()))?;
     }
+    // An attachment node without its file, or a file on any other kind, is a
+    // row no write here makes.
+    match (&payload.attachment, kind == WorkNodeKind::Attachment) {
+        (Some(file), true) => file.validate().map_err(corrupt)?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("attachment node carries no file".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a file"))),
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -824,6 +918,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         branch: payload.branch,
         refs: payload.refs,
         archived: payload.archived,
+        attachment: payload.attachment,
     })
 }
 
@@ -865,6 +960,9 @@ pub struct WorkGraph {
     storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
     scope: Scope,
+    /// The folder `work.db` lives in, which is Hylla's data folder: no file in
+    /// it is ever attached or read back. `None` for storage with no folder.
+    hylla_data: Option<std::path::PathBuf>,
 }
 
 impl WorkGraph {
@@ -882,7 +980,9 @@ impl WorkGraph {
     /// # Errors
     /// As [`open_libsql_at`]; plus schema failure.
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
-        Self::from_storage(Arc::new(open_libsql_at(path, cascade).await?)).await
+        let mut graph = Self::from_storage(Arc::new(open_libsql_at(path, cascade).await?)).await?;
+        graph.hylla_data = path.parent().map(|dir| dir.as_std_path().to_path_buf());
+        Ok(graph)
     }
 
     /// Wraps any storage port and ensures its schema.
@@ -897,6 +997,7 @@ impl WorkGraph {
             storage,
             artifact,
             scope,
+            hylla_data: None,
         })
     }
 
@@ -956,6 +1057,7 @@ impl WorkGraph {
             branch: None,
             refs: Vec::new(),
             archived: false,
+            attachment: None,
         };
         self.insert(fresh, &new.key, links).await
     }
@@ -1041,6 +1143,7 @@ impl WorkGraph {
             branch: None,
             refs,
             archived: false,
+            attachment: None,
         };
         self.insert(fresh, &new.key, &links).await
     }
@@ -1226,6 +1329,7 @@ impl WorkGraph {
             branch: None,
             refs: new.refs,
             archived: false,
+            attachment: None,
         };
         self.insert(fresh, &new.key, &links).await
     }
@@ -1869,6 +1973,7 @@ impl WorkGraph {
                     branch: None,
                     refs: Vec::new(),
                     archived: false,
+                    attachment: None,
                 },
                 key,
             }),
@@ -2156,6 +2261,138 @@ impl WorkGraph {
             })
             .collect()
     }
+
+    /// Records `file` as attached to `target`: a new attachment node holding
+    /// the file's path, size, hash and media type, with its `attached_to` edge,
+    /// in one guarded write. The file itself is never copied.
+    ///
+    /// # Errors
+    /// [`WorkError::UnknownRef`] for a missing target,
+    /// [`WorkError::IllegalEdge`] for a target that takes no attachment, or as
+    /// [`create`](Self::create).
+    pub async fn attach(
+        &self,
+        target: &NodeId,
+        author: Author,
+        file: AttachmentFile,
+    ) -> Result<WorkNode, WorkError> {
+        // The probe that made `file` knew nothing of this graph's own folder.
+        if let Some(reason) = self
+            .hylla_data
+            .as_deref()
+            .and_then(|dir| file.hylla_data_refusal(dir))
+        {
+            return Err(WorkError::AttachmentPath {
+                path: file.path().to_owned(),
+                reason,
+            });
+        }
+        match self.storage.get_node(&self.scope, target).await {
+            Ok(_) => {}
+            Err(StorageError::NodeNotFound { .. }) => {
+                return Err(WorkError::UnknownRef { id: target.clone() });
+            }
+            Err(other) => return Err(other.into()),
+        }
+        let key = Uuid::new_v4().to_string();
+        let fresh = WorkNode {
+            id: self.id_for(WorkNodeKind::Attachment, &key)?,
+            uuid: Uuid::new_v4(),
+            kind: WorkNodeKind::Attachment,
+            author,
+            // The name rides the body so a text search finds the attachment.
+            body: file.file_name().to_owned(),
+            title: None,
+            column: None,
+            branch: None,
+            refs: Vec::new(),
+            archived: false,
+            attachment: Some(file),
+        };
+        self.insert(fresh, &key, &[(WorkEdgeKind::AttachedTo, target.clone())])
+            .await
+    }
+
+    /// The attachments on `target` at HEAD, in id order.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn attachments_of(&self, target: &NodeId) -> Result<Vec<WorkNode>, WorkError> {
+        let rows: Vec<Edge> = self
+            .storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope.clone()),
+                to: Some(target.clone()),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let mut ids: Vec<NodeId> = rows
+            .into_iter()
+            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str()))
+            .map(|e| e.from)
+            .collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.read_node(&id).await?);
+        }
+        Ok(out)
+    }
+
+    /// The attachment node `id`, and nothing else: an id of any other kind is
+    /// refused, so no caller can reach a file through a node that merely
+    /// mentions a path.
+    ///
+    /// # Errors
+    /// [`WorkError::UnknownAttachment`], malformed row or storage failure.
+    pub async fn attachment(&self, id: &NodeId) -> Result<WorkNode, WorkError> {
+        let unknown = || WorkError::UnknownAttachment {
+            id: id.as_str().to_owned(),
+        };
+        let node = match self.storage.get_node(&self.scope, id).await {
+            Ok(row) => decode(&row)?,
+            Err(StorageError::NodeNotFound { .. }) => return Err(unknown()),
+            Err(other) => return Err(other.into()),
+        };
+        if node.kind != WorkNodeKind::Attachment || node.attachment.is_none() {
+            return Err(unknown());
+        }
+        Ok(node)
+    }
+
+    /// The bytes of attachment `id`, verified against the size and hash
+    /// recorded when it was attached, and against `policy`'s limit before any
+    /// byte is read.
+    ///
+    /// # Errors
+    /// As [`attachment`](Self::attachment), plus
+    /// [`WorkError::AttachmentTooLarge`], [`WorkError::AttachmentGone`] and
+    /// [`WorkError::AttachmentChanged`].
+    pub async fn read_attachment(
+        &self,
+        id: &NodeId,
+        policy: &AttachPolicy,
+    ) -> Result<(WorkNode, Vec<u8>), WorkError> {
+        let node = self.attachment(id).await?;
+        let file = node
+            .attachment
+            .clone()
+            .ok_or_else(|| WorkError::UnknownAttachment {
+                id: id.as_str().to_owned(),
+            })?;
+        let policy = match &self.hylla_data {
+            Some(dir) => policy.clone().refusing_hylla_data(dir),
+            None => policy.clone(),
+        };
+        let bytes = tokio::task::spawn_blocking(move || file.read_verified(&policy))
+            .await
+            .map_err(|e| WorkError::AttachmentGone {
+                path: node.body.clone(),
+                reason: format!("read task failed: {e}"),
+            })??;
+        Ok((node, bytes))
+    }
 }
 
 #[cfg(test)]
@@ -2182,6 +2419,17 @@ mod tests {
         assert!(WorkEdgeKind::ChildOf.admits(K::Card, K::Card));
         assert!(!WorkEdgeKind::ChildOf.admits(K::Card, K::Run));
         assert!(!WorkEdgeKind::ChildOf.admits(K::Comment, K::Card));
+        for to in [K::Card, K::Comment, K::Question, K::Answer, K::Outcome] {
+            assert!(WorkEdgeKind::AttachedTo.admits(K::Attachment, to), "{to:?}");
+        }
+        for to in [K::Run, K::Branch, K::Attachment] {
+            assert!(
+                !WorkEdgeKind::AttachedTo.admits(K::Attachment, to),
+                "{to:?}"
+            );
+        }
+        assert!(!WorkEdgeKind::AttachedTo.admits(K::Comment, K::Card));
+        assert!(!WorkEdgeKind::On.admits(K::Attachment, K::Card));
     }
 
     #[test]

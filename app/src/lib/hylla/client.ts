@@ -12,6 +12,7 @@
 import {
   DEFAULT_FE_API_URL,
   HyllaClientError,
+  httpBytes,
   httpRequest,
   isTauriRuntime,
   resolveFeApiUrl,
@@ -128,6 +129,21 @@ function expectList<T>(what: string, raw: unknown): T[] {
   throw new HyllaClientError(
     "decode",
     `${what} came back as ${JSON.stringify(raw) ?? String(raw)}, not a list`,
+  );
+}
+
+/** The attachment size limit as both backends send it. */
+interface AttachmentLimitsWire {
+  max_bytes: number;
+}
+
+/** A positive whole byte count, fail-loud on anything else. */
+function parseMaxBytes(wire: AttachmentLimitsWire): number {
+  const n = wire?.max_bytes;
+  if (typeof n === "number" && Number.isSafeInteger(n) && n > 0) return n;
+  throw new HyllaClientError(
+    "decode",
+    `attachment limit came back as ${JSON.stringify(wire)}, not a positive whole number of bytes`,
   );
 }
 
@@ -471,6 +487,27 @@ export interface HyllaClient {
    * declared order.
    */
   kanbanBoard(): Promise<KanbanBoard>;
+  /**
+   * One board attachment's bytes, by its id alone, size-checked against the
+   * declared limit and verified against the hash recorded when it was
+   * attached. `size` is the size recorded when it was attached, which the
+   * verified bytes always match. Held in memory; nothing is written. A file
+   * gone, changed or too large raises a {@link HyllaClientError} saying which.
+   */
+  attachmentRead(attachmentId: string, size: number): Promise<ArrayBuffer>;
+  /**
+   * Opens a PDF attachment, by its id alone, in the computer's PDF viewer:
+   * the desktop verifies it is still the PDF attached and opens a copy of it.
+   * Only the desktop app can; elsewhere it raises a {@link HyllaClientError}.
+   */
+  attachmentOpenPdf(attachmentId: string): Promise<void>;
+  /**
+   * The largest file, in bytes, a board card may attach or read back, or
+   * `null` when none is declared (every attach then refuses).
+   */
+  attachmentLimitsGet(): Promise<number | null>;
+  /** Declares that limit; a zero is refused. Resolves to the stored value. */
+  attachmentLimitsSet(maxBytes: number): Promise<number>;
   /**
    * The developer's answer `text` to question `questionId` on card `cardId`,
    * resolving once the run it resumed stops. A refusal raises a
@@ -982,6 +1019,90 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_kanban_board")
       : httpRequest(t.baseUrl, "/kanban_board");
+  }
+
+  async attachmentRead(
+    attachmentId: string,
+    size: number,
+  ): Promise<ArrayBuffer> {
+    const t = this.transport;
+    if (t.kind !== "tauri") {
+      return httpBytes(t.baseUrl, "/attachment", { id: attachmentId });
+    }
+    // The phone's link carries one frame per answer, so the desktop answers
+    // it in parts; the desktop's own webview gets the whole file at once.
+    const parts: Uint8Array[] = [];
+    let held = 0;
+    do {
+      const part = new Uint8Array(
+        await tauriInvoke<ArrayBuffer>("hylla_attachment_read", {
+          attachmentId,
+          offset: held,
+        }),
+      );
+      if (part.byteLength === 0) break;
+      parts.push(part);
+      held += part.byteLength;
+    } while (held < size);
+    if (held !== size) {
+      throw new HyllaClientError(
+        "decode",
+        `attachment ${attachmentId} came back as ${held} bytes, not the ${size} recorded`,
+      );
+    }
+    const whole = new Uint8Array(held);
+    let at = 0;
+    for (const part of parts) {
+      whole.set(part, at);
+      at += part.byteLength;
+    }
+    return whole.buffer;
+  }
+
+  async attachmentOpenPdf(attachmentId: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind !== "tauri") {
+      // Only the desktop process can start the computer's PDF viewer.
+      throw new HyllaClientError(
+        "http",
+        "Opening a PDF needs the Hylla desktop app.",
+        { status: 501 },
+      );
+    }
+    await tauriInvoke("hylla_attachment_open_pdf", { attachmentId });
+  }
+
+  async attachmentLimitsGet(): Promise<number | null> {
+    const t = this.transport;
+    const wire =
+      t.kind === "tauri"
+        ? await tauriInvoke<AttachmentLimitsWire | null>(
+            "hylla_attachment_limits_get",
+          )
+        : (
+            await httpRequest<{ limits: AttachmentLimitsWire | null }>(
+              t.baseUrl,
+              "/attachment_limits",
+            )
+          ).limits;
+    return wire === null ? null : parseMaxBytes(wire);
+  }
+
+  async attachmentLimitsSet(maxBytes: number): Promise<number> {
+    const t = this.transport;
+    const limits = { max_bytes: maxBytes };
+    const wire =
+      t.kind === "tauri"
+        ? await tauriInvoke<AttachmentLimitsWire>(
+            "hylla_attachment_limits_set",
+            { limits },
+          )
+        : await httpRequest<AttachmentLimitsWire>(
+            t.baseUrl,
+            "/attachment_limits_set",
+            { body: limits },
+          );
+    return parseMaxBytes(wire);
   }
 
   async kanbanCardAnswer(

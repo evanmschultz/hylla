@@ -868,6 +868,8 @@ export interface KanbanCard {
   step_key: string;
   /** The column the card's open window records; may be undeclared. */
   column: string;
+  /** Files attached to the card itself, in id order. */
+  attachments?: KanbanAttachment[];
   /** Comments on the card, in id order. */
   comments: KanbanEntry[];
   /** Every question on the card, answered or open, in id order. */
@@ -882,6 +884,28 @@ export interface KanbanEntry {
   id: string;
   author: string;
   body: string;
+  /** Files attached to it, in id order. */
+  attachments?: KanbanAttachment[];
+}
+
+/**
+ * A file on the desktop that a card or its thread points at — mirror of
+ * `hylla_fe_api::KanbanAttachment`. A reference, never a copy: its bytes are
+ * read by `attachment_id` alone, and only while they still hash to `sha256`.
+ * Optional on every holder because a desktop that serves no attachments sends
+ * no field. No desktop path: the phone gets this same record, and the desktop
+ * finds the file by id.
+ */
+export interface KanbanAttachment {
+  attachment_id: string;
+  /** The file's name, its last path segment, for a label. */
+  file_name: string;
+  /** Size in bytes when attached. */
+  size: number;
+  sha256: string;
+  /** e.g. `image/png`. */
+  media_type: string;
+  author: string;
 }
 
 /** One question with the answers that settle it — mirror of
@@ -896,6 +920,8 @@ export interface KanbanQuestion {
   /** Id of the question this one follows up, when it is a follow-up. */
   caused_by: string | null;
   answers: KanbanEntry[];
+  /** Files attached to the question, in id order. */
+  attachments?: KanbanAttachment[];
 }
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
@@ -969,6 +995,8 @@ export interface KanbanFreeCard {
   /** The branch its work happens on, once linked. */
   branch: string | null;
   body: string;
+  /** Files attached to the card itself, in id order. */
+  attachments?: KanbanAttachment[];
   /** The card version this read saw; a new one on every change to the card. */
   version: string;
   comments: KanbanEntry[];

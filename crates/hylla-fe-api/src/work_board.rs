@@ -14,8 +14,8 @@ use hylla_storage::StorageError;
 use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 use crate::dto::{
-    CardDeleteOutcome, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry, KanbanFreeCard,
-    KanbanQuestion, KanbanRun,
+    CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry,
+    KanbanFreeCard, KanbanQuestion, KanbanRun,
 };
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
@@ -38,6 +38,12 @@ pub enum KanbanBoardError {
     /// Reading the declared column vocabulary failed.
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    /// No attachment size limit is declared, so no file can be sized before
+    /// it is read.
+    #[error(
+        "No attachment size limit is set, so Hylla cannot check this file's size before reading it. Set \"Largest attachment\" in Settings."
+    )]
+    AttachmentLimitsUndeclared,
     /// Work-graph failure.
     #[error(transparent)]
     Work(#[from] WorkError),
@@ -101,12 +107,200 @@ struct CardThread {
     outcomes: Vec<KanbanEntry>,
 }
 
-fn entry(node: WorkNode) -> KanbanEntry {
-    KanbanEntry {
+fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanBoardError> {
+    let file = node
+        .attachment
+        .as_ref()
+        .ok_or_else(|| corrupt(&node.id, "attachment node carries no file"))?;
+    Ok(KanbanAttachment {
+        attachment_id: node.id.as_str().to_owned(),
+        file_name: file.file_name().to_owned(),
+        size: file.size(),
+        sha256: file.sha256().to_owned(),
+        media_type: file.media_type().to_owned(),
+        author: node.author.as_str().to_owned(),
+    })
+}
+
+async fn attachments(
+    work: &WorkGraph,
+    on: &NodeId,
+) -> Result<Vec<KanbanAttachment>, KanbanBoardError> {
+    work.attachments_of(on)
+        .await?
+        .iter()
+        .map(attachment_of)
+        .collect()
+}
+
+async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBoardError> {
+    Ok(KanbanEntry {
+        attachments: attachments(work, &node.id).await?,
         id: node.id.as_str().to_owned(),
         author: node.author.as_str().to_owned(),
         body: node.body,
+    })
+}
+
+/// One attachment's record, looked up by its id and nothing else, without
+/// touching the file: what a caller needs to refuse a file by its recorded
+/// size before any byte is read.
+///
+/// # Errors
+/// An id that names no attachment, or a storage failure.
+pub async fn attachment_meta(
+    work: &WorkGraph,
+    attachment_id: &str,
+) -> Result<KanbanAttachment, KanbanBoardError> {
+    let unknown = || {
+        KanbanBoardError::Work(WorkError::UnknownAttachment {
+            id: attachment_id.to_owned(),
+        })
+    };
+    let id = crate::parse_node_id(attachment_id).map_err(|_| unknown())?;
+    attachment_of(&work.attachment(&id).await?)
+}
+
+/// One attachment's record and bytes, looked up by its id and nothing else,
+/// checked against the size limit `settings` declares before a byte is read,
+/// then verified against the size and hash recorded when it was attached.
+/// The bytes are held in memory only; nothing is written.
+///
+/// # Errors
+/// An id that names no attachment, no declared limit, a file over it, a file
+/// gone or changed since it was attached, or a storage failure; each says
+/// which in plain words.
+pub async fn attachment_read(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    attachment_id: &str,
+) -> Result<(KanbanAttachment, Vec<u8>), KanbanBoardError> {
+    let id = crate::parse_node_id(attachment_id).map_err(|_| {
+        KanbanBoardError::Work(WorkError::UnknownAttachment {
+            id: attachment_id.to_owned(),
+        })
+    })?;
+    let limits = settings
+        .attachment_limits()
+        .await?
+        .ok_or(KanbanBoardError::AttachmentLimitsUndeclared)?;
+    let policy = hylla_work::AttachPolicy::new(limits.max_bytes);
+    let (node, bytes) = work.read_attachment(&id, &policy).await?;
+    Ok((attachment_of(&node)?, bytes))
+}
+
+/// Why an attachment could not be read, for the person looking at it.
+/// `error` is short, starts with a capital and names the file by its name
+/// alone; `detail` is the full text, desktop path and reason included, shown
+/// only when the reader asks for more. Serialized with `error` so the client
+/// reads it as its structured wire error.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AttachmentRefusal {
+    /// What went wrong and what to do, in one or two short sentences.
+    pub error: String,
+    /// The full text behind "More"; absent when there is nothing more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl AttachmentRefusal {
+    /// A refusal with nothing more to show.
+    #[must_use]
+    pub fn plain(error: impl Into<String>) -> Self {
+        Self {
+            error: error.into(),
+            detail: None,
+        }
     }
+
+    /// A refusal whose full text waits behind "More".
+    #[must_use]
+    pub fn with_detail(error: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            error: error.into(),
+            detail: Some(detail.into()),
+        }
+    }
+}
+
+/// `"the file <name>"` for a recorded path, by its last segment only, so no
+/// folder is named; a path with no usable name is `"this file"`.
+#[must_use]
+pub fn the_file(path: &str) -> String {
+    match std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+    {
+        Some(name) => format!("the file {name}"),
+        None => "this file".to_owned(),
+    }
+}
+
+/// `s` with its first letter a capital, so every refusal reads as a sentence.
+#[must_use]
+pub fn sentence(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// `e` as the desktop says it: the short words name the file, never its
+/// path; the detail gives the full path, and why where there is a why, one
+/// labelled line each.
+#[must_use]
+pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
+    use hylla_work::WorkError as W;
+    let (error, detail) = match e {
+        KanbanBoardError::Work(W::AttachmentGone { path, reason }) => (
+            sentence(&format!(
+                "{} was moved or deleted after it was attached.",
+                the_file(path)
+            )),
+            format!("File: {path}\nWhy: {reason}"),
+        ),
+        KanbanBoardError::Work(W::AttachmentChanged { path }) => (
+            sentence(&format!(
+                "{} changed after it was attached. Attach it again to share the new version.",
+                the_file(path)
+            )),
+            format!("File: {path}"),
+        ),
+        KanbanBoardError::Work(W::AttachmentTooLarge {
+            path,
+            size,
+            max_bytes,
+        }) => (
+            sentence(&format!(
+                "{} is {}, over the {} limit. To open it, raise \"Largest attachment\" in Settings.",
+                the_file(path),
+                hylla_work::plain_size(*size),
+                hylla_work::plain_size(*max_bytes)
+            )),
+            format!("File: {path}"),
+        ),
+        KanbanBoardError::Work(W::AttachmentRefused { path, reason }) => (
+            format!(
+                "Hylla will not read {}. Select More to see why.",
+                the_file(path)
+            ),
+            format!("File: {path}\nWhy: {reason}"),
+        ),
+        KanbanBoardError::Work(W::UnknownAttachment { id }) => (
+            "This file is no longer on the board.".to_owned(),
+            format!("Id: {id}"),
+        ),
+        // Already short, capitalised and path-free.
+        KanbanBoardError::AttachmentLimitsUndeclared => {
+            return AttachmentRefusal::plain(e.to_string());
+        }
+        _ => (
+            "Hylla could not read this file.".to_owned(),
+            format!("Error: {e}"),
+        ),
+    };
+    AttachmentRefusal::with_detail(error, detail)
 }
 
 async fn card_thread(
@@ -122,15 +316,16 @@ async fn card_thread(
     for from in incoming(work, scope, card, WorkEdgeKind::On).await? {
         let node = work.node(&from).await?;
         match node.kind {
-            WorkNodeKind::Comment => thread.comments.push(entry(node)),
-            WorkNodeKind::Outcome => thread.outcomes.push(entry(node)),
+            WorkNodeKind::Comment => thread.comments.push(entry(work, node).await?),
+            WorkNodeKind::Outcome => thread.outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
                 for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
-                    answers.push(entry(work.node(&answer).await?));
+                    answers.push(entry(work, work.node(&answer).await?).await?);
                 }
                 let caused_by = followed_up(work, &node.id).await?;
                 thread.questions.push(KanbanQuestion {
+                    attachments: attachments(work, &node.id).await?,
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
                     title: node.title,
@@ -303,6 +498,7 @@ async fn read_board_entry(
                 .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
             let thread = card_thread(work, scope, &id).await?;
             return Ok(Some(BoardEntry::Free(KanbanFreeCard {
+                attachments: attachments(work, &id).await?,
                 id: id.as_str().to_owned(),
                 title,
                 column,
@@ -334,6 +530,7 @@ async fn read_board_entry(
     let step_key = step_of_card(&id, row.core.name.as_str(), run_key)?;
     let thread = card_thread(work, scope, &id).await?;
     Ok(Some(BoardEntry::Run(KanbanCard {
+        attachments: attachments(work, &id).await?,
         id: id.as_str().to_owned(),
         run_id: run.run_id.clone(),
         step_key,
@@ -693,6 +890,7 @@ mod tests {
             id: id.as_str().to_owned(),
             author: "board-test".into(),
             body: body.into(),
+            attachments: Vec::new(),
         };
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
             id: id.as_str().to_owned(),
@@ -701,6 +899,7 @@ mod tests {
             body: body.into(),
             caused_by: None,
             answers,
+            attachments: Vec::new(),
         };
         let alpha_card = &board.cards[0];
         let comment = work.id_for(WorkNodeKind::Comment, "c1").unwrap();
@@ -813,6 +1012,7 @@ mod tests {
                 column: "doing".into(),
                 branch: Some("work/ka".into()),
                 body: "free text".into(),
+                attachments: Vec::new(),
                 version: free.uuid.to_string(),
                 comments: Vec::new(),
                 questions: vec![KanbanQuestion {
@@ -825,11 +1025,170 @@ mod tests {
                         id: a.id.as_str().to_owned(),
                         author: "orch".into(),
                         body: "this".into(),
+                        attachments: Vec::new(),
                     }],
+                    attachments: Vec::new(),
                 }],
                 outcomes: Vec::new(),
             }]
         );
+    }
+
+    /// A card's own attachments and its comment's ride the board read with
+    /// their name, size, hash and type, and never the desktop path;
+    /// `attachment_read` serves the bytes by id.
+    #[tokio::test]
+    async fn attachments_ride_the_board_and_read_back_by_id() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let author = || Author::new("orch").unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "k".into(),
+                    author: author(),
+                    title: "K".into(),
+                    column: "todo".into(),
+                    body: String::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let comment = work
+            .create(
+                node(WorkNodeKind::Comment, "c", "see"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").unwrap();
+        let policy = hylla_work::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .unwrap()
+                .max_bytes,
+        );
+        let file = hylla_work::AttachmentFile::probe(&png, None, &policy).unwrap();
+        let on_card = work.attach(&card.id, author(), file.clone()).await.unwrap();
+        work.attach(&comment.id, author(), file).await.unwrap();
+
+        let board = kanban_board(&work, &settings).await.expect("board");
+        let free = &board.free_cards[0];
+        assert_eq!(free.attachments.len(), 1);
+        let a = &free.attachments[0];
+        assert_eq!(a.attachment_id, on_card.id.as_str());
+        assert_eq!(a.file_name, "shot.png");
+        assert_eq!(a.media_type, "image/png");
+        assert_eq!(a.size, 12);
+        assert_eq!(free.comments[0].attachments.len(), 1);
+        // The board is what the phone receives: no folder of the desktop's
+        // may be on it, by any key.
+        let wire = serde_json::to_string(&board).expect("board serializes");
+        let folder = dir.path().to_str().expect("utf-8 temp dir");
+        assert!(!wire.contains(folder), "{wire}");
+        assert!(wire.contains("\"file_name\":\"shot.png\""), "{wire}");
+
+        // No declared limit: refused before the file is touched.
+        assert!(matches!(
+            attachment_read(&work, &settings, &a.attachment_id).await,
+            Err(KanbanBoardError::AttachmentLimitsUndeclared)
+        ));
+        settings.seed_default_attachment_limits().await.unwrap();
+
+        let (meta, bytes) = attachment_read(&work, &settings, &a.attachment_id)
+            .await
+            .unwrap();
+        assert_eq!(meta, *a);
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\nbody");
+        assert!(matches!(
+            attachment_read(&work, &settings, card.id.as_str()).await,
+            Err(KanbanBoardError::Work(WorkError::UnknownAttachment { .. }))
+        ));
+
+        // A limit lowered below the file's size binds the read.
+        settings
+            .attachment_limits_set(&hylla_settings::AttachmentLimits {
+                max_bytes: std::num::NonZeroU64::new(4).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            attachment_read(&work, &settings, &a.attachment_id).await,
+            Err(KanbanBoardError::Work(WorkError::AttachmentTooLarge { .. }))
+        ));
+    }
+
+    /// Every attachment refusal the desktop shows starts with a capital,
+    /// names the file by its name alone, and keeps the full path and reason
+    /// for "More".
+    #[test]
+    fn a_refusal_names_the_file_and_keeps_the_path_for_more() {
+        let path = "/Users/someone/private/shots/quadrants.png";
+        let cases = [
+            (
+                WorkError::AttachmentGone {
+                    path: path.into(),
+                    reason: "No such file".into(),
+                },
+                "The file quadrants.png was moved or deleted after it was attached.",
+            ),
+            (
+                WorkError::AttachmentChanged { path: path.into() },
+                "The file quadrants.png changed after it was attached. Attach it again to share the new version.",
+            ),
+            (
+                WorkError::AttachmentTooLarge {
+                    path: path.into(),
+                    size: 2048,
+                    max_bytes: 1024,
+                },
+                "The file quadrants.png is 2.0 KB, over the 1.0 KB limit. To open it, raise \"Largest attachment\" in Settings.",
+            ),
+            (
+                WorkError::AttachmentRefused {
+                    path: path.into(),
+                    reason: "files under /Users/someone/private are never read".into(),
+                },
+                "Hylla will not read the file quadrants.png. Select More to see why.",
+            ),
+            (
+                WorkError::UnknownAttachment {
+                    id: "hylla.work@main/attachment/nope".into(),
+                },
+                "This file is no longer on the board.",
+            ),
+        ];
+        for (e, words) in cases {
+            let refusal = attachment_refusal(&KanbanBoardError::Work(e));
+            assert_eq!(refusal.error, words);
+            assert!(!refusal.error.contains('/'), "{}", refusal.error);
+            let detail = refusal.detail.expect("the full text waits behind More");
+            assert!(detail.starts_with(char::is_uppercase), "{detail}");
+            if !words.starts_with("This file") {
+                assert!(detail.contains(path), "{detail}");
+            }
+        }
+        let gone = attachment_refusal(&KanbanBoardError::Work(WorkError::AttachmentGone {
+            path: path.into(),
+            reason: "No such file".into(),
+        }));
+        assert_eq!(
+            gone.detail.as_deref(),
+            Some("File: /Users/someone/private/shots/quadrants.png\nWhy: No such file")
+        );
+        let limits = attachment_refusal(&KanbanBoardError::AttachmentLimitsUndeclared);
+        assert!(
+            limits.error.starts_with("No attachment size limit"),
+            "{limits:?}"
+        );
+        assert_eq!(limits.detail, None);
+        let wire = serde_json::to_value(AttachmentRefusal::with_detail("A.", "b")).expect("json");
+        assert_eq!(wire, serde_json::json!({"error": "A.", "detail": "b"}));
+        assert_eq!(the_file("/"), "this file");
+        assert_eq!(sentence("the file x"), "The file x");
     }
 
     /// An archived card leaves the desktop board; unarchived, it returns.

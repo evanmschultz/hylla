@@ -159,6 +159,7 @@ import {
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
   useBothSidebarsFit,
@@ -644,20 +645,17 @@ export default function App() {
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
+  // Back with nothing drawn over the tabs returns to the tab before.
+  const tabTrail = useTabTrail(activeId, setActiveId, (id) =>
+    tabsRef.current.some((t) => t.id === id),
+  );
   // A tapped question push lands on the board; the board opens the question.
-  // On the phone the board is a tab, and closing the question goes back to the
-  // tab the push took the reader from, if it is still there.
+  // On the phone the board is a tab, and closing the question is a step back
+  // to the tab the push took the reader from, if it is still there.
   useOpenBoardOnLinkedQuestion(
     () => openHyllaFeature("kanban"),
     activeTab?.kind === "kanban",
-    compact
-      ? () => {
-          const from = activeId;
-          return () => {
-            if (tabsRef.current.some((t) => t.id === from)) setActiveId(from);
-          };
-        }
-      : undefined,
+    compact ? () => tabTrail.returnHere() : undefined,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });

@@ -3,6 +3,7 @@ import { AlertDialog as AlertDialogPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { CloseOnBack } from "@/components/ui/close-on-back";
 
 function AlertDialog({
   ...props
@@ -44,6 +45,7 @@ function AlertDialogOverlay({
 
 function AlertDialogContent({
   className,
+  children,
   size = "default",
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
@@ -60,7 +62,13 @@ function AlertDialogContent({
           className,
         )}
         {...props}
-      />
+      >
+        {/* Back on a question the app asks is its Cancel. Drawn before the
+            real Cancel: Radix focuses the last Cancel to attach its ref, and
+            that must be the visible one. */}
+        <CloseOnBack as={AlertDialogPrimitive.Cancel} />
+        {children}
+      </AlertDialogPrimitive.Content>
     </AlertDialogPortal>
   );
 }

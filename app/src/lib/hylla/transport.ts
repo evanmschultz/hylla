@@ -306,6 +306,61 @@ export async function httpRequest<T>(
 }
 
 /**
+ * {@link httpRequest}'s twin for a body that is bytes, not JSON: the same
+ * connect and body deadlines, and the same typed failures.
+ */
+export async function httpBytes(
+  baseUrl: string,
+  path: string,
+  query: HttpQuery,
+): Promise<ArrayBuffer> {
+  const url = new URL(path, baseUrl);
+  for (const [k, v] of Object.entries(query)) {
+    if (v !== undefined) url.searchParams.set(k, v);
+  }
+  const ac = new AbortController();
+  let timer = setTimeout(() => ac.abort(), HTTP_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: ac.signal });
+  } catch (cause) {
+    clearTimeout(timer);
+    const reason = ac.signal.aborted
+      ? `timed out after ${HTTP_TIMEOUT_MS}ms`
+      : "failed";
+    throw new HyllaClientError(
+      "network",
+      `request to ${url.pathname} ${reason}`,
+      { cause },
+    );
+  }
+  clearTimeout(timer);
+  timer = setTimeout(() => ac.abort(), HTTP_BODY_TIMEOUT_MS);
+  try {
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      const body = wireErrorBody(detail);
+      throw new HyllaClientError(
+        "http",
+        body?.error ?? `${res.status} ${url.pathname}: ${detail}`,
+        { status: res.status, body },
+      );
+    }
+    try {
+      return await res.arrayBuffer();
+    } catch (cause) {
+      throw new HyllaClientError(
+        "network",
+        `body read from ${url.pathname} failed`,
+        { cause },
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Low-level Tauri command call. Wraps an `invoke` rejection (the backend
  * `FeError` display string crosses the IPC boundary as a plain string) into a
  * `kind: "tauri"` {@link HyllaClientError}, so both legs raise the SAME typed

@@ -466,6 +466,10 @@ impl DesktopFrame {
     }
 }
 
+/// The most raw bytes one `OK_RAW` answer carries: the frame limit less its
+/// one-byte tag and four-byte id.
+pub(super) const MAX_RAW_REPLY: usize = MAX_WRITE_BUFFER - 5;
+
 fn within_limit(kind: FrameKind, len: usize) -> Result<(), FrameError> {
     if len > MAX_WRITE_BUFFER {
         return Err(FrameError::Oversized {
@@ -874,12 +878,12 @@ mod tests {
 
         let fits = DesktopFrame::OkRaw {
             id: 1,
-            bytes: vec![0; MAX_WRITE_BUFFER - 5],
+            bytes: vec![0; MAX_RAW_REPLY],
         }
         .encode();
         let over = DesktopFrame::OkRaw {
             id: 1,
-            bytes: vec![0; MAX_WRITE_BUFFER - 4],
+            bytes: vec![0; MAX_RAW_REPLY + 1],
         };
         let mut over_wire = vec![0; MAX_WRITE_BUFFER + 1];
         over_wire[0] = FrameKind::OkRaw.tag();

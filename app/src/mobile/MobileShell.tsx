@@ -1,3 +1,4 @@
+import { useBackSwipe } from "@/lib/back";
 import type * as React from "react";
 
 /**
@@ -6,12 +7,15 @@ import type * as React from "react";
  * inset by the safe areas so nothing paints under the status bar, the notch
  * or the home indicator. The bottom inset drops while the keyboard is up —
  * the keyboard already covers the home indicator.
+ *
+ * A swipe in from the left edge is back, as in a browser.
  */
 export function MobileShell({
   children,
 }: {
   children: React.ReactNode;
 }): React.ReactElement {
+  useBackSwipe(true);
   return (
     <div
       data-testid="mobile-shell"

@@ -103,8 +103,8 @@ pub mod tools {
     pub mod search;
     /// `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin
     /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`),
-    /// plus `hylla_settings_enrichment_claim_policy_set` /
-    /// `hylla_settings_enrichment_claim_policy_get`.
+    /// plus `hylla_settings_enrichment_claim_policy_{set,get}` and
+    /// `hylla_settings_attachment_limits_{set,get}`.
     pub mod settings;
     /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` /
     /// `hylla_shadow_delete` — the shadow-workspace lifecycle.
