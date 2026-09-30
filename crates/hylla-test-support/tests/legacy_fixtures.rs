@@ -806,8 +806,35 @@ fn first_difference(recorded: &Json, fresh: &Json, path: &str) -> Option<String>
                 )
             }),
         _ if recorded == fresh => None,
+        (Json::Number(a), Json::Number(b)) if same_score(a, b) => None,
         _ => Some(format!("{path}: recorded {recorded} vs now {fresh}")),
     }
+}
+
+/// Two scores agree to within one part in 10^12. Scores are floating point
+/// and each platform's maths library rounds the last bit its own way: bm25
+/// recorded on macOS reads `-0.30712707119192845` on Linux as
+/// `-0.3071270711919285`. Any real change to ranking moves far more than this.
+fn same_score(a: &serde_json::Number, b: &serde_json::Number) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) if a.is_f64() || b.is_f64() => {
+            (x - y).abs() <= 1e-12 * x.abs().max(y.abs()).max(1.0)
+        }
+        _ => false,
+    }
+}
+
+/// The tolerance absorbs a last-digit rounding difference and nothing larger:
+/// a score moved in its ninth digit, or a count off by one, still reads as a
+/// moved answer.
+#[test]
+fn a_last_digit_rounding_is_the_same_score_and_a_real_move_is_not() {
+    let n = |s: &str| serde_json::from_str::<Json>(s).expect("number");
+    let differs = |a: &str, b: &str| first_difference(&n(a), &n(b), "x").is_some();
+    assert!(!differs("-0.30712707119192845", "-0.3071270711919285"));
+    assert!(differs("-0.30712707119192845", "-0.3071270721919285"));
+    assert!(differs("7", "8"));
+    assert!(differs("0.5", "\"0.5\""));
 }
 
 fn load_baseline() -> Json {
