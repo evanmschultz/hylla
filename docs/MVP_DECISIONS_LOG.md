@@ -15280,3 +15280,40 @@ Rust. The developer chose option A.
 
 Broken if: a lane minted without a seed; sccache reintroduced without new measurements; one target
 dir shared by two lanes.
+
+## DL-412 · MVP CODE LANGUAGES ARE THE FIVE; BAGE NAMES CODE AS THE LANGUAGE DOES (dev-ruled 2026-09-30, board bd136a30, 38cde764)
+
+His words: "We do our core languages, which are JS, TS, Python, Go, and Rust. Those are the MVPs."
+Supersedes every earlier MVP language list that named C, C++, C#, Java or Ruby (DL-348 item 11:
+a scope change only he may make; he made it).
+
+Measured before the ruling (board bd136a30): bage v0.12.0 names matched each language server's
+documentSymbol for Rust (bar trait impls), Python and Go; missed all 826 TS/JS arrow functions;
+were badly wrong on C/C++, where clangd sees no macros and no platform-`#if` file. Hylla's own repo
+holds no hand-written C, C++ or C#.
+
+1. Code ingest supports exactly Rust, TypeScript/TSX, JavaScript, Python, Go. The supported set is
+   the DECLARED `unit_language_rules` data; any other code language refuses the whole ingest before
+   any write (`UnsupportedLanguage`, on CLI, MCP and FE), and an empty declaration refuses every
+   code file. Shipped C, C++, C#, Java and Ruby rows are retired by settings step 45.
+2. bage v0.13.0 names blocks the way the language does: an arrow, function or class expression takes
+   the name it is bound to (variable, assignment target, object key, class field), else empty; a
+   Rust impl takes its type, a trait impl is qualified `<Type as Trait>` (his rule: "what rust does
+   and would actually find and connect to code best always"). Hylla pins v0.13.0.
+3. Asking language servers for names (documentSymbol) was measured NOT simpler: range matching,
+   per-server name styles and unlisted blocks. Revisit only with new measurements.
+
+Broken if: a C/C++/C#/Java/Ruby file ingests under the shipped settings; an empty declaration
+ingests code; a trait impl named after its trait; a doc listing a non-MVP language as supported.
+
+## DL-413 · STORAGE CRATE NAME, FONT SIZING, AND THE BOARD CHANNEL AUTHOR (dev-ruled 2026-09-30)
+
+1. The stock-SQLite storage crate is `hylla-storage-sqlite` (types `SqliteStorage`, `SqliteError`),
+   replacing `hylla-storage-libsql` in the DL-363 swap.
+2. Font sizes are `rem` in the source, scaled by one General font size through the root size; no
+   build step rewrites CSS. Terminal and editor overrides apply only behind their own switches.
+3. Orchestrator questions are asked as author `orchestrator`: the live answer channel
+   (`hylla serve --board-channel orchestrator`) pushes only that author's answers.
+
+Broken if: a new `*libsql*` crate or type; a px font size outside the justified allow-list; a
+question asked under another author that the orchestrator waits on.

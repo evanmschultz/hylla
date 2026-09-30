@@ -563,6 +563,201 @@ async fn files_left_out_before_routing_are_named_on_every_host() {
     assert_eq!(summary.not_read, oracle);
 }
 
+/// C, C and C++ headers, C++, C#, Java and Ruby: parsable, but outside the
+/// shipped language set, beside Rust and Markdown that are inside it.
+const C_FAMILY_FILES: &[(&str, &str)] = &[
+    (
+        "src/Main.java",
+        "class Main { static int one() { return 1; } }\n",
+    ),
+    ("lib/tool.rb", "def tool\n  1\nend\n"),
+    ("README.md", "# Mixed\n\nSome native code.\n"),
+    (
+        "native/add.c",
+        "#include \"add.h\"\nint add(int a, int b) { return a + b; }\n",
+    ),
+    ("native/add.h", "int add(int a, int b);\n"),
+    (
+        "native/vec.cpp",
+        "struct Vec { int x; };\nint len(const Vec& v) { return v.x; }\n",
+    ),
+    (
+        "App.cs",
+        "class App { static void Main() { System.Console.WriteLine(1); } }\n",
+    ),
+];
+
+/// The oracle every host must repeat: the pipeline's own refusal, over the
+/// SHIPPED language declaration.
+fn c_family_oracle() -> String {
+    let requirements = hylla_settings::shipped_language_requirements().expect("shipped seed");
+    let servers = hylla_ingest::LanguageServers::new([]).with_language_requirements(requirements);
+    let found: Vec<(&str, Utf8PathBuf)> = [
+        ("c", "native/add.c"),
+        ("c", "native/add.h"),
+        ("cpp", "native/vec.cpp"),
+        ("csharp", "App.cs"),
+        ("java", "src/Main.java"),
+        ("ruby", "lib/tool.rb"),
+    ]
+    .into_iter()
+    .map(|(l, p)| (l, Utf8PathBuf::from(p)))
+    .collect();
+    hylla_ingest::UnsupportedLanguage::from_files(found.iter().map(|(l, p)| (*l, p)), &servers)
+        .expect("the non-MVP languages are undeclared")
+        .to_string()
+}
+
+/// C, C++, C#, Java and Ruby code refuses the whole ingest on every host,
+/// naming each language, its files and exactly the MVP code languages; the
+/// corpus, the pin and the blob dirs read back empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn non_mvp_code_refuses_on_every_host_and_writes_nothing() {
+    let w = world(C_FAMILY_FILES).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    let expected = c_family_oracle();
+    for part in [
+        "not a supported code language",
+        "- c (.c, .h): 2 files, e.g. native/add.c.",
+        "- cpp (.cpp): 1 file",
+        "- csharp (.cs): 1 file, e.g. App.cs.",
+        "- java (.java): 1 file, e.g. src/Main.java.",
+        "- ruby (.rb): 1 file, e.g. lib/tool.rb.",
+        "Supported code languages: go, javascript, python, rust, tsx, typescript.",
+        "Nothing was ingested",
+        "ignore list",
+    ] {
+        assert!(expected.contains(part), "{part:?} unnamed in {expected}");
+    }
+
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/cfamily-cli"));
+    assert!(!ok, "the CLI ingested C-family code: {stdout}");
+    assert!(stderr.contains(&expected), "cli: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
+    assert_eq!(json["error"]["type"], "unsupported_language", "{json}");
+    assert_eq!(json["error"]["languages"][0]["language"], "c", "{json}");
+    assert_nothing_written(&w, "github.com/hylla-io/cfamily-cli", "cli").await;
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/cfamily-mcp"));
+    assert!(
+        mcp_refusal(&response).contains(&expected),
+        "mcp: {response}"
+    );
+    assert_eq!(
+        response["error"]["data"]["type"], "unsupported_language",
+        "{response}"
+    );
+    assert_nothing_written(&w, "github.com/hylla-io/cfamily-mcp", "mcp").await;
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/cfamily-fe"))
+        .await
+        .expect_err("the FE ingested C-family code");
+    assert!(
+        matches!(error, FeError::UnsupportedLanguage(_)),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains(&expected), "fe: {error}");
+    assert_eq!(
+        error.wire_body()["unsupported_language"]["languages"][2]["files"][0],
+        "App.cs"
+    );
+    assert_nothing_written(&w, "github.com/hylla-io/cfamily-fe", "fe").await;
+}
+
+/// The same repo with the non-MVP files ignored is pure MVP-language code,
+/// and it ingests: the refusal was about those files and nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_repo_without_non_mvp_files_ingests() {
+    let w = world(C_FAMILY_FILES).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    let ignore = ["*.c", "*.h", "*.cpp", "*.cs", "*.java", "*.rb"];
+    let call = Call {
+        ignore: &ignore,
+        ..Call::code("github.com/hylla-io/cfamily-ignored")
+    };
+    let (ok, stdout, stderr) = cli(&w, &call);
+    assert!(ok, "pure MVP-language code refused: {stdout} {stderr}");
+    let files = node_files(&w, "github.com/hylla-io/cfamily-ignored").await;
+    assert!(
+        files.iter().any(|f| f.ends_with(".rs")) && files.iter().any(|f| f == "README.md"),
+        "the Rust and Markdown files must be in the graph: {files:?}"
+    );
+    assert!(
+        !files
+            .iter()
+            .any(|f| [".c", ".h", ".cpp", ".cs", ".java", ".rb"]
+                .iter()
+                .any(|x| f.ends_with(x))),
+        "an ignored non-MVP file reached the graph: {files:?}"
+    );
+}
+
+/// With every language declaration removed, no host treats the empty set as
+/// "anything goes": MVP-language code refuses on each, typed, saying no code
+/// language is declared and how to restore one, and nothing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_language_declaration_refuses_code_on_every_host() {
+    let w = world(&[("README.md", "# Doc\n\nProse.\n")]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    libsql::Builder::new_local(w.data_dir.join("settings.db").as_std_path())
+        .build()
+        .await
+        .expect("open settings.db")
+        .connect()
+        .expect("connect")
+        .execute("DELETE FROM unit_language_rules", ())
+        .await
+        .expect("the user removed every language");
+    let refused = |host: &str, text: &str| {
+        for part in [
+            "not a supported code language",
+            "No code languages are declared in settings.db",
+            "hylla settings reset unit_language_rules/<language>",
+            "Nothing was ingested",
+        ] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+
+    let (ok, stdout, stderr) = cli(&w, &Call::code("github.com/hylla-io/nolang-cli"));
+    assert!(
+        !ok,
+        "the CLI ingested code under an empty declaration: {stdout}"
+    );
+    refused("cli", &stderr);
+    let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
+    assert_eq!(json["error"]["type"], "unsupported_language", "{json}");
+    assert_eq!(json["error"]["supported"], json!([]), "{json}");
+    assert_nothing_written(&w, "github.com/hylla-io/nolang-cli", "cli").await;
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/nolang-mcp"));
+    refused("mcp", &mcp_refusal(&response));
+    assert_eq!(
+        response["error"]["data"]["type"], "unsupported_language",
+        "{response}"
+    );
+    assert_nothing_written(&w, "github.com/hylla-io/nolang-mcp", "mcp").await;
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/nolang-fe"))
+        .await
+        .expect_err("the FE ingested code under an empty declaration");
+    assert!(
+        matches!(error, FeError::UnsupportedLanguage(_)),
+        "{error:?}"
+    );
+    refused("fe", &error.to_string());
+    assert_nothing_written(&w, "github.com/hylla-io/nolang-fe", "fe").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_per_call_ignore_makes_the_same_call_pass_on_every_host() {
     let w = world(JULIA_REPO).await;

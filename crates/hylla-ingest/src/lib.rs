@@ -114,7 +114,7 @@ pub use surfaces::lockfile::{
 pub use unparseable::{
     ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, TextRouteRefusal,
     TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable, UnparseableFormat,
-    UnparseableReason,
+    UnparseableReason, UnsupportedLanguage, UnsupportedLanguageFiles,
 };
 pub use walker::{
     Walk, WalkError, WalkedFile, walk, walk_declared, walk_source, walk_source_declared,

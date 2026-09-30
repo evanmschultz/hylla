@@ -797,19 +797,7 @@ mod tests {
     use super::*;
     use crate::util::PREALLOC_CAP;
 
-    const CODE_LANGUAGES: [&str; 11] = [
-        "c",
-        "cpp",
-        "csharp",
-        "go",
-        "java",
-        "javascript",
-        "python",
-        "ruby",
-        "rust",
-        "tsx",
-        "typescript",
-    ];
+    const CODE_LANGUAGES: [&str; 6] = ["go", "javascript", "python", "rust", "tsx", "typescript"];
 
     /// A freshly seeded settings.db declares every code language with a
     /// non-empty command and install hint on every candidate.
@@ -868,15 +856,13 @@ mod tests {
     /// a project without one of them, and every declared marker is a file that
     /// server itself loads a project from — never a mere presence signal.
     ///
-    /// Measured per language, not assumed. `clangd` with no compilation
-    /// database falls back to `clang <file>` and leaves every `#include`
-    /// unresolved; `gopls` outside a module answers `could not import … in
-    /// GOROOT`. Both answer, so the ingest looks complete and the graph is
-    /// thin — which is what the markers refuse. `pyright` and `tsc --lsp`
-    /// resolve a cross-file import from the workspace root with no config file
-    /// at all, so declaring a marker for them would refuse layouts their server
-    /// serves. `.clangd`, `CMakeLists.txt` and `package.json` are NOT markers:
-    /// a server that finds one still has no project.
+    /// Measured per language, not assumed. `gopls` outside a module answers
+    /// `could not import … in GOROOT`: it answers, so the ingest looks complete
+    /// and the graph is thin — which is what the markers refuse. `pyright` and
+    /// `tsc --lsp` resolve a cross-file import from the workspace root with no
+    /// config file at all, so declaring a marker for them would refuse layouts
+    /// their server serves. `package.json` is NOT a marker: a server that finds
+    /// one still has no project.
     #[tokio::test]
     async fn a_language_declares_root_markers_iff_its_server_needs_them() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -885,11 +871,6 @@ mod tests {
             let decl = db.lsp_declaration(language).await.expect("declared");
             let expected: Option<Vec<String>> = match language {
                 "rust" => Some(vec!["Cargo.toml".into(), "rust-project.json".into()]),
-                "c" | "cpp" => Some(vec![
-                    "compile_commands.json".into(),
-                    "build/compile_commands.json".into(),
-                    "compile_flags.txt".into(),
-                ]),
                 "go" => Some(vec!["go.mod".into(), "go.work".into()]),
                 _ => None,
             };

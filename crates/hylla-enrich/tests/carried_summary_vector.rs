@@ -159,6 +159,7 @@ impl World {
             .expect("setup: utf8 repo root");
         let shared: Arc<dyn Storage> = Arc::new(self.storage.clone());
         hylla_ingest::code_only_pipeline(shared, runtime)
+            .with_language_servers(hylla_ingest::testing::serverless_languages())
             .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
             .ingest(
                 &root,

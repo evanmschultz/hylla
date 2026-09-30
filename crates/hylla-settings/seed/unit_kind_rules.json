@@ -18,127 +18,6 @@
       "simple_expansion"
     ]
   },
-  "c": {
-    "requires_server": true,
-    "server_why": "a call crosses a translation unit through a header the preprocessor resolves against include paths, so only clangd reading the compilation database can say which definition it reaches",
-    "call_hierarchy": {
-      "kinds": ["function_definition"],
-      "why": "only a function makes calls; struct, enum and typedef units name no callable"
-    },
-    "why": {
-      "unit": "function definitions, function-like macros and the type declarations that name a struct, enum or typedef are the translation unit's function-level units a summary describes",
-      "container": "a file holds the units defined in it: its summary accumulates from them, and its bytes are already held by those units",
-      "graph_only": "prototypes and file-scope variable declarations, storage-class keywords, enumerators, fields, declarators (abstract ones included) and the interstitial runs between units are structure, never summarized"
-    },
-    "unit": [
-      "enum_specifier",
-      "function_definition",
-      "preproc_function_def",
-      "struct_specifier",
-      "type_definition"
-    ],
-    "container": [
-      "file.Source"
-    ],
-    "graph_only": [
-      "interstitial",
-      "abstract_function_declarator",
-      "declaration",
-      "enumerator",
-      "field_declaration",
-      "function_declarator",
-      "storage_class_specifier"
-    ]
-  },
-  "cpp": {
-    "requires_server": true,
-    "server_why": "overload resolution, templates and using-declarations decide which definition a name reaches, and none of that is visible in one file's syntax; clangd answers it from the compilation database",
-    "call_hierarchy": {
-      "kinds": ["function_definition"],
-      "why": "only a function makes calls; class, struct, enum and alias units name no callable"
-    },
-    "why": {
-      "unit": "function definitions, function-like macros, class, struct and enum specifiers, type aliases and typedefs, and concepts are the translation unit's function-level units a summary describes",
-      "container": "namespaces and a file hold the units defined in them: each is summarized from what it holds, and its bytes are already held by those units",
-      "graph_only": "base-class and specifier clauses, storage-class keywords, defaulted and deleted member clauses, prototypes, friend, using and namespace-alias declarations, static assertions, requirements, enumerators, fields, declarators (abstract and structured-binding ones included), destructor, template-call and nested namespace names, the template header wrapping the entity it parameterizes, and the interstitial runs between units are structure, never summarized"
-    },
-    "unit": [
-      "alias_declaration",
-      "class_specifier",
-      "concept_definition",
-      "enum_specifier",
-      "function_definition",
-      "preproc_function_def",
-      "struct_specifier",
-      "type_definition"
-    ],
-    "container": [
-      "file.Source",
-      "namespace_definition"
-    ],
-    "graph_only": [
-      "interstitial",
-      "abstract_function_declarator",
-      "base_class_clause",
-      "declaration",
-      "default_method_clause",
-      "delete_method_clause",
-      "destructor_name",
-      "enumerator",
-      "explicit_function_specifier",
-      "field_declaration",
-      "friend_declaration",
-      "function_declarator",
-      "namespace_alias_definition",
-      "namespace_identifier",
-      "nested_namespace_specifier",
-      "simple_requirement",
-      "static_assert_declaration",
-      "storage_class_specifier",
-      "structured_binding_declarator",
-      "template_declaration",
-      "template_function",
-      "using_declaration"
-    ]
-  },
-  "csharp": {
-    "requires_server": true,
-    "server_why": "a type name binds through usings, partial classes and project references the file never states, so only a server holding the compilation can name the member a call reaches",
-    "call_hierarchy": {
-      "kinds": ["constructor_declaration", "method_declaration", "property_declaration"],
-      "why": "methods, constructors and property accessors make calls; delegate, enum, record and struct units name no callable"
-    },
-    "why": {
-      "unit": "methods, constructors, properties, delegates, enums, records and structs are the function-level units a summary describes",
-      "container": "namespaces, classes, interfaces and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
-      "graph_only": "accessors, constructor initializers, enum members, events, fields, local declarations and the interstitial runs between units are statement-level structure, never summarized"
-    },
-    "unit": [
-      "constructor_declaration",
-      "delegate_declaration",
-      "enum_declaration",
-      "method_declaration",
-      "property_declaration",
-      "record_declaration",
-      "struct_declaration"
-    ],
-    "container": [
-      "class_declaration",
-      "file.Source",
-      "interface_declaration",
-      "namespace_declaration"
-    ],
-    "graph_only": [
-      "interstitial",
-      "accessor_declaration",
-      "constructor_initializer",
-      "enum_member_declaration",
-      "event_field_declaration",
-      "field_declaration",
-      "local_declaration_statement",
-      "variable_declaration"
-    ]
-  },
   "css": {
     "requires_server": false,
     "why": {
@@ -211,46 +90,6 @@
     "graph_only": [
       "interstitial",
       "element"
-    ]
-  },
-  "java": {
-    "requires_server": true,
-    "server_why": "an unqualified name binds through imports, inheritance and the classpath, and overloads pick a target by argument types, so only a server holding the project can resolve a call",
-    "call_hierarchy": {
-      "kinds": ["constructor_declaration", "method_declaration"],
-      "why": "methods and constructors make calls; enum and record units name no callable"
-    },
-    "why": {
-      "unit": "methods, constructors, records and enums are the function-level units a summary describes",
-      "container": "classes, interfaces and a file hold the units declared in them: each is summarized from what it holds, and its bytes are already held by those units",
-      "graph_only": "bodies, heritage clauses, enum constants, fields, imports, the package statement, local declarations, constructor and method invocations and the interstitial runs between units are structure, never summarized"
-    },
-    "unit": [
-      "constructor_declaration",
-      "enum_declaration",
-      "method_declaration",
-      "record_declaration"
-    ],
-    "container": [
-      "class_declaration",
-      "file.Source",
-      "interface_declaration"
-    ],
-    "graph_only": [
-      "interstitial",
-      "class_body",
-      "constructor_body",
-      "enum_body",
-      "enum_constant",
-      "explicit_constructor_invocation",
-      "field_declaration",
-      "import_declaration",
-      "interface_body",
-      "local_variable_declaration",
-      "method_invocation",
-      "package_declaration",
-      "super_interfaces",
-      "superclass"
     ]
   },
   "javascript": {
@@ -412,34 +251,6 @@
       "spawn",
       "lock_acquire",
       "lock_release"
-    ]
-  },
-  "ruby": {
-    "requires_server": true,
-    "server_why": "a method call binds at runtime through the ancestor chain a `require` or an included module builds, so the receiver's definition is never decidable from the calling file's syntax",
-    "call_hierarchy": {
-      "kinds": ["method", "singleton_method"],
-      "why": "methods are Ruby's only units, and they make calls"
-    },
-    "why": {
-      "unit": "instance and singleton methods are the function-level units a summary describes",
-      "container": "modules, classes, singleton-class bodies and a file hold the methods defined in them: each is summarized from what it holds, and its bytes are already held by those methods",
-      "graph_only": "superclass clauses, bare symbols and the interstitial runs between units are structure, never summarized"
-    },
-    "unit": [
-      "method",
-      "singleton_method"
-    ],
-    "container": [
-      "class",
-      "file.Source",
-      "module",
-      "singleton_class"
-    ],
-    "graph_only": [
-      "interstitial",
-      "simple_symbol",
-      "superclass"
     ]
   },
   "rust": {

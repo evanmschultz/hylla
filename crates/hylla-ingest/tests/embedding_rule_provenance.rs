@@ -49,6 +49,7 @@ async fn report_names_the_declared_rule_for_each_ingested_language() {
     let (_repo_dir, root) = rust_repo();
 
     let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blob_store)
+        .with_language_servers(testing::serverless_languages())
         .with_content_embedding(testing::content_embedding_runtime())
         .with_embedding_units(testing::shipped_embedding_units())
         .ingest(
@@ -94,6 +95,7 @@ async fn undeclared_language_fails_loud_naming_the_language() {
     .expect("one language");
 
     let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blob_store)
+        .with_language_servers(testing::serverless_languages())
         .with_content_embedding(testing::content_embedding_runtime())
         .with_embedding_units(python_only)
         .ingest(

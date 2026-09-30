@@ -1,6 +1,7 @@
-//! The two whole-ingest refusals raised on what a walk FOUND, before any write
-//! (DL-383 item 3, SPEC INV-218): a file Hylla cannot parse, and a kind the
-//! declared artifact type does not cover.
+//! The whole-ingest refusals raised on what a walk FOUND, before any write
+//! (DL-383 item 3, SPEC INV-218): a file Hylla cannot parse, code in a
+//! language the settings do not declare, and a kind the declared artifact type
+//! does not cover.
 //!
 //! Each message is short and plain — one line per format or kind, naming a
 //! file and the fix. The full file lists travel in the data, for a caller that
@@ -221,6 +222,160 @@ impl fmt::Display for Unparseable {
     }
 }
 
+/// Every walked file of one language the settings do not declare.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnsupportedLanguageFiles {
+    /// Parser language name.
+    pub language: String,
+    /// The lowercase extensions those files carry, in order.
+    pub formats: Vec<String>,
+    /// Every such file, root-relative, in path order.
+    pub files: Vec<Utf8PathBuf>,
+}
+
+/// The walk found code in a language the settings do not declare, so the
+/// whole ingest refuses before any write: no unit rule says what its nodes
+/// are and no server is declared to resolve its edges, so a graph of it would
+/// be one Hylla cannot stand behind.
+///
+/// The supported set is the declaration itself, so a user who declares a
+/// language's unit rules and server makes it ingest; nothing here names one.
+///
+/// An EMPTY declaration is not "no restriction": it cannot say which code is
+/// supported, so every code file refuses and `supported` is empty. Documents
+/// and config, which carry no cross-file edges, still pass it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize)]
+pub struct UnsupportedLanguage {
+    /// One entry per undeclared language, in language order.
+    pub languages: Vec<UnsupportedLanguageFiles>,
+    /// The declared code languages, in name order. Empty when none is declared.
+    pub supported: Vec<String>,
+}
+
+/// Whether bage's `language` is code rather than a document or config
+/// format. An unknown name is code, so a doubt refuses.
+fn is_code(language: &str) -> bool {
+    use bage::parser::Lang;
+    !matches!(
+        Lang::from_name(&language.to_ascii_lowercase()),
+        Some(
+            Lang::Markdown
+                | Lang::Text
+                | Lang::Json
+                | Lang::Yaml
+                | Lang::Toml
+                | Lang::Xml
+                | Lang::Makefile
+        )
+    )
+}
+
+impl UnsupportedLanguage {
+    /// The refusal for every `(language, path)` whose language `servers` does
+    /// not declare — or, when `servers` declares no language at all, for every
+    /// code file; `None` when there is none.
+    #[must_use]
+    pub fn from_files<'a>(
+        found: impl IntoIterator<Item = (&'a str, &'a Utf8PathBuf)>,
+        servers: &crate::lsp::detect::LanguageServers,
+    ) -> Option<Self> {
+        let declared = servers.declares_languages();
+        let mut by_language: BTreeMap<String, Vec<Utf8PathBuf>> = BTreeMap::new();
+        for (language, path) in found {
+            let refused = if declared {
+                !servers.is_declared(language)
+            } else {
+                is_code(language)
+            };
+            if refused {
+                by_language
+                    .entry(language.to_ascii_lowercase())
+                    .or_default()
+                    .push(path.clone());
+            }
+        }
+        if by_language.is_empty() {
+            return None;
+        }
+        let languages = by_language
+            .into_iter()
+            .map(|(language, mut files)| {
+                files.sort();
+                let formats: BTreeSet<String> =
+                    files.iter().map(|f| crate::router::format_of(f)).collect();
+                UnsupportedLanguageFiles {
+                    language,
+                    formats: formats.into_iter().collect(),
+                    files,
+                }
+            })
+            .collect();
+        Some(Self {
+            languages,
+            supported: servers.code_languages(),
+        })
+    }
+}
+
+impl fmt::Display for UnsupportedLanguage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.languages.iter().map(|l| l.files.len()).sum();
+        write!(
+            f,
+            "Hylla does not ingest {}: not a supported code language. Nothing was ingested.",
+            files(count)
+        )?;
+        let mut patterns = Vec::new();
+        for language in &self.languages {
+            let labels: Vec<String> = language
+                .formats
+                .iter()
+                .map(|x| {
+                    if x == "no extension" {
+                        x.clone()
+                    } else {
+                        format!(".{x}")
+                    }
+                })
+                .collect();
+            write!(
+                f,
+                "\n- {} ({}): {}, e.g. {}.",
+                language.language,
+                labels.join(", "),
+                files(language.files.len()),
+                language.files[0]
+            )?;
+            for format in &language.formats {
+                let format = UnparseableFormat {
+                    format: format.clone(),
+                    reason: UnparseableReason::NotSupported,
+                    files: language.files.clone(),
+                };
+                patterns.push(format!("`{}`", ignore_pattern(&format)));
+            }
+        }
+        if self.supported.is_empty() {
+            f.write_str(
+                "\nNo code languages are declared in settings.db, so no code ingests.\
+                 \nRestore a shipped one with `hylla settings reset \
+                 unit_language_rules/<language>`, e.g. `unit_language_rules/rust`.",
+            )?;
+        } else {
+            write!(
+                f,
+                "\nSupported code languages: {}.",
+                self.supported.join(", ")
+            )?;
+        }
+        write!(
+            f,
+            "\nAdd {} to this call's ignore list, or declare the language's unit rules and server.",
+            patterns.join(", ")
+        )
+    }
+}
+
 /// The artifact type an ingest declared: the kinds it covers and the break
 /// points it declares (DL-395 item 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,6 +560,88 @@ mod tests {
         let refusal = Unparseable::from_files(&[], &paths(&["paper.pdf"])).expect("refusal");
         assert_eq!(refusal.plain_text_opt_in, None);
         assert!(!refusal.to_string().contains("plain_text"), "{refusal}");
+    }
+
+    fn declared_languages() -> crate::lsp::detect::LanguageServers {
+        crate::lsp::detect::LanguageServers::new([]).with_language_requirements([
+            ("rust".to_owned(), true),
+            ("go".to_owned(), true),
+            ("markdown".to_owned(), false),
+        ])
+    }
+
+    /// Code in an undeclared language refuses, grouped by language, naming
+    /// its extensions, a file, the declared code languages and the fix.
+    #[test]
+    fn an_undeclared_language_refuses_naming_the_supported_set() {
+        let found = paths(&["src/b.h", "src/a.c", "App.cs", "lib.rs", "README.md"]);
+        let languages = ["c", "c", "csharp", "rust", "markdown"];
+        let refusal = UnsupportedLanguage::from_files(
+            languages.iter().copied().zip(found.iter()),
+            &declared_languages(),
+        )
+        .expect("c and csharp are undeclared");
+        assert_eq!(
+            refusal.to_string(),
+            "Hylla does not ingest 3 files: not a supported code language. Nothing was ingested.\n\
+             - c (.c, .h): 2 files, e.g. src/a.c.\n\
+             - csharp (.cs): 1 file, e.g. App.cs.\n\
+             Supported code languages: go, rust.\n\
+             Add `*.c`, `*.h`, `*.cs` to this call's ignore list, or declare the language's \
+             unit rules and server."
+        );
+        let json = serde_json::to_value(&refusal).expect("serializes");
+        assert_eq!(json["languages"][0]["files"][1], "src/b.h", "{json}");
+        assert_eq!(json["supported"][1], "rust", "{json}");
+    }
+
+    /// Declared languages pass.
+    #[test]
+    fn declared_languages_refuse_nothing() {
+        let found = paths(&["lib.rs", "README.md"]);
+        assert_eq!(
+            UnsupportedLanguage::from_files(
+                ["rust", "markdown"].into_iter().zip(found.iter()),
+                &declared_languages()
+            ),
+            None
+        );
+    }
+
+    /// An empty declaration cannot say which code is supported, so every code
+    /// file refuses, naming the empty set and the way back; documents and
+    /// config pass it.
+    #[test]
+    fn an_empty_declaration_refuses_every_code_file() {
+        let found = paths(&["lib.rs", "a.c", "README.md", "cfg.yaml", "data.json"]);
+        let languages = ["rust", "c", "markdown", "yaml", "json"];
+        let refusal = UnsupportedLanguage::from_files(
+            languages.iter().copied().zip(found.iter()),
+            &crate::lsp::detect::LanguageServers::default(),
+        )
+        .expect("no code language is declared");
+        let named: Vec<&str> = refusal
+            .languages
+            .iter()
+            .map(|l| l.language.as_str())
+            .collect();
+        assert_eq!(named, ["c", "rust"]);
+        assert!(refusal.supported.is_empty(), "{refusal:?}");
+        let message = refusal.to_string();
+        for part in [
+            "No code languages are declared in settings.db",
+            "hylla settings reset unit_language_rules/<language>",
+        ] {
+            assert!(message.contains(part), "{part:?} unnamed in {message}");
+        }
+        let docs = paths(&["README.md", "cfg.yaml"]);
+        assert_eq!(
+            UnsupportedLanguage::from_files(
+                ["markdown", "yaml"].into_iter().zip(docs.iter()),
+                &crate::lsp::detect::LanguageServers::default()
+            ),
+            None
+        );
     }
 
     #[test]

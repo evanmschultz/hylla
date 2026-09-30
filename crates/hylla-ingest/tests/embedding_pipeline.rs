@@ -103,7 +103,8 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
 async fn vectorless_pipeline_rejects_eligible_content_without_a_declaration() {
     let storage = store(None).await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/vectorless", "main").expect("artifact");
 
@@ -151,6 +152,7 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
     )
     .expect("validated embedding runtime");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime)
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
@@ -227,6 +229,7 @@ async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate
     )
     .expect("runtime itself is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime)
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
@@ -283,6 +286,7 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
     )
     .expect("split runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime)
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
@@ -352,6 +356,7 @@ async fn hung_provider_times_out_and_aborts_ingest_with_typed_timeout() {
     )
     .expect("hung-provider runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime)
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
@@ -440,6 +445,7 @@ async fn reject_refuses_over_cap_content_before_any_provider_request_or_write() 
     )
     .expect("reject runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime)
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = over_cap_repo();
@@ -568,6 +574,7 @@ async fn reject_refuses_provider_isolated_over_cap_content_before_apply() {
     )
     .expect("reject runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime)
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = over_cap_repo();
@@ -637,6 +644,7 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
     )
     .expect("configured failing runtime is valid");
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime)
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();

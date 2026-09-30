@@ -547,6 +547,7 @@ pub async fn run(
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
             IngestError::Unparseable(refusal) => anyhow::Error::new(refusal),
+            IngestError::UnsupportedLanguage(refusal) => anyhow::Error::new(refusal),
             IngestError::TypeDoesNotCover(refusal) => anyhow::Error::new(refusal),
             IngestError::TypeSplitMismatch(refusal) => anyhow::Error::new(refusal),
             IngestError::PlanRefused(refusal) => {

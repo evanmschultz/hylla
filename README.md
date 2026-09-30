@@ -455,6 +455,11 @@ broadly than grants (Unicode case-folded), so a denial can cover more than you t
 starting with a hyphen); `hylla lsp list` and `hylla lsp remove LANGUAGE` manage them. Hylla bundles
 none. Editing code needs its grammar and a registered server; config files need only a grammar.
 
+**MVP code languages: Rust, TypeScript/TSX, JavaScript, Python and Go.** Any other code — C,
+C++, C#, Java, Ruby — refuses the whole ingest, naming each file. To ingest the rest of such a
+repo, add them to the call's ignore list (`--ignore '*.java'`). With no code language declared
+at all, every code file refuses; `hylla settings reset unit_language_rules/rust` restores one.
+
 **⚠ The current GDD tools edit your live files.** They support anchored region replacement and
 whole-file create, delete and move, plus graph metadata edits. They are not the copy workspace
 described below. `hylla_gdd_commit` commits through Hylla — declare `gdd.commit_name` and

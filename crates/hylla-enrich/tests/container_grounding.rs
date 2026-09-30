@@ -161,6 +161,7 @@ async fn ingest_source(lib_rs: &str) -> (Arc<LibsqlStorage>, TempDir) {
         storage.clone(),
         Some(hylla_ingest::testing::content_embedding_runtime()),
     )
+    .with_language_servers(hylla_ingest::testing::serverless_languages())
     .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
     .ingest(
         &root,

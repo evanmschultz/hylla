@@ -4325,6 +4325,7 @@ version = "1.0.0"
         );
         let pipeline =
             IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
                 .with_content_embedding(crate::testing::content_embedding_runtime())
                 .with_embedding_units(crate::testing::shipped_embedding_units());
 

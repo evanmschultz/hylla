@@ -78,7 +78,7 @@ use crate::source::SourceTree;
 use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
-use crate::unparseable::{ArtifactTypeCover, Unparseable};
+use crate::unparseable::{ArtifactTypeCover, Unparseable, UnsupportedLanguage};
 use crate::walker::{self, WalkError, WalkedFile};
 
 mod checkpoint_digest;
@@ -173,6 +173,10 @@ where
     /// declares can make these files parse.
     #[error(transparent)]
     Unparseable(#[from] crate::unparseable::Unparseable),
+    /// The walk found code in a language the settings do not declare. Raised
+    /// before the first write, right after [`Self::Unparseable`].
+    #[error(transparent)]
+    UnsupportedLanguage(#[from] crate::unparseable::UnsupportedLanguage),
     /// The walk found kinds the declared artifact type does not cover. Raised
     /// before the first write.
     #[error(transparent)]
@@ -1519,6 +1523,17 @@ where
         if let Some(refusal) = Unparseable::from_files(&walk.unsupported, &need_reader) {
             return Err(refusal.with_not_read(walk.not_read).into());
         }
+        // Parsable, but in a language the settings do not declare: no unit
+        // rule or server stands behind its graph, and no opt-in reaches it.
+        if let Some(refusal) = UnsupportedLanguage::from_files(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), &file.path)),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &self.language_servers,
+        ) {
+            return Err(refusal.into());
+        }
         // The text routes are chosen by declaration, not by reading, so their
         // bytes are read and checked here: a file that is not what its route
         // says refuses the ingest before anything is written.
@@ -2743,11 +2758,11 @@ fn embedding_logical_run_id(artifact: &ArtifactRef, version: Snapshot) -> String
 /// declaration, never a list of names here, so a language declared later is
 /// exempt the day its row ships and nobody has to remember this function.
 ///
-/// An UNDECLARED language is reported: nobody has said whether it has
-/// cross-file edges to lose, and an unanswered question is the caller's to see.
-/// A language declared as REQUIRING a server never reaches here with none —
-/// `detect` refuses that ingest — so what remains is a declaration that made
-/// the server optional.
+/// An UNDECLARED language reaches here only as a document or config format
+/// under an empty declaration — undeclared code always refuses as
+/// [`IngestError::UnsupportedLanguage`] — and is reported: nobody has said
+/// whether it has cross-file edges to lose. A language declared as REQUIRING a
+/// server never reaches here with none — `detect` refuses that ingest.
 fn unserved_languages(
     walked: &[walker::WalkedFile],
     detected: &[DetectedServer],
@@ -2969,6 +2984,7 @@ mod tests {
         blobs: FsBlobStore,
     ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
         IngestPipeline::new(storage, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
     }
 
     /// Pipeline carrying the shared fixture embedding declaration, for the tests
@@ -3150,6 +3166,7 @@ mod tests {
         .expect("validated runtime");
         let (blobs, blob_dir) = blob_store();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units());
 
@@ -3309,7 +3326,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/dirty", "main").unwrap();
         let storage = store().await;
         let (blobs, _bd) = blob_store();
-        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages());
 
         let err = p
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -3351,7 +3369,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/detached", "main").unwrap();
         let storage = store().await;
         let (blobs, _bd) = blob_store();
-        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages());
 
         let err = p
             .ingest_allow_dirty(
@@ -4024,17 +4043,16 @@ mod tests {
         assert_eq!(report.files_walked, 1, "build/readme.md is walked now");
     }
 
-    /// A code language with no language server gets its nodes, gets NO
-    /// cross-file edge, and the report NAMES the language and its file count —
-    /// while `go.mod`, which the router routes to the grammar-free `text`
-    /// fallback, stays out of the report on its own shipped declaration.
+    /// Code ingested with no language server — possible only where its
+    /// declaration says it needs none — gets its nodes and NO cross-file edge.
     ///
     /// The fixture carries a real in-corpus Go import, which the deleted static
     /// resolver bound to a file edge. Both halves matter: the edge count alone
-    /// would pass on an ingest that built nothing, and the report line alone
-    /// would pass beside a resolver still running.
+    /// would pass on an ingest that built nothing. Undeclared code cannot reach
+    /// here — it refuses — so the absence report's naming half is held by
+    /// `the_absence_report_exempts_exactly_the_languages_declared_to_need_no_server`.
     #[tokio::test]
-    async fn unserved_language_gets_no_cross_file_edge_and_the_report_names_it() {
+    async fn serverless_code_gets_no_cross_file_edge() {
         let dir = TempDir::new().expect("tempdir");
         let p = dir.path();
         std::fs::write(p.join("go.mod"), "module example.com/root\n\ngo 1.22\n")
@@ -4052,31 +4070,21 @@ mod tests {
         let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
-        // The shipped declarations with go's row REMOVED — a state the seed
-        // supports, since re-seeding never rewrites a row a user deleted. Go is
-        // then undeclared: nobody has said whether its missing cross-file edges
-        // matter, so the report says them. `go.mod` has no parse route, so the
-        // call ignores it.
-        let mut requirements =
-            hylla_settings::shipped_language_requirements().expect("shipped seed parses");
-        requirements.remove("go");
+        // Go declared as needing no server: the one way its code ingests with
+        // none. `go.mod` has no parse route, so the call ignores it.
         let pl = embedding_pipeline(storage, blobs)
             .with_language_servers(
-                LanguageServers::default().with_language_requirements(requirements),
+                LanguageServers::default().with_language_requirements([("go".to_owned(), false)]),
             )
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
         let report = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("ingest a tree whose language has no server");
+            .expect("ingest a tree whose language declares no server");
 
-        assert_eq!(
-            report.unserved_languages,
-            vec![UnservedLanguage {
-                language: "go".to_string(),
-                files: 2,
-            }],
-            "the unserved language and its file count must be named: {report:?}"
+        assert!(
+            report.unserved_languages.is_empty(),
+            "go declared it needs no server, so it lost nothing: {report:?}"
         );
 
         // The ingest really built the files whose edges are being asserted absent.
@@ -4208,7 +4216,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/vectorless-eligible", "main").unwrap();
         let storage = store().await;
         let (blobs, _bd) = blob_store();
-        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages());
 
         let error = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -4250,7 +4259,8 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let (blobs, _bd) = blob_store();
-        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages());
 
         let report = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -4530,6 +4540,7 @@ mod tests {
         .expect("validated runtime");
         let (declared_blobs, _db) = blob_store();
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, declared_blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -4574,6 +4585,7 @@ mod tests {
 
         let (blobs, _bd) = blob_store();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .ingest(&root, artifact, Snapshot::committed(2).unwrap())
             .await
             .expect_err("a re-ingest over an open edit session must be rejected");
@@ -4601,6 +4613,13 @@ mod tests {
                 args.iter().map(|a| (*a).to_owned()).collect(),
             )],
         )])
+        .with_language_requirements(shipped_requirements())
+    }
+
+    /// The shipped language declaration, for a test that declares its own
+    /// server candidates.
+    fn shipped_requirements() -> BTreeMap<String, bool> {
+        hylla_settings::shipped_language_requirements().expect("shipped seed parses")
     }
 
     fn session_bounds(initialize_timeout: std::time::Duration) -> crate::SessionBounds {
@@ -4659,6 +4678,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-workspace", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60)))
@@ -4691,6 +4711,7 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .in_workspace_root(workspace)
@@ -4776,6 +4797,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-policy", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .in_workspace_root(workspace)
@@ -4814,6 +4836,7 @@ mod tests {
         for attempt in 1..=2 {
             let (blobs, _bd) = blob_store();
             let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
                 .with_language_servers(declared.clone())
                 .with_session_pool(pool.clone());
             // `commit_main` writes no index, so git reports the tree dirty.
@@ -4853,6 +4876,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-bounds", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(server("sleep", &["3600"]));
         let error = pl
             .ingest(&root, artifact, Snapshot::committed(1).unwrap())
@@ -4881,6 +4905,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let markers = vec!["Cargo.toml".to_owned(), "rust-project.json".to_owned()];
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .with_root_markers([("Rust".to_owned(), markers.clone())])
@@ -4943,6 +4968,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("rust-analyzer", &[])
                     .in_workspace_root(workspace)
@@ -5008,6 +5034,7 @@ mod tests {
         bounds.ready_deadline = std::time::Duration::from_millis(1500);
         let started = std::time::Instant::now();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5074,6 +5101,7 @@ mod tests {
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5231,6 +5259,7 @@ mod tests {
         // Small enough that the body becomes several pieces, each holding calls.
         let runtime = crate::testing::split_content_embedding_runtime(90);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5358,6 +5387,7 @@ mod tests {
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5475,6 +5505,7 @@ mod tests {
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5655,8 +5686,10 @@ mod tests {
                 "tsc",
                 vec!["--lsp".to_owned(), "--stdio".to_owned()],
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5784,8 +5817,10 @@ mod tests {
                 "gopls",
                 Vec::new(),
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5860,8 +5895,10 @@ mod tests {
                 "gopls",
                 Vec::new(),
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5955,8 +5992,10 @@ mod tests {
                 "gopls",
                 Vec::new(),
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(units)
             .with_language_servers(
@@ -6060,6 +6099,143 @@ mod tests {
         assert_untouched(&observer, &artifact).await;
     }
 
+    /// The shipped language declaration with Rust needing no server, so the
+    /// MVP-language half of a repo can ingest here with no server installed.
+    fn shipped_languages_serverless_rust() -> LanguageServers {
+        let mut requirements =
+            hylla_settings::shipped_language_requirements().expect("shipped seed parses");
+        requirements.insert("rust".to_owned(), false);
+        LanguageServers::default().with_language_requirements(requirements)
+    }
+
+    const C_FAMILY_REPO: &[(&str, &str)] = &[
+        ("lib.rs", "pub fn f() -> u32 {\n    1\n}\n"),
+        ("README.md", "# Mixed\n\nNative code.\n"),
+        ("native/add.c", "int add(int a, int b) { return a + b; }\n"),
+        ("native/add.h", "int add(int a, int b);\n"),
+        ("native/vec.cpp", "struct Vec { int x; };\n"),
+        ("App.cs", "class App { }\n"),
+        ("src/Main.java", "class Main { void run() {} }\n"),
+        ("lib/tool.rb", "def tool\n  1\nend\n"),
+    ];
+
+    /// C, C++, C#, Java and Ruby are outside the shipped declaration, so an
+    /// ingest holding them refuses whole before any write, naming each
+    /// language and file.
+    #[tokio::test]
+    async fn non_mvp_code_refuses_the_whole_ingest_before_any_write() {
+        let repo = repo_with(C_FAMILY_REPO);
+        let artifact = ArtifactRef::new("github.com/me/c-family", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = embedding_pipeline(storage, blobs)
+            .with_language_servers(shipped_languages_serverless_rust())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("C-family code is undeclared");
+        let IngestError::UnsupportedLanguage(refusal) = &err else {
+            panic!("expected UnsupportedLanguage, got {err:?}");
+        };
+        let named: Vec<(&str, Vec<&str>)> = refusal
+            .languages
+            .iter()
+            .map(|l| {
+                (
+                    l.language.as_str(),
+                    l.files.iter().map(|f| f.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("c", vec!["native/add.c", "native/add.h"]),
+                ("cpp", vec!["native/vec.cpp"]),
+                ("csharp", vec!["App.cs"]),
+                ("java", vec!["src/Main.java"]),
+                ("ruby", vec!["lib/tool.rb"]),
+            ]
+        );
+        assert_eq!(
+            refusal.supported,
+            ["go", "javascript", "python", "tsx", "typescript"],
+            "rust is declared serverless here, so it is not in the server-backed set"
+        );
+        assert_untouched(&observer, &artifact).await;
+        assert!(node_paths(&observer, &artifact).await.is_empty());
+    }
+
+    /// The same repo with the non-MVP files ignored is MVP-language code and
+    /// ingests: the refusal is about those files and nothing else.
+    #[tokio::test]
+    async fn the_mvp_language_half_of_the_same_repo_ingests() {
+        let repo = repo_with(C_FAMILY_REPO);
+        let artifact = ArtifactRef::new("github.com/me/c-family-ignored", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        embedding_pipeline(storage, blobs)
+            .with_language_servers(shipped_languages_serverless_rust())
+            .with_call_ignore(
+                CallIgnore::new(&["*.c", "*.h", "*.cpp", "*.cs", "*.java", "*.rb"])
+                    .expect("patterns"),
+            )
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("Rust and Markdown are declared");
+        let paths = node_paths(&observer, &artifact).await;
+        assert_eq!(
+            paths,
+            BTreeSet::from(["README.md".to_owned(), "lib.rs".to_owned()])
+        );
+    }
+
+    /// With no language declared at all, nothing says which code is
+    /// supported, so the code refuses before any write and the refusal says
+    /// how to restore the shipped declarations.
+    #[tokio::test]
+    async fn an_empty_language_declaration_refuses_code_before_any_write() {
+        let repo = repo_with(&[
+            ("lib.rs", "pub fn f() -> u32 {\n    1\n}\n"),
+            ("README.md", "# Doc\n\nProse.\n"),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/no-languages", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = embedding_pipeline(storage, blobs)
+            .with_language_servers(LanguageServers::default())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("no code language is declared");
+        let IngestError::UnsupportedLanguage(refusal) = &err else {
+            panic!("expected UnsupportedLanguage, got {err:?}");
+        };
+        assert_eq!(refusal.languages.len(), 1, "{refusal:?}");
+        assert_eq!(refusal.languages[0].language, "rust");
+        assert!(refusal.supported.is_empty(), "{refusal:?}");
+        assert!(
+            err.to_string()
+                .contains("No code languages are declared in settings.db"),
+            "{err}"
+        );
+        assert_untouched(&observer, &artifact).await;
+        assert!(node_paths(&observer, &artifact).await.is_empty());
+    }
+
     #[tokio::test]
     async fn a_per_call_ignore_makes_the_same_ingest_pass() {
         let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("solver.jl", "f(x) = x\n")]);
@@ -6138,7 +6314,8 @@ mod tests {
                 "hylla-absent-rust-analyzer",
                 Vec::new(),
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         let pl = embedding_pipeline(storage, blobs)
             .with_language_servers(absent)
             .with_plan_gate(gate.clone());

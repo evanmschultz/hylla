@@ -115,6 +115,7 @@ async fn a_declared_split_size_publishes_enumerated_pieces_with_live_edges() {
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = oversized_repo();
@@ -223,6 +224,7 @@ async fn the_same_ingest_without_a_declared_size_still_aborts() {
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime_without_a_declared_size())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = oversized_repo();
@@ -327,6 +329,7 @@ async fn no_two_published_nodes_carry_the_same_bytes_and_the_file_rebuilds_from_
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = nested_repo();
