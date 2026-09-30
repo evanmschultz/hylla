@@ -161,11 +161,17 @@ function isClaimant(disposition: Disposition): disposition is Claimant {
  */
 const LEDGER: Readonly<Record<string, Disposition>> = {
   "README.md": "not-readiness",
+  "a11y-ipc.ts": "not-readiness",
+  "a11y-phone.spec.ts": "not-readiness",
+  "a11y-scan.ts": "not-readiness",
+  "a11y-settings.spec.ts": "not-readiness",
   "a11y.spec.ts": "not-readiness",
   "ai-chat-hidden.spec.ts": "not-readiness",
   "artifacts.spec.ts": "not-readiness",
   "backend.ts": "not-readiness",
+  "board-attachments.spec.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
+  "board-card-delete.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
@@ -196,6 +202,11 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
+  "mount/phoneDrawer.tsx": "not-readiness",
+  "mount/settingsSheet.tsx": "not-readiness",
+  "palette.ts": "not-readiness",
+  "phone-keyboard-typing.spec.ts": "not-readiness",
+  "phone-terminal-typing.spec.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
@@ -204,6 +215,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "search.spec.ts": "not-readiness",
   "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
+  "settings-attachment-limit.spec.ts": "not-readiness",
   "settings-embedding-route.spec.ts": "not-readiness",
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",
@@ -219,6 +231,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",
+  "zoom.spec.ts": "not-readiness",
 };
 
 /**

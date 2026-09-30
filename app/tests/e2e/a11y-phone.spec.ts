@@ -6,10 +6,12 @@ import { expect, type Page, test } from "@playwright/test";
 
 import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
 import {
+  colourAlpha,
   hasVisibleIndicator,
   hideBehindOpaqueModal,
   judgePage,
   judgeSideways,
+  selectionMark,
   tabStops,
 } from "./a11y-scan";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
@@ -333,6 +335,23 @@ const SHEET = '[data-slot="sheet-content"]';
 const STRIP = `${SHEET} [role="tablist"]`;
 
 /**
+ * The tabs the sheet's strip DRAWS a border on right now, read off computed
+ * style: the tab a person reads as open, whatever `aria-selected` says.
+ */
+async function markedTabs(page: Page): Promise<string[]> {
+  const borders = await page
+    .locator(STRIP)
+    .getByRole("tab")
+    .evaluateAll((tabs) =>
+      tabs.map((t) => ({
+        name: (t.textContent ?? "").trim(),
+        border: getComputedStyle(t).borderTopColor,
+      })),
+    );
+  return borders.filter((b) => colourAlpha(b.border) > 0).map((b) => b.name);
+}
+
+/**
  * The line in the phone's IPC shim that holds desktop commands until a link,
  * as Vite serves it: types stripped.
  */
@@ -395,6 +414,9 @@ for (const scheme of ["light", "dark"] as const) {
         await expect
           .poll(() => sheet.locator(ERRORS).allTextContents())
           .toEqual([]);
+        // What the screenshot and the scan see must mark the tab just opened,
+        // and only it.
+        expect(await markedTabs(page)).toEqual([label]);
         const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-");
         const name = `phone-settings-${slug}-${phone.name}-${scheme}`;
         await page.screenshot({
@@ -420,6 +442,44 @@ for (const scheme of ["light", "dark"] as const) {
       );
       await unhide();
     }
+  });
+}
+
+/**
+ * WCAG 1.4.1 / 1.4.11 on the phone's own strip, after a TAP moves the open
+ * tab — the case a person meets, and the one the desktop check never makes:
+ * it opens on its tab and never moves the mark.
+ */
+for (const scheme of ["light", "dark"] as const) {
+  test(`phone settings sheet, ${scheme}: a tapped tab is marked at 3:1 or more against the strip`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "mobile-375x667",
+      "phone screens are judged at phone widths inside this one project",
+    );
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize(PHONES[0]);
+    await openPhoneSettings(page);
+    const sheet = page.locator(SHEET);
+    await sheet.getByRole("tab", { name: "Editor" }).click();
+    await settled(page);
+    expect(await markedTabs(page)).toEqual(["Editor"]);
+    const mark = await selectionMark(
+      page,
+      sheet.getByRole("tablist"),
+      sheet.getByRole("tab", { name: "Editor" }),
+      sheet.getByRole("tab", { name: "General" }),
+    );
+    await sheet.getByRole("tablist").screenshot({
+      path: testInfo.outputPath(`phone-tab-strip-${scheme}.png`),
+    });
+    await testInfo.attach(`phone-tab-mark-${scheme}.json`, {
+      body: JSON.stringify(mark, null, 2),
+      contentType: "application/json",
+    });
+    expect(mark.unselected, JSON.stringify(mark)).toBeLessThan(1.5);
+    expect(mark.selected, JSON.stringify(mark)).toBeGreaterThanOrEqual(3);
   });
 }
 

@@ -1,6 +1,12 @@
 import { expect, type Page, test } from "@playwright/test";
 
-import { answerCommands, BACKEND, SETTINGS_ROUTES, settled } from "./a11y-ipc";
+import {
+  answerAttachmentLimits,
+  answerCommands,
+  BACKEND,
+  SETTINGS_ROUTES,
+  settled,
+} from "./a11y-ipc";
 import {
   assertClean,
   hasVisibleIndicator,
@@ -170,6 +176,7 @@ async function openSettings(
       truncated: false,
     },
   });
+  await answerAttachmentLimits(page);
   await page.goto(`/settings.html?tab=${tab}`);
   await expect(page.getByRole("tab", { name: label })).toHaveAttribute(
     "aria-selected",

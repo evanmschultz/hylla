@@ -42,10 +42,21 @@ type Props = {
   compact?: boolean;
   /** Finger-sized collapsed button for touch screens. */
   touch?: boolean;
+  /** No collapsed button at all: too little room. The key still opens it. */
+  triggerHidden?: boolean;
+  /**
+   * Open, the field takes the whole header, which shows nothing else, so it
+   * closes as soon as focus leaves it and hands the header back.
+   */
+  fill?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
 };
 
 export const SearchInline = forwardRef<SearchInlineHandle, Props>(
-  function SearchInline({ target, compact, touch }, ref) {
+  function SearchInline(
+    { target, compact, touch, triggerHidden, fill, onExpandedChange },
+    ref,
+  ) {
     const [q, setQ] = useState("");
     // In compact mode the field is hidden behind an icon until activated.
     // In normal mode the field is always present.
@@ -81,6 +92,9 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
     }, [baseLabel, shortcutText]);
 
     const expanded = !compact || openInCompact;
+    useEffect(() => {
+      onExpandedChange?.(expanded);
+    }, [expanded, onExpandedChange]);
 
     const focus = useCallback(() => {
       pendingFocusRef.current = true;
@@ -134,10 +148,21 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
       // git-history: the list filters live; Enter has no next/prev semantics.
     };
 
+    // Rendering nothing keeps the handle alive, so the search key still works.
+    if (triggerHidden && !expanded) return null;
+
     return (
       <div
-        className="relative h-7 shrink-0 transition-[width] duration-200 ease-out"
-        style={{ width: expanded ? 192 : touch ? 44 : 28 }}
+        className={
+          fill && expanded
+            ? "relative h-7 min-w-0 flex-1"
+            : "relative h-7 shrink-0 transition-[width] duration-200 ease-out"
+        }
+        style={
+          fill && expanded
+            ? undefined
+            : { width: expanded ? 192 : touch ? 44 : 28 }
+        }
       >
         {expanded ? (
           <div className="absolute inset-0 animate-in fade-in-0 duration-150">
@@ -158,7 +183,7 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
                 applyIncremental(next);
               }}
               onBlur={() => {
-                if (compact && !q) setOpenInCompact(false);
+                if (compact && (!q || fill)) setOpenInCompact(false);
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {

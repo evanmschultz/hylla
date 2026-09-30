@@ -10,7 +10,8 @@
       "Bash(git status *)",
       "Bash(git log *)",
       "Bash(git show *)",
-      "Bash(gh run *)"
+      "Bash(gh run *)",
+      "Edit(//Users/evanschultz/Developer/hylla/hylla/lanes/wt-*/**)"
     ],
     "deny": [
       "Bash(git push --force:*)",
@@ -22,8 +23,8 @@
       "Bash(gdb:*)",
       "Bash(rust-lldb:*)",
       "Bash(rust-gdb:*)",
-      "Bash(*/lldb:*)",
-      "Bash(*/debugserver:*)",
+      "Bash(*/lldb*)",
+      "Bash(*/debugserver*)",
       "DesignSync",
       "NotebookEdit",
       "PushNotification",
@@ -38,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/board_write_guard.py\""
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" board_write_guard.py || exit 2"
           }
         ]
       },
@@ -47,31 +48,31 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/secret_guard.py\""
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py || exit 2"
           },
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/board_write_guard.py\""
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" board_write_guard.py || exit 2"
           },
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/lane_mint_guard.py\""
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" lane_mint_guard.py || exit 2"
           },
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent_gate.py\""
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" subagent_gate.py || exit 2"
           },
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/commit_fmt_guard.py\""
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" commit_fmt_guard.py || exit 2"
           },
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/rg_replace_guard.py\""
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" rg_replace_guard.py || exit 2"
           },
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/cargo_target_guard.py\""
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" cargo_target_guard.py || exit 2"
           }
         ]
       },

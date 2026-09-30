@@ -8,10 +8,9 @@ import * as React from "react";
 import ReactDOM from "react-dom/client";
 
 /**
- * Standalone board route. The app mounts the board as a region of its one
- * window; this route boots it alone in a plain browser (vite dev / Playwright)
- * with NO Tauri `invoke` on the critical path, as its own eager bundle
- * (vite rolldownOptions.input.kanban).
+ * Standalone board route, served by `vite dev` only and never shipped. The app
+ * mounts the board as a region of its one window; this route boots it alone in
+ * a plain browser (Playwright) with NO Tauri `invoke` on the critical path.
  *
  * NO ThemeProvider here: its store bootstrap calls Tauri `invoke`, which
  * throws in a plain browser. `paintStoredTheme` reads the mirrored mode and
@@ -20,7 +19,7 @@ import ReactDOM from "react-dom/client";
  * StrictMode ON: the K8 board UI must survive React 19 strict double-invoke,
  * so the shell locks a strict-clean Suspense/error-boundary scaffold.
  *
- * WHY lazy import: keeps the board + its poll stack out of this window's eager
+ * WHY lazy import: keeps the board + its poll stack out of this route's eager
  * modulepreload — it loads on demand once KanbanBoard mounts, proving the eager
  * budget stays free of the graph/xterm stacks.
  */
@@ -46,7 +45,7 @@ class KanbanErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error): void {
     // Keep the console trace for devtools; the alert below is the user surface.
-    console.error("kanban window crashed:", error);
+    console.error("standalone kanban route crashed:", error);
   }
 
   render(): React.ReactNode {
@@ -71,7 +70,7 @@ function KanbanFallback(): React.ReactElement {
     <div
       className="flex min-h-dvh items-center justify-center"
       role="status"
-      aria-label="Loading kanban"
+      aria-label={`Loading ${VIEW_NAME.kanban.toLowerCase()}`}
     >
       <Spinner className="size-6" />
     </div>
@@ -84,7 +83,7 @@ function KanbanFallback(): React.ReactElement {
 const kanbanRoot = document.getElementById("kanban-root");
 if (!kanbanRoot) {
   throw new Error(
-    "kanban window bootstrap: #kanban-root missing from kanban.html — cannot mount",
+    "standalone kanban route: #kanban-root missing from kanban.html — cannot mount",
   );
 }
 

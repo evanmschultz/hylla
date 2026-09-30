@@ -245,12 +245,16 @@ pub enum CasDriftCause {
     /// embedding bounded by no or several node windows, a corrupt close). No
     /// retry fixes it.
     CorruptHistory,
+    /// A forward write lands at or below a snapshot its scope already
+    /// recorded, so a read pinned there would change after the fact. The same
+    /// request placed above the scope's high-water mark may land.
+    StaleSnapshot,
 }
 
 impl CasDriftCause {
     /// Every cause, remedy-bearing ones at one representative remedy — the
     /// vocabulary a test ranges over instead of re-listing it.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::AnchorDrift,
         Self::TargetAbsent,
         Self::MalformedIntent,
@@ -263,6 +267,7 @@ impl CasDriftCause {
         Self::WorkingBandAuthority,
         Self::WindowOverlap,
         Self::CorruptHistory,
+        Self::StaleSnapshot,
     ];
 
     /// The caller-supplied next step, for the causes that carry one.
@@ -275,7 +280,8 @@ impl CasDriftCause {
             | Self::MalformedIntent
             | Self::WorkingBandAuthority
             | Self::WindowOverlap
-            | Self::CorruptHistory => None,
+            | Self::CorruptHistory
+            | Self::StaleSnapshot => None,
         }
     }
 
@@ -299,6 +305,7 @@ impl std::fmt::Display for CasDriftCause {
             Self::WorkingBandAuthority => "working-band-authority",
             Self::WindowOverlap => "window-overlap",
             Self::CorruptHistory => "corrupt-history",
+            Self::StaleSnapshot => "stale-snapshot",
         })
     }
 }
@@ -476,16 +483,19 @@ pub enum StorageError {
         requested_candidate: i64,
     },
 
-    /// Working-band rows appeared after the pipeline's early reconcile and
-    /// before the serialized candidate-application transaction.
+    /// The artifact holds GDD working rows inside the candidate-application
+    /// transaction: an edit session is open. The candidate writes nothing and
+    /// the rows are left exactly as found (SPEC INV-077).
     #[error(
-        "ingest working-state drift for {artifact}: {rows} working rows remain at candidate apply"
+        "ingest working-state drift for {artifact}: {rows} working rows in band {band} at candidate apply"
     )]
     IngestWorkingStateDrift {
         /// Artifact+branch carrying unexpected working rows.
         artifact: ArtifactRef,
         /// Exact working-row count observed inside the transaction.
         rows: u64,
+        /// Committed band the working rows scale within.
+        band: i64,
     },
 
     /// A retained checkpoint row violates the port's hydration invariants.
@@ -770,13 +780,42 @@ pub enum StorageError {
     #[error("atomic multi-scope concept refine is not supported by this storage adapter")]
     ConceptRefineUnsupported,
 
+    /// [`crate::traits::Storage::apply_cas_forward`]'s DEFAULT reject: an
+    /// adapter that cannot read its high-water mark inside the write
+    /// transaction cannot promise the write lands above every pinned read, so
+    /// it refuses rather than landing in a past a read already saw. The
+    /// embedded libsql adapter OVERRIDES the method and never returns this.
+    #[error("a forward CAS write is not supported by this storage adapter")]
+    ForwardWriteUnsupported,
+
+    /// [`crate::traits::Storage::apply_forward_at_epoch`] found the batch
+    /// scope's mutation epoch was not the one the caller pinned: another write
+    /// landed since the caller read what it built the batch from. Nothing was
+    /// written; re-read and rebuild. `actual` is `None` for a scope that keeps
+    /// no epoch, where a pin can hold nothing.
+    #[error(
+        "write pinned to mutation epoch {expected} of {scope:?} refused: {}",
+        match actual {
+            Some(actual) => format!("the scope is at epoch {actual}, so it changed since it was read"),
+            None => "the scope keeps no mutation epoch".to_owned(),
+        }
+    )]
+    MutationEpochDrift {
+        /// The batch scope.
+        scope: Scope,
+        /// The epoch the caller read before building the batch.
+        expected: u64,
+        /// The epoch the write transaction read.
+        actual: Option<u64>,
+    },
+
     /// [`crate::traits::Storage::apply_cas`] under
     /// [`crate::CasIntent::VeracityWrite`] (or a plain [`crate::traits::Storage::apply`])
     /// was handed a batch minting a node/edge at a GDD *working-band* snapshot
     /// (`>= SCALE`, off a committed `SCALE` boundary). A veracity write / general
-    /// apply targets COMMITTED content, so a working-band row is exactly the
-    /// residue the next ingest's `reconcile_working_band` would silently DESTROY
-    /// (DL-43 MAJOR-2) — rejected LOUD with zero writes. Distinct from
+    /// apply targets COMMITTED content, so a working-band row would read as an
+    /// open edit session that blocks every later ingest and that an abandon
+    /// deletes (DL-43 MAJOR-2) — rejected LOUD with zero writes. Distinct from
     /// [`StorageError::WorkingAdvance`], the LEGITIMATE GDD edit primitive: this
     /// is the general/veracity path refusing working-band residue it must never
     /// create. Callers branch on the VARIANT, never `Display` text.
@@ -791,8 +830,7 @@ pub enum StorageError {
     /// [`crate::traits::Storage::advance_artifact_latest_version`] was handed a
     /// candidate that lands in a GDD *working band* (`>= SCALE`, off a committed
     /// `SCALE` boundary). A head advance records COMMITTED band identity only, so
-    /// a working-band candidate is a caller bug — the residue the next ingest's
-    /// `reconcile_working_band` would sweep. Rejected LOUD on EVERY adapter (the
+    /// a working-band candidate is a caller bug. Rejected LOUD on EVERY adapter (the
     /// libsql adapter's single-statement upsert AND the in-process port double)
     /// with ZERO writes, so the two backends can never diverge on it (F-D1 M1:
     /// libsql's old raw-`MAX` upsert would have ADVANCED the head to the
@@ -1419,7 +1457,8 @@ mod tests {
                 | CasDriftCause::MalformedIntent
                 | CasDriftCause::WorkingBandAuthority
                 | CasDriftCause::WindowOverlap
-                | CasDriftCause::CorruptHistory => None,
+                | CasDriftCause::CorruptHistory
+                | CasDriftCause::StaleSnapshot => None,
             };
             assert_eq!(cause.remedy(), expected, "{cause:?}");
         }

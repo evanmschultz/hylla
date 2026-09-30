@@ -1,0 +1,4 @@
+run: docs/evidence/benchmarks/golden-fusion/runs-2026-09-28/keyword
+mrr@5	0.738750
+ndcg@5	0.738085
+recall@5	0.837500

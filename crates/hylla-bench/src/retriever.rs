@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::fusion::Fusion;
+use crate::fusion::{Fusion, FusionReport};
 use crate::judgments::Query;
-use crate::{BenchError, RetrieverDecl, sha256_hex};
+use crate::{BenchError, ModelId, RetrieverDecl, sha256_hex};
 
 /// One ranked hit; `rank` is 1-based as in the TREC run format.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,7 +23,7 @@ pub(crate) struct Hit {
 pub(crate) enum Retriever {
     Grep,
     Run(HashMap<String, Vec<Hit>>),
-    Fusion(Fusion),
+    Fusion(Box<Fusion>),
 }
 
 pub(crate) const GREP: &str = "grep";
@@ -33,19 +33,19 @@ pub(crate) const HYLLA_FUSION: &str = "hylla-fusion";
 impl Retriever {
     /// `run` is the declared run file already resolved against the declaration's
     /// directory; its bytes must hash to `run_sha256`, since scoring a different
-    /// run than the one declared measures something else. `links` is the fusion
-    /// retriever's links file, resolved the same way.
+    /// run than the one declared measures something else. `route` is the fusion
+    /// retriever's embedding route file, resolved the same way.
     pub(crate) fn from_decl(
         decl: &RetrieverDecl,
         run: Option<&Path>,
-        links: Option<&Path>,
+        route: Option<&Path>,
     ) -> Result<Self, BenchError> {
         match (&decl.fusion, decl.kind.as_str()) {
             (Some(fusion), HYLLA_FUSION) => {
                 if run.is_some() || decl.run_sha256.is_some() {
                     return Err(BenchError::RunFileNotAllowed(decl.kind.clone()));
                 }
-                return Ok(Self::Fusion(Fusion::from_decl(fusion, links)?));
+                return Ok(Self::Fusion(Box::new(Fusion::from_decl(fusion, route)?)));
             }
             (None, HYLLA_FUSION) => return Err(BenchError::FusionRequired),
             (Some(_), other) => return Err(BenchError::FusionNotAllowed(other.to_string())),
@@ -86,8 +86,7 @@ impl Retriever {
         docs: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), BenchError> {
         let run = match self {
-            Self::Grep => return Ok(()),
-            Self::Fusion(fusion) => return fusion.check(docs),
+            Self::Grep | Self::Fusion(_) => return Ok(()),
             Self::Run(run) => run,
         };
         let qids: HashSet<&str> = queries.iter().map(|q| q.id.as_str()).collect();
@@ -105,17 +104,35 @@ impl Retriever {
         Ok(())
     }
 
+    /// What only the whole declaration can refute: the fusion retriever's models,
+    /// embedding dimension and `k` against the run's depth.
+    pub(crate) fn check_declaration(
+        &self,
+        models: &[ModelId],
+        embedding_dimension: Option<u32>,
+        depth: usize,
+    ) -> Result<(), BenchError> {
+        match self {
+            Self::Fusion(fusion) => fusion.check_declaration(models, embedding_dimension, depth),
+            Self::Grep | Self::Run(_) => Ok(()),
+        }
+    }
+
     /// Runs a retriever that must see the whole query set at once, turning it into
-    /// the ranked lists the scorer reads. Every other retriever is already one.
+    /// the ranked lists the scorer reads, plus what it did to get them. Every other
+    /// retriever is already a ranked list.
     pub(crate) fn prepare(
         self,
         queries: &[Query],
         docs: &BTreeMap<String, Vec<u8>>,
         depth: usize,
-    ) -> Result<Self, BenchError> {
+    ) -> Result<(Self, Option<FusionReport>), BenchError> {
         match self {
-            Self::Fusion(fusion) => Ok(Self::Run(fusion.run(queries, docs, depth)?)),
-            other => Ok(other),
+            Self::Fusion(fusion) => {
+                let (run, report) = fusion.run(queries, docs, depth)?;
+                Ok((Self::Run(run), Some(report)))
+            }
+            other => Ok((other, None)),
         }
     }
 

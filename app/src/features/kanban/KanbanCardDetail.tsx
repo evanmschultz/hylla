@@ -1,6 +1,7 @@
 /**
  * One card's thread in a side panel: its questions with the answers that settle
- * them, its comments and outcomes, and an answer box on each open question.
+ * them, its comments and outcomes, and an answer box on each open question. A
+ * board card can also be deleted from here, after one confirming question.
  *
  * Two card shapes share it. A run's step card is headed by its step key, and an
  * answer resumes the run waiting at its gate, so the call holds until that run
@@ -19,6 +20,17 @@
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { clampSize, ResizeHandle } from "@/components/ui/resize-handle";
@@ -42,7 +54,7 @@ import {
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { usePreferredSize } from "@/modules/workbench/usePreferredSize";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,
@@ -60,6 +72,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import {
+  AttachmentContext,
+  AttachmentList,
+  type AttachmentStore,
+  AttachmentViewer,
+  createAttachmentStore,
+  LINK_NOTE,
+  type Viewing,
+} from "./Attachments";
 import { isBoardCard, questionText } from "./board";
 
 /** Either card the board shows. */
@@ -120,6 +141,33 @@ export function answerLimits(
 }
 
 /**
+ * Marks `panel` with `data-card-tight` while its body, under the whole
+ * header, is too short for the open answer box at its smallest together with
+ * its Send. `phoneInputs.css` then gives most of the header's height to the
+ * answer while the keyboard is up: a title that wraps, on a zoomed phone,
+ * otherwise leaves Send under the keyboard however the body scrolls.
+ *
+ * Decided with the header whole, so the header giving way never feeds back
+ * into the decision. The flip is read and undone inside one task, before any
+ * paint.
+ */
+export function markTightPanel(panel: HTMLElement): void {
+  delete panel.dataset.cardTight;
+  const body = panel.querySelector('[data-testid="kanban-card-body"]');
+  const form = panel.querySelector('[data-testid="kanban-answer-form"]');
+  const box = form?.querySelector("textarea");
+  const send = form?.querySelector('[type="submit"]');
+  if (!body || !box || !send) return;
+  const need =
+    ANSWER_MIN_PX +
+    Math.max(
+      0,
+      send.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom,
+    );
+  if (body.clientHeight < need) panel.dataset.cardTight = "";
+}
+
+/**
  * The answer box's height. Untouched, it fits its text between the minimum
  * and the auto limit. Once the developer chooses a height, that is its
  * height, even below what the text needs, which then scrolls inside: a box
@@ -172,8 +220,12 @@ function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
 
 function Entry({ entry }: { entry: KanbanEntry }): ReactElement {
   return (
-    <li data-entry-id={entry.id} className="rounded-md border px-2 py-1.5">
+    <li
+      data-entry-id={entry.id}
+      className="flex flex-col gap-1.5 rounded-md border px-2 py-1.5"
+    >
       <p className="whitespace-pre-wrap">{entry.body}</p>
+      <AttachmentList attachments={entry.attachments} />
       <p className="text-xs text-muted-foreground">{entry.author}</p>
     </li>
   );
@@ -630,6 +682,7 @@ function QuestionItem({
         </p>
       )}
       {detail !== null && <More summary="Show full question">{detail}</More>}
+      <AttachmentList attachments={question.attachments} />
       {open ? (
         <AnswerForm
           cardId={cardId}
@@ -679,10 +732,153 @@ function Entries({
   );
 }
 
+type DeleteState =
+  | { kind: "idle" }
+  | { kind: "deleting" }
+  | { kind: "failed"; message: string };
+
+/** Every thread node a delete takes: questions, their answers, comments, outcomes. */
+export function threadIds(card: KanbanFreeCard): string[] {
+  return [
+    ...card.questions.flatMap((q) => [q.id, ...q.answers.map((a) => a.id)]),
+    ...card.comments.map((c) => c.id),
+    ...card.outcomes.map((o) => o.id),
+  ];
+}
+
+function counted(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** One plain line saying what a delete takes with the card. */
+export function threadSummary(card: KanbanFreeCard): string {
+  const open = card.questions.filter((q) => q.answers.length === 0).length;
+  const parts: string[] = [];
+  if (card.questions.length > 0) {
+    const questions = counted(card.questions.length, "question", "questions");
+    parts.push(open > 0 ? `${questions} (${open} still open)` : questions);
+  }
+  if (card.comments.length > 0) {
+    parts.push(counted(card.comments.length, "comment", "comments"));
+  }
+  if (card.outcomes.length > 0) {
+    parts.push(counted(card.outcomes.length, "outcome", "outcomes"));
+  }
+  if (parts.length === 0) return "Nothing else is attached to it.";
+  const list =
+    parts.length === 1
+      ? parts[0]
+      : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  const one =
+    parts.length === 1 &&
+    card.questions.length + card.comments.length + card.outcomes.length === 1;
+  return `Its ${list} ${one ? "goes" : "go"} with it.`;
+}
+
+/**
+ * Deletes a board card after one plain question. Cancel holds focus, so Enter
+ * alone never deletes; a refusal stays in the panel with the server's reason.
+ * The question is asked about the card as it stood when the dialog opened, and
+ * the delete names that card version and thread, so a change to either since
+ * refuses it rather than going unseen.
+ */
+function DeleteCard({
+  card,
+  client,
+  onDeleted,
+}: {
+  card: KanbanFreeCard;
+  client: HyllaClient;
+  onDeleted: (title: string) => void;
+}): ReactElement {
+  const [state, setState] = useState<DeleteState>({ kind: "idle" });
+  const [asked, setAsked] = useState<KanbanFreeCard | null>(null);
+  const deleting = state.kind === "deleting";
+  const shown = asked ?? card;
+
+  const confirm = async (): Promise<void> => {
+    setState({ kind: "deleting" });
+    try {
+      await client.kanbanCardDelete(shown.id, shown.version, threadIds(shown));
+      setState({ kind: "idle" });
+      onDeleted(shown.title);
+    } catch (err) {
+      setState({
+        kind: "failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  return (
+    // A fragment: the button sits on its row's line, and a refusal takes a
+    // full-width line of its own below it.
+    <>
+      {state.kind === "failed" && (
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          className="order-last basis-full"
+        >
+          <AlertTitle>Delete refused</AlertTitle>
+          <AlertDescription>{refusalReason(state.message)}</AlertDescription>
+        </Alert>
+      )}
+      <AlertDialog onOpenChange={(open) => setAsked(open ? card : null)}>
+        <AlertDialogTrigger asChild>
+          {/* The negative margin keeps the header row at the text's own
+              height, so the pinned answer box keeps every pixel it had. */}
+          <Button
+            variant="destructive"
+            size="sm"
+            className="-my-1.5"
+            disabled={deleting}
+          >
+            <HugeiconsIcon icon={Delete02Icon} aria-hidden="true" />
+            {deleting ? "Deleting…" : "Delete card"}
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent
+          onOpenAutoFocus={(e) => {
+            // Land on Cancel: the destructive choice must be a deliberate move.
+            e.preventDefault();
+            (e.currentTarget as HTMLElement)
+              .querySelector<HTMLElement>("[data-delete-cancel]")
+              ?.focus();
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle className="break-words">
+              Delete “{shown.title}”?
+            </AlertDialogTitle>
+            {/* Full width: the header grid otherwise shrinks it to its
+                longest word run and wraps each short line. */}
+            <AlertDialogDescription className="w-full">
+              This can't be undone.
+              <br />
+              {threadSummary(shown)}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-delete-cancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => void confirm()}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
 /**
  * @param card the card shown; `null` closes the panel
  * @param onClose the developer dismissed the panel (Esc, overlay, close button)
  * @param onAnswered an answer was accepted, so the board is stale
+ * @param onDeleted a board card was deleted; receives its title
  * @param onStale an answer failed or went unanswered, so the board may be stale
  * @param reads board reads landed so far; a send that got no reply waits for the next
  * @param misses board reads failed with the link up; one after a send that got no
@@ -696,6 +892,7 @@ export function KanbanCardDetail({
   client,
   onClose,
   onAnswered,
+  onDeleted,
   onStale,
   reads = 0,
   misses = 0,
@@ -707,6 +904,7 @@ export function KanbanCardDetail({
   client: HyllaClient;
   onClose: () => void;
   onAnswered: () => void;
+  onDeleted: (title: string) => void;
   onStale?: () => void;
   reads?: number;
   misses?: number;
@@ -733,6 +931,20 @@ export function KanbanCardDetail({
   const board = card !== null && isBoardCard(card);
   const savedText =
     saved !== null && saved.cardId === card?.id ? saved.text : null;
+  const cardId = card?.id ?? null;
+  // One store per open card: its blobs are released when the card closes.
+  const [store, setStore] = useState<AttachmentStore | null>(null);
+  const [viewing, setViewing] = useState<Viewing | null>(null);
+  useEffect(() => {
+    setViewing(null);
+    if (cardId === null) return;
+    const opened = createAttachmentStore(client);
+    setStore(opened);
+    return () => {
+      opened.dispose();
+      setStore((s) => (s === opened ? null : s));
+    };
+  }, [client, cardId]);
 
   // A tap naming another question on the card already open: no open event
   // fires, so focus moves here.
@@ -750,135 +962,194 @@ export function KanbanCardDetail({
     onAnswered();
   };
 
+  const cardFiles = card?.attachments ?? [];
+
+  // Re-decided when the keyboard or a turn resizes the panel, and when the
+  // card's header or answer box may have changed.
+  const [panel, setPanel] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (panel !== null) markTightPanel(panel);
+  });
+  useEffect(() => {
+    if (panel === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => markTightPanel(panel));
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [panel]);
+
   return (
-    <Sheet open={card !== null} onOpenChange={(open) => !open && onClose()}>
-      {card !== null && (
-        <SheetContent
-          data-testid="kanban-card-detail"
-          data-card-id={card.id}
-          data-card-kind={board ? "board" : "step"}
-          // Only the body scrolls: with the keyboard up the panel is short,
-          // and a scrolling header slides the title and Close under the
-          // status bar, out of reach.
-          // Below `sm` the panel is the whole width whatever was chosen.
-          className={
-            widthChoice
-              ? "data-[side=right]:w-full data-[side=right]:sm:w-(--card-sheet-w) data-[side=right]:sm:max-w-[calc(100vw-3rem)]"
-              : "data-[side=right]:w-full data-[side=right]:sm:max-w-md"
-          }
-          style={
-            widthChoice
-              ? ({ "--card-sheet-w": `${width}px` } as CSSProperties)
-              : undefined
-          }
-          onOpenAutoFocus={(e) => {
-            // A tapped push named one question: land there first.
-            if (
-              focusQuestionId !== null &&
-              focusLinkedQuestion(focusQuestionId)
-            ) {
-              e.preventDefault();
-              return;
+    <AttachmentContext.Provider
+      value={{
+        store,
+        open: (attachment, opener) => setViewing({ attachment, opener }),
+      }}
+    >
+      <Sheet open={card !== null} onOpenChange={(open) => !open && onClose()}>
+        {card !== null && (
+          <SheetContent
+            ref={setPanel}
+            data-testid="kanban-card-detail"
+            data-card-id={card.id}
+            data-card-kind={board ? "board" : "step"}
+            // Gives way to the answer where the keyboard leaves too little
+            // room for both (`phoneInputs.css`).
+            data-card-panel=""
+            // Only the body scrolls: with the keyboard up the panel is short,
+            // and a scrolling header slides the title and Close under the
+            // status bar, out of reach.
+            // Below `sm` the panel is the whole width whatever was chosen.
+            className={
+              widthChoice
+                ? "data-[side=right]:w-full data-[side=right]:sm:w-(--card-sheet-w) data-[side=right]:sm:max-w-[calc(100vw-3rem)]"
+                : "data-[side=right]:w-full data-[side=right]:sm:max-w-md"
             }
-            // An open question is why the developer is here: land on its box.
-            if (firstBox.current !== null) {
-              e.preventDefault();
-              firstBox.current.focus();
+            style={
+              widthChoice
+                ? ({ "--card-sheet-w": `${width}px` } as CSSProperties)
+                : undefined
             }
-          }}
-          onCloseAutoFocus={onCloseAutoFocus}
-        >
-          <SheetHeader className="pr-16">
-            {isBoardCard(card) ? (
-              <>
-                <SheetTitle className="text-lg break-words">
-                  {card.title}
-                </SheetTitle>
-                <SheetDescription>
-                  In {card.column}
-                  {card.branch !== null && <> · branch {card.branch}</>}
-                </SheetDescription>
-              </>
-            ) : (
-              <>
-                <SheetTitle>{card.step_key}</SheetTitle>
-                <SheetDescription>
-                  Run {card.run_id} · {card.column}
-                </SheetDescription>
-              </>
-            )}
-            {/* Always mounted: a live region inserted with its text is not announced. */}
-            <p
-              ref={statusRef}
-              role="status"
-              tabIndex={-1}
-              data-testid="kanban-answer-status"
-              className="text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              {savedText}
-            </p>
-          </SheetHeader>
-          <div
-            data-testid="kanban-card-body"
-            // No bottom padding: a pinned answer box sticks to the padding's
-            // edge, which would leave the question showing below it. The
-            // spacer at the end gives the same room.
-            className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6"
+            onOpenAutoFocus={(e) => {
+              // A tapped push named one question: land there first.
+              if (
+                focusQuestionId !== null &&
+                focusLinkedQuestion(focusQuestionId)
+              ) {
+                e.preventDefault();
+                return;
+              }
+              // An open question is why the developer is here: land on its box.
+              e.preventDefault();
+              if (firstBox.current !== null) {
+                firstBox.current.focus();
+                return;
+              }
+              // Otherwise the panel itself, never its first control, which on
+              // a board card is Delete.
+              (e.currentTarget as HTMLElement).focus();
+            }}
+            onCloseAutoFocus={onCloseAutoFocus}
           >
-            {isBoardCard(card) && card.body.trim() !== "" && (
-              <More summary="About this card">{card.body}</More>
-            )}
-            <Section title={`Questions (${card.questions.length})`}>
-              {card.questions.length === 0 ? (
-                <p className="text-muted-foreground">No questions.</p>
-              ) : (
-                <ul className="flex flex-col gap-3">
-                  {card.questions.map((q, i) => (
-                    <QuestionItem
-                      key={q.id}
-                      cardId={card.id}
-                      question={q}
-                      index={i}
-                      questions={card.questions}
+            <SheetHeader className="pr-16">
+              {isBoardCard(card) ? (
+                <>
+                  <SheetTitle className="text-lg break-words">
+                    {card.title}
+                  </SheetTitle>
+                  {/* Delete shares the column's line, in the header, which never
+                    scrolls: reachable without reading past a long thread,
+                    never under the pinned answer box, and taking no height
+                    from the question. Only a board card is deleted; a run's
+                    card is its run's projection. */}
+                  <div
+                    data-card-head-extra=""
+                    className="flex flex-wrap items-center justify-between gap-2"
+                  >
+                    {/* Delete moves below the column once both do not fit one
+                        line: a column name has no space to wrap at, and would
+                        run under the button. */}
+                    <SheetDescription className="min-w-0 flex-[1_1_9rem] [overflow-wrap:anywhere]">
+                      In {card.column}
+                      {card.branch !== null && <> · branch {card.branch}</>}
+                    </SheetDescription>
+                    <DeleteCard
+                      key={card.id}
+                      card={card}
                       client={client}
-                      onAnswered={(outcome) => answered(card.id, outcome)}
-                      onStale={onStale}
-                      reads={reads}
-                      misses={misses}
-                      boardError={boardError}
-                      boxRef={q === firstOpen ? firstBox : undefined}
-                      linked={q.id === focusQuestionId}
+                      onDeleted={onDeleted}
                     />
-                  ))}
-                </ul>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <SheetTitle>{card.step_key}</SheetTitle>
+                  <SheetDescription>
+                    Run {card.run_id} · {card.column}
+                  </SheetDescription>
+                </>
               )}
-            </Section>
-            {/* A board card's empty thread is noise; a step's says it has none. */}
-            <Entries
-              title="Comments"
-              entries={card.comments}
-              empty={board ? null : "No comments."}
+              {/* Always mounted: a live region inserted with its text is not announced. */}
+              <p
+                ref={statusRef}
+                role="status"
+                tabIndex={-1}
+                data-testid="kanban-answer-status"
+                className="text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {savedText}
+              </p>
+            </SheetHeader>
+            <div
+              data-testid="kanban-card-body"
+              // No bottom padding: a pinned answer box sticks to the padding's
+              // edge, which would leave the question showing below it. The
+              // spacer at the end gives the same room.
+              className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6"
+            >
+              {isBoardCard(card) && card.body.trim() !== "" && (
+                <More summary="About this card">{card.body}</More>
+              )}
+              {cardFiles.length > 0 && (
+                <Section title={`Linked files (${cardFiles.length})`}>
+                  <p className="text-muted-foreground">{LINK_NOTE}</p>
+                  <AttachmentList attachments={cardFiles} />
+                </Section>
+              )}
+              <Section title={`Questions (${card.questions.length})`}>
+                {card.questions.length === 0 ? (
+                  <p className="text-muted-foreground">No questions.</p>
+                ) : (
+                  <ul className="flex flex-col gap-3">
+                    {card.questions.map((q, i) => (
+                      <QuestionItem
+                        key={q.id}
+                        cardId={card.id}
+                        question={q}
+                        index={i}
+                        questions={card.questions}
+                        client={client}
+                        onAnswered={(outcome) => answered(card.id, outcome)}
+                        onStale={onStale}
+                        reads={reads}
+                        misses={misses}
+                        boardError={boardError}
+                        boxRef={q === firstOpen ? firstBox : undefined}
+                        linked={q.id === focusQuestionId}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </Section>
+              {/* A board card's empty thread is noise; a step's says it has none. */}
+              <Entries
+                title="Comments"
+                entries={card.comments}
+                empty={board ? null : "No comments."}
+              />
+              <Entries
+                title="Outcome"
+                entries={card.outcomes}
+                empty={board ? null : "No outcome yet."}
+              />
+              <div aria-hidden className="h-2 shrink-0" />
+            </div>
+            <AttachmentViewer
+              viewing={viewing}
+              onClose={() => setViewing(null)}
             />
-            <Entries
-              title="Outcome"
-              entries={card.outcomes}
-              empty={board ? null : "No outcome yet."}
-            />
-            <div aria-hidden className="h-2 shrink-0" />
-          </div>
-          {widthChoice && (
-            <ResizeHandle
-              label="Resize panel"
-              value={width}
-              min={SHEET_MIN_PX}
-              max={widthMax}
-              grows="left"
-              onResize={chooseWidth}
-              className="absolute inset-y-0 left-0 z-20 hidden -translate-x-1/2 sm:flex"
-            />
-          )}
-        </SheetContent>
-      )}
-    </Sheet>
+            {widthChoice && (
+              <ResizeHandle
+                label="Resize panel"
+                value={width}
+                min={SHEET_MIN_PX}
+                max={widthMax}
+                grows="left"
+                onResize={chooseWidth}
+                className="absolute inset-y-0 left-0 z-20 hidden -translate-x-1/2 sm:flex"
+              />
+            )}
+          </SheetContent>
+        )}
+      </Sheet>
+    </AttachmentContext.Provider>
   );
 }

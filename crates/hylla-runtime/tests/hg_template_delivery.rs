@@ -157,10 +157,11 @@ async fn declared_database(base: &str, settings_path: &str) -> SettingsDb {
     db.group_create(&group())
         .await
         .expect("register the declared group");
-    db.prompt_upsert(&group(), DECOY_NODE_TYPE, DECOY_ACTION, &persisted_a())
+    db.prompt_upsert(&[], &group(), DECOY_NODE_TYPE, DECOY_ACTION, &persisted_a())
         .await
         .expect("persist the decoy body");
     db.prompt_upsert(
+        &[],
         &group(),
         SELECTED_NODE_TYPE,
         SELECTED_ACTION,
@@ -240,6 +241,7 @@ async fn replacing_the_selected_body_replaces_the_delivered_task_in_full() {
     );
 
     db.prompt_upsert(
+        &[],
         &group(),
         SELECTED_NODE_TYPE,
         SELECTED_ACTION,

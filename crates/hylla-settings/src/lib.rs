@@ -30,6 +30,7 @@
 mod artifact_profile;
 mod artifact_root;
 mod artifact_type;
+mod attachment_limits;
 mod composite;
 mod enrich_claim;
 mod enrich_kinds;
@@ -73,6 +74,7 @@ pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_p
 pub use artifact_type::{
     ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
 };
+pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -116,7 +118,9 @@ pub use phone_link_addresses::{
 };
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
-pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
+pub use prompt_group::{
+    GroupCreateError, GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate,
+};
 pub use prompt_profile::{
     BodyOverlap, Description, DescriptionError, ProfileClash, PromptProfile, PromptProfileError,
 };
@@ -326,7 +330,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 43);
+        assert_eq!(v, 44);
 
         for table in [
             "settings",

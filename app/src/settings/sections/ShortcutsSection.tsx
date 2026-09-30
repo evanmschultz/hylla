@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { setShortcuts } from "@/modules/settings/store";
+import { beginShortcutRecording } from "@/modules/shortcuts/lib/recording";
 import {
   getBindingTokens,
   type KeyBinding,
@@ -75,7 +76,7 @@ export function ShortcutsSection() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionHeader
           title="Shortcuts"
           description="View and customize keyboard shortcuts."
@@ -193,8 +194,9 @@ function ShortcutRow({
     : [];
 
   return (
-    <div className="group flex items-center justify-between px-3 py-2.5 transition-colors hover:bg-muted/30">
-      <div className="flex flex-col gap-0.5">
+    // The keys move below the name once both do not fit one line.
+    <div className="group flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2.5 transition-colors hover:bg-muted/30">
+      <div className="flex min-w-0 flex-[1_1_8rem] flex-col gap-0.5">
         <span className="text-[12.5px] font-medium">{shortcut.label}</span>
       </div>
 
@@ -206,7 +208,9 @@ function ShortcutRow({
             <button
               type="button"
               onClick={onStartRecording}
-              className="flex min-w-[100px] cursor-pointer items-center justify-end gap-1"
+              // As wide as its keys: beside the name they end at the row's
+              // edge, and below it they start where the name does.
+              className="flex cursor-pointer items-center gap-1"
               aria-label={`Record shortcut for ${shortcut.label}`}
             >
               {hasBindings ? (
@@ -283,6 +287,7 @@ function Recorder({
   });
 
   useEffect(() => {
+    const endRecording = beginShortcutRecording();
     const onDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -335,6 +340,7 @@ function Recorder({
     window.addEventListener("keydown", onDown, { capture: true });
     window.addEventListener("keyup", onUp, { capture: true });
     return () => {
+      endRecording();
       window.removeEventListener("keydown", onDown, { capture: true });
       window.removeEventListener("keyup", onUp, { capture: true });
     };

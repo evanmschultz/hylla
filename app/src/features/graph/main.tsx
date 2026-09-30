@@ -2,15 +2,16 @@ import "../../styles/globals.css";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
+import { VIEW_NAME } from "@/lib/viewNames";
 import { paintStoredTheme } from "@/modules/theme/fastPath";
 import * as React from "react";
 import ReactDOM from "react-dom/client";
 
 /**
- * Standalone graph route. The app mounts the graph as a region of its one
- * window; this route bypasses main.tsx's Tauri pty/launchDir bootstrap so the
- * page runs alone under Playwright in a plain browser, as its own eager bundle
- * (vite rolldownOptions.input.graph).
+ * Standalone graph route, served by `vite dev` only and never shipped. The app
+ * mounts the graph as a region of its one window; this route bypasses
+ * main.tsx's Tauri pty/launchDir bootstrap so the page runs alone under
+ * Playwright in a plain browser.
  *
  * StrictMode ON: the WebGL renderer mount MUST survive React 19 strict
  * double-invoke. This shell proves the Suspense/error-boundary
@@ -19,11 +20,11 @@ import ReactDOM from "react-dom/client";
  * NO ThemeProvider here: its store bootstrap calls Tauri `invoke`, which throws
  * in a plain browser (vite dev / Playwright). `paintStoredTheme` reads the same
  * mirrored mode + theme id from `localStorage` with no backend call, so this
- * window wears the user's theme rather than the shadcn defaults — including the
+ * route wears the user's theme rather than the shadcn defaults — including the
  * `color-scheme` every browser-painted control follows.
  *
  * WHY lazy: cosmos.gl/luma.gl/graphology are heavy; React.lazy keeps them out
- * of this window's eager modulepreload — they load when GraphPage mounts.
+ * of this route's eager modulepreload — they load when GraphPage mounts.
  */
 const GraphPage = React.lazy(() =>
   // `?__forceGraphError` = deterministic chunk-load-failure injection for the
@@ -54,7 +55,7 @@ class GraphErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error): void {
     // Keep the console trace for devtools; the alert below is the user surface.
-    console.error("graph window crashed:", error);
+    console.error("standalone graph route crashed:", error);
   }
 
   render(): React.ReactNode {
@@ -63,7 +64,7 @@ class GraphErrorBoundary extends React.Component<
       return (
         <div className="flex min-h-dvh items-center justify-center p-6">
           <Alert variant="destructive" data-tone="error" className="max-w-md">
-            <AlertTitle>Graph failed to load</AlertTitle>
+            <AlertTitle>{VIEW_NAME.graph} failed to load</AlertTitle>
             <AlertDescription>{error.message}</AlertDescription>
           </Alert>
         </div>
@@ -79,7 +80,7 @@ function GraphFallback(): React.ReactElement {
     <div
       className="flex min-h-dvh items-center justify-center"
       role="status"
-      aria-label="Loading graph"
+      aria-label={`Loading ${VIEW_NAME.graph.toLowerCase()}`}
     >
       <Spinner className="size-6" />
     </div>
@@ -92,7 +93,7 @@ function GraphFallback(): React.ReactElement {
 const graphRoot = document.getElementById("graph-root");
 if (!graphRoot) {
   throw new Error(
-    "graph window bootstrap: #graph-root missing from graph.html — cannot mount",
+    "standalone graph route: #graph-root missing from graph.html — cannot mount",
   );
 }
 

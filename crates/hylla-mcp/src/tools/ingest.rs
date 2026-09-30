@@ -480,6 +480,12 @@ impl From<IngestToolError> for rmcp::ErrorData {
                         Some(typed_data("type_does_not_cover", refusal)),
                     );
                 }
+                IngestError::TypeSplitMismatch(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("type_split_mismatch", refusal)),
+                    );
+                }
                 IngestError::PlainTextNeedsSplitSize(refusal) => {
                     return rmcp::ErrorData::invalid_params(
                         message,
@@ -638,6 +644,28 @@ impl Storage for StorageAdapter {
         self.0.apply_cas(cs, expect).await
     }
 
+    async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0.apply_cas_forward(cs, expect).await
+    }
+
+    async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        self.0.apply_forward(cs).await
+    }
+
+    async fn apply_forward_at_epoch(
+        &self,
+        cs: ChangeSet,
+        expected_mutation_epoch: u64,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0
+            .apply_forward_at_epoch(cs, expected_mutation_epoch)
+            .await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         self.0.get_node(scope, id).await
     }
@@ -681,6 +709,10 @@ impl Storage for StorageAdapter {
         scope: Option<Scope>,
     ) -> Result<hylla_storage::GraphHead, StorageError> {
         self.0.graph_head(scope).await
+    }
+
+    async fn high_water(&self, scope: &Scope) -> Result<hylla_model::Snapshot, StorageError> {
+        self.0.high_water(scope).await
     }
 
     async fn record_external_facts(
@@ -2276,11 +2308,63 @@ mod tests {
             .collect()
     }
 
+    /// Declares `chars` as the `code` type's split size (DL-395 item 3), so a
+    /// per-ingest size of `chars` is the type's own.
+    async fn declare_code_split(server: &HyllaServer, chars: usize) {
+        let db = server.settings_db().expect("settings");
+        let code = hylla_settings::ProfileName::parse("code").expect("type");
+        let row = db.artifact_type_get(&code).await.expect("code");
+        db.artifact_type_update(
+            &code,
+            &row.description,
+            &row.covers,
+            hylla_model::TypeSplit {
+                splitter: hylla_model::Splitter::Lines,
+                max_chars: NonZeroUsize::new(chars).expect("positive"),
+            },
+        )
+        .await
+        .expect("declare the split");
+    }
+
+    /// A per-ingest size the `code` type does not declare is refused before any
+    /// write, naming both sizes; declared on the type, it publishes.
+    #[tokio::test]
+    async fn mcp_ingest_split_max_chars_the_type_does_not_declare_is_refused_unwritten() {
+        let (server, storage, blob_dir) = splitting_server(4_096).await;
+        let repo = oversized_fixture_repo();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
+            .expect("artifact ref");
+        let params = || IngestParams {
+            split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+            ..split_params(&repo, &blob_dir)
+        };
+        let err = server
+            .run_ingest(params())
+            .await
+            .expect_err("the code type declares 4000");
+        let data = rmcp::ErrorData::from(err);
+        assert_eq!(data.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(
+            data.message.contains("4000") && data.message.contains("60"),
+            "{}",
+            data.message
+        );
+        assert!(open_node_ids(&storage, &artifact).await.is_empty());
+
+        declare_code_split(&server, 60).await;
+        server
+            .run_ingest(params())
+            .await
+            .expect("the type's own size publishes");
+    }
+
     /// DL-319's "per ingest" half on the MCP surface: the field reaches the
     /// walk and the oversized unit lands as `_N` pieces, read from the rows.
     #[tokio::test]
     async fn mcp_ingest_split_max_chars_splits_the_oversized_unit_into_pieces() {
         let (server, storage, blob_dir) = splitting_server(4_096).await;
+        declare_code_split(&server, 60).await;
         let repo = oversized_fixture_repo();
         let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
             .expect("artifact ref");
@@ -2312,6 +2396,7 @@ mod tests {
     #[tokio::test]
     async fn mcp_ingest_output_reports_the_split_unit_and_its_piece_ids() {
         let (server, storage, blob_dir) = splitting_server(4_096).await;
+        declare_code_split(&server, 60).await;
         let repo = oversized_fixture_repo();
         let artifact = ArtifactRef::new("github.com/hylla-io/mcp-split-per-ingest", "main")
             .expect("artifact ref");
@@ -4399,7 +4484,7 @@ mod tests {
             .required_coordinates()
         {
             settings
-                .prompt_upsert(group, &node_type, &action, "declared body")
+                .prompt_upsert(&[], group, &node_type, &action, "declared body")
                 .await
                 .expect("seed body");
         }

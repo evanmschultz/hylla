@@ -23,14 +23,22 @@
 //! themselves) keeps it structurally invisible to every artifact-scoped
 //! enrichment read, and its id encodes the artifact so it stays per-artifact.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use async_trait::async_trait;
+use futures::TryStreamExt;
 use futures::stream::BoxStream;
-use hylla_enrich::{EligibilityPolicy, EnrichmentStore, HandlerError, enrichment_ready};
+use hylla_enrich::{
+    Eligibility, EligibilityError, EligibilityPolicy, EnrichmentStore, HandlerError,
+    enrichment_ready,
+};
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, Edge, EdgeQuery, Node, NodeCore, NodeId, NodeIdBuilder,
-    NodeQuery, Scope, SnapshotPredicate, SnapshotWindow, corpus_concept_namespace,
+    ApplyReport, ArtifactRef, ChangeSet, Edge, EdgeQuery, EnrichmentStatus, HashHex, Node,
+    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, SnapshotPredicate, SnapshotWindow,
+    content_fingerprint, corpus_concept_namespace,
 };
 use hylla_storage::{Storage, StorageError};
+use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use thiserror::Error;
 
@@ -82,6 +90,355 @@ pub enum ExtractReadyError {
         /// The kind actually found at the marker id.
         found: String,
     },
+    /// A node's kind is not classed by the declared unit rules, so whether it
+    /// is a container cannot be decided.
+    #[error(transparent)]
+    Eligibility(#[from] EligibilityError),
+    /// The node asked to be marked is not live in the artifact.
+    #[error("node `{node_id}` is not live in artifact {artifact}")]
+    NotInArtifact {
+        /// The node named.
+        node_id: NodeId,
+        /// The artifact it must be live in.
+        artifact: ArtifactRef,
+    },
+    /// The node asked to be marked is live but is not a container, so no
+    /// extract agent was ever offered it.
+    #[error("node `{node_id}` (kind `{kind}`) is not a container")]
+    NotAContainer {
+        /// The node named.
+        node_id: NodeId,
+        /// Its stored kind.
+        kind: SmolStr,
+    },
+}
+
+/// The structural kind of a per-container extract-done marker.
+pub const CONTAINER_EXTRACT_DONE_KIND: &str = "concept.ContainerExtractDone";
+
+/// A segment distinct from the per-artifact one: a container id and an
+/// artifact id can spell the same string (a branch may contain `/`).
+const CONTAINER_EXTRACT_DONE_SEGMENT: &str = "__container_extract_done__";
+
+/// The corpus id of `container`'s extract-done marker. The container id
+/// carries its artifact and branch, so the marker is per branch.
+#[must_use]
+pub fn container_extract_marker_id(container: &NodeId) -> NodeId {
+    NodeIdBuilder::new(&corpus_concept_namespace())
+        .segment(CONTAINER_EXTRACT_DONE_SEGMENT)
+        .segment(container.as_str())
+        .build()
+}
+
+/// One artifact's concept-extract work, one item per container.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContainerFrontier {
+    /// Containers ready for an extract agent now, in id order. Empty while
+    /// any summary is owed.
+    pub ready: Vec<NodeId>,
+    /// Every container in the artifact.
+    pub containers: u64,
+    /// Containers extracted from the grounding they hold now.
+    pub done: u64,
+    /// Containers extracted once whose grounding has changed since, so they
+    /// are owed an extract again.
+    pub changed: u64,
+    /// Analogy pairs the declared prefilter budget cut, summed over the
+    /// extractions still current. Never queued, so never judged.
+    pub pairs_cut: u64,
+    /// Summary units the artifact still owes.
+    pub summary_frontier_remaining: u64,
+}
+
+/// What a container's marker records: the grounding the extract read, and
+/// what the prefilter could not queue from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContainerMark {
+    grounding: String,
+    pairs_cut: u64,
+}
+
+/// Every container of one artifact at a pin, with the digest of the
+/// grounding an extract agent is given for each: its own summary and every
+/// summarized child's. A re-summary anywhere below changes that grounding, so
+/// the digest is what a marker is held to.
+struct Containers {
+    live: BTreeMap<NodeId, SmolStr>,
+    grounding: BTreeMap<NodeId, HashHex>,
+}
+
+fn summary_hash(node: &Node) -> Option<HashHex> {
+    node.enrichment
+        .as_ref()
+        .filter(|e| e.status == EnrichmentStatus::Enriched)
+        .map(|e| content_fingerprint("summary", "", Some(&e.summary), None))
+}
+
+async fn containers_at(
+    store: &dyn Storage,
+    policy: &dyn EligibilityPolicy,
+    artifact: &ArtifactRef,
+    at: SnapshotPredicate,
+) -> Result<Containers, ExtractReadyError> {
+    let scope = Scope::Artifact(artifact.clone());
+    let mut live = BTreeMap::new();
+    let mut summaries: BTreeMap<NodeId, Option<HashHex>> = BTreeMap::new();
+    let mut containers = BTreeSet::new();
+    let mut nodes = store.nodes(NodeQuery {
+        scope: Some(scope.clone()),
+        snapshot: Some(at),
+        ..Default::default()
+    });
+    while let Some(node) = nodes.try_next().await? {
+        // A pinned read never sees another session's in-flight edit.
+        if node.version.version_start.is_working() {
+            continue;
+        }
+        if policy.classify(&node.core)? == Eligibility::Summarizable {
+            summaries.insert(node.core.id.clone(), summary_hash(&node));
+        }
+        if policy.is_container(&node.core)? {
+            containers.insert(node.core.id.clone());
+        }
+        live.insert(node.core.id, node.core.kind);
+    }
+    drop(nodes);
+
+    let mut children: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+    let mut contains = store.edges(EdgeQuery {
+        scope: Some(scope),
+        kinds: vec![SmolStr::from("contains")],
+        snapshot: Some(at),
+        ..Default::default()
+    });
+    while let Some(edge) = contains.try_next().await? {
+        if containers.contains(&edge.from) && summaries.contains_key(&edge.to) {
+            children.entry(edge.from).or_default().insert(edge.to);
+        }
+    }
+    drop(contains);
+
+    let hex = |h: &Option<HashHex>| h.as_ref().map_or("-", HashHex::as_str).to_owned();
+    let grounding = containers
+        .into_iter()
+        .map(|container| {
+            let mut text = hex(summaries.get(&container).unwrap_or(&None));
+            for child in children.get(&container).into_iter().flatten() {
+                text.push('\n');
+                text.push_str(child.as_str());
+                text.push('\t');
+                text.push_str(&hex(&summaries[child]));
+            }
+            let digest = content_fingerprint(CONTAINER_EXTRACT_DONE_KIND, "", Some(&text), None);
+            (container, digest)
+        })
+        .collect();
+    Ok(Containers { live, grounding })
+}
+
+/// Every container marker, by the container id it names.
+async fn container_marks(
+    store: &dyn Storage,
+) -> Result<BTreeMap<NodeId, ContainerMark>, ExtractReadyError> {
+    let mut out = BTreeMap::new();
+    let mut markers = store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from(CONTAINER_EXTRACT_DONE_KIND)],
+        ..Default::default()
+    });
+    while let Some(node) = markers.try_next().await? {
+        out.insert(node.core.id.clone(), parse_mark(&node)?);
+    }
+    Ok(out)
+}
+
+fn parse_mark(node: &Node) -> Result<ContainerMark, ExtractReadyError> {
+    node.core
+        .content
+        .as_deref()
+        .and_then(|c| serde_json::from_str(c).ok())
+        .ok_or_else(|| ExtractReadyError::CorruptMarker {
+            id: node.core.id.to_string(),
+            expected: CONTAINER_EXTRACT_DONE_KIND,
+            found: format!("unreadable content {:?}", node.core.content),
+        })
+}
+
+/// The containers of `artifact` owed a concept-extract agent, AS OF `at`.
+///
+/// A container is what [`EligibilityPolicy::is_container`] says: a file, a
+/// grouping above files, or a kind the declared unit rules class
+/// `container` — never a unit, however much it holds. A container is owed an
+/// extract until a marker records the grounding it holds now. Nothing is
+/// ready until every summary in the artifact is in place (SPEC INV-125).
+///
+/// # Errors
+/// [`ExtractReadyError::Enrich`] if the summary frontier cannot be computed;
+/// [`ExtractReadyError::Eligibility`] for a kind the rules do not class;
+/// [`ExtractReadyError::CorruptMarker`] for an unreadable marker; a storage
+/// failure.
+pub async fn extract_containers(
+    store: &dyn Storage,
+    policy: &dyn EligibilityPolicy,
+    artifact: &ArtifactRef,
+    at: SnapshotPredicate,
+) -> Result<ContainerFrontier, ExtractReadyError> {
+    let scope = Scope::Artifact(artifact.clone());
+    let adapter = EnrichAdapter(store);
+    let remaining = enrichment_ready(&adapter, policy, &scope, at)
+        .await?
+        .units
+        .len() as u64;
+    let found = containers_at(store, policy, artifact, at).await?;
+    let marks = container_marks(store).await?;
+
+    let mut frontier = ContainerFrontier {
+        summary_frontier_remaining: remaining,
+        ..ContainerFrontier::default()
+    };
+    for (container, grounding) in found.grounding {
+        frontier.containers += 1;
+        match marks.get(&container_extract_marker_id(&container)) {
+            Some(mark) if mark.grounding == grounding.as_str() => {
+                frontier.done += 1;
+                frontier.pairs_cut += mark.pairs_cut;
+                continue;
+            }
+            Some(_) => frontier.changed += 1,
+            None => {}
+        }
+        if remaining == 0 {
+            frontier.ready.push(container);
+        }
+    }
+    Ok(frontier)
+}
+
+/// One container and the grounding it holds at a pin — what an extract of it
+/// read, and what its marker is held to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerGrounding {
+    container: NodeId,
+    digest: HashHex,
+}
+
+impl ContainerGrounding {
+    /// The container.
+    #[must_use]
+    pub fn container(&self) -> &NodeId {
+        &self.container
+    }
+}
+
+/// Reads `container`'s grounding AS OF `at`, refusing a node that is not a
+/// live container of `artifact` — before any extract result is written.
+///
+/// # Errors
+/// [`ExtractReadyError::NotInArtifact`] when `container` is not live in
+/// `artifact` at `at`; [`ExtractReadyError::NotAContainer`] when it is live
+/// and not a container; a kind the rules do not class; a storage failure.
+pub async fn container_grounding(
+    store: &dyn Storage,
+    policy: &dyn EligibilityPolicy,
+    artifact: &ArtifactRef,
+    container: &NodeId,
+    at: SnapshotPredicate,
+) -> Result<ContainerGrounding, ExtractReadyError> {
+    let found = containers_at(store, policy, artifact, at).await?;
+    match found.grounding.get(container) {
+        Some(digest) => Ok(ContainerGrounding {
+            container: container.clone(),
+            digest: digest.clone(),
+        }),
+        None => Err(match found.live.get(container) {
+            Some(kind) => ExtractReadyError::NotAContainer {
+                node_id: container.clone(),
+                kind: kind.clone(),
+            },
+            None => ExtractReadyError::NotInArtifact {
+                node_id: container.clone(),
+                artifact: artifact.clone(),
+            },
+        }),
+    }
+}
+
+/// Marks a container extracted from `grounding`, so [`extract_containers`]
+/// stops offering it until that grounding changes. `pairs_cut` is what the
+/// prefilter budget left unqueued for this extract, kept so the feed can
+/// report it. Returns `true` when this call found no marker for that
+/// grounding.
+///
+/// # Errors
+/// [`ExtractReadyError::CorruptMarker`] when a wrong-kind or unreadable node
+/// holds the marker id; a storage failure.
+pub async fn mark_container_extracted(
+    store: &dyn Storage,
+    grounding: &ContainerGrounding,
+    pairs_cut: u64,
+) -> Result<bool, ExtractReadyError> {
+    let container = &grounding.container;
+    let marker_id = container_extract_marker_id(container);
+    let prior = container_marker(store, &marker_id).await?;
+    let newly = prior
+        .as_ref()
+        .is_none_or(|m| m.grounding != grounding.digest.as_str());
+    let mark = ContainerMark {
+        grounding: grounding.digest.as_str().to_owned(),
+        pairs_cut,
+    };
+    let content = serde_json::to_string(&mark).expect("a marker serializes");
+    store
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![Node {
+                core: NodeCore {
+                    id: marker_id.clone(),
+                    scope: Scope::Corpus,
+                    kind: SmolStr::from(CONTAINER_EXTRACT_DONE_KIND),
+                    name: SmolStr::from(container.as_str()),
+                    locator: None,
+                    content: Some(content),
+                    veracity: None,
+                    embedding_rejected: false,
+                    external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
+                },
+                version: SnapshotWindow::open(CONCEPT_VERSION),
+                enrichment: None,
+            }],
+            edges: Vec::new(),
+        })
+        .await?;
+    if container_marker(store, &marker_id).await?.as_ref() != Some(&mark) {
+        return Err(ExtractReadyError::CorruptMarker {
+            id: marker_id.to_string(),
+            expected: CONTAINER_EXTRACT_DONE_KIND,
+            found: "<not the marker just written>".to_string(),
+        });
+    }
+    Ok(newly)
+}
+
+/// The container marker at `id`, if any; a wrong-kind occupant or an
+/// unreadable one is corruption, never "done".
+async fn container_marker(
+    store: &dyn Storage,
+    id: &NodeId,
+) -> Result<Option<ContainerMark>, ExtractReadyError> {
+    match store.get_node(&Scope::Corpus, id).await {
+        Ok(node) if node.core.kind == CONTAINER_EXTRACT_DONE_KIND => parse_mark(&node).map(Some),
+        Ok(node) => Err(ExtractReadyError::CorruptMarker {
+            id: node.core.id.to_string(),
+            expected: CONTAINER_EXTRACT_DONE_KIND,
+            found: node.core.kind.to_string(),
+        }),
+        Err(StorageError::NodeNotFound { .. }) => Ok(None),
+        Err(e) => Err(ExtractReadyError::Storage(e)),
+    }
 }
 
 /// One artifact's extract-phase readiness, as reported by [`extract_ready`].

@@ -382,8 +382,8 @@ export function TerminalKeyBar({ leafId }: Props) {
         floating && box
           ? {
               top: box.top + box.height,
-              paddingLeft: "env(safe-area-inset-left)",
-              paddingRight: "env(safe-area-inset-right)",
+              paddingLeft: "var(--safe-left)",
+              paddingRight: "var(--safe-right)",
             }
           : undefined
       }

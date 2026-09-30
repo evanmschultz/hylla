@@ -249,6 +249,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: PolicyMintArgs) -> anyhow
         snapshot: SnapshotPin::Concrete(snapshot),
         card: None,
         node: None,
+        route: None,
     };
     if args.serve == ServeBinding::Bound {
         let kept = kept_tools(&tools, &base);

@@ -24,5 +24,10 @@ export {
 } from "./lib/useTabs";
 export { useWindowTitle } from "./lib/useWindowTitle";
 export { useWorkspaceCwd } from "./lib/useWorkspaceCwd";
-export { TabBar, TabIcon } from "./TabBar";
+export {
+  type NewTabHandlers,
+  NewTabMenuItems,
+  TabBar,
+  TabIcon,
+} from "./TabBar";
 export { TabSwitcherHud } from "./TabSwitcherHud";

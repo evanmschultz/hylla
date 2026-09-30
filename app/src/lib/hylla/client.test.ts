@@ -1045,3 +1045,139 @@ describe("kanbanCardAnswer client seam (offline)", () => {
     });
   });
 });
+
+describe("attachmentRead over the tauri arm (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => invokeMock.mockReset());
+
+  /** Answers each read with the bytes of `file` from `offset`, `part` at a time. */
+  function serve(file: Uint8Array, part: number) {
+    invokeMock.mockImplementation(async (_cmd, args) => {
+      const { offset } = args as { offset: number };
+      return file.slice(offset, offset + part).buffer;
+    });
+  }
+
+  const file = Uint8Array.from({ length: 10 }, (_, i) => i);
+
+  it("asks for parts in turn until it holds the recorded size, and joins them", async () => {
+    // The phone's link carries one frame per answer, so a file larger than
+    // one frame arrives as parts.
+    serve(file, 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = new Uint8Array(await client.attachmentRead("att-1", 10));
+    expect([...got]).toEqual([...file]);
+    expect(invokeMock.mock.calls).toEqual([
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 0 }],
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 4 }],
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 8 }],
+    ]);
+  });
+
+  it("takes a whole file in one answer when the desktop sends it whole", async () => {
+    serve(file, Number.MAX_SAFE_INTEGER);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = new Uint8Array(await client.attachmentRead("att-1", 10));
+    expect(got.byteLength).toBe(10);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks once for an empty file", async () => {
+    serve(new Uint8Array(0), 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = await client.attachmentRead("att-1", 0);
+    expect(got.byteLength).toBe(0);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails loud when the parts end short of the recorded size", async () => {
+    serve(file, 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(client.attachmentRead("att-1", 12)).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "decode",
+    });
+  });
+});
+
+/**
+ * The card-delete seam: the HTTP leg POSTs `{card_id, card_version, thread}` to `/card_delete`, the
+ * Tauri leg passes it as `hylla_card_delete`'s `request` arg, and a refusal
+ * surfaces with the server's status and message.
+ */
+describe("kanbanCardDelete client seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+
+  const outcome = { card_id: "hylla.work@main/card/k", nodes_closed: 3 };
+
+  it("http arm POSTs /card_delete with the card id", async () => {
+    let captured: { url: URL; method: string; body: unknown } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      captured = {
+        url: new URL(String(input)),
+        method: init?.method ?? "GET",
+        body: JSON.parse(String(init?.body)),
+      };
+      return new Response(JSON.stringify(outcome), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(
+      client.kanbanCardDelete("hylla.work@main/card/k", "v1", [
+        "hylla.work@main/comment/c",
+      ]),
+    ).resolves.toEqual(outcome);
+    expect(captured?.url.pathname).toBe("/card_delete");
+    expect(captured?.method).toBe("POST");
+    expect(captured?.body).toEqual({
+      card_id: "hylla.work@main/card/k",
+      card_version: "v1",
+      thread: ["hylla.work@main/comment/c"],
+    });
+  });
+
+  it("http arm surfaces a 409 with the server's message", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: "still pointed at by child" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    const err = await client
+      .kanbanCardDelete("hylla.work@main/card/parent", "v1", [])
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HyllaClientError);
+    expect(err).toMatchObject({ kind: "http", status: 409 });
+    expect((err as Error).message).toContain("still pointed at by child");
+  });
+
+  it("tauri arm invokes hylla_card_delete with the request object", async () => {
+    invokeMock.mockResolvedValue(outcome);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(
+      client.kanbanCardDelete("hylla.work@main/card/k", "v1", []),
+    ).resolves.toEqual(outcome);
+    expect(invokeMock).toHaveBeenCalledWith("hylla_card_delete", {
+      request: {
+        card_id: "hylla.work@main/card/k",
+        card_version: "v1",
+        thread: [],
+      },
+    });
+  });
+});

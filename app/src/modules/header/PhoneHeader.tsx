@@ -61,6 +61,9 @@ export function PhoneHeader({
   searchRef,
 }: Props) {
   const [more, setMore] = useState(false);
+  // An open search takes the tab name's room: a fixed-width field overran the
+  // row at a big zoom, and a wider one shows more of what is being typed.
+  const [searching, setSearching] = useState(false);
   const active = tabs.find((t) => t.id === activeId);
 
   const entries: Entry[] = [
@@ -96,7 +99,7 @@ export function PhoneHeader({
             type="button"
             onClick={open}
             aria-label={`Tabs (${tabs.length})`}
-            className="flex h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium"
+            className={`${searching ? "hidden" : "flex"} h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium`}
           >
             <span className="truncate">
               {active ? labelFor(active) : "No tab"}
@@ -111,7 +114,14 @@ export function PhoneHeader({
         )}
       />
 
-      <SearchInline ref={searchRef} target={searchTarget} compact touch />
+      <SearchInline
+        ref={searchRef}
+        target={searchTarget}
+        compact
+        touch
+        fill
+        onExpandedChange={setSearching}
+      />
 
       <NotificationBell
         onActivate={onActivateAgent}
@@ -134,7 +144,7 @@ export function PhoneHeader({
           side="bottom"
           showCloseButton={false}
           aria-describedby={undefined}
-          className="gap-0 rounded-t-xl pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+          className="gap-0 rounded-t-xl pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]"
         >
           <SheetTitle className="flex h-12 shrink-0 items-center border-b border-border/60 px-4 text-sm">
             More

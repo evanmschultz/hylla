@@ -2,8 +2,11 @@
 # Pair a phone to a desktop that BOTH belong to this agent: its own desktop dev
 # build, its own simulator, its own ports, its own data dir.
 #
-#   SELFPAIR_ROOT=/scratch/dir SELFPAIR_TARGET=/scratch/cargo-target \
-#   APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX self-pair.sh <agent-tag>
+#   SELFPAIR_ROOT=/scratch/dir SELFPAIR_TARGET=/scratch/cargo-target self-pair.sh <agent-tag>
+#
+# The signed phone build finds the Apple team itself (mobile/scripts/apple-team.sh).
+#
+# Add SELFPAIR_HOLD_SECONDS=<n> to keep both alive for a walkthrough.
 #
 # Why it exists: the phone app shows the pair screen and NOTHING else until it
 # is paired, so no agent could see the terminal, the header or the modifier bar.
@@ -18,10 +21,15 @@ set -euo pipefail
 tag=${1:?usage: self-pair.sh <agent-tag>}
 root=${SELFPAIR_ROOT:?declare a scratch root outside the repo}
 target=${SELFPAIR_TARGET:?declare a cargo target dir}
-team=${APPLE_DEVELOPMENT_TEAM:?a signed build needs a team id; an unsigned app cannot reach the Keychain}
 # The runtime the phone app runs on. iOS 27 refuses to launch it: the Tauri iOS
 # template has not adopted the UIScene life cycle, which that SDK requires.
 runtime=${SELFPAIR_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-4}
+# How long to keep the paired phone and its desktop alive after the checks,
+# for a walkthrough driven from outside. Bounded, so a forgotten hold still
+# ends and still deletes the simulator. 0 = exit at once.
+hold=${SELFPAIR_HOLD_SECONDS:-0}
+[[ $hold =~ ^[0-9]+$ ]] ||
+  { echo "self-pair: SELFPAIR_HOLD_SECONDS must be a whole number of seconds, not '$hold'" >&2; exit 2; }
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 work="$root/$tag"
@@ -38,6 +46,7 @@ desktop_pid=""
 udid=""
 cleanup() {
   [[ -n "$desktop_pid" ]] && kill "$desktop_pid" 2>/dev/null || true
+  [[ -n "${bin:-}" ]] && rm -rf "$(dirname "$bin")/hylla-app.bg.app" || true
   if [[ -n "$udid" ]]; then
     xcrun simctl shutdown "$udid" 2>/dev/null || true
     xcrun simctl delete "$udid" 2>/dev/null || true
@@ -62,7 +71,7 @@ say "building the phone app"
 #    A bundle on disk is never evidence the build ran: the signed build refuses
 #    up front on a dirty gen/apple, leaving a previous build's app in place, so
 #    swallowing its status pairs against stale bytes and calls it a pass.
-(cd "$repo/mobile" && APPLE_DEVELOPMENT_TEAM="$team" pnpm ios:build:sim:dev:signed) ||
+(cd "$repo/mobile" && pnpm ios:build:sim:dev:signed) ||
   { echo "self-pair: the signed phone build failed or refused; not pairing against a previous build" >&2; exit 1; }
 [[ -d "$app" ]] || { echo "self-pair: no app bundle at $app" >&2; exit 1; }
 codesign --verify --strict "$app"
@@ -72,9 +81,17 @@ codesign --verify --strict "$app"
 wd_port=$(free_port)
 link_port=$(free_port)
 
-say "starting the desktop (webdriver $wd_port)"
-HYLLA_DATA_DIR="$data" TAURI_WEBDRIVER_PORT="$wd_port" "$bin" >"$work/desktop.log" 2>&1 &
-desktop_pid=$!
+# In the BACKGROUND: its window shows behind whatever the developer is using and
+# never takes his keyboard. focus.py wraps the binary in a bundle, launches it
+# with `open -g`, and fails if it takes the front anyway.
+say "starting the desktop in the background (webdriver $wd_port)"
+focus_rc=0
+launched=$(python3 -B "$repo/.claude/tools/focus.py" open-binary "$bin" \
+  --bundle-id "app.hylla.test.selfpair" --log "$work/desktop.log" \
+  --env "HYLLA_DATA_DIR=$data" --env "TAURI_WEBDRIVER_PORT=$wd_port" --seconds 5) || focus_rc=$?
+desktop_pid=${launched#pid }
+[[ "$desktop_pid" =~ ^[0-9]+$ ]] || desktop_pid=""
+(( focus_rc == 0 )) || { echo "self-pair: the desktop failed to launch or took focus" >&2; exit 1; }
 until curl -fsS -m 2 "http://127.0.0.1:$wd_port/status" >/dev/null 2>&1; do sleep 1; done
 
 session=$(curl -fsS -X POST "http://127.0.0.1:$wd_port/session" \
@@ -177,3 +194,15 @@ say "READ THIS SCREENSHOT: $shots/terminal.png"
 grep -c 'remote rpc: attached session' "$work/desktop.log" >/dev/null ||
   { echo "self-pair: the desktop logged no attached session" >&2; exit 1; }
 say "paired: $(grep 'admitted' "$work/desktop.log" | tail -1)"
+
+# 9. The hold. Everything a walkthrough needs is printed; removing the marker
+#    file ends the hold early, and the cleanup trap runs either way.
+if (( hold > 0 )); then
+  marker="$work/holding"
+  : >"$marker"
+  say "holding ${hold}s: simulator $udid, webdriver http://127.0.0.1:$wd_port session $sid"
+  say "remove $marker to end the hold now"
+  deadline=$(( SECONDS + hold ))
+  while (( SECONDS < deadline )) && [[ -e "$marker" ]]; do sleep 1; done
+  rm -f "$marker"
+fi

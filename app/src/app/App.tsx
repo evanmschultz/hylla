@@ -46,6 +46,7 @@ import {
   Header,
   type SearchInlineHandle,
   type SearchTarget,
+  type SpaceSwitcherSlot,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
 import { NoticesBridge } from "@/modules/notices/NoticesBridge";
@@ -64,6 +65,7 @@ import {
   FEATURE_VIEW,
   FeatureLaunchPanel,
   KIND_OF_VIEW,
+  PhoneDrawer,
   PhoneDrawerSection,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -159,6 +161,7 @@ import {
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
   useBothSidebarsFit,
@@ -644,20 +647,17 @@ export default function App() {
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
+  // Back with nothing drawn over the tabs returns to the tab before.
+  const tabTrail = useTabTrail(activeId, setActiveId, (id) =>
+    tabsRef.current.some((t) => t.id === id),
+  );
   // A tapped question push lands on the board; the board opens the question.
-  // On the phone the board is a tab, and closing the question goes back to the
-  // tab the push took the reader from, if it is still there.
+  // On the phone the board is a tab, and closing the question is a step back
+  // to the tab the push took the reader from, if it is still there.
   useOpenBoardOnLinkedQuestion(
     () => openHyllaFeature("kanban"),
     activeTab?.kind === "kanban",
-    compact
-      ? () => {
-          const from = activeId;
-          return () => {
-            if (tabsRef.current.some((t) => t.id === from)) setActiveId(from);
-          };
-        }
-      : undefined,
+    compact ? () => tabTrail.returnHere() : undefined,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
@@ -1392,8 +1392,11 @@ export default function App() {
     [setActiveId],
   );
 
-  const spaceSwitcher = (
+  const spaceSwitcher = (slot: SpaceSwitcherSlot) => (
     <SpaceSwitcher
+      triggerHidden={slot.triggerHidden}
+      returnFocus={slot.returnFocus}
+      compact={slot.compact}
       open={switcherOpen}
       onOpenChange={setSwitcherOpen}
       tabs={tabs}
@@ -1669,12 +1672,6 @@ export default function App() {
       ? [primaryDock, secondaryDock]
       : [secondaryDock, primaryDock];
 
-  // The phone gets ONE drawer listing every panel — never a drawer per side.
-  const drawerPanels = [
-    ...sidebarGroups.primary.panels,
-    ...sidebarGroups.secondary.panels,
-  ];
-
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
@@ -1705,6 +1702,7 @@ export default function App() {
               onActivateLocalAgent={onActivateLocalAgent}
               onOpenSettings={() => void openSettingsWindow()}
               spaceSwitcher={spaceSwitcher}
+              onOpenSpaces={() => setSwitcherOpen(true)}
               searchTarget={searchTarget}
               searchRef={searchInlineRef}
               onOverrideLanguage={setOverrideLanguage}
@@ -1712,22 +1710,18 @@ export default function App() {
             />
           )}
 
-          <main className="zoom-content flex min-h-0 flex-1 flex-col">
+          <main className="flex min-h-0 flex-1 flex-col">
             <WorkspaceLayout
               compact={compact}
               drawerOpen={drawerOpen}
               onDrawerOpenChange={setDrawerOpen}
               docked={dockedSidebars}
+              // The phone gets ONE drawer listing every panel, never one per side.
               drawer={
-                <SidebarDock
-                  label="Sidebar"
-                  side="left"
-                  panels={drawerPanels}
+                <PhoneDrawer
+                  primary={sidebarGroups.primary}
+                  secondary={sidebarGroups.secondary}
                   ctx={sidebarCtx}
-                  activeView={
-                    sidebarGroups.primary.activeView ??
-                    sidebarGroups.secondary.activeView
-                  }
                   onSelectView={cycleSidebarView}
                   footer={<PhoneDrawerSection desktop={desktopSessions} />}
                 />

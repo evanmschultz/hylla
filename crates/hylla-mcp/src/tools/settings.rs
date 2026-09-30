@@ -1,7 +1,9 @@
 //! `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin family
 //! for per-algo model tiering (EM4B, DL-89; SPEC §7.7 / §5.4) — and
 //! `hylla_settings_enrichment_claim_policy_{set,get}`, the declared lease and
-//! foreign-submit rule every enrichment claim runs under.
+//! foreign-submit rule every enrichment claim runs under — and
+//! `hylla_settings_attachment_limits_{set,get}`, the largest file a board card
+//! may attach.
 //!
 //! These three tools read/mint the `models.<algo_id>` settings.db rows the
 //! config cascade later layers ([`hylla_config::AlgoModelSetting`] →
@@ -66,6 +68,9 @@ pub(crate) enum SettingsModelToolError {
     /// could ever hold work. Refused before any write.
     #[error("enrichment claim policy refused: lease_ms must be greater than zero")]
     ZeroLease,
+    /// A zero size limit would refuse every file. Refused before any write.
+    #[error("attachment limits refused: max_bytes must be greater than zero")]
+    ZeroMaxBytes,
 }
 
 impl From<SettingsModelToolError> for rmcp::ErrorData {
@@ -80,6 +85,10 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
             SettingsModelToolError::ZeroLease => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-claim-policy" })),
+            ),
+            SettingsModelToolError::ZeroMaxBytes => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-attachment-limits" })),
             ),
             // A value the CALLER declared, refused before anything was written:
             // theirs to fix, and an internal error would send them to file a bug
@@ -306,6 +315,37 @@ pub struct ClaimPolicySetOutput {
 #[serde(deny_unknown_fields)]
 pub struct ClaimPolicyGetParams {}
 
+/// Wire shape of the board attachment size limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentLimitsDto {
+    /// The largest file, in bytes, a card may attach or read back. Must be
+    /// greater than zero.
+    pub max_bytes: u64,
+}
+
+/// `hylla_settings_attachment_limits_get` output — the declared limit, or a
+/// typed absent. Absent means every attach and every read refuses.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct AttachmentLimitsGetOutput {
+    /// `true` iff a limit is declared.
+    pub found: bool,
+    /// The declared limit when `found`.
+    pub limits: Option<AttachmentLimitsDto>,
+}
+
+/// `hylla_settings_attachment_limits_set` output.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct AttachmentLimitsSetOutput {
+    /// The limit now declared, read back from settings.db.
+    pub limits: AttachmentLimitsDto,
+}
+
+/// Wire params for `hylla_settings_attachment_limits_get`; it takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentLimitsGetParams {}
+
 #[tool_router(router = settings_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Declares the enrichment claim policy (orch-only).
@@ -337,6 +377,40 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_enrichment_claim_policy_get")?;
         self.run_claim_policy_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Declares the board attachment size limit (orch-only).
+    #[tool(
+        name = "hylla_settings_attachment_limits_set",
+        description = "Orch-only: declares the largest file, in bytes (max_bytes > 0), a board card may attach or read back."
+    )]
+    async fn hylla_settings_attachment_limits_set_tool(
+        &self,
+        Parameters(params): Parameters<AttachmentLimitsDto>,
+    ) -> Result<Json<AttachmentLimitsSetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_attachment_limits_set")?;
+        self.run_attachment_limits_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads the board attachment size limit (orch-only).
+    #[tool(
+        name = "hylla_settings_attachment_limits_get",
+        description = "Orch-only: reads the declared board attachment size limit; absent means every attach and read refuses."
+    )]
+    async fn hylla_settings_attachment_limits_get_tool(
+        &self,
+        Parameters(_params): Parameters<AttachmentLimitsGetParams>,
+    ) -> Result<Json<AttachmentLimitsGetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_attachment_limits_get")?;
+        self.run_attachment_limits_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -429,6 +503,43 @@ impl HyllaServer {
         Ok(ClaimPolicyGetOutput {
             found: policy.is_some(),
             policy,
+        })
+    }
+
+    /// Refuses a zero limit before any write, then reads the row back so the
+    /// answer is what the next attach will check against.
+    async fn run_attachment_limits_set(
+        &self,
+        params: AttachmentLimitsDto,
+    ) -> Result<AttachmentLimitsSetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let max_bytes = std::num::NonZeroU64::new(params.max_bytes)
+            .ok_or(SettingsModelToolError::ZeroMaxBytes)?;
+        db.attachment_limits_set(&hylla_settings::AttachmentLimits { max_bytes })
+            .await?;
+        let stored = db.attachment_limits().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::ATTACHMENT_LIMITS_KEY
+            ))
+        })?;
+        Ok(AttachmentLimitsSetOutput {
+            limits: AttachmentLimitsDto {
+                max_bytes: stored.max_bytes.get(),
+            },
+        })
+    }
+
+    async fn run_attachment_limits_get(
+        &self,
+    ) -> Result<AttachmentLimitsGetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let limits = db.attachment_limits().await?.map(|l| AttachmentLimitsDto {
+            max_bytes: l.max_bytes.get(),
+        });
+        Ok(AttachmentLimitsGetOutput {
+            found: limits.is_some(),
+            limits,
         })
     }
 
@@ -692,6 +803,83 @@ mod tests {
             server.run_claim_policy_get().await.expect("get").policy,
             Some(declared),
             "a refused set must leave the prior declaration in place"
+        );
+    }
+
+    /// The attachment limit round-trips through a real settings.db into the
+    /// row the attach path reads, and a zero is refused with the prior
+    /// declaration left in place.
+    #[tokio::test]
+    async fn attachment_limits_set_get_round_trips_and_a_zero_writes_nothing() {
+        let server = orch_server().await;
+        assert_eq!(
+            server.run_attachment_limits_get().await.expect("get"),
+            AttachmentLimitsGetOutput {
+                found: false,
+                limits: None
+            }
+        );
+        let declared = AttachmentLimitsDto {
+            max_bytes: 5 * 1024 * 1024,
+        };
+        let set = server
+            .run_attachment_limits_set(declared)
+            .await
+            .expect("a positive limit is declared");
+        assert_eq!(set.limits, declared);
+        assert_eq!(
+            server
+                .run_attachment_limits_get()
+                .await
+                .expect("get")
+                .limits,
+            Some(declared)
+        );
+        assert_eq!(
+            server
+                .settings
+                .as_ref()
+                .unwrap()
+                .attachment_limits()
+                .await
+                .unwrap()
+                .map(|l| l.max_bytes.get()),
+            Some(5 * 1024 * 1024),
+            "the row the attach path reads must be the one the tool wrote"
+        );
+
+        let err = server
+            .run_attachment_limits_set(AttachmentLimitsDto { max_bytes: 0 })
+            .await
+            .expect_err("a zero limit refuses every file");
+        assert!(
+            matches!(err, SettingsModelToolError::ZeroMaxBytes),
+            "{err:?}"
+        );
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            server
+                .run_attachment_limits_get()
+                .await
+                .expect("get")
+                .limits,
+            Some(declared),
+            "a refused set must leave the prior declaration in place"
+        );
+
+        let tools = HyllaServer::combined_tool_router().list_all();
+        let set_tool = tools
+            .iter()
+            .find(|t| t.name.as_ref() == "hylla_settings_attachment_limits_set")
+            .expect("the set tool is served");
+        let schema = serde_json::to_string(&*set_tool.input_schema).expect("schema");
+        assert!(schema.contains("\"max_bytes\""), "{schema}");
+        assert!(
+            tools
+                .iter()
+                .any(|t| t.name.as_ref() == "hylla_settings_attachment_limits_get"),
+            "the get tool is served"
         );
     }
 

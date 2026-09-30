@@ -27,6 +27,7 @@ pub mod scope;
 pub mod search_types;
 pub mod slug;
 pub mod snapshot;
+pub mod splitter;
 pub mod unit_rules;
 pub mod veracity;
 pub mod weights;
@@ -41,7 +42,7 @@ pub use edge::{
     RE_EXPORTS_VERB,
 };
 pub use enrichment::{Enrichment, EnrichmentStatus};
-pub use ids::{NodeId, NodeIdBuilder};
+pub use ids::{NodeId, NodeIdBuilder, escape_name_segment, unescape_name_segment};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use never_ingested::{ENV_TEMPLATE_NAME, NEVER_INGESTED_NAME, is_never_ingested};
 pub use node::{
@@ -61,6 +62,7 @@ pub use search_types::{
 };
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
+pub use splitter::{Splitter, TypeSplit, UnknownSplitter};
 pub use unit_rules::{
     ContainerScope, LanguageContainer, ReExportRule, UnitClass, UnitRuleError, UnitRules,
     declared_spelling,

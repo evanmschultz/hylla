@@ -52,7 +52,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeFamily,
-    EdgeQuery, ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    EdgeQuery, ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
@@ -262,9 +262,9 @@ pub enum LibsqlError {
     /// above band 1 (`>= SCALE`) AND off a committed `SCALE` boundary
     /// (`% SCALE != 0`). Rejected LOUD, zero writes. This predicate is
     /// BYTE-IDENTICAL to [`crate::reconcile`]'s destroy filter, so a
-    /// `ChangeSet` write here is exactly the residue the NEXT ingest's
-    /// `reconcile_working_band` would silently sweep — data loss waiting to
-    /// happen (the F1 shadow-merge raw `v.value()+1` class). Working-band rows
+    /// `ChangeSet` write here would read as an open edit session: every later
+    /// ingest refuses on it, and only an abandon, which deletes it, clears it
+    /// (the F1 shadow-merge raw `v.value()+1` class). Working-band rows
     /// are legitimate ONLY through `advance_working`/`promote_working` (the GDD
     /// edit leg); RAW sub-`SCALE` band-0 snapshots (`Snapshot::new(1..)`) are
     /// committed content, are NOT working-band, and pass — matching what
@@ -366,6 +366,18 @@ pub enum LibsqlError {
         actual: u64,
     },
 
+    /// Backs [`hylla_storage::StorageError::MutationEpochDrift`].
+    #[error("write pinned to mutation epoch {expected} of {scope:?} found epoch {actual:?}")]
+    MutationEpochDrift {
+        /// The batch scope.
+        scope: Scope,
+        /// The epoch the caller pinned.
+        expected: u64,
+        /// The epoch the write transaction read; `None` where the scope keeps
+        /// none.
+        actual: Option<u64>,
+    },
+
     /// Candidate application found committed state newer than its published head.
     #[error(
         "ingest unpublished-state drift for {artifact}: published head {expected_head:?}, \
@@ -461,15 +473,18 @@ pub enum LibsqlError {
         requested_candidate: i64,
     },
 
-    /// Working-band rows appeared after the pipeline's early reconcile.
+    /// The artifact holds GDD working rows at candidate apply: an edit session
+    /// is open, and the candidate refuses rather than write past it.
     #[error(
-        "ingest working-state drift for {artifact}: {rows} working rows remain at candidate apply"
+        "ingest working-state drift for {artifact}: {rows} working rows in band {band} at candidate apply"
     )]
     IngestWorkingStateDrift {
         /// Artifact+branch carrying unexpected working rows.
         artifact: ArtifactRef,
         /// Exact working-row count observed in the transaction.
         rows: u64,
+        /// Committed band the working rows scale within.
+        band: i64,
     },
 
     /// `record_snapshot_version` hit an existing `(artifact_id, branch,
@@ -1020,6 +1035,15 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
+            LibsqlError::MutationEpochDrift {
+                scope,
+                expected,
+                actual,
+            } => hylla_storage::StorageError::MutationEpochDrift {
+                scope,
+                expected,
+                actual,
+            },
             LibsqlError::IngestUnpublishedStateDrift {
                 artifact,
                 expected_head,
@@ -1072,9 +1096,15 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
-            LibsqlError::IngestWorkingStateDrift { artifact, rows } => {
-                hylla_storage::StorageError::IngestWorkingStateDrift { artifact, rows }
-            }
+            LibsqlError::IngestWorkingStateDrift {
+                artifact,
+                rows,
+                band,
+            } => hylla_storage::StorageError::IngestWorkingStateDrift {
+                artifact,
+                rows,
+                band,
+            },
             LibsqlError::IngestNothingToAbandon {
                 artifact,
                 requested_candidate,
@@ -1529,6 +1559,32 @@ impl Storage for LibsqlStorage {
             .map_err(StorageError::from)
     }
 
+    async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_cas_forward(self, cs, expect)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_forward(self, cs)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_forward_at_epoch(
+        &self,
+        cs: ChangeSet,
+        expected_mutation_epoch: u64,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_forward_at_epoch(self, cs, expected_mutation_epoch)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn apply_enrichment_submit(
         &self,
         changes: ChangeSet,
@@ -1666,6 +1722,12 @@ impl Storage for LibsqlStorage {
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
         LibsqlStorage::graph_head(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
+        LibsqlStorage::high_water(self, scope)
             .await
             .map_err(StorageError::from)
     }

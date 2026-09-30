@@ -1,7 +1,8 @@
 //! Kanban card tools over the work graph: `hylla_card_{get,comment,ask,outcome}`
 //! and `hylla_card_batch` for a card-pinned agent; `hylla_board_get`,
 //! `hylla_card_create`, `hylla_card_move`, `hylla_card_{archive,unarchive}`,
-//! `hylla_question_{ask,answer}` and `hylla_board_batch` for the orchestrator.
+//! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
+//! `hylla_board_batch` for the orchestrator.
 //!
 //! A card entering a column declared `needs_human` asks the developer: it
 //! raises an ordinary question about itself on itself and pushes it, so it is
@@ -11,9 +12,10 @@
 //! A batch checks every item against the board as the earlier items will leave
 //! it before writing any, then writes in order under one audit row per item.
 //!
-//! Archive is the one way a card leaves the board: it hides the card from the
-//! default board read and deletes nothing. There is no delete tool, because a
-//! deleted node would take its questions and answers with it.
+//! A card leaves the board two ways. Archive hides it from the default board
+//! read and changes nothing else. Delete closes the card and its whole thread,
+//! questions and answers included, so no board read returns them; their
+//! history stays readable at earlier snapshots.
 //!
 //! The orchestrator-only tools name their target `card_key`, never `card_id`:
 //! the lagom gate treats any tool declaring `card_id` as one needing a card
@@ -164,6 +166,22 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<hylla_settings::SettingsError>,
     },
+    /// No attachment size limit is declared, so no file's size can be checked
+    /// before it is read.
+    #[error(
+        "`{tool}` unavailable: settings.db declares no `{}`, so no file size can be checked; declare one with hylla_settings_attachment_limits_set, or \"Largest attachment\" in Settings",
+        hylla_settings::ATTACHMENT_LIMITS_KEY
+    )]
+    AttachmentLimitsUndeclared { tool: &'static str },
+    /// An attachment target that is neither the card nor something on it.
+    #[error(
+        "`{tool}` refused: `{target_id}` is not card `{card_id}` or a comment, question, answer or outcome on it"
+    )]
+    TargetNotOnCard {
+        tool: &'static str,
+        target_id: String,
+        card_id: String,
+    },
     /// Input the caller can fix: the work graph refused it by name.
     #[error("`{tool}` refused: {source}")]
     Refused {
@@ -228,9 +246,15 @@ impl CardToolError {
             WorkError::NotABoardCard { .. } => "not-a-board-card",
             WorkError::WrongKind { .. } => "wrong-kind",
             WorkError::Drift { .. } => "drift",
+            WorkError::StillReferenced { .. } => "still-referenced",
             WorkError::EmptyAuthor
             | WorkError::InvalidKey { .. }
             | WorkError::PaddedName { .. } => "name-invalid",
+            WorkError::AttachmentPath { .. } | WorkError::AttachmentMediaType { .. } => {
+                "attachment-invalid"
+            }
+            WorkError::AttachmentTooLarge { .. } => "attachment-too-large",
+            WorkError::IllegalEdge { .. } => "attachment-target-invalid",
             _ => return Self::work(tool, source),
         };
         Self::Refused {
@@ -245,10 +269,11 @@ impl CardToolError {
 pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
 
 /// Board-state writes: no agent reaches one, its own card included.
-const BOARD_STATE_WRITES: [&str; 4] = [
+const BOARD_STATE_WRITES: [&str; 5] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
+    "hylla_card_delete",
     BOARD_BATCH,
 ];
 
@@ -277,6 +302,8 @@ impl CardToolError {
             Self::Settings { .. } => "settings-failed",
             Self::LimitsNotConfigured { .. } => "limits-not-configured",
             Self::NotifyNotConfigured { .. } => "notify-not-configured",
+            Self::TargetNotOnCard { .. } => "attachment-target-invalid",
+            Self::AttachmentLimitsUndeclared { .. } => "attachment-limits-undeclared",
             Self::Refused { code, .. } => code,
             Self::NeedsYouNotRaised { .. } => "needs-you-not-raised",
             Self::BatchItem { source, .. } => source.code(),
@@ -293,6 +320,7 @@ impl CardToolError {
             | Self::SettingsNotConfigured { .. }
             | Self::LimitsNotConfigured { .. }
             | Self::NotifyNotConfigured { .. }
+            | Self::AttachmentLimitsUndeclared { .. }
             | Self::Settings { .. }
             | Self::NeedsYouNotRaised { .. }
             | Self::BatchIncomplete { .. }
@@ -333,13 +361,17 @@ impl CardToolError {
             Self::QuestionNotFound { question_id, .. } => {
                 Some(("question_id", question_id.clone()))
             }
+            Self::TargetNotOnCard { target_id, .. } => Some(("target_id", target_id.clone())),
             Self::Refused { source, .. } => match source.as_ref() {
                 WorkError::UndeclaredColumn { column, .. } => Some(("column", column.clone())),
                 WorkError::UnknownRef { id } => Some(("work_ref", id.to_string())),
                 WorkError::UnknownParent { id } => Some(("parent", id.to_string())),
+                WorkError::StillReferenced { node, .. } => Some(("node", node.to_string())),
                 WorkError::TooLong { field, .. } | WorkError::EmptyBody { field } => {
                     Some(("field", (*field).to_owned()))
                 }
+                WorkError::AttachmentPath { path, .. }
+                | WorkError::AttachmentTooLarge { path, .. } => Some(("path", path.clone())),
                 _ => None,
             },
             _ => None,
@@ -410,6 +442,36 @@ pub struct CardArchiveParams {
     pub card_key: String,
     /// Who archives or restores it.
     pub author: String,
+}
+
+/// `hylla_card_delete` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardDeleteParams {
+    /// The card's key, as `card_id` in `hylla_board_get`.
+    pub card_key: String,
+    /// The card's `version` as `hylla_board_get` or `hylla_card_get` returned
+    /// it. A card changed since is refused as `drift`.
+    pub version: String,
+    /// The `node_id` of every comment, question, answer and outcome on the
+    /// card as that read returned them. A thread that differs — one added or
+    /// removed since — is refused as `drift`, so nothing is deleted unread.
+    pub thread: Vec<String>,
+}
+
+/// What `hylla_card_delete` closed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardDeleteOutput {
+    /// Card key.
+    pub card_id: String,
+    /// Card node id.
+    pub node_id: String,
+    /// The card and every node of its thread, each closed.
+    pub nodes_closed: Vec<String>,
+    /// Edges closed with them.
+    pub edges_closed: usize,
+    /// The snapshot they closed at; a read pinned before it still sees them.
+    pub closed_at: i64,
 }
 
 /// A card's board state after a move, archive or unarchive.
@@ -513,6 +575,57 @@ pub struct CardCreateParams {
     /// Key of the board card this one belongs to, e.g. the decision a lane's
     /// card carries out. Fixed at creation.
     pub parent_card_id: Option<String>,
+    /// Absolute paths of files on this machine to attach. Each is recorded by
+    /// path, size and hash, never copied; a path that is not a readable file
+    /// refuses the whole call before anything is written.
+    #[serde(default)]
+    pub attachments: Vec<String>,
+}
+
+/// `hylla_card_attach` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardAttachParams {
+    /// The card's key, as `card_id` in `hylla_board_get`.
+    pub card_key: String,
+    /// Node id of a comment, question, answer or outcome on the card to
+    /// attach to; omitted attaches to the card itself.
+    pub target_id: Option<String>,
+    /// Who attaches them.
+    pub author: String,
+    /// Absolute paths of files on this machine. Recorded by path, size and
+    /// hash, never copied.
+    pub paths: Vec<String>,
+}
+
+/// One attached file: a reference, never a copy.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AttachmentDto {
+    /// Node id of the attachment; the only handle that reads its bytes.
+    pub attachment_id: String,
+    /// Last path segment.
+    pub file_name: String,
+    /// Absolute path on the machine that attached it.
+    pub path: String,
+    /// Size in bytes when attached.
+    pub size: u64,
+    /// Lowercase hex SHA-256 when attached.
+    pub sha256: String,
+    /// Media type, e.g. `image/png`.
+    pub media_type: String,
+    /// Who attached it.
+    pub author: String,
+}
+
+/// `hylla_card_attach` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardAttachOutput {
+    /// Card key.
+    pub card_id: String,
+    /// Node the files hang on.
+    pub target_id: String,
+    /// The attachments written.
+    pub attachments: Vec<AttachmentDto>,
 }
 
 /// `hylla_question_ask` input.
@@ -533,6 +646,11 @@ pub struct QuestionAskParams {
     /// Work node ids it concerns.
     #[serde(default)]
     pub work_refs: Vec<String>,
+    /// Absolute paths of files on this machine to attach to the question.
+    /// Recorded by path, size and hash, never copied; a path that is not a
+    /// readable file refuses the whole call before anything is written.
+    #[serde(default)]
+    pub attachments: Vec<String>,
 }
 
 /// A reply that is itself a question.
@@ -857,6 +975,9 @@ pub struct WorkEntryDto {
     pub author: String,
     /// Free text.
     pub body: String,
+    /// Files attached to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentDto>,
 }
 
 /// One question and its answers.
@@ -887,6 +1008,9 @@ pub struct QuestionDto {
     /// Work nodes it concerns (`refers_to`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub work_refs: Vec<String>,
+    /// Files attached to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentDto>,
 }
 
 /// A card with everything hanging on it.
@@ -914,12 +1038,17 @@ pub struct CardDto {
     pub parent_card_id: Option<String>,
     /// Hidden from the default board read; nothing on it is deleted.
     pub archived: bool,
+    /// The card version this read saw; a new one on every change to the card.
+    pub version: String,
     /// Corpus nodes it concerns.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<CorpusRefWire>,
     /// Work nodes it concerns (`refers_to`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub work_refs: Vec<String>,
+    /// Files attached to the card itself.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentDto>,
     /// Comments, in id order.
     pub comments: Vec<WorkEntryDto>,
     /// Questions, in the order they were asked.
@@ -937,12 +1066,35 @@ pub struct BoardOutput {
     pub truncated: bool,
 }
 
-fn entry(node: WorkNode) -> WorkEntryDto {
-    WorkEntryDto {
+fn attachment_dto(node: &WorkNode) -> Option<AttachmentDto> {
+    let file = node.attachment.as_ref()?;
+    Some(AttachmentDto {
+        attachment_id: node.id.to_string(),
+        file_name: file.file_name().to_owned(),
+        path: file.path().to_owned(),
+        size: file.size(),
+        sha256: file.sha256().to_owned(),
+        media_type: file.media_type().to_owned(),
+        author: node.author.as_str().to_owned(),
+    })
+}
+
+async fn attachments_on(work: &WorkGraph, id: &NodeId) -> Result<Vec<AttachmentDto>, WorkError> {
+    Ok(work
+        .attachments_of(id)
+        .await?
+        .iter()
+        .filter_map(attachment_dto)
+        .collect())
+}
+
+async fn entry(work: &WorkGraph, node: WorkNode) -> Result<WorkEntryDto, WorkError> {
+    Ok(WorkEntryDto {
+        attachments: attachments_on(work, &node.id).await?,
         node_id: node.id.to_string(),
         author: node.author.as_str().to_owned(),
         body: node.body,
-    }
+    })
 }
 
 /// Sources of `relation` edges ending at `to`, sorted so output order is stable.
@@ -992,12 +1144,12 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
     for id in sources_into(work, &card.id, WorkEdgeKind::On).await? {
         let node = work.node(&id).await?;
         match node.kind {
-            WorkNodeKind::Comment => comments.push(entry(node)),
-            WorkNodeKind::Outcome => outcomes.push(entry(node)),
+            WorkNodeKind::Comment => comments.push(entry(work, node).await?),
+            WorkNodeKind::Outcome => outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
                 for answer in sources_into(work, &node.id, WorkEdgeKind::Answers).await? {
-                    answers.push(entry(work.node(&answer).await?));
+                    answers.push(entry(work, work.node(&answer).await?).await?);
                 }
                 let mut follow_ups = Vec::new();
                 for source in sources_into(work, &node.id, WorkEdgeKind::CausedBy).await? {
@@ -1015,6 +1167,7 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
                         caused_by: targets_from(work, &node.id, WorkEdgeKind::CausedBy).await?,
                         work_refs: targets_from(work, &node.id, WorkEdgeKind::RefersTo).await?,
                         refs: node.refs.iter().map(CorpusRefWire::of).collect(),
+                        attachments: attachments_on(work, &node.id).await?,
                         node_id: node.id.to_string(),
                         author: node.author.as_str().to_owned(),
                         title: node.title,
@@ -1042,8 +1195,10 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
     Ok(CardDto {
         parent_card_id,
         archived: card.archived,
+        version: card.uuid.to_string(),
         work_refs: targets_from(work, &card.id, WorkEdgeKind::RefersTo).await?,
         refs: card.refs.iter().map(CorpusRefWire::of).collect(),
+        attachments: attachments_on(work, &card.id).await?,
         card_id: card_key.to_owned(),
         node_id: card.id.to_string(),
         author: card.author.as_str().to_owned(),
@@ -1372,6 +1527,7 @@ impl HyllaServer {
             related,
             parent: parent.map(|(_, id)| id),
             asks,
+            files: Vec::new(),
         })
     }
 
@@ -1476,6 +1632,7 @@ impl HyllaServer {
                 refs,
             },
             related,
+            files: Vec::new(),
         })
     }
 
@@ -1596,6 +1753,9 @@ impl HyllaServer {
             )
             .await
             .map_err(refuse)?;
+        // Attached before any question is raised, so the card a tap opens
+        // already shows them.
+        attach_files(work, TOOL, &card.id, &author, step.files).await?;
         let needs_you = match notify {
             Some(notify) => Some(
                 self.raise_needs_you(TOOL, work, limits, notify, &key, &column, &card, author)
@@ -1691,10 +1851,13 @@ impl HyllaServer {
         let notify = self.notify_for(TOOL)?;
         let card = Self::existing_card(work, TOOL, &step.card_key).await?;
         let key = step.question.key.clone();
+        let author = step.question.author.clone();
         let asked = work
             .ask(&card.id, step.question, limits, &step.related)
             .await
             .map_err(refuse)?;
+        // Attached before the push, so the question a tap opens already shows them.
+        attach_files(work, TOOL, &asked.id, &author, step.files).await?;
         let pushed = self.push_question_if_wanted(notify, &asked).await;
         Ok(CardWriteOutput {
             node_id: asked.id.to_string(),
@@ -1759,7 +1922,7 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let mut plan = BoardPlan::default();
-        let step = self
+        let mut step = self
             .plan_create(
                 work,
                 &mut plan,
@@ -1773,6 +1936,8 @@ impl HyllaServer {
                 params.parent_card_id,
             )
             .await?;
+        // Probed before any write, so a bad path refuses with nothing written.
+        step.files = self.probe_files(TOOL, params.attachments).await?;
         self.apply_create(work, &mut plan, step).await
     }
 
@@ -2029,6 +2194,87 @@ impl HyllaServer {
         })
     }
 
+    pub(crate) async fn run_card_delete(
+        &self,
+        params: CardDeleteParams,
+    ) -> Result<CardDeleteOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_delete";
+        self.refuse_pinned(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let mut card = Self::existing_card(work, TOOL, &params.card_key).await?;
+        let drift = |card: &WorkNode| {
+            refuse(WorkError::Drift {
+                id: card.id.clone(),
+                expected: card.uuid,
+            })
+        };
+        // The delete is anchored on the version the caller read, not the one
+        // there now, so a card changed since drifts instead of going unread.
+        card.uuid = uuid::Uuid::parse_str(&params.version).map_err(|_| drift(&card))?;
+        let mut shown = std::collections::BTreeSet::new();
+        for id in params.thread {
+            if !shown.insert(super::search::parse_node_id(id)) {
+                return Err(drift(&card));
+            }
+        }
+        let deleted = work.delete_card_seen(&card, &shown).await.map_err(refuse)?;
+        Ok(CardDeleteOutput {
+            card_id: params.card_key,
+            node_id: deleted.card.to_string(),
+            nodes_closed: deleted.nodes.iter().map(ToString::to_string).collect(),
+            edges_closed: deleted.edges_closed,
+            closed_at: deleted.closed_at.value(),
+        })
+    }
+
+    pub(crate) async fn run_card_attach(
+        &self,
+        params: CardAttachParams,
+    ) -> Result<CardAttachOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_attach";
+        self.refuse_pinned(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let author = Author::new(params.author).map_err(refuse)?;
+        let card = Self::existing_card(work, TOOL, &params.card_key).await?;
+        let target = match params.target_id {
+            None => card.clone(),
+            Some(raw) => {
+                let not_on_card = || CardToolError::TargetNotOnCard {
+                    tool: TOOL,
+                    target_id: raw.clone(),
+                    card_id: params.card_key.clone(),
+                };
+                let id = super::search::parse_node_id(raw.clone());
+                let node = match work.node(&id).await {
+                    Ok(node) => node,
+                    Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound {
+                        ..
+                    })) => return Err(not_on_card()),
+                    Err(source) => return Err(CardToolError::work(TOOL, source)),
+                };
+                if !hangs_on(work, &node, &card.id)
+                    .await
+                    .map_err(|source| CardToolError::work(TOOL, source))?
+                {
+                    return Err(not_on_card());
+                }
+                node
+            }
+        };
+        if params.paths.is_empty() {
+            return Err(refuse(WorkError::EmptyBody { field: "paths" }));
+        }
+        let files = self.probe_files(TOOL, params.paths).await?;
+        let attachments = attach_files(work, TOOL, &target.id, &author, files).await?;
+        Ok(CardAttachOutput {
+            card_id: params.card_key,
+            target_id: target.id.to_string(),
+            attachments,
+        })
+    }
+
     fn notify_for(&self, tool: &'static str) -> Result<&hylla_config::NotifyConfig, CardToolError> {
         self.notify()
             .ok_or(CardToolError::NotifyNotConfigured { tool })
@@ -2080,7 +2326,7 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let mut plan = BoardPlan::default();
-        let step = self
+        let mut step = self
             .plan_ask(
                 work,
                 &mut plan,
@@ -2092,6 +2338,8 @@ impl HyllaServer {
                 params.work_refs,
             )
             .await?;
+        // Probed before any write, so a bad path refuses with nothing written.
+        step.files = self.probe_files(TOOL, params.attachments).await?;
         self.apply_ask(work, step).await
     }
 
@@ -2176,6 +2424,84 @@ fn card_state(
     }
 }
 
+impl HyllaServer {
+    /// Every named file, sized against the declared limit, then hashed, before
+    /// any write, so a bad path refuses the call with nothing written. No
+    /// paths needs no limit.
+    async fn probe_files(
+        &self,
+        tool: &'static str,
+        paths: Vec<String>,
+    ) -> Result<Vec<hylla_work::AttachmentFile>, CardToolError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self
+            .settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
+        let limits = db
+            .attachment_limits()
+            .await
+            .map_err(|source| CardToolError::Settings {
+                tool,
+                source: Box::new(source),
+            })?
+            .ok_or(CardToolError::AttachmentLimitsUndeclared { tool })?;
+        hylla_work::probe_all(
+            paths.into_iter().map(std::path::PathBuf::from).collect(),
+            hylla_work::AttachPolicy::new(limits.max_bytes),
+        )
+        .await
+        .map_err(|source| CardToolError::refused_or_work(tool, source))
+    }
+}
+
+async fn attach_files(
+    work: &WorkGraph,
+    tool: &'static str,
+    target: &NodeId,
+    author: &Author,
+    files: Vec<hylla_work::AttachmentFile>,
+) -> Result<Vec<AttachmentDto>, CardToolError> {
+    let mut written = Vec::with_capacity(files.len());
+    for file in files {
+        let node = work
+            .attach(target, author.clone(), file)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(tool, source))?;
+        written.extend(attachment_dto(&node));
+    }
+    Ok(written)
+}
+
+/// Whether `node` is `card` or hangs on it: a comment, question or outcome by
+/// its `on` edge, an answer through its question's.
+async fn hangs_on(work: &WorkGraph, node: &WorkNode, card: &NodeId) -> Result<bool, WorkError> {
+    let edge_to = |kind: WorkEdgeKind, id: &NodeId| {
+        let id = id.clone();
+        async move {
+            Ok::<_, WorkError>(
+                work.edges_from(&id)
+                    .await?
+                    .into_iter()
+                    .find(|e| e.kind == kind)
+                    .map(|e| e.to),
+            )
+        }
+    };
+    Ok(match node.kind {
+        WorkNodeKind::Card => node.id == *card,
+        WorkNodeKind::Comment | WorkNodeKind::Question | WorkNodeKind::Outcome => {
+            edge_to(WorkEdgeKind::On, &node.id).await?.as_ref() == Some(card)
+        }
+        WorkNodeKind::Answer => match edge_to(WorkEdgeKind::Answers, &node.id).await? {
+            Some(question) => edge_to(WorkEdgeKind::On, &question).await?.as_ref() == Some(card),
+            None => false,
+        },
+        _ => false,
+    })
+}
+
 /// The declared columns, and the ones a card entering asks the developer in.
 /// Read from the declaration, never named here: the column registry is open.
 struct BoardColumns {
@@ -2217,6 +2543,8 @@ struct CreateStep {
     parent: Option<NodeId>,
     /// The column needs the developer.
     asks: bool,
+    /// Files probed before any write, attached once the card lands.
+    files: Vec<hylla_work::AttachmentFile>,
 }
 
 /// A checked `move`.
@@ -2241,6 +2569,8 @@ struct AskStep {
     card_key: String,
     question: NewQuestion,
     related: Vec<NodeId>,
+    /// Files probed before any write, attached before the push.
+    files: Vec<hylla_work::AttachmentFile>,
 }
 
 /// A checked orchestrator board write.
@@ -2508,6 +2838,36 @@ impl HyllaServer {
         Parameters(params): Parameters<CardArchiveParams>,
     ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
         self.run_card_archive("hylla_card_unarchive", false, params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Attaches files on this machine to a card or to something on it.
+    #[tool(
+        name = "hylla_card_attach",
+        description = "Orch-only: attaches files on this machine to a board card, or to a comment, question, answer or outcome on it. Each file is recorded by absolute path, size, SHA-256 and media type, never copied; a missing or unreadable file refuses the call before anything is written."
+    )]
+    async fn hylla_card_attach_tool(
+        &self,
+        Parameters(params): Parameters<CardAttachParams>,
+    ) -> Result<Json<CardAttachOutput>, rmcp::ErrorData> {
+        self.run_card_attach(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Deletes a board card with its thread.
+    #[tool(
+        name = "hylla_card_delete",
+        description = "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread, and as drift when the card's version or thread is not the one the caller read."
+    )]
+    async fn hylla_card_delete_tool(
+        &self,
+        Parameters(params): Parameters<CardDeleteParams>,
+    ) -> Result<Json<CardDeleteOutput>, rmcp::ErrorData> {
+        self.run_card_delete(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -2885,6 +3245,7 @@ mod tests {
                 refs: Vec::new(),
                 work_refs: Vec::new(),
                 parent_card_id: None,
+                attachments: Vec::new(),
             })
             .await
             .unwrap_err();
@@ -2908,6 +3269,14 @@ mod tests {
             .run_card_archive("hylla_card_unarchive", false, own_card())
             .await
             .unwrap_err();
+        let deleted = pinned
+            .run_card_delete(CardDeleteParams {
+                card_key: CARD.into(),
+                version: uuid::Uuid::nil().to_string(),
+                thread: Vec::new(),
+            })
+            .await
+            .unwrap_err();
         let ask = pinned
             .run_question_ask(QuestionAskParams {
                 card_id: CARD.into(),
@@ -2916,6 +3285,7 @@ mod tests {
                 body: "b".into(),
                 refs: Vec::new(),
                 work_refs: Vec::new(),
+                attachments: Vec::new(),
             })
             .await
             .unwrap_err();
@@ -2934,12 +3304,374 @@ mod tests {
             (moved, BOARD_WRITE_FORBIDDEN),
             (archived, BOARD_WRITE_FORBIDDEN),
             (unarchived, BOARD_WRITE_FORBIDDEN),
+            (deleted, BOARD_WRITE_FORBIDDEN),
             (ask, "settings-admin-forbidden"),
             (answer, "settings-admin-forbidden"),
         ] {
             assert!(matches!(err, CardToolError::OrchOnly { .. }), "{err:?}");
             assert_eq!(err.code(), code, "{err:?}");
         }
+    }
+
+    /// Files attach to a card and to a comment on it, show on the board read,
+    /// and never to a node on another card; a missing file writes nothing.
+    #[tokio::test]
+    async fn attach_writes_references_the_board_shows_and_refuses_off_card_targets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let author = || Author::new("orchestrator").expect("author");
+        for key in ["shots", "other"] {
+            work.create_card(
+                hylla_work::NewCard {
+                    key: key.into(),
+                    author: author(),
+                    title: key.into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        }
+        let comment_on = |card: &str, key: &str| {
+            let card = work.id_for(WorkNodeKind::Card, card).expect("id");
+            let key = key.to_owned();
+            let work = &work;
+            async move {
+                work.create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key,
+                        author: author(),
+                        body: "c".into(),
+                    },
+                    &[(WorkEdgeKind::On, card)],
+                )
+                .await
+                .expect("comment")
+            }
+        };
+        let mine = comment_on("shots", "mine").await;
+        let theirs = comment_on("other", "theirs").await;
+        let files = tempfile::tempdir().expect("files");
+        let png = files.path().join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").expect("png");
+        let png = png.to_str().expect("utf8").to_owned();
+        let attach = |target_id: Option<String>, paths: Vec<String>| CardAttachParams {
+            card_key: "shots".into(),
+            target_id,
+            author: "orchestrator".into(),
+            paths,
+        };
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+
+        // No declared limit: nothing can size a file before reading it.
+        let undeclared = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .with_settings(settings.clone())
+            .run_card_attach(attach(None, vec![png.clone()]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            undeclared.code(),
+            "attachment-limits-undeclared",
+            "{undeclared:?}"
+        );
+
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("seed limits");
+        let orch = server(Some(work), None)
+            .await
+            .with_settings(settings.clone());
+
+        let on_card = orch
+            .run_card_attach(attach(None, vec![png.clone()]))
+            .await
+            .expect("attach to card");
+        assert_eq!(on_card.attachments[0].media_type, "image/png");
+        orch.run_card_attach(attach(Some(mine.id.to_string()), vec![png.clone()]))
+            .await
+            .expect("attach to comment");
+
+        let off = orch
+            .run_card_attach(attach(Some(theirs.id.to_string()), vec![png.clone()]))
+            .await
+            .unwrap_err();
+        assert_eq!(off.code(), "attachment-target-invalid", "{off:?}");
+
+        let missing = files.path().join("gone.png");
+        let bad = orch
+            .run_card_attach(attach(
+                None,
+                vec![png.clone(), missing.to_str().expect("utf8").into()],
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code(), "attachment-invalid", "{bad:?}");
+        assert!(bad.to_string().contains("gone.png"), "{bad}");
+
+        let board = orch
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+            })
+            .await
+            .expect("board");
+        let shots = board
+            .cards
+            .iter()
+            .find(|c| c.card_id == "shots")
+            .expect("card");
+        assert_eq!(
+            shots.attachments.len(),
+            1,
+            "the refused call wrote nothing: {:?}",
+            shots.attachments
+        );
+        assert_eq!(shots.comments[0].attachments.len(), 1);
+        assert_eq!(shots.attachments[0].path, on_card.attachments[0].path);
+
+        let env = files.path().join(".env");
+        std::fs::write(&env, "KEY=secret").expect("env");
+        let secret = orch
+            .run_card_attach(attach(None, vec![env.to_str().expect("utf8").into()]))
+            .await
+            .unwrap_err();
+        assert_eq!(secret.code(), "attachment-invalid", "{secret:?}");
+        assert!(secret.to_string().contains(".env file"), "{secret}");
+
+        settings
+            .attachment_limits_set(&hylla_settings::AttachmentLimits {
+                max_bytes: std::num::NonZeroU64::new(4).expect("non-zero"),
+            })
+            .await
+            .expect("lower the limit");
+        let big = orch
+            .run_card_attach(attach(None, vec![png.clone()]))
+            .await
+            .unwrap_err();
+        assert_eq!(big.code(), "attachment-too-large", "{big:?}");
+
+        let pinned = server(Some(work_graph_reopen(&dir).await), Some(pin())).await;
+        let refused = pinned
+            .run_card_attach(attach(None, vec![png]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, CardToolError::OrchOnly { .. }),
+            "{refused:?}"
+        );
+    }
+
+    /// Delete takes the card and its thread off every board read, archived
+    /// ones included; a second delete finds no card.
+    #[tokio::test]
+    async fn delete_takes_a_card_and_its_thread_off_the_board() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let gone = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "gone".into(),
+                    author: author(),
+                    title: "Gone".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let remark = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "gone-remark".into(),
+                    author: author(),
+                    body: "r".into(),
+                },
+                &[(WorkEdgeKind::On, gone.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let gone = work.archive_card(&gone, author()).await.expect("archive");
+        let orch = server(Some(work), None).await;
+
+        let out = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "gone".into(),
+                version: gone.uuid.to_string(),
+                thread: vec![remark.id.to_string()],
+            })
+            .await
+            .expect("delete");
+        assert_eq!(out.card_id, "gone");
+        assert_eq!(out.node_id, gone.id.to_string());
+        assert_eq!(out.nodes_closed.len(), 2, "{:?}", out.nodes_closed);
+        assert_eq!(out.edges_closed, 1);
+
+        let all = orch
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: true,
+            })
+            .await
+            .expect("board");
+        let keys: Vec<&str> = all.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(keys, [CARD], "the deleted card is on no board read");
+
+        let again = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "gone".into(),
+                version: gone.uuid.to_string(),
+                thread: vec![remark.id.to_string()],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(again.code(), "card-not-found", "{again:?}");
+    }
+
+    /// An agent deletes only what it read: a thread node it was not shown, a
+    /// thread node it names that is not there, or a card changed since its
+    /// read each refuse as drift, and nothing closes.
+    #[tokio::test]
+    async fn delete_refuses_a_card_or_thread_changed_since_it_was_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).expect("columns");
+        let read = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "held".into(),
+                    author: author(),
+                    title: "Held".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let unseen = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "held-remark".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "the developer's remark, never read by the agent".into(),
+                },
+                &[(WorkEdgeKind::On, read.id.clone())],
+            )
+            .await
+            .expect("remark");
+        let orch = server(Some(work), None).await;
+        let delete = |version: String, thread: Vec<String>| {
+            orch.run_card_delete(CardDeleteParams {
+                card_key: "held".into(),
+                version,
+                thread,
+            })
+        };
+
+        let blind = delete(read.uuid.to_string(), Vec::new()).await.unwrap_err();
+        let phantom = delete(
+            read.uuid.to_string(),
+            vec![
+                unseen.id.to_string(),
+                "hylla.work@main/comment/phantom".into(),
+            ],
+        )
+        .await
+        .unwrap_err();
+        let garbled = delete("not-a-version".into(), vec![unseen.id.to_string()])
+            .await
+            .unwrap_err();
+        let work = orch.work_graph().expect("work graph");
+        let moved = work
+            .move_card(&read, author(), "done", &cols)
+            .await
+            .expect("move");
+        let stale = delete(read.uuid.to_string(), vec![unseen.id.to_string()])
+            .await
+            .unwrap_err();
+        for err in [&blind, &phantom, &garbled, &stale] {
+            assert_eq!(err.code(), "drift", "{err:?}");
+        }
+        assert_eq!(
+            work.node(&unseen.id)
+                .await
+                .expect("the remark is still open")
+                .id,
+            unseen.id
+        );
+
+        delete(moved.uuid.to_string(), vec![unseen.id.to_string()])
+            .await
+            .expect("the card as read, with the thread as read, deletes");
+    }
+
+    /// A card something else points at is refused by name, with the node it
+    /// would have closed.
+    #[tokio::test]
+    async fn delete_refuses_a_card_still_pointed_at() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut c = Cascade::new();
+            c.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+            c
+        })
+        .expect("limits");
+        let new = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: author(),
+            title: key.into(),
+            column: "todo".into(),
+            body: "b".into(),
+        };
+        let parent = work
+            .create_card(new("parent"), &cols)
+            .await
+            .expect("parent");
+        work.create_card_referencing(
+            new("child"),
+            &cols,
+            &limits,
+            Vec::new(),
+            &[],
+            Some(&parent.id),
+        )
+        .await
+        .expect("child");
+        let orch = server(Some(work), None).await;
+
+        let err = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "parent".into(),
+                version: parent.uuid.to_string(),
+                thread: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "still-referenced", "{err:?}");
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            wire.data.expect("data")["node"],
+            parent.id.to_string(),
+            "the refusal names the node it would have closed"
+        );
     }
 
     /// An orchestrator serve with columns, limits and a disabled push declared.
@@ -2962,6 +3694,87 @@ mod tests {
             .with_settings(settings)
             .with_work_limits(limits)
             .with_notify(notify)
+    }
+
+    /// Files named on create and on ask are probed before anything is written
+    /// and attached once the card or question lands; a missing file refuses
+    /// the call with nothing written.
+    #[tokio::test]
+    async fn create_and_ask_attach_their_files_and_a_bad_path_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch.settings_db()
+            .expect("settings")
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        let files = tempfile::tempdir().expect("files");
+        let png = files.path().join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").expect("png");
+        let png = png.to_str().expect("utf8").to_owned();
+        let gone = files.path().join("gone.png");
+        let gone = gone.to_str().expect("utf8").to_owned();
+        let create = |key: &str, attachments: Vec<String>| CardCreateParams {
+            card_id: Some(key.into()),
+            author: "orchestrator".into(),
+            column: "backlog".into(),
+            title: key.into(),
+            body: "b".into(),
+            refs: Vec::new(),
+            work_refs: Vec::new(),
+            parent_card_id: None,
+            attachments,
+        };
+        let ask = |attachments: Vec<String>| QuestionAskParams {
+            card_id: "shots".into(),
+            author: "orchestrator".into(),
+            title: "Which shot?".into(),
+            body: "which?".into(),
+            refs: Vec::new(),
+            work_refs: Vec::new(),
+            attachments,
+        };
+
+        let refused = orch
+            .run_card_create(create("bad", vec![png.clone(), gone.clone()]))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "attachment-invalid", "{refused:?}");
+        let work = orch.work_for("hylla_card_create").expect("work");
+        let bad = work.id_for(WorkNodeKind::Card, "bad").expect("id");
+        assert!(
+            work.node(&bad).await.is_err(),
+            "a refused create writes no card"
+        );
+
+        orch.run_card_create(create("shots", vec![png.clone()]))
+            .await
+            .expect("create");
+        let asked = orch.run_question_ask(ask(vec![png])).await.expect("ask");
+        let refused = orch.run_question_ask(ask(vec![gone])).await.unwrap_err();
+        assert_eq!(refused.code(), "attachment-invalid", "{refused:?}");
+
+        let board = orch
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+            })
+            .await
+            .expect("board");
+        let shots = board
+            .cards
+            .iter()
+            .find(|c| c.card_id == "shots")
+            .expect("card");
+        let names = |a: &[AttachmentDto]| -> Vec<String> {
+            a.iter().map(|a| a.file_name.clone()).collect()
+        };
+        assert_eq!(names(&shots.attachments), ["shot.png"]);
+        let [question] = shots.questions.as_slice() else {
+            panic!("the refused ask wrote no question: {:?}", shots.questions);
+        };
+        assert_eq!(question.node_id, asked.node_id);
+        assert_eq!(names(&question.attachments), ["shot.png"]);
     }
 
     /// A write that fails after every item passed its checks stops the batch;

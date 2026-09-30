@@ -148,6 +148,7 @@ impl IntoResponse for FeError {
             | FeError::LanguageServerMissing(_)
             | FeError::Unparseable(_)
             | FeError::TypeDoesNotCover(_)
+            | FeError::TypeSplitMismatch(_)
             | FeError::TextRoute(_)
             | FeError::PlainTextNeedsSplitSize(_)
             | FeError::Split(_)
@@ -199,6 +200,10 @@ impl FeError {
             }
             FeError::TypeDoesNotCover(refusal) => {
                 body["type_does_not_cover"] =
+                    serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            FeError::TypeSplitMismatch(refusal) => {
+                body["type_split_mismatch"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
             }
             FeError::PlainTextNeedsSplitSize(refusal) => {
@@ -348,6 +353,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
         IngestError::Unparseable(refusal) => FeError::Unparseable(refusal),
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
+        IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
         IngestError::PlainTextNeedsSplitSize(refusal) => FeError::PlainTextNeedsSplitSize(refusal),
         IngestError::Split(refusal) => FeError::Split(refusal),
@@ -361,8 +367,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         | IngestError::ReadCheckpoint(source)
         | IngestError::ReadCheckpointBase(source)
         | IngestError::CheckpointApply(source)
-        | IngestError::CheckpointFinalize(source)
-        | IngestError::Reconcile(source) => FeError::Storage(source),
+        | IngestError::CheckpointFinalize(source) => FeError::Storage(source),
         other => FeError::Storage(StorageError::Backend(Box::new(other))),
     }
 }
@@ -3332,6 +3337,10 @@ mod tests {
                 artifact_type: hylla_ingest::ArtifactTypeCover {
                     name: artifact_type.to_owned(),
                     covers: self.covers.iter().map(|c| (*c).to_owned()).collect(),
+                    split: hylla_model::TypeSplit {
+                        splitter: hylla_model::Splitter::Lines,
+                        max_chars: std::num::NonZeroUsize::new(4000).expect("positive"),
+                    },
                 },
                 gate: Arc::new(NoPromptCheck),
                 prompt_set: prompt_set.to_owned(),
@@ -3857,7 +3866,7 @@ mod tests {
             .required_coordinates()
         {
             settings
-                .prompt_upsert(&full, &node_type, &action, "body")
+                .prompt_upsert(&[], &full, &node_type, &action, "body")
                 .await
                 .expect("seed body");
         }

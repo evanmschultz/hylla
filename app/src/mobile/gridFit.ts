@@ -121,6 +121,12 @@ export function followsCursor(
  * is, so measuring after the resize reads every keyboard as "they scrolled
  * away" and strands the prompt off-screen. What the reader was doing BEFORE
  * the resize is the only honest answer, so a resize carries it forward.
+ *
+ * Measured against the NEW pin alone, the view also "leaves" when the cursor
+ * jumps many rows in one go (a replay, a burst of output) or when the browser
+ * clamped the last pin because the grid had not grown yet — and the prompt is
+ * stranded below. So a view still where it was last put (`pinnedAt`) keeps
+ * following: only the reader scrolling up from there stops it.
  */
 export function pinsToCursor(
   resized: boolean,
@@ -128,6 +134,9 @@ export function pinsToCursor(
   scrollTop: number,
   pinTop: number,
   rowHeight: number,
+  pinnedAt: number | null = null,
 ): boolean {
-  return resized ? wasFollowing : followsCursor(scrollTop, pinTop, rowHeight);
+  if (resized) return wasFollowing;
+  if (followsCursor(scrollTop, pinTop, rowHeight)) return true;
+  return wasFollowing && pinnedAt !== null && scrollTop >= pinnedAt - rowHeight;
 }

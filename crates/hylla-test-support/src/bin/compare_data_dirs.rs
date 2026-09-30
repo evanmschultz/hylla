@@ -3,7 +3,9 @@
 //!
 //! Run it on COPIES: `compare_data_dirs <old-data-dir> <new-data-dir>`. Both
 //! sides are opened read-only. Exit status 0 = identical, 1 = differences
-//! (each printed), 2 = a side could not be read.
+//! (each printed), 2 = something could not be read: a whole side (nothing is
+//! printed but the error), or a table or a value (everything that was read
+//! is still printed, the unreadable parts named among the differences).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -20,7 +22,9 @@ async fn main() -> ExitCode {
     match compare_data_dirs(Path::new(old), Path::new(new)).await {
         Ok(comparison) => {
             println!("{comparison}");
-            if comparison.is_identical() {
+            if comparison.unreadable().next().is_some() {
+                ExitCode::from(2)
+            } else if comparison.is_identical() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)

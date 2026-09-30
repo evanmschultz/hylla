@@ -60,6 +60,56 @@ export async function answerCommands(
 }
 
 /**
+ * Answers one command from a live devserver GET whose body wraps the command's
+ * return value in `field`, failing the way the command fails. The shell
+ * bridge's route table returns a body whole, so a wrapped one needs this.
+ * Must be installed AFTER the bridge, like {@link answerCommands}.
+ */
+export async function answerFromRoute(
+  page: Page,
+  cmd: string,
+  path: string,
+  field: string,
+): Promise<void> {
+  await page.addInitScript(
+    ({ base, cmd, path, field }) => {
+      const internals = (
+        window as unknown as {
+          __TAURI_INTERNALS__?: {
+            invoke?: (cmd: string, args?: unknown) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      if (!internals?.invoke) {
+        throw new Error("answerFromRoute: install a Tauri bridge first");
+      }
+      const inner = internals.invoke;
+      internals.invoke = async (called: string, args?: unknown) => {
+        if (called !== cmd) return inner(called, args);
+        const res = await fetch(`http://${base}${path}`);
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        const body = (await res.json()) as Record<string, unknown>;
+        if (!Object.hasOwn(body, field)) {
+          throw `${path} answered without "${field}"`;
+        }
+        return body[field];
+      };
+    },
+    { base: BACKEND, cmd, path, field },
+  );
+}
+
+/** General's attachment-limit row, read from the live settings.db. */
+export async function answerAttachmentLimits(page: Page): Promise<void> {
+  await answerFromRoute(
+    page,
+    "hylla_attachment_limits_get",
+    "/attachment_limits",
+    "limits",
+  );
+}
+
+/**
  * The shared settings.db and every other spec's rows are live state, so a
  * surface waits until its own loading lines are gone before it is judged: a
  * scan of "Loading…" is a scan of nothing.
@@ -77,4 +127,43 @@ export async function settled(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
+  await transitionsDone(page);
+}
+
+/**
+ * A surface is judged at rest, not part-way through a transition: the tab strip
+ * fades its mark from the old tab to the new one, and a screenshot or scan
+ * taken inside that fade shows the OLD tab as the open one. Only finite
+ * animations are awaited; a spinner that runs forever is its own state.
+ */
+export async function transitionsDone(page: Page): Promise<void> {
+  const left = await page.evaluate(async () => {
+    const finite = () =>
+      document
+        .getAnimations()
+        .filter(
+          (a) =>
+            a.playState === "running" &&
+            Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity),
+        );
+    const deadline = Date.now() + 10_000;
+    for (let running = finite(); running.length > 0; running = finite()) {
+      if (Date.now() > deadline) {
+        return running.map((a) =>
+          a instanceof CSSTransition
+            ? a.transitionProperty
+            : a.constructor.name,
+        );
+      }
+      // A cancelled animation rejects `finished`; it is at rest either way.
+      await Promise.race([
+        Promise.allSettled(running.map((a) => a.finished)),
+        new Promise((r) => setTimeout(r, 250)),
+      ]);
+    }
+    return [];
+  });
+  if (left.length > 0) {
+    throw new Error(`still animating after 10s: ${left.join(", ")}`);
+  }
 }

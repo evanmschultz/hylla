@@ -1344,11 +1344,9 @@ pub struct IngestReport {
     /// call — a positive count on a re-ingest is the caller's proof real
     /// time-travel happened rather than an in-place overwrite.
     pub windows_closed: u64,
-    /// The V7 pre-ingest working-band sweep result (`ReconcileReport::empty`
-    /// on the steady-state clean path). A non-clean report means this ingest
-    /// found and cleaned residue from a crashed/abandoned GDD edit session
-    /// BEFORE applying — surfaced here so the recovery is never silent
-    /// (SPEC §1.1.22 NO SILENT CAPS), not folded into the write counts.
+    /// Always [`ReconcileReport::empty`]: ingest refuses on GDD working rows
+    /// and never sweeps them (SPEC INV-077). Kept so the report's wire shape
+    /// does not change.
     pub reconcile: ReconcileReport,
     /// Languages this ingest walked that lost cross-file edges: no server ran
     /// for them, and no declaration says they need none. Their nodes are built;

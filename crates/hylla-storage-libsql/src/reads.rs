@@ -202,8 +202,8 @@ impl LibsqlStorage {
     /// GDD residue. `max_working` folds the MAX over BOTH endpoints of BOTH tables
     /// (a mid-session delete CLOSES a row at a working `version_end`, consuming that
     /// seq even though no row starts there — a resume must mint strictly above it),
-    /// and `row_count` counts the working START rows (open edits + closed residue)
-    /// across nodes + edges. `band`/`max_seq` derive from the packed `max_working`
+    /// and `row_count` counts every row, nodes + edges, carrying a working stamp
+    /// on EITHER endpoint (open edits, closed residue, and delete-only closes). `band`/`max_seq` derive from the packed `max_working`
     /// through the domain [`Snapshot`] accessors, keeping the scaled-encoding
     /// contract single-sourced in `hylla-model`.
     ///
@@ -222,6 +222,23 @@ impl LibsqlStorage {
                 hylla_model::NodeError::InvalidScope(e),
             ))
         })?;
+        let _read_guard = self.lock_read().await;
+        Self::working_band_state_on(&self.conn, r).await
+    }
+
+    /// The aggregate behind [`Self::working_band_state`], taking any
+    /// connection so a write transaction (which derefs to one) runs the SAME
+    /// predicate under its own lock. One definition of "a working row" serves
+    /// the MCP first-write gate, the ingest pre-check and the candidate-apply
+    /// refusal: two copies of this SQL could drift, and ingest would then
+    /// refuse a band the gate calls fresh, or apply past one the pre-check
+    /// refused.
+    ///
+    /// The caller has validated `r`.
+    pub(crate) async fn working_band_state_on(
+        conn: &Connection,
+        r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, LibsqlError> {
         let scale = Snapshot::SCALE;
         let scope = Scope::Artifact(r.clone());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
@@ -239,9 +256,7 @@ impl LibsqlStorage {
         // edge-remove-only crashed session as FRESH (`row_count = 0` while
         // `max_working` is populated), silently continuing a dead session's band.
         // The `OR` dedupes per row (a row opened AND closed in-session counts once).
-        let _read_guard = self.lock_read().await;
-        let mut rows = self
-            .conn
+        let mut rows = conn
             .query(
                 "SELECT
                      (SELECT COUNT(*) FROM nodes
@@ -334,6 +349,18 @@ impl LibsqlStorage {
             edge_count,
             max_snapshot: node_max.max(edge_max),
         })
+    }
+
+    /// Backs [`hylla_storage::Storage::high_water`]: one aggregate per table
+    /// over every row in `scope`, closed ones included, since a close with no
+    /// successor is exactly the snapshot an open-window marker cannot see.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] on a driver/transport failure.
+    pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, LibsqlError> {
+        let _read_guard = self.lock_read().await;
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        scope_high_water(&self.conn, scope_kind, artifact_id, branch).await
     }
 
     /// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
@@ -509,6 +536,34 @@ impl LibsqlStorage {
         self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
             .await
     }
+}
+
+/// The greatest snapshot any node or edge row of one scope opened or closed
+/// at, closed history included. Takes a connection so a write transaction
+/// reads it under its own lock, where no other writer can move it.
+///
+/// # Errors
+/// [`LibsqlError::Backend`] on a driver/transport failure.
+pub(crate) async fn scope_high_water(
+    conn: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<Snapshot, LibsqlError> {
+    let mut high = 0_i64;
+    for sql in [
+        "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM nodes
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+        "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM edges
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+    ] {
+        let mut rows = conn.query(sql, (scope_kind, artifact_id, branch)).await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            LibsqlError::CorruptRow("high-water aggregate returned no row".to_string())
+        })?;
+        high = high.max(row.get::<i64>(0)?);
+    }
+    Ok(Snapshot::new(high))
 }
 
 /// Rows one statement of a stream read fetches.

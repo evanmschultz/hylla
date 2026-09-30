@@ -26,13 +26,14 @@
       "why": "only a function makes calls; struct, enum and typedef units name no callable"
     },
     "why": {
-      "unit": "function definitions and the type declarations that name a struct, enum or typedef are the translation unit's function-level units a summary describes",
+      "unit": "function definitions, function-like macros and the type declarations that name a struct, enum or typedef are the translation unit's function-level units a summary describes",
       "container": "a file holds the units defined in it: its summary accumulates from them, and its bytes are already held by those units",
-      "graph_only": "prototypes and file-scope variable declarations, enumerators, fields, declarators and the interstitial runs between units are structure, never summarized"
+      "graph_only": "prototypes and file-scope variable declarations, storage-class keywords, enumerators, fields, declarators (abstract ones included) and the interstitial runs between units are structure, never summarized"
     },
     "unit": [
       "enum_specifier",
       "function_definition",
+      "preproc_function_def",
       "struct_specifier",
       "type_definition"
     ],
@@ -41,6 +42,7 @@
     ],
     "graph_only": [
       "interstitial",
+      "abstract_function_declarator",
       "declaration",
       "enumerator",
       "field_declaration",
@@ -56,16 +58,19 @@
       "why": "only a function makes calls; class, struct, enum and alias units name no callable"
     },
     "why": {
-      "unit": "function definitions, class, struct and enum specifiers and type aliases are the translation unit's function-level units a summary describes",
+      "unit": "function definitions, function-like macros, class, struct and enum specifiers, type aliases and typedefs, and concepts are the translation unit's function-level units a summary describes",
       "container": "namespaces and a file hold the units defined in them: each is summarized from what it holds, and its bytes are already held by those units",
-      "graph_only": "base-class and specifier clauses, prototypes, enumerators, fields, declarators, destructor and template-call names, the template header wrapping the entity it parameterizes, and the interstitial runs between units are structure, never summarized"
+      "graph_only": "base-class and specifier clauses, storage-class keywords, defaulted and deleted member clauses, prototypes, friend, using and namespace-alias declarations, static assertions, requirements, enumerators, fields, declarators (abstract and structured-binding ones included), destructor, template-call and nested namespace names, the template header wrapping the entity it parameterizes, and the interstitial runs between units are structure, never summarized"
     },
     "unit": [
       "alias_declaration",
       "class_specifier",
+      "concept_definition",
       "enum_specifier",
       "function_definition",
-      "struct_specifier"
+      "preproc_function_def",
+      "struct_specifier",
+      "type_definition"
     ],
     "container": [
       "file.Source",
@@ -73,17 +78,27 @@
     ],
     "graph_only": [
       "interstitial",
+      "abstract_function_declarator",
       "base_class_clause",
       "declaration",
       "default_method_clause",
+      "delete_method_clause",
       "destructor_name",
       "enumerator",
       "explicit_function_specifier",
       "field_declaration",
+      "friend_declaration",
       "function_declarator",
+      "namespace_alias_definition",
       "namespace_identifier",
+      "nested_namespace_specifier",
+      "simple_requirement",
+      "static_assert_declaration",
+      "storage_class_specifier",
+      "structured_binding_declarator",
       "template_declaration",
-      "template_function"
+      "template_function",
+      "using_declaration"
     ]
   },
   "csharp": {

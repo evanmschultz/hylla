@@ -344,14 +344,22 @@ export async function hideBehindOpaqueModal(
   page: Page,
   selector: string,
 ): Promise<() => Promise<void>> {
+  const bg = await page.evaluate((sel) => {
+    const modal = document.querySelector<HTMLElement>(sel);
+    return modal === null ? null : getComputedStyle(modal).backgroundColor;
+  }, selector);
+  if (bg === null)
+    throw new Error(`hideBehindOpaqueModal: ${selector} is not in the page`);
+  // Read in Node with the parser the focus checks share: a Tailwind `/80`
+  // computes to `oklab(… / 0.8)`, which a comma-only pattern reads as opaque.
+  if (colourAlpha(bg) < 1) {
+    throw new Error(
+      `hideBehindOpaqueModal: ${selector} is translucent (${bg}): what is behind it shows`,
+    );
+  }
   const refusal = await page.evaluate((sel) => {
     const modal = document.querySelector<HTMLElement>(sel);
     if (modal === null) return `${sel} is not in the page`;
-    const bg = getComputedStyle(modal).backgroundColor;
-    const alpha = /rgba?\([^)]*,\s*([\d.]+)\s*\)$/.exec(bg)?.[1];
-    if (bg === "transparent" || (alpha !== undefined && Number(alpha) < 1)) {
-      return `${sel} is translucent (${bg}): what is behind it shows`;
-    }
     const r = modal.getBoundingClientRect();
     if (
       r.left > 0 ||

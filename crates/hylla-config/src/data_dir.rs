@@ -245,6 +245,17 @@ impl DataDirs {
         }
     }
 
+    /// Where the desktop writes a verified copy of an attached PDF for the
+    /// system viewer to open: a copy with a `.pdf` name opens in the PDF
+    /// viewer whatever the original was called, and cannot be swapped between
+    /// the check and the open. Hylla-owned scratch, emptied at launch.
+    pub fn attachment_copies(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("attachment-copies"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
+
     /// The root the GDD write-ahead logs live under when `gdd.wal_dir` is not
     /// declared (`gdd-wal/` beneath [`DataDirs::root`]); each serve keeps its
     /// own locked directory inside it.
@@ -342,6 +353,14 @@ fn real_data_dir_trigger() -> Option<&'static str> {
     [TEST_NO_REAL_DATA_DIR_VAR, NEXTEST_MARKER_VAR]
         .into_iter()
         .find(|var| std::env::var_os(var).is_some())
+}
+
+/// The user's SSH directory, which holds private keys no Hylla surface may hand
+/// out. `None` when the platform names no home directory, which a caller that
+/// must keep keys out treats as a refusal, never as "nothing to avoid".
+#[must_use]
+pub fn user_ssh_dir() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|home| home.join(".ssh"))
 }
 
 /// The platform default root, computed without being claimed.

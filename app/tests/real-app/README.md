@@ -26,7 +26,12 @@ macOS ships no WKWebView WebDriver, so the driver runs **inside the app**:
 It is behind the `wdio` Cargo feature, off by default, so it cannot reach a
 shipped binary.
 
-The test spawns the app, waits for `/status`, opens a session, asks the page to
+On macOS the test starts the app **in the background** (`open -g`, through a
+small `.app` wrapper around the binary). Its window shows behind your work and
+never takes the keyboard. The wrapper, the app's session daemon and its macOS
+state are removed when the test ends.
+
+The test starts the app, waits for `/status`, opens a session, asks the page to
 `invoke("hylla_graph_stats")`, and asserts the node count is above a floor an
 empty corpus cannot reach.
 

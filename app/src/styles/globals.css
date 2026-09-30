@@ -167,18 +167,32 @@
 }
 
 :root {
+  /* Mirrors the page zoom; `useZoom` sets it. Only what must keep a physical
+   * size reads it. */
   --app-zoom: 1;
   --editor-font-size: 13px;
+  /* The notch and home-bar insets. iOS reports them unscaled under the phone's
+   * zoom, so read raw they would grow with it and eat the screen. */
+  --safe-top: calc(env(safe-area-inset-top) / var(--app-zoom));
+  --safe-right: calc(env(safe-area-inset-right) / var(--app-zoom));
+  --safe-bottom: calc(env(safe-area-inset-bottom) / var(--app-zoom));
+  --safe-left: calc(env(safe-area-inset-left) / var(--app-zoom));
 }
 
 html[data-chrome="borderless"] .hylla-bg-surface {
   border-radius: 12px;
 }
-.zoom-content {
-  zoom: var(--app-zoom);
+
+/* The macOS window buttons sit at a fixed spot the page zoom never moves, so
+ * the gap left for them keeps its physical size at every zoom. Pixels, not
+ * rem: WebKit's minimum font size lifts rem at low zoom. */
+.mac-window-buttons-gap {
+  padding-left: calc(80px / var(--app-zoom));
+  min-height: max(40px, calc(40px / var(--app-zoom)));
 }
-.zoom-exempt {
-  zoom: calc(1 / var(--app-zoom));
+.mac-window-buttons-gap-settings {
+  padding-left: calc(88px / var(--app-zoom));
+  min-height: max(44px, calc(44px / var(--app-zoom)));
 }
 
 /* Custom window chrome (Linux/Windows): the OS gives us a transparent

@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import { dropPointToCss } from "@/lib/dropPoint";
 import { LOCAL_KEYS, readLocal, removeLocal } from "@/lib/storageNames";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -1253,9 +1254,7 @@ export function ThemesSection() {
           let target: NativeDropTarget | null = null;
           let action: number | null = null;
           try {
-            const scaleFactor = await getCurrentWindow().scaleFactor();
-            if (disposed || eventSequence !== nativeDropEventSequence) return;
-            const position = payload.position.toLogical(scaleFactor);
+            const position = dropPointToCss(payload.position);
             target = nativeDropTargetAt(
               position.x,
               position.y,
@@ -1364,9 +1363,9 @@ export function ThemesSection() {
       ) : null}
 
       <div className="flex flex-col gap-2" aria-busy={themePendingCount > 0}>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>Theme</Label>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               variant="outline"
@@ -1465,7 +1464,8 @@ export function ThemesSection() {
         >
           Drop a .hylla-theme here or choose a file
         </button>
-        <div className="grid grid-cols-2 gap-2">
+        {/* Two across while a name still reads in each, one once it would not. */}
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(11rem,calc((100%_-_0.5rem)/2))),1fr))] gap-2">
           {themes.map((t) => {
             const v =
               t.variants[resolvedMode] ?? t.variants.dark ?? t.variants.light;
@@ -1493,7 +1493,9 @@ export function ThemesSection() {
                     void onSelectTheme(t.id);
                   }}
                   disabled={themeControlsDisabled}
-                  className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+                  // The name moves below the swatch once it would not fit
+                  // beside it whole.
+                  className="flex min-w-0 flex-1 flex-wrap items-center gap-3 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
                 >
                   <div
                     className="flex h-10 w-14 shrink-0 items-center justify-center gap-1 rounded-md border border-border/40"
@@ -1512,8 +1514,10 @@ export function ThemesSection() {
                       style={{ background: swatchMuted }}
                     />
                   </div>
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[12.5px] font-medium">
+                  <div className="flex min-w-0 flex-[1_1_5rem] flex-col">
+                    {/* The name wraps rather than end early: it is what the
+                        card is picked by. */}
+                    <span className="text-[12.5px] font-medium break-words">
                       {t.name}
                     </span>
                     {t.description ? (
@@ -1556,8 +1560,9 @@ export function ThemesSection() {
       </div>
 
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-col">
+        {/* The picker moves below its words once both do not fit one line. */}
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div className="flex min-w-0 flex-[1_1_9rem] flex-col">
             <Label>Editor theme</Label>
             <span className="text-[11px] text-muted-foreground">
               Syntax colors for the code editor. Auto follows the app theme.
@@ -1569,7 +1574,7 @@ export function ThemesSection() {
           >
             <SelectTrigger
               size="sm"
-              className="h-8 w-44 text-[12px]"
+              className="h-8 w-44 max-w-full text-[12px]"
               aria-label="Editor theme"
             >
               <SelectValue />
@@ -1604,9 +1609,9 @@ export function ThemesSection() {
         className="flex flex-col gap-2"
         aria-busy={backgroundPendingCount > 0}
       >
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>Background</Label>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {backgroundKind === "image" && backgroundImageId ? (
               <Button
                 type="button"

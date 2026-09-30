@@ -1,6 +1,7 @@
 import { Kbd } from "@/components/ui/kbd";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
@@ -40,6 +41,18 @@ type Props = {
     edge: "top" | "bottom",
   ) => void;
   onReorderSpaces: (orderedIds: string[]) => void;
+  /**
+   * No button of its own: a header with too little room opens this from its
+   * overflow menu instead. The list then hangs where this is placed, and
+   * focus goes to `returnFocus` when it closes.
+   */
+  triggerHidden?: boolean;
+  returnFocus?: () => void;
+  /**
+   * The button shows the space's avatar, not its name: a name squeezed below
+   * one letter and an ellipsis reads as a different glyph.
+   */
+  compact?: boolean;
 };
 
 type Edge = "top" | "bottom";
@@ -83,6 +96,9 @@ export function SpaceSwitcher({
   onMoveTabToSpace,
   onReorderTab,
   onReorderSpaces,
+  triggerHidden = false,
+  returnFocus,
+  compact = false,
 }: Props) {
   const spaces = useSpaces((s) => s.spaces);
   const activeId = useSpaces((s) => s.activeId);
@@ -239,24 +255,51 @@ export function SpaceSwitcher({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          title={shortcut ? `Spaces · ${shortcut}` : "Spaces"}
-          className="flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
-        >
-          <span className="max-w-36 truncate text-xs font-medium">
-            {current.name}
-          </span>
-          <HugeiconsIcon
-            icon={ArrowRight01Icon}
-            size={14}
-            strokeWidth={1.75}
-            className="shrink-0 opacity-65"
-          />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={6} className="w-[20rem] p-1.5">
+      {triggerHidden ? (
+        <PopoverAnchor asChild>
+          <span aria-hidden className="block h-7 w-0 shrink-0" />
+        </PopoverAnchor>
+      ) : (
+        <PopoverTrigger asChild>
+          {/* Never shrinks, so the name is never cut to a sliver of a letter
+              that reads as another glyph; the tab strip scrolls instead.
+              Where room is short the avatar stands in for the name. */}
+          <button
+            type="button"
+            data-testid="space-switcher"
+            aria-label={`Spaces: ${current.name}`}
+            title={shortcut ? `Spaces · ${shortcut}` : "Spaces"}
+            className={cn(
+              "flex h-7 shrink-0 items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/30 data-[state=open]:bg-accent data-[state=open]:text-foreground",
+              compact ? "gap-1 px-1" : "gap-2 px-2",
+            )}
+          >
+            {compact ? (
+              <SpaceAvatar space={current} size="sm" active />
+            ) : (
+              <span className="max-w-36 truncate text-xs font-medium">
+                {current.name}
+              </span>
+            )}
+            <HugeiconsIcon
+              icon={ArrowRight01Icon}
+              size={14}
+              strokeWidth={1.75}
+              className="shrink-0 opacity-65"
+            />
+          </button>
+        </PopoverTrigger>
+      )}
+      <PopoverContent
+        align={triggerHidden ? "end" : "start"}
+        sideOffset={6}
+        className="w-[min(20rem,calc(100vw-1rem))] p-1.5"
+        onCloseAutoFocus={(e) => {
+          if (!triggerHidden || !returnFocus) return;
+          e.preventDefault();
+          returnFocus();
+        }}
+      >
         <div className="flex items-center justify-between px-1.5 pb-1.5 pt-0.5">
           <span className="text-xs font-semibold text-foreground">Spaces</span>
           {shortcut && (

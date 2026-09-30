@@ -8,6 +8,9 @@
 //! No ingest reads the per-type prompt set: it is what a visible field is
 //! pre-filled from, never a default.
 
+use std::num::NonZeroUsize;
+
+use hylla_model::{Splitter, TypeSplit};
 use hylla_settings::{ArtifactType, ArtifactTypeError, Description, ProfileName};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -25,6 +28,9 @@ pub(crate) enum AdminArtifactTypeToolError {
     /// A description shows nothing.
     #[error("add a description: say what this type is for")]
     InvalidDescription(#[from] hylla_settings::DescriptionError),
+    /// The declared splitter is not one of Hylla's.
+    #[error(transparent)]
+    UnknownSplitter(#[from] hylla_model::UnknownSplitter),
     /// The registry refused the call.
     #[error(transparent)]
     Registry(#[from] ArtifactTypeError),
@@ -53,6 +59,7 @@ impl From<AdminArtifactTypeToolError> for rmcp::ErrorData {
                 | ArtifactTypeError::AlreadyExists { name }
                 | ArtifactTypeError::NoCovers { name }
                 | ArtifactTypeError::BadCover { name, .. }
+                | ArtifactTypeError::SplitTooLarge { name, .. }
                 | ArtifactTypeError::ServedBy { name, .. }
                 | ArtifactTypeError::UnknownPromptSet { name },
             ) => name.as_str().to_owned(),
@@ -72,12 +79,14 @@ impl From<AdminArtifactTypeToolError> for rmcp::ErrorData {
         let tag = match &err {
             AdminArtifactTypeToolError::InvalidName(_) => "invalid-name",
             AdminArtifactTypeToolError::InvalidDescription(_) => "invalid-description",
+            AdminArtifactTypeToolError::UnknownSplitter(_) => "invalid-split",
             AdminArtifactTypeToolError::Registry(inner) => match inner {
                 ArtifactTypeError::NotFound { .. } => "artifact-type-not-found",
                 ArtifactTypeError::AlreadyExists { .. } => "artifact-type-exists",
                 ArtifactTypeError::NoCovers { .. } | ArtifactTypeError::BadCover { .. } => {
                     "invalid-covers"
                 }
+                ArtifactTypeError::SplitTooLarge { .. } => "invalid-split",
                 ArtifactTypeError::ServedBy { .. } => "artifact-type-served",
                 ArtifactTypeError::UnknownTypes { .. } => "artifact-type-not-found",
                 ArtifactTypeError::UnknownPromptSet { .. } => "prompt-set-not-found",
@@ -120,6 +129,26 @@ pub struct ArtifactTypeWriteParams {
     /// `markdown`), document formats (`pdf`), and build files
     /// (`dockerfile`, `github-actions`, `lockfile`).
     pub covers: Vec<String>,
+    /// The rule this type's over-size content is cut under: `lines` (last
+    /// line break, then whitespace) or `paragraphs` (last blank line first).
+    #[schemars(schema_with = "splitter_schema")]
+    pub splitter: String,
+    /// The size, in characters, this type's content is cut at. An ingest of
+    /// the type that splits at another size is refused.
+    pub split_max_chars: NonZeroUsize,
+}
+
+/// The wire schema of a splitter name: a string naming one of Hylla's rules,
+/// listed from [`Splitter::ALL`] so the schema a caller reads and the names
+/// this build accepts cannot drift apart. The field stays a string on the wire
+/// so a wrong name reaches [`Splitter::parse`] and is refused naming every
+/// rule, rather than as a generic deserialize error.
+fn splitter_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let names: Vec<&str> = Splitter::ALL.into_iter().map(Splitter::name).collect();
+    schemars::json_schema!({
+        "type": "string",
+        "enum": names,
+    })
 }
 
 /// Declares which artifact types one prompt set serves.
@@ -151,6 +180,11 @@ pub struct ArtifactTypeOutput {
     pub description: String,
     /// What it covers, sorted.
     pub covers: Vec<String>,
+    /// The splitter it declares; absent on a type an earlier release wrote,
+    /// which every ingest refuses until one is declared.
+    pub splitter: Option<String>,
+    /// The size it declares, in characters; absent as `splitter` is.
+    pub split_max_chars: Option<usize>,
     /// The user's prompt set for it, if declared.
     pub default_prompt_set: Option<String>,
 }
@@ -193,6 +227,8 @@ impl HyllaServer {
             name: row.name.as_str().to_owned(),
             description: row.description.as_str().to_owned(),
             covers: row.covers,
+            splitter: row.split.map(|s| s.splitter.name().to_owned()),
+            split_max_chars: row.split.map(|s| s.max_chars.get()),
             default_prompt_set: default.map(|d| d.as_str().to_owned()),
         })
     }
@@ -224,12 +260,16 @@ impl HyllaServer {
     ) -> Result<ArtifactTypeOutput, AdminArtifactTypeToolError> {
         let name = ProfileName::parse(&params.name)?;
         let description = Description::parse(&params.description)?;
+        let split = TypeSplit {
+            splitter: Splitter::parse(&params.splitter)?,
+            max_chars: params.split_max_chars,
+        };
         let db = self.settings_db()?;
         let row = if create {
-            db.artifact_type_create(&name, &description, &params.covers)
+            db.artifact_type_create(&name, &description, &params.covers, split)
                 .await?
         } else {
-            db.artifact_type_update(&name, &description, &params.covers)
+            db.artifact_type_update(&name, &description, &params.covers, split)
                 .await?
         };
         self.artifact_type_output(row).await
@@ -322,7 +362,7 @@ impl HyllaServer {
     /// Declares a new artifact type.
     #[tool(
         name = "hylla_admin_artifact_type_create",
-        description = "Orch-only: declares a new artifact type with a description and the languages and formats it covers."
+        description = "Orch-only: declares a new artifact type with a description, the languages and formats it covers, and its splitter and split size."
     )]
     async fn hylla_admin_artifact_type_create_tool(
         &self,
@@ -334,10 +374,10 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Replaces an artifact type's description and covers.
+    /// Replaces an artifact type's description, covers and split.
     #[tool(
         name = "hylla_admin_artifact_type_update",
-        description = "Orch-only: replaces one artifact type's description and what it covers."
+        description = "Orch-only: replaces one artifact type's description, what it covers, and its splitter and split size."
     )]
     async fn hylla_admin_artifact_type_update_tool(
         &self,
@@ -416,6 +456,38 @@ mod tests {
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)
     }
 
+    /// The schema a caller reads names every splitter this build accepts, and
+    /// no other, with the field's own description kept: a caller building a
+    /// call from the schema alone picks a name that is accepted.
+    #[test]
+    fn the_write_schema_lists_exactly_the_splitters_this_build_accepts() {
+        let schema = schemars::schema_for!(ArtifactTypeWriteParams);
+        let field = &schema.as_value()["properties"]["splitter"];
+        let listed: Vec<&str> = field["enum"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no enum on splitter: {field}"))
+            .iter()
+            .map(|v| v.as_str().expect("a name"))
+            .collect();
+        assert_eq!(
+            listed,
+            Splitter::ALL.map(Splitter::name),
+            "the schema and the parser must name the same rules"
+        );
+        for name in &listed {
+            assert!(
+                Splitter::parse(name).is_ok(),
+                "{name} is listed but refused"
+            );
+        }
+        assert!(
+            field["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("paragraphs")),
+            "the field keeps its description: {field}"
+        );
+    }
+
     #[tokio::test]
     async fn the_registry_is_editable_through_the_tools() {
         let s = server().await;
@@ -435,12 +507,34 @@ mod tests {
                     name: "julia".into(),
                     description: "Julia notebooks.".into(),
                     covers: vec!["markdown".into()],
+                    splitter: "paragraphs".into(),
+                    split_max_chars: NonZeroUsize::new(1500).expect("positive"),
                 },
                 true,
             )
             .await
             .expect("create");
         assert_eq!(made.covers, ["markdown"]);
+        assert_eq!(
+            (made.splitter.as_deref(), made.split_max_chars),
+            (Some("paragraphs"), Some(1500))
+        );
+        let unknown = s
+            .run_artifact_type_write(
+                ArtifactTypeWriteParams {
+                    name: "julia".into(),
+                    description: "Julia notebooks.".into(),
+                    covers: vec!["markdown".into()],
+                    splitter: "sentences".into(),
+                    split_max_chars: NonZeroUsize::new(1500).expect("positive"),
+                },
+                false,
+            )
+            .await
+            .expect_err("no such splitter");
+        let data = rmcp::ErrorData::from(unknown);
+        assert!(data.message.contains("lines"), "{}", data.message);
+        assert_eq!(data.data.expect("data")["hylla_error"], "invalid-split");
         s.settings_db()
             .expect("settings")
             .group_create(&ProfileName::parse("jl").unwrap())

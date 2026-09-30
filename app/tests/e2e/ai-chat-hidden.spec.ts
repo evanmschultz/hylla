@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { collectConsoleErrors } from "./console-collectors";
+import { openCommandPalette, paletteMenu } from "./palette";
 import {
   installTauriShellBridge,
   SHIPPED_DEFAULTS_ROUTES,
@@ -7,6 +8,31 @@ import {
 } from "./tauri-shell-bridge";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+
+/** Any entry naming the chat: its old labels all said AI or assistant. */
+const AI_ENTRY = /\bAI\b|assistant/i;
+
+/**
+ * The first line of every entry in an open menu and in each submenu it holds,
+ * each submenu opened in turn, so an entry one level down is read too.
+ */
+async function menuEntries(page: Page, menu: Locator): Promise<string[]> {
+  const label = (texts: string[]) =>
+    texts.map((t) => t.split("\n")[0]?.trim() ?? "");
+  const entries = label(await menu.getByRole("menuitem").allInnerTexts());
+  const subs = menu.locator('[role="menuitem"][aria-haspopup="menu"]');
+  for (let i = 0; i < (await subs.count()); i++) {
+    // By key, so focus enters the submenu and ArrowLeft closes it again.
+    await subs.nth(i).focus();
+    await page.keyboard.press("ArrowRight");
+    const sub = page.getByRole("menu").nth(1);
+    await expect(sub).toBeVisible();
+    entries.push(...label(await sub.getByRole("menuitem").allInnerTexts()));
+    await page.keyboard.press("ArrowLeft");
+    await expect(sub).toHaveCount(0);
+  }
+  return entries;
+}
 
 /**
  * The in-app AI chat calls model APIs straight from keychain keys, outside the
@@ -45,7 +71,21 @@ test.describe("the in-app AI chat has no way in", () => {
     // The chat's old fallback opened Settings on Models; nothing may open now.
     expect(await windowRequests(page)).toEqual([]);
 
-    await page.getByRole("button", { name: "Command palette" }).click();
+    // Where the row has no room, More holds what left it: it and every menu
+    // inside it are a way in too.
+    const more = await paletteMenu(page);
+    if (more !== null) {
+      const entries = await menuEntries(page, more);
+      // Control: More lists what left the row, so an absent AI entry means
+      // something, and the submenu was read, not skipped.
+      expect(entries).toContain("Command palette");
+      expect(entries).toContain("Terminal");
+      expect(entries.filter((e) => AI_ENTRY.test(e))).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+    }
+
+    await openCommandPalette(page);
     const palette = page.getByRole("dialog");
     await expect(palette).toBeVisible();
     // Control: the palette lists commands, so an absent AI one means something.

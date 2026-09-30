@@ -6,7 +6,7 @@
 //! schemas are the real ones, the ANN index included, and nothing here can
 //! write to a committed file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use hylla_test_support::data_compare::{
@@ -588,11 +588,15 @@ async fn a_corrupt_page_fails_the_integrity_check_and_is_named() {
 /// with both answers.
 #[tokio::test]
 async fn a_changed_pragma_is_named() {
+    // The committed settings.db holds today's schema step; the legacy fixture
+    // guard fails first when it does not.
+    let held = hylla_settings::SCHEMA_VERSION;
+    let moved = held + 1;
     let old = copy_of(&fixture("data"));
     let new = copy_of(&fixture("data"));
     execute_batch(
         &new.path().join("settings.db"),
-        "PRAGMA user_version = 44; PRAGMA application_id = 7;",
+        &format!("PRAGMA user_version = {moved}; PRAGMA application_id = 7;"),
     )
     .await;
     let comparison = compare_data_dirs(old.path(), new.path())
@@ -607,7 +611,7 @@ async fn a_changed_pragma_is_named() {
     assert_eq!(
         differences(&comparison),
         vec![
-            pragma("user_version", "43", "44"),
+            pragma("user_version", &held.to_string(), &moved.to_string()),
             pragma("application_id", "0", "7"),
         ],
         "{comparison}"
@@ -752,6 +756,262 @@ async fn a_data_dir_rewritten_by_stock_sqlite_is_read_by_this_build() {
         }],
         "{comparison}"
     );
+}
+
+/// Runs the `compare_data_dirs` binary the way it is run on real data, and
+/// answers its exit code and what it printed.
+fn run_binary(old: &Path, new: &Path) -> (Option<i32>, String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_compare_data_dirs"))
+        .arg(old)
+        .arg(new)
+        .output()
+        .expect("run compare_data_dirs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The first work item, by rowid: the row the text cases rewrite.
+const FIRST_WORK_NODE: &str = "WHERE rowid = (SELECT min(rowid) FROM nodes)";
+
+/// Text whose bytes are not UTF-8 — what stock SQLite leaves behind when a
+/// migration CASTs a blob to text — passes `integrity_check`, yet Hylla's
+/// engine cannot hand it to Rust. The comparison names each such value by
+/// database, table, column, side and row key, and the binary exits 2: part
+/// of the data could not be read. `name` is indexed by `nodes_fts`, so the
+/// FTS comparison reads the same bytes and must not fall over them either.
+#[tokio::test]
+async fn text_that_is_not_utf8_is_named_by_row_and_column_and_exits_2() {
+    let old = copy_of(&fixture("data"));
+    let new = copy_of(&fixture("data"));
+    mutate_one_row(
+        &new.path().join("work.db"),
+        &format!(
+            "UPDATE nodes SET file_path = CAST(x'61ff62' AS TEXT),
+                              name = CAST(x'70726f7665ff' AS TEXT) {FIRST_WORK_NODE}"
+        ),
+        Vec::new(),
+    )
+    .await;
+
+    let (code, stdout, stderr) = run_binary(old.path(), new.path());
+    assert_eq!(code, Some(2), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    for column in ["nodes.file_path", "nodes.name"] {
+        assert!(
+            stdout.contains(&format!("work.db: {column} row [")) && stdout.contains("not UTF-8"),
+            "{column} must be named: {stdout}"
+        );
+    }
+
+    let comparison = compare_data_dirs(old.path(), new.path())
+        .await
+        .expect("compare");
+    let found = differences(&comparison);
+    let not_utf8: Vec<(&str, &str, &str, Side, usize)> = found
+        .iter()
+        .filter_map(|d| match d {
+            Difference::TextNotUtf8 {
+                file,
+                table,
+                column,
+                side,
+                key,
+                bytes,
+            } => {
+                assert!(key.contains("prove-sqlite"), "the key names the row: {key}");
+                Some((
+                    file.as_str(),
+                    table.as_str(),
+                    column.as_str(),
+                    *side,
+                    *bytes,
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        not_utf8,
+        [
+            ("work.db", "nodes", "file_path", Side::New, 3),
+            ("work.db", "nodes", "name", Side::New, 6),
+        ],
+        "{comparison}"
+    );
+    assert!(
+        found.iter().any(|d| matches!(
+            d,
+            Difference::RowChanged { file, table, columns, .. }
+                if file == "work.db" && table == "nodes" && columns == &["file_path", "name"]
+        )),
+        "the changed bytes are also a changed row: {comparison}"
+    );
+    // The update trigger re-indexed the row, so the FTS index's own tables
+    // and answers moved with it; nothing outside `nodes` and its index did.
+    assert!(
+        found.iter().all(|d| match d {
+            Difference::TextNotUtf8 { file, table, .. }
+            | Difference::RowChanged { file, table, .. }
+            | Difference::RowCount { file, table, .. }
+            | Difference::RowOnlyIn { file, table, .. }
+            | Difference::FtsAnswerChanged { file, table, .. } =>
+                file == "work.db" && table.starts_with("nodes"),
+            _ => false,
+        }),
+        "nothing else differs: {comparison}"
+    );
+    assert_eq!(comparison.unreadable().count(), 2, "{comparison}");
+}
+
+/// Text holding a NUL byte is compared on every stored byte: two values that
+/// agree only up to the NUL are different values, never equal ones.
+#[tokio::test]
+async fn text_holding_a_nul_is_compared_past_the_nul() {
+    let old = copy_of(&fixture("data"));
+    let new = copy_of(&fixture("data"));
+    for (side, bytes) in [(old.path(), "610062"), (new.path(), "610063")] {
+        mutate_one_row(
+            &side.join("work.db"),
+            &format!("UPDATE nodes SET file_path = CAST(x'{bytes}' AS TEXT) {FIRST_WORK_NODE}"),
+            Vec::new(),
+        )
+        .await;
+    }
+    let comparison = compare_data_dirs(old.path(), new.path())
+        .await
+        .expect("compare");
+    let found = differences(&comparison);
+    let [
+        Difference::RowChanged {
+            file,
+            table,
+            key,
+            columns,
+        },
+    ] = found.as_slice()
+    else {
+        panic!("exactly the changed row: {comparison}");
+    };
+    assert_eq!(
+        (file.as_str(), table.as_str(), columns.as_slice()),
+        ("work.db", "nodes", ["file_path".to_owned()].as_slice())
+    );
+    assert!(key.contains("prove-sqlite"), "{key}");
+}
+
+/// An external-content FTS5 index whose content table is gone — what a
+/// migration that drops or renames the content table leaves — passes
+/// `integrity_check` (the check reads only the index), yet cannot be read.
+/// It is named unreadable, the rest of the database is still compared, and
+/// the binary exits 2.
+#[tokio::test]
+async fn an_fts_index_whose_content_table_is_gone_is_named_unreadable_and_exits_2() {
+    let old = copy_of(&fixture("data"));
+    let new = copy_of(&fixture("data"));
+    for side in [old.path(), new.path()] {
+        execute_batch(
+            &side.join("work.db"),
+            "CREATE VIRTUAL TABLE orphan_fts USING fts5(body, content='gone_content');",
+        )
+        .await;
+    }
+    let comparison = compare_data_dirs(old.path(), new.path())
+        .await
+        .expect("compare");
+    let found = differences(&comparison);
+    let [Difference::TableUnreadable { file, table, error }] = found.as_slice() else {
+        panic!("exactly the unreadable index: {comparison}");
+    };
+    assert_eq!((file.as_str(), table.as_str()), ("work.db", "orphan_fts"));
+    assert!(
+        error.contains("gone_content"),
+        "the engine's reason: {error}"
+    );
+    assert!(
+        comparison.databases[3]
+            .tables
+            .iter()
+            .any(|t| t.table == "nodes"),
+        "the rest of work.db was still compared: {comparison}"
+    );
+    assert_eq!(comparison.unreadable().count(), 1, "{comparison}");
+
+    let (code, stdout, stderr) = run_binary(old.path(), new.path());
+    assert_eq!(code, Some(2), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("orphan_fts could not be read"), "{stdout}");
+}
+
+/// Every non-virtual table `sqlite_master` lists in `path`, with its rows
+/// counted by the engine that wrote the fixture.
+async fn table_rows(path: &Path) -> BTreeMap<String, u64> {
+    let tables = read_names(
+        path,
+        "SELECT name FROM sqlite_master WHERE type = 'table'
+          AND upper(sql) NOT LIKE 'CREATE VIRTUAL TABLE%'",
+    )
+    .await;
+    let mut out = BTreeMap::new();
+    for table in tables {
+        let libsql::Value::Integer(rows) = read_one(
+            path,
+            &format!("SELECT count(*) FROM \"{}\"", table.replace('"', "\"\"")),
+        )
+        .await
+        else {
+            panic!("count({table})");
+        };
+        out.insert(table, u64::try_from(rows).expect("a count"));
+    }
+    out
+}
+
+/// A table on one side only takes its rows with it, and the per-database
+/// totals say so: a dropped table's rows are counted on the side that still
+/// holds them, a gained table's on the side that gained it, so the totals
+/// match what each side's files really hold.
+#[tokio::test]
+async fn a_dropped_or_gained_tables_rows_are_counted_in_the_totals() {
+    let old = copy_of(&fixture("data"));
+    let new = copy_of(&fixture("data"));
+    execute_batch(&new.path().join("settings.db"), "DROP TABLE lsp_servers").await;
+    execute_batch(
+        &new.path().join("work.db"),
+        "CREATE TABLE extra (x); INSERT INTO extra VALUES (1), (2);",
+    )
+    .await;
+    let comparison = compare_data_dirs(old.path(), new.path())
+        .await
+        .expect("compare");
+    let printed = comparison.to_string();
+    for (index, file) in [(1, "settings.db"), (3, "work.db")] {
+        let db = &comparison.databases[index];
+        assert_eq!(db.file, file);
+        let old_rows: u64 = table_rows(&old.path().join(file)).await.values().sum();
+        let new_rows: u64 = table_rows(&new.path().join(file)).await.values().sum();
+        assert_eq!(
+            (
+                db.tables.iter().map(|t| t.old_rows).sum::<u64>(),
+                db.tables.iter().map(|t| t.new_rows).sum::<u64>(),
+            ),
+            (old_rows, new_rows),
+            "{file}: the totals are every row each side holds: {comparison}"
+        );
+        assert!(
+            printed.contains(&format!("{old_rows} rows old, {new_rows} rows new")),
+            "{file}: the printed totals too: {printed}"
+        );
+    }
+    let tally = |index: usize, table: &str| {
+        comparison.databases[index]
+            .tables
+            .iter()
+            .find(|t| t.table == table)
+            .map(|t| (t.old_rows, t.new_rows))
+    };
+    assert_eq!(tally(1, "lsp_servers"), Some((11, 0)), "{comparison}");
+    assert_eq!(tally(3, "extra"), Some((0, 2)), "{comparison}");
 }
 
 /// The comparison reads a corpus in the shape the swap leaves it — the

@@ -1,8 +1,7 @@
-import * as React from "react";
+import { cn } from "@/lib/utils";
 import { cva, type VariantProps } from "class-variance-authority";
 import { Slot } from "radix-ui";
-
-import { cn } from "@/lib/utils";
+import * as React from "react";
 
 // Opacity is NOT transitioned: a fade out of `disabled:opacity-50` renders the
 // enabled label below AA contrast until it settles.
@@ -11,7 +10,12 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/80",
+        // Every variant keeps its label at 4.5:1 or more, at rest and on hover,
+        // on every surface of both default themes. Hover moves the fill
+        // TOWARD the text's opposite, never toward the surface: fading the
+        // fill lets a light label wash out on a light theme.
+        default:
+          "bg-primary text-primary-foreground hover:bg-[color-mix(in_oklab,var(--primary)_85%,var(--foreground))]",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-transparent dark:hover:bg-input/30",
         secondary:
@@ -25,7 +29,7 @@ const buttonVariants = cva(
         // halo on hover would look like focus.
         destructive:
           "bg-destructive text-destructive-foreground underline-offset-2 hover:underline",
-        link: "text-primary underline-offset-4 hover:underline",
+        link: "text-[color-mix(in_oklab,var(--primary)_85%,var(--foreground))] underline-offset-4 hover:underline",
       },
       size: {
         default:

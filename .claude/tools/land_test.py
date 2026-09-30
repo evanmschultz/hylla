@@ -1,6 +1,7 @@
 """The subject guard must refuse exactly what the commit rules refuse."""
 
 import atexit
+import json
 import os
 import shutil
 import subprocess
@@ -29,6 +30,27 @@ os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
 reap.init_root(SCRATCH)
 import lanetest  # noqa: E402
+import lanegraph  # noqa: E402
+
+# Every full landing rebuilds the test repo's graph; its log stays in the box.
+lanegraph.LOG = os.path.join(BOX, "graphify-rebuild.log")
+# CI's lint job has no graphify, so landings rebuild with a stand-in that graphs every tracked file
+# of the checkout it runs in: enough to show WHICH checkout was rebuilt and WHEN. Real graphify runs
+# in `real_graphify_failures` wherever it is installed.
+REAL_GRAPHIFY = shutil.which(lanegraph.GRAPHIFY)
+FAKE_GRAPHIFY = os.path.join(BOX, "fake-graphify")
+with open(FAKE_GRAPHIFY, "w") as _fh:
+    _fh.write(
+        f"#!{sys.executable}\n"
+        "import json, os, subprocess, sys\n"
+        "assert sys.argv[1:] == ['update', '.'], sys.argv\n"
+        "files = subprocess.run(['git', 'ls-files'], capture_output=True, text=True,\n"
+        "                       check=True).stdout.split()\n"
+        "os.makedirs('graphify-out', exist_ok=True)\n"
+        "with open('graphify-out/graph.json', 'w') as fh:\n"
+        "    json.dump({'nodes': [{'id': f, 'source_file': f} for f in files]}, fh)\n")
+os.chmod(FAKE_GRAPHIFY, 0o755)
+lanegraph.GRAPHIFY = FAKE_GRAPHIFY
 
 # No case creates a simulator; an empty listing keeps every release off the real simctl.
 lanetest.SIM_RUNNER = lambda argv: ((0, '{"devices": {}}', "") if argv[:3] == ["xcrun", "simctl", "list"]
@@ -278,6 +300,60 @@ def hook_rebuild_failures() -> list[str]:
             bad.append(f"a graphify rebuild recreated the landed lane: {sorted(os.listdir(lane))}")
         if git("branch", "--list", branch, cwd=repo).stdout.strip():
             bad.append("the full land path left the branch")
+    return bad
+
+
+def landed_graph_failures(graphify: str, name: str) -> list[str]:
+    """A landing rebuilds MAIN's graph after the merge, so main's graph holds the lane's code."""
+    bad = []
+    saved = lanegraph.GRAPHIFY
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, _ = make_lane(Path(tmp), name, merged=False)
+        (lane / "src" / "landed.rs").write_text("pub fn landed_here() -> u32 { 3 }\n")
+        lanegraph.GRAPHIFY = graphify
+        try:
+            rc = land_main(name, "-m", "feat(x): land with a graph")
+        finally:
+            lanegraph.GRAPHIFY = saved
+        graph = Path(lanegraph.graph_json(repo))
+        if rc != 0:
+            bad.append("a landing whose graph rebuild succeeds exited non-zero")
+        if not graph.is_file():
+            return bad + ["a landing left main with no graphify graph"]
+        sources = {n.get("source_file") or "" for n in json.loads(graph.read_text())["nodes"]}
+        if not any(s.endswith("src/landed.rs") for s in sources):
+            bad.append(f"main's graph lacks the landed lane's file: {sorted(sources)}")
+        logged = Path(lanegraph.LOG).read_text()
+        if f"start cwd={os.path.realpath(repo)} " not in logged:
+            bad.append(f"the rebuild log does not name main's cwd: {logged[-300:]!r}")
+    return bad
+
+
+def real_graphify_failures() -> list[str]:
+    """The same landing with the real graphify, wherever it is installed; a declared SKIP where not."""
+    if REAL_GRAPHIFY is None:
+        print("SKIP  real graphify landing: graphify is not installed here (the stand-in case ran)")
+        return []
+    return landed_graph_failures(REAL_GRAPHIFY, "realgraph")
+
+
+def main_graph_failures() -> list[str]:
+    """A rebuild that fails, or exits 0 and writes nothing, fails the landing after its merge."""
+    bad = landed_graph_failures(FAKE_GRAPHIFY, "graph")
+    saved = lanegraph.GRAPHIFY
+    try:
+        for fake, name in (("/usr/bin/false", "graphfail"), ("/usr/bin/true", "graphnone")):
+            with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+                repo, _, lane, _ = make_lane(Path(tmp), name, merged=False)
+                (lane / "src" / "more.rs").write_text("pub fn more() {}\n")
+                lanegraph.GRAPHIFY = fake
+                if land_main(name, "-m", "feat(x): land it") == 0:
+                    bad.append(f"a landing whose graph rebuild ran {fake} reported success")
+                if "merge: feat(x): land it" not in git("log", "--oneline", "-1", cwd=repo).stdout:
+                    bad.append(f"control: the {name} landing did not merge before the rebuild")
+                lanegraph.GRAPHIFY = saved
+    finally:
+        lanegraph.GRAPHIFY = saved
     return bad
 
 
@@ -622,6 +698,8 @@ def main() -> int:
     failures.extend(locked_lane_failures())
     failures.extend(live_owner_failures())
     failures.extend(hook_rebuild_failures())
+    failures.extend(main_graph_failures())
+    failures.extend(real_graphify_failures())
     failures.extend(settle_failures())
     failures.extend(corrupt_index_failures())
     failures.extend(refill_failures())

@@ -99,7 +99,8 @@ function renderHeader() {
       onActivateAgent={vi.fn()}
       onActivateLocalAgent={vi.fn()}
       onOpenSettings={vi.fn()}
-      spaceSwitcher={null}
+      onOpenSpaces={vi.fn()}
+      spaceSwitcher={() => null}
       searchTarget={null as never}
       searchRef={createRef()}
     />,

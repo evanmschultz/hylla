@@ -599,28 +599,38 @@ describe("label pick rule", () => {
 });
 
 describe("what a label reads", () => {
+  /** A file node: its name IS its path, and its id is that path below the artifact. */
+  const file = (path: string): [string, string] => [path, `hylla@main/${path}`];
+  /** A declaration: ingest escapes '/' and '%' inside its name segment. */
+  const decl = (parent: string, name: string): [string, string] => [
+    name,
+    `hylla@main/${parent}/${name.replace(/%/g, "%25").replace(/\//g, "%2F")}`,
+  ];
+
   it("keeps the two segments that identify a node, not the shared head", () => {
-    expect(labelText("./app/src/modules/settings/store.ts")).toBe(
+    expect(labelText(...file("./app/src/modules/settings/store.ts"))).toBe(
       "settings/store.ts",
     );
-    expect(labelText("./crates/hylla-fe-api/src/bin/devserver.rs")).toBe(
-      "bin/devserver.rs",
-    );
+    expect(
+      labelText(...file("./crates/hylla-fe-api/src/bin/devserver.rs")),
+    ).toBe("bin/devserver.rs");
   });
 
   it("leaves a name with no path separator alone", () => {
-    expect(labelText("LibsqlStorage")).toBe("LibsqlStorage");
-    expect(labelText("libc 0.2.186")).toBe("libc 0.2.186");
+    expect(labelText(...decl("lib.rs", "LibsqlStorage"))).toBe("LibsqlStorage");
+    expect(labelText(...decl("Cargo.lock", "libc 0.2.186"))).toBe(
+      "libc 0.2.186",
+    );
   });
 
   it("keeps short paths whole rather than padding them out", () => {
-    expect(labelText("./LICENSE")).toBe("LICENSE");
-    expect(labelText("./app/LICENSE")).toBe("app/LICENSE");
+    expect(labelText(...file("./LICENSE"))).toBe("LICENSE");
+    expect(labelText(...file("./app/LICENSE"))).toBe("app/LICENSE");
   });
 
   it("cuts a long PATH from the front, where the shared head is", () => {
     const long = "./a/verylongdirectoryname-goes-here/and-a-long-file-name.rs";
-    const text = labelText(long);
+    const text = labelText(...file(long));
     expect(text.length).toBe(LABEL_MAX_CHARS);
     expect(text.startsWith("…")).toBe(true);
     // The tail is what names the node, so the tail is what survives.
@@ -628,14 +638,46 @@ describe("what a label reads", () => {
   });
 
   it("cuts a long SYMBOL from the end, where its own head names it", () => {
-    const text = labelText("test_a_violation_is_present_after_a_closed_scope");
+    const text = labelText(
+      ...decl("lib.rs", "test_a_violation_is_present_after_a_closed_scope"),
+    );
     expect(text.length).toBe(LABEL_MAX_CHARS);
     expect(text.startsWith("test_a_violation_is_present")).toBe(true);
     expect(text.endsWith("…")).toBe(true);
   });
 
   it("never returns empty for a name that is only separators", () => {
-    expect(labelText("/")).toBe("/");
-    expect(labelText("./")).toBe("./");
+    expect(labelText(...file("/"))).toBe("/");
+    expect(labelText(...file("./"))).toBe("./");
+  });
+
+  it("reads a declared name holding '/' as written, never as a path", () => {
+    for (const name of [
+      "operator/",
+      "operator/=",
+      "Box<4 / 2>",
+      "'/'",
+      "'//'",
+      "['a/b']",
+      '"pkg/sub"',
+    ]) {
+      expect(labelText(...decl("frac.cpp/num/Frac", name))).toBe(name);
+    }
+  });
+
+  it("projects a slash-holding name onto the canvas unchanged", () => {
+    const names = ["operator/", "'//'", '"pkg/sub"'];
+    const input = toCosmos(
+      toGraphology(
+        view(
+          names.map((name) => {
+            const [label, id] = decl("frac.cpp/num", name);
+            return { ...node(id), name: label };
+          }),
+          [],
+        ),
+      ),
+    );
+    expect([...input.pointLabels]).toEqual(names);
   });
 });

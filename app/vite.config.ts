@@ -128,12 +128,10 @@ export default defineConfig(
             : {
                 main: path.resolve(__dirname, "index.html"),
                 settings: path.resolve(__dirname, "settings.html"),
-                // Separate production window entry. Own eager bundle; the heavy
-                // cosmos.gl/graphology stack loads on demand with GraphPage.
-                graph: path.resolve(__dirname, "graph.html"),
-                // Kanban window entry. Own eager bundle; the board UI loads on
-                // demand so this window's eager modulepreload stays free of graph/xterm.
-                kanban: path.resolve(__dirname, "kanban.html"),
+                // No graph.html or kanban.html: the graph and the board are
+                // panes of the one app window, so a shipped build
+                // carries no page that opens either alone. Both pages stay for
+                // `vite dev`, where Playwright drives them without Tauri.
               },
         // Oxc drops `debugger` by default. These calls return undefined, so
         // marking them pure lets DCE strip them from production builds.
@@ -183,9 +181,7 @@ export default defineConfig(
             if (id.includes("@ai-sdk/")) return "ai-sdk-shared";
 
             // Graph semantic model → its own lazy chunk so it stays out of every
-            // eager window bundle and only loads when GraphPage mounts. NOT named
-            // 'graph': that collides with the graph.html entry-chunk key →
-            // indistinguishable `graph-*.js` outputs, defeating the eager budget.
+            // eager bundle and only loads when GraphPage mounts.
             if (id.includes("/graphology")) return "graphology";
 
             if (id.includes("/xterm/") || id.includes("@xterm/"))

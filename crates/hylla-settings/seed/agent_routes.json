@@ -1,5 +1,29 @@
 [
   {
+    "agent_type": "concept-extract",
+    "kind": "claude",
+    "profile_name": "claude",
+    "model": "sonnet",
+    "base_policy_ref": "concept",
+    "deny_set_ref": "claude-concept",
+    "effort": "low",
+    "upstream_command": "{hylla}",
+    "upstream_args": ["serve"],
+    "upstream_env_names": ["PATH", "HOME"]
+  },
+  {
+    "agent_type": "concept-judge",
+    "kind": "claude",
+    "profile_name": "claude",
+    "model": "sonnet",
+    "base_policy_ref": "concept-judge",
+    "deny_set_ref": "claude-concept",
+    "effort": "low",
+    "upstream_command": "{hylla}",
+    "upstream_args": ["serve"],
+    "upstream_env_names": ["PATH", "HOME"]
+  },
+  {
     "agent_type": "enrichment",
     "kind": "claude",
     "profile_name": "claude",

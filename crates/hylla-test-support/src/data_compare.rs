@@ -10,7 +10,13 @@
 //!
 //! - Every non-virtual table is compared; one on a single side is a
 //!   difference, as is a table, index, trigger or view whose `CREATE` text
-//!   changed.
+//!   changed. A table on a single side still has its rows counted on that
+//!   side, so the totals are every row each side holds.
+//! - Text is read as its stored bytes and compared on every one of them. Text
+//!   that is not UTF-8 is named per row and column: SQLite and
+//!   `integrity_check` accept it, but Hylla cannot read it.
+//! - A table the engine cannot read is named, and the rest is still
+//!   compared. [`Comparison::unreadable`] lists both kinds.
 //! - Rows are matched on the primary key when every key column is on both
 //!   sides, and as whole rows otherwise, so a table without a key still
 //!   compares as a multiset.
@@ -310,6 +316,22 @@ pub enum Difference {
         /// The blob's length.
         bytes: usize,
     },
+    /// A text value whose stored bytes are not UTF-8: SQLite keeps them and
+    /// `integrity_check` passes them, but Hylla cannot read them as text.
+    TextNotUtf8 {
+        /// The file name.
+        file: String,
+        /// The table.
+        table: String,
+        /// The column.
+        column: String,
+        /// The side holding it.
+        side: Side,
+        /// The row's key, rendered.
+        key: String,
+        /// The value's length in bytes.
+        bytes: usize,
+    },
     /// An FTS5 query answers differently.
     FtsAnswerChanged {
         /// The file name.
@@ -431,6 +453,17 @@ impl fmt::Display for Difference {
                 f,
                 "{file}: {table}.{column} row [{key}] on {side} holds {bytes} bytes that are not f32s"
             ),
+            Self::TextNotUtf8 {
+                file,
+                table,
+                column,
+                side,
+                key,
+                bytes,
+            } => write!(
+                f,
+                "{file}: {table}.{column} row [{key}] on {side} holds {bytes} bytes of text that are not UTF-8, so Hylla cannot read it"
+            ),
             Self::FtsAnswerChanged {
                 file,
                 table,
@@ -517,6 +550,18 @@ impl Comparison {
     pub fn is_identical(&self) -> bool {
         self.differences().next().is_none()
     }
+
+    /// Every difference that is data this comparison, or Hylla, could not
+    /// read: a table the engine refused, or text that is not UTF-8. Whatever
+    /// else was read is still reported beside them.
+    pub fn unreadable(&self) -> impl Iterator<Item = &Difference> {
+        self.differences().filter(|difference| {
+            matches!(
+                difference,
+                Difference::TableUnreadable { .. } | Difference::TextNotUtf8 { .. }
+            )
+        })
+    }
 }
 
 impl fmt::Display for Comparison {
@@ -555,10 +600,16 @@ impl fmt::Display for Comparison {
             writeln!(f, "  DIFFERENT {difference}")?;
         }
         let count = self.differences().count();
+        let unreadable = self.unreadable().count();
         if count == 0 {
             write!(f, "IDENTICAL")
-        } else {
+        } else if unreadable == 0 {
             write!(f, "DIFFERENT: {count} differences")
+        } else {
+            write!(
+                f,
+                "DIFFERENT: {count} differences, {unreadable} of them unreadable"
+            )
         }
     }
 }
@@ -691,8 +742,6 @@ pub async fn compare_databases(
         });
     }
 
-    // A table on one side only is already a difference above; its rows have
-    // nothing to be matched against.
     let shared = old_schema
         .iter()
         .filter(|(key, _)| key.0 == "table")
@@ -702,34 +751,56 @@ pub async fn compare_databases(
                 .map(|new_object| (key.1.as_str(), old_object, new_object))
         });
     for (table, old_object, new_object) in shared {
-        if old_object.is_virtual() || new_object.is_virtual() {
-            if old_object.is_fts5() && new_object.is_fts5() {
-                if let Err(refused) = compare_fts(file, table, &old, &new, &mut report).await {
-                    report.differences.push(unreadable(file, table, &refused));
-                }
-            } else {
+        let read = if old_object.is_virtual() || new_object.is_virtual() {
+            if !(old_object.is_fts5() && new_object.is_fts5()) {
                 report
                     .differences
                     .push(Difference::VirtualTableNotCompared {
                         file: file.to_owned(),
                         table: table.to_owned(),
                     });
+                continue;
             }
-            continue;
-        }
-        let rowid = old_object.has_rowid() && new_object.has_rowid();
-        if let Err(refused) = compare_table(file, table, rowid, &old, &new, &mut report).await {
-            report.differences.push(unreadable(file, table, &refused));
-        }
+            compare_fts(file, table, &old, &new, &mut report).await
+        } else {
+            let rowid = old_object.has_rowid() && new_object.has_rowid();
+            compare_table(file, table, rowid, &old, &new, &mut report).await
+        };
+        name_if_unreadable(&mut report, table, read);
+    }
+
+    // A table on one side only is already a difference above, and its rows
+    // have nothing to be matched against — but they are still rows that side
+    // holds, and a total that leaves them out hides what went with the table.
+    // A virtual table's rows live in its shadow tables, counted on their own.
+    let one_sided = [
+        (&old, &old_schema, &new_schema),
+        (&new, &new_schema, &old_schema),
+    ]
+    .into_iter()
+    .flat_map(|(handle, ours, theirs)| {
+        ours.iter()
+            .filter(|(key, object)| {
+                key.0 == "table" && !object.is_virtual() && !theirs.contains_key(*key)
+            })
+            .map(move |(key, object)| (handle, key.1.as_str(), object.has_rowid()))
+    });
+    for (handle, table, rowid) in one_sided {
+        let read = count_one_side(table, rowid, handle, &mut report).await;
+        name_if_unreadable(&mut report, table, read);
     }
     Ok(report)
 }
 
-fn unreadable(file: &str, table: &str, refused: &CompareError) -> Difference {
-    Difference::TableUnreadable {
-        file: file.to_owned(),
-        table: table.to_owned(),
-        error: refused.to_string(),
+/// The one place a table's read failure becomes a reported difference, so
+/// one damaged table never hides the rest of the report.
+fn name_if_unreadable(report: &mut DatabaseReport, table: &str, read: Result<(), CompareError>) {
+    if let Err(refused) = read {
+        report.differences.push(Difference::TableUnreadable {
+            file: report.file.clone(),
+            table: table.to_owned(),
+            error: refused.to_string(),
+        });
     }
 }
 
@@ -748,6 +819,8 @@ pub enum Cell {
     Real(f64),
     /// UTF-8 text.
     Text(String),
+    /// Text whose stored bytes are not UTF-8, as stored.
+    NotUtf8Text(Vec<u8>),
     /// Bytes.
     Blob(Vec<u8>),
 }
@@ -757,6 +830,9 @@ pub enum Cell {
 struct Handle {
     side: Side,
     path: PathBuf,
+    /// Whether text is stored as UTF-8, so its stored bytes ARE the text. In
+    /// a UTF-16 file they are not, and the engine's own conversion is used.
+    utf8: bool,
     conn: libsql::Connection,
     _db: libsql::Database,
 }
@@ -775,12 +851,73 @@ impl Handle {
             .await
             .map_err(|e| fail("open read-only", e))?;
         let conn = db.connect().map_err(|e| fail("connect", e))?;
-        Ok(Self {
+        let mut handle = Self {
             side,
             path: path.to_path_buf(),
+            utf8: false,
             conn,
             _db: db,
-        })
+        };
+        handle.utf8 = handle
+            .strings("PRAGMA encoding", "read the text encoding")
+            .await?
+            == ["UTF-8"];
+        Ok(handle)
+    }
+
+    /// Runs `SELECT <expressions> <from>`, handing each row to `each` with
+    /// every text value read as its stored bytes. The driver reads text
+    /// through a C string, which panics on bytes that are not UTF-8 and ends
+    /// at the first NUL; asking SQLite for the value as a blob hands over
+    /// every byte, and its `typeof` says it was text.
+    async fn each_stored_row(
+        &self,
+        expressions: &[String],
+        from: &str,
+        during: &str,
+        mut each: impl FnMut(Vec<Cell>),
+    ) -> Result<(), CompareError> {
+        if !self.utf8 {
+            return self
+                .each_row(
+                    &format!("SELECT {} {from}", expressions.join(", ")),
+                    Vec::new(),
+                    during,
+                    each,
+                )
+                .await;
+        }
+        let projection = expressions
+            .iter()
+            .map(|e| {
+                format!(
+                    "typeof({e}), CASE typeof({e}) WHEN 'text' THEN CAST({e} AS BLOB) ELSE {e} END"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.each_row(
+            &format!("SELECT {projection} {from}"),
+            Vec::new(),
+            during,
+            |cells| {
+                let mut values = Vec::with_capacity(cells.len() / 2);
+                let mut cells = cells.into_iter();
+                while let (Some(kind), Some(value)) = (cells.next(), cells.next()) {
+                    values.push(match (kind, value) {
+                        (Cell::Text(kind), Cell::Blob(bytes)) if kind == "text" => {
+                            match String::from_utf8(bytes) {
+                                Ok(text) => Cell::Text(text),
+                                Err(not_utf8) => Cell::NotUtf8Text(not_utf8.into_bytes()),
+                            }
+                        }
+                        (_, value) => value,
+                    });
+                }
+                each(values);
+            },
+        )
+        .await
     }
 
     fn fail(&self, during: &str, error: &libsql::Error) -> CompareError {
@@ -797,20 +934,11 @@ impl Handle {
     async fn each_row(
         &self,
         sql: &str,
-        params: Vec<Cell>,
+        params: Vec<String>,
         during: &str,
         mut each: impl FnMut(Vec<Cell>),
     ) -> Result<(), CompareError> {
-        let params: Vec<libsql::Value> = params
-            .into_iter()
-            .map(|cell| match cell {
-                Cell::Null => libsql::Value::Null,
-                Cell::Integer(n) => libsql::Value::Integer(n),
-                Cell::Real(r) => libsql::Value::Real(r),
-                Cell::Text(t) => libsql::Value::Text(t),
-                Cell::Blob(b) => libsql::Value::Blob(b),
-            })
-            .collect();
+        let params: Vec<libsql::Value> = params.into_iter().map(libsql::Value::Text).collect();
         let mut rows = self
             .conn
             .query(sql, params)
@@ -839,7 +967,7 @@ impl Handle {
     async fn rows(
         &self,
         sql: &str,
-        params: Vec<Cell>,
+        params: Vec<String>,
         during: &str,
     ) -> Result<Vec<Vec<Cell>>, CompareError> {
         let mut out = Vec::new();
@@ -969,23 +1097,55 @@ struct RowDigest {
     columns: Vec<[u8; 32]>,
     vectors: u64,
     undecodable: Vec<(usize, usize)>,
+    /// `(position, bytes)` of every text value that is not UTF-8.
+    not_utf8: Vec<(usize, usize)>,
 }
 
-async fn compare_table(
+/// Counts the rows, and decodes the vectors, of a table only `handle`'s side
+/// holds, into a tally whose other side is zero.
+async fn count_one_side(
+    table: &str,
+    rowid: bool,
+    handle: &Handle,
+    report: &mut DatabaseReport,
+) -> Result<(), CompareError> {
+    let columns = handle.columns(table).await?;
+    let (plan, _) = table_plan(&report.file, table, rowid, &columns, &columns);
+    let (mut rows, mut vectors) = (0, 0);
+    read_table(handle, table, &plan, |row| {
+        rows += 1;
+        vectors += row.vectors;
+    })
+    .await?;
+    let (old_rows, new_rows, old_vectors, new_vectors) = match handle.side {
+        Side::Old => (rows, 0, vectors, 0),
+        Side::New => (0, rows, 0, vectors),
+    };
+    report.tables.push(TableTally {
+        table: table.to_owned(),
+        columns: plan.columns,
+        old_rows,
+        new_rows,
+        old_vectors,
+        new_vectors,
+    });
+    Ok(())
+}
+
+/// How `table` is read and matched, from each side's declared columns, and
+/// every difference in those declarations.
+fn table_plan(
     file: &str,
     table: &str,
     rowid: bool,
-    old: &Handle,
-    new: &Handle,
-    report: &mut DatabaseReport,
-) -> Result<(), CompareError> {
-    let old_columns = old.columns(table).await?;
-    let new_columns = new.columns(table).await?;
+    old_columns: &[ColumnInfo],
+    new_columns: &[ColumnInfo],
+) -> (TablePlan, Vec<Difference>) {
     let mut differences = Vec::new();
 
     for (side, ours, theirs) in [
-        (Side::Old, &old_columns, &new_columns),
-        (Side::New, &new_columns, &old_columns),
+        (Side::Old, old_columns, new_columns),
+        (Side::New, new_columns, old_columns),
     ] {
         for column in ours {
             if !theirs.iter().any(|other| other.name == column.name) {
@@ -1050,6 +1210,20 @@ async fn compare_table(
         key,
         vectors,
     };
+    (plan, differences)
+}
+
+async fn compare_table(
+    file: &str,
+    table: &str,
+    rowid: bool,
+    old: &Handle,
+    new: &Handle,
+    report: &mut DatabaseReport,
+) -> Result<(), CompareError> {
+    let old_columns = old.columns(table).await?;
+    let new_columns = new.columns(table).await?;
+    let (plan, mut differences) = table_plan(file, table, rowid, &old_columns, &new_columns);
 
     let mut tally = TableTally {
         table: table.to_owned(),
@@ -1061,11 +1235,17 @@ async fn compare_table(
     };
     let mut pending: HashMap<Vec<u8>, Vec<RowDigest>> = HashMap::new();
     let mut undecodable = Vec::new();
+    let mut not_utf8 = Vec::new();
     read_table(old, table, &plan, |row| {
         tally.old_rows += 1;
         tally.old_vectors += row.vectors;
         undecodable.extend(
             row.undecodable
+                .iter()
+                .map(|&(column, bytes)| (Side::Old, row.key_display.clone(), column, bytes)),
+        );
+        not_utf8.extend(
+            row.not_utf8
                 .iter()
                 .map(|&(column, bytes)| (Side::Old, row.key_display.clone(), column, bytes)),
         );
@@ -1080,6 +1260,11 @@ async fn compare_table(
         tally.new_vectors += row.vectors;
         undecodable.extend(
             row.undecodable
+                .iter()
+                .map(|&(column, bytes)| (Side::New, row.key_display.clone(), column, bytes)),
+        );
+        not_utf8.extend(
+            row.not_utf8
                 .iter()
                 .map(|&(column, bytes)| (Side::New, row.key_display.clone(), column, bytes)),
         );
@@ -1129,6 +1314,17 @@ async fn compare_table(
             bytes,
         });
     }
+    not_utf8.sort_by(|a, b| (a.1.as_str(), a.2).cmp(&(b.1.as_str(), b.2)));
+    for (side, key, column, bytes) in not_utf8 {
+        differences.push(Difference::TextNotUtf8 {
+            file: file.to_owned(),
+            table: table.to_owned(),
+            column: plan.columns[column].clone(),
+            side,
+            key,
+            bytes,
+        });
+    }
     for (side, keys) in [(Side::Old, only_old), (Side::New, only_new)] {
         for key in keys {
             differences.push(Difference::RowOnlyIn {
@@ -1164,7 +1360,7 @@ async fn read_table(
     if plan.columns.is_empty() {
         return Ok(());
     }
-    let projection = plan
+    let expressions: Vec<String> = plan
         .columns
         .iter()
         .map(|c| {
@@ -1174,18 +1370,14 @@ async fn read_table(
                 quote_ident(c)
             }
         })
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect();
     // NOT INDEXED: the libsql vector index is an expression index whose own
     // b-tree is empty, and stock SQLite reads a covered query through it and
     // answers no rows at all. Only the table itself is the truth.
     handle
-        .each_row(
-            &format!(
-                "SELECT {projection} FROM {} NOT INDEXED",
-                quote_ident(table)
-            ),
-            Vec::new(),
+        .each_stored_row(
+            &expressions,
+            &format!("FROM {} NOT INDEXED", quote_ident(table)),
             &format!("read the rows of {table}"),
             |values| each(digest_row(plan, &values)),
         )
@@ -1197,7 +1389,11 @@ fn digest_row(plan: &TablePlan, values: &[Cell]) -> RowDigest {
     let mut canonical = Vec::with_capacity(values.len());
     let mut vectors = 0;
     let mut undecodable = Vec::new();
+    let mut not_utf8 = Vec::new();
     for (position, value) in values.iter().enumerate() {
+        if let Cell::NotUtf8Text(bytes) = value {
+            not_utf8.push((position, bytes.len()));
+        }
         let bytes = if plan.vectors.contains(&position) {
             match value {
                 Cell::Blob(blob) => match decode_f32_blob(blob) {
@@ -1235,6 +1431,7 @@ fn digest_row(plan: &TablePlan, values: &[Cell]) -> RowDigest {
         columns,
         vectors,
         undecodable,
+        not_utf8,
     }
 }
 
@@ -1255,7 +1452,9 @@ pub fn decode_f32_blob(blob: &[u8]) -> Option<Vec<f32>> {
     )
 }
 
-/// Type-tagged so an integer and the text spelling it never collide.
+/// Type-tagged so an integer and the text spelling it never collide. Text is
+/// its stored bytes whether or not they are UTF-8, so the same bytes on both
+/// sides match and any changed byte does not.
 fn canonical_value(value: &Cell) -> Vec<u8> {
     let mut out = Vec::new();
     match value {
@@ -1271,6 +1470,10 @@ fn canonical_value(value: &Cell) -> Vec<u8> {
         Cell::Text(text) => {
             out.push(3);
             out.extend_from_slice(text.as_bytes());
+        }
+        Cell::NotUtf8Text(bytes) => {
+            out.push(3);
+            out.extend_from_slice(bytes);
         }
         Cell::Blob(blob) => {
             out.push(4);
@@ -1303,6 +1506,11 @@ fn render(value: &Cell) -> String {
             text.len(),
             hex(&Sha256::digest(text.as_bytes()))
         ),
+        Cell::NotUtf8Text(bytes) => format!(
+            "text({} bytes, not UTF-8, sha256 {})",
+            bytes.len(),
+            hex(&Sha256::digest(bytes))
+        ),
         Cell::Blob(blob) => format!(
             "blob({} bytes, sha256 {})",
             blob.len(),
@@ -1324,15 +1532,30 @@ async fn compare_fts(
 ) -> Result<(), CompareError> {
     let mut tokens = BTreeSet::new();
     for handle in [old, new] {
+        let columns: Vec<String> = handle
+            .columns(table)
+            .await?
+            .iter()
+            .map(|column| quote_ident(&column.name))
+            .collect();
+        if columns.is_empty() {
+            continue;
+        }
+        // Text that is not UTF-8 is named where its row is compared; here it
+        // only has to yield the tokens it holds.
         handle
-            .each_row(
-                &format!("SELECT * FROM {}", quote_ident(table)),
-                Vec::new(),
+            .each_stored_row(
+                &columns,
+                &format!("FROM {}", quote_ident(table)),
                 &format!("read the indexed text of {table}"),
                 |row| {
                     for cell in row {
-                        if let Cell::Text(text) = cell {
-                            tokens.extend(tokenize(&text));
+                        match cell {
+                            Cell::Text(text) => tokens.extend(tokenize(&text)),
+                            Cell::NotUtf8Text(bytes) => {
+                                tokens.extend(tokenize(&String::from_utf8_lossy(&bytes)));
+                            }
+                            _ => {}
                         }
                     }
                 },
@@ -1373,7 +1596,7 @@ async fn fts_hits(handle: &Handle, sql: &str, query: &str) -> Result<Vec<FtsHit>
     let rows = handle
         .rows(
             sql,
-            vec![Cell::Text(query.to_owned())],
+            vec![query.to_owned()],
             &format!("query FTS for {query}"),
         )
         .await?;
