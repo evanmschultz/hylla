@@ -1,8 +1,13 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
+import {
+  buildAndPin,
+  DEVSERVER,
+  PINNED_BINARIES,
+  pinnedBinary,
+} from "./tests/e2e-bins";
 import {
   assertSlotsDisjoint,
   laneTargetDir,
@@ -201,14 +206,27 @@ process.env.HYLLA_E2E_RUN_ID = runId;
 
 const runDir = path.join(runsRoot, runId);
 
+/**
+ * Where this run's pinned binaries live. NOT in the run dir: Playwright empties
+ * `outputDir` after this file loads and before any server starts, which would
+ * delete them. Keyed by run id and swept like the run dirs, so a run killed
+ * before its teardown leaves at most a bounded few behind.
+ */
+const pinnedBinsRoot = path.join(runsRoot, "pinned-bins");
+const pinnedBinDir = path.join(pinnedBinsRoot, runId);
+process.env.HYLLA_E2E_BIN_DIR = pinnedBinDir;
+
 if (mintedRunId) {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
-  for (const stale of readdirSync(runsRoot)
-    .filter((entry) => entry.startsWith("run-"))
-    .sort()
-    .slice(0, -RETAINED_RUNS)) {
-    rmSync(path.join(runsRoot, stale), { recursive: true, force: true });
+  mkdirSync(pinnedBinsRoot, { recursive: true });
+  for (const root of [runsRoot, pinnedBinsRoot]) {
+    for (const stale of readdirSync(root)
+      .filter((entry) => entry.startsWith("run-"))
+      .sort()
+      .slice(0, -RETAINED_RUNS)) {
+      rmSync(path.join(root, stale), { recursive: true, force: true });
+    }
   }
   console.log(
     `[hylla-e2e] ports: embeddings ${EMBEDDINGS_PORT}, devserver ${DEVSERVER_PORT}, ` +
@@ -220,48 +238,39 @@ if (mintedRunId) {
 }
 
 /**
- * Builds every cargo binary the run will start BEFORE any server waits on one.
- * The package-cache lock is global to the machine, so a cold build here can
- * queue behind another lane's cargo for minutes; inside a webServer that wait
- * would surface as a readiness timeout that looks like an FE failure. Out here
- * it is a named build step with cargo's own "Blocking waiting for file lock"
- * lines in view. Same package, features and target as the later `cargo run`s,
- * so those reuse the artifacts instead of rebuilding.
+ * Builds every cargo binary the run will start, ONCE, before any server or
+ * worker starts, and exports the path of a pinned copy of each. Nothing in the
+ * run invokes cargo after this: every spawn, seed and server runs the copy
+ * (`tests/e2e-bins.ts` says why a copy and not cargo's own path).
+ *
+ * Out here, too, because the package-cache lock is global to the machine: a
+ * cold build can queue behind another lane's cargo for minutes, and inside a
+ * webServer that wait would surface as a readiness timeout that looks like an
+ * FE failure. Here it is a named build step with cargo's own "Blocking waiting
+ * for file lock" lines in view.
  */
 function prebuildCargoChildren(): void {
-  const builds: Array<[string, string[]]> = [
-    [
-      "devserver",
-      [
-        "build",
-        "-p",
-        "hylla-fe-api",
-        "--features",
-        "devserver",
-        "--bin",
-        "devserver",
-      ],
-    ],
-    [
-      "kanban_demo",
-      ["build", "-p", "hylla-workflow", "--example", "kanban_demo"],
-    ],
-  ];
-  for (const [label, argv] of builds) {
-    console.log(`[hylla-e2e] prebuilding ${label}: cargo ${argv.join(" ")}`);
+  for (const binary of PINNED_BINARIES) {
+    console.log(
+      `[hylla-e2e] prebuilding ${binary.name}: cargo ${binary.buildArgs.join(" ")}`,
+    );
     try {
-      execFileSync("cargo", argv, {
-        cwd: path.resolve(import.meta.dirname, ".."),
-        stdio: ["ignore", "inherit", "inherit"],
-        timeout: PREBUILD_TIMEOUT_MS,
-      });
+      process.env[binary.envVar] = buildAndPin(
+        binary,
+        pinnedBinDir,
+        path.resolve(import.meta.dirname, ".."),
+        PREBUILD_TIMEOUT_MS,
+      );
     } catch (cause) {
       throw new Error(
-        `[hylla-e2e] prebuild of ${label} failed or ran past ${PREBUILD_TIMEOUT_MS}ms — ` +
+        `[hylla-e2e] prebuild of ${binary.name} failed or ran past ${PREBUILD_TIMEOUT_MS}ms — ` +
           `a BUILD failure, not an FE one; cargo's output is above.`,
         { cause },
       );
     }
+    console.log(
+      `[hylla-e2e] pinned ${binary.name}: ${binary.envVar}=${process.env[binary.envVar]}`,
+    );
   }
 }
 
@@ -306,8 +315,8 @@ process.env.HYLLA_WORK_DB = workDbPath;
  * vite.config.ts), so the tier gates with no operator setup — never a
  * binding-less static build, whose empty state is a silent false-PASS
  * (HYLLA.md §9). Playwright launches each `webServer` detached and tears it
- * down with a process-GROUP SIGKILL, so `cargo run`'s devserver child dies
- * with it rather than holding :4952 for the next run.
+ * down with a process-GROUP SIGKILL, so a devserver the command's shell
+ * started dies with it rather than holding :4952 for the next run.
  *
  * Reuse is off unless declared, so a stray listener aborts the run by name
  * instead of being adopted.
@@ -364,7 +373,7 @@ export default defineConfig({
       // a broken FEATURE (the graph's `/graph_view`) rather than a CORS
       // refusal. Declared only when offset, leaving the pinned tier untouched.
       command:
-        "cargo run -p hylla-fe-api --features devserver --bin devserver -- " +
+        `${JSON.stringify(pinnedBinary(DEVSERVER))} ` +
         `--seed-fixture --seed-concepts fixtures/e2e-seed-concepts.json ` +
         `--seed-board fixtures/e2e-seed-board.json ` +
         `--settings-db "${settingsDbPath}" --work-db "${workDbPath}"` +
@@ -384,8 +393,7 @@ export default defineConfig({
         HYLLA_FE_API_ADDR: DEVSERVER_ADDR,
         HYLLA_DATA_DIR: dataDirPath,
       },
-      // The prebuild above already built the binary; this covers the seeding
-      // ingest, plus a rebuild if the tree changed after the prebuild.
+      // The pinned binary is already built; this covers the seeding ingest.
       timeout: 900_000,
       reuseExistingServer,
     },

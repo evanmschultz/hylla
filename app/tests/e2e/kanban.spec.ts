@@ -329,7 +329,7 @@ test.describe("kanban board (live devserver)", () => {
       );
       return;
     }
-    // Two out-of-process cargo runs sit inside this test.
+    // Two out-of-process seeder runs sit inside this test.
     test.setTimeout(180_000);
 
     await allowCors(page);
@@ -345,7 +345,7 @@ test.describe("kanban board (live devserver)", () => {
       (await fetchBoard(page)).cards.map((c) => c.id),
     );
 
-    // cwd = workspace root (parent of app/) so cargo resolves the crates.
+    // cwd = workspace root (parent of app/), the same cwd as the base seed.
     runSeeder(
       "kanban re-seed",
       settingsDb,
