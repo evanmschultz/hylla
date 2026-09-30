@@ -181,6 +181,18 @@ pub(crate) fn shipped_embedding_units() -> hylla_ingest::EmbeddingUnits {
     .expect("the shipped seed declares each language once")
 }
 
+/// The shipped language set with every language declared as needing no
+/// server, for a fixture that drives the pipeline directly on a host with no
+/// server installed: an empty declaration refuses every code file.
+pub(crate) fn serverless_languages() -> hylla_ingest::LanguageServers {
+    hylla_ingest::LanguageServers::default().with_language_requirements(
+        hylla_settings::shipped_language_requirements()
+            .expect("shipped unit-rule seed parses")
+            .into_keys()
+            .map(|language| (language, false)),
+    )
+}
+
 /// The pairing declaration for hand-built fixtures: every node routes to
 /// language `fixture`, whose tier-2 sites sit under a `function_item` unit.
 pub(crate) fn pairing_units() -> hylla_checks::DeclaredUnits {

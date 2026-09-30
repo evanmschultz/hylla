@@ -11,6 +11,7 @@ use crate::harness::PROFILE_SEED_SET;
 use crate::lsp::LSP_SEED_SET;
 use crate::routes::ROUTE_SEED_SET;
 use crate::seed::ShippedDifference;
+use crate::unit_rules::UNIT_RULES_SEED_SET;
 use crate::{SettingsDb, SettingsError};
 
 impl SettingsDb {
@@ -41,6 +42,7 @@ impl SettingsDb {
             PROFILE_SEED_SET => self.harness_reset_to_shipped(key).await,
             ROUTE_SEED_SET => self.routes_reset_to_shipped(key).await,
             ARTIFACT_TYPE_SEED_SET => self.artifact_type_reset_to_shipped(key).await,
+            UNIT_RULES_SEED_SET => self.unit_rules_reset_to_shipped(key).await,
             _ => Err(not_shipped()),
         }
     }

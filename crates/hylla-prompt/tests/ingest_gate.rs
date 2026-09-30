@@ -223,6 +223,7 @@ impl Fixture {
                     loader,
                     FsBlobStore::new(self.blob_root.clone()),
                 )
+                .with_language_servers(testing::serverless_languages())
                 .with_content_embedding(testing::content_embedding_runtime())
                 .with_embedding_units(units)
                 .with_language_containers(containers),

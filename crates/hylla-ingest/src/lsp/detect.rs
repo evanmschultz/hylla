@@ -220,6 +220,29 @@ impl LanguageServers {
             .unwrap_or(false)
     }
 
+    /// Whether `language` is declared at all, either way. A language outside
+    /// the declaration is one Hylla does not ingest.
+    pub fn is_declared(&self, language: &str) -> bool {
+        self.requirements
+            .contains_key(&language.to_ascii_lowercase())
+    }
+
+    /// Whether any language is declared. An empty declaration cannot say
+    /// which code is supported, so ingest refuses every code file under it.
+    pub fn declares_languages(&self) -> bool {
+        !self.requirements.is_empty()
+    }
+
+    /// The declared code languages — those whose code ingests only with a
+    /// server — in name order.
+    pub fn code_languages(&self) -> Vec<String> {
+        self.requirements
+            .iter()
+            .filter(|(_, requires)| **requires)
+            .map(|(language, _)| language.clone())
+            .collect()
+    }
+
     /// Whether `language`'s own declaration says its code ingests without a
     /// server — a language with nothing for a server to resolve across files.
     ///

@@ -191,6 +191,31 @@ pub fn shipped_embedding_units() -> EmbeddingUnits {
         .expect("the shipped seed declares each language once")
 }
 
+/// The shipped language set with every language declared as needing no
+/// server: what a test that ingests code on a host with no server installed
+/// needs, since an empty declaration refuses every code file.
+///
+/// # Panics
+/// On a malformed shipped seed, which its own crate's tests already refuse.
+#[must_use]
+pub fn serverless_languages() -> crate::LanguageServers {
+    crate::LanguageServers::default().with_language_requirements(serverless_requirements())
+}
+
+/// The requirements half of [`serverless_languages`], for a test that also
+/// declares its own server candidates.
+///
+/// # Panics
+/// On a malformed shipped seed, which its own crate's tests already refuse.
+#[must_use]
+pub fn serverless_requirements() -> Vec<(String, bool)> {
+    hylla_settings::shipped_language_requirements()
+        .expect("shipped seed parses")
+        .into_keys()
+        .map(|language| (language, false))
+        .collect()
+}
+
 /// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values that
 /// also EMBEDS: an ingest executes the embedder, so a runtime that only
 /// constructs is not a usable fixture.
@@ -310,6 +335,7 @@ mod tests {
 
         let artifact = ArtifactRef::new("example/testing-runtime", "main").expect("artifact");
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(serverless_languages())
             .with_content_embedding(content_embedding_runtime())
             .with_embedding_units(shipped_embedding_units())
             .ingest(

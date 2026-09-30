@@ -150,6 +150,11 @@ pub enum FeError {
     /// call's ignore list; zero nodes published.
     #[error(transparent)]
     Unparseable(hylla_ingest::Unparseable),
+    /// The walk found code in a language the settings do not declare. Caller's
+    /// to fix with the call's ignore list or a declaration; zero nodes
+    /// published.
+    #[error(transparent)]
+    UnsupportedLanguage(hylla_ingest::UnsupportedLanguage),
     /// The walk found kinds the declared type does not cover. Caller's to fix;
     /// zero nodes published.
     #[error(transparent)]

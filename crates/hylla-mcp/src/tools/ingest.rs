@@ -474,6 +474,12 @@ impl From<IngestToolError> for rmcp::ErrorData {
                         Some(typed_data("unparseable", refusal)),
                     );
                 }
+                IngestError::UnsupportedLanguage(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("unsupported_language", refusal)),
+                    );
+                }
                 IngestError::TypeDoesNotCover(refusal) => {
                     return rmcp::ErrorData::invalid_params(
                         message,
@@ -2201,14 +2207,6 @@ mod tests {
         assert_eq!(
             declared.root_markers("rust"),
             ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
-        );
-        assert_eq!(
-            declared.root_markers("c"),
-            [
-                "compile_commands.json".to_owned(),
-                "build/compile_commands.json".to_owned(),
-                "compile_flags.txt".to_owned(),
-            ]
         );
         assert_eq!(
             declared.root_markers("go"),

@@ -147,6 +147,7 @@ impl IntoResponse for FeError {
             | FeError::UnresolvableContentEmbedding(_)
             | FeError::LanguageServerMissing(_)
             | FeError::Unparseable(_)
+            | FeError::UnsupportedLanguage(_)
             | FeError::TypeDoesNotCover(_)
             | FeError::TypeSplitMismatch(_)
             | FeError::TextRoute(_)
@@ -197,6 +198,10 @@ impl FeError {
             }
             FeError::Unparseable(refusal) => {
                 body["unparseable"] = serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            FeError::UnsupportedLanguage(refusal) => {
+                body["unsupported_language"] =
+                    serde_json::to_value(refusal).expect("refusal serializes");
             }
             FeError::TypeDoesNotCover(refusal) => {
                 body["type_does_not_cover"] =
@@ -352,6 +357,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         }
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
         IngestError::Unparseable(refusal) => FeError::Unparseable(refusal),
+        IngestError::UnsupportedLanguage(refusal) => FeError::UnsupportedLanguage(refusal),
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
@@ -1820,7 +1826,7 @@ mod tests {
         LiveFeApi::new(storage)
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
             .with_language_server_source(Arc::new(FixedServers::new(
-                hylla_ingest::LanguageServers::default(),
+                hylla_ingest::testing::serverless_languages(),
             )))
             .with_prompt_profile_gate(any_declaration())
     }
@@ -3468,7 +3474,7 @@ mod tests {
             .await
             .expect("write the skip-list row");
         embedding_api(storage).with_language_server_source(Arc::new(SettingsSkipList {
-            fixed: FixedServers::new(hylla_ingest::LanguageServers::default()),
+            fixed: FixedServers::new(hylla_ingest::testing::serverless_languages()),
             settings,
         }))
     }
@@ -3575,13 +3581,16 @@ mod tests {
     }
 
     fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
-        Arc::new(FixedServers::new(hylla_ingest::LanguageServers::new([(
-            "rust".to_owned(),
-            vec![hylla_ingest::ServerCandidate {
-                install_hint: Some(INSTALL_HINT.to_owned()),
-                ..hylla_ingest::ServerCandidate::new(ABSENT_SERVER, vec![])
-            }],
-        )])))
+        Arc::new(FixedServers::new(
+            hylla_ingest::LanguageServers::new([(
+                "rust".to_owned(),
+                vec![hylla_ingest::ServerCandidate {
+                    install_hint: Some(INSTALL_HINT.to_owned()),
+                    ..hylla_ingest::ServerCandidate::new(ABSENT_SERVER, vec![])
+                }],
+            )])
+            .with_language_requirements(hylla_ingest::testing::serverless_requirements()),
+        ))
     }
 
     /// The desktop and devserver ingest refuses code whose declared server
@@ -3791,7 +3800,11 @@ mod tests {
     #[tokio::test]
     async fn ingest_start_surfaces_the_typed_missing_embedding_declaration() {
         let storage = store().await;
-        let api = LiveFeApi::new(storage.clone()).with_prompt_profile_gate(any_declaration());
+        let api = LiveFeApi::new(storage.clone())
+            .with_language_server_source(Arc::new(FixedServers::new(
+                hylla_ingest::testing::serverless_languages(),
+            )))
+            .with_prompt_profile_gate(any_declaration());
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(
@@ -4167,7 +4180,7 @@ mod tests {
         let api = LiveFeApi::new(Arc::clone(&storage))
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
             .with_language_server_source(Arc::new(
-                FixedServers::new(hylla_ingest::LanguageServers::default())
+                FixedServers::new(hylla_ingest::testing::serverless_languages())
                     .with_containers(declared),
             ))
             .with_prompt_profile_gate(any_declaration());
@@ -5086,6 +5099,7 @@ mod tests {
             storage.clone(),
             Some(hylla_ingest::testing::content_embedding_runtime()),
         )
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
         .ingest(&repo, artifact.clone(), snapshot)
         .await

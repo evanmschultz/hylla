@@ -1,7 +1,7 @@
 //! Integration test: the L2 LSP gate over `hylla_graph_edit` is REFUSING a
 //! Java write only because the registry declares no Java server, and `hylla
-//! lsp add` — the shipped operator door — is what LIFTS it. Java ships a seeded
-//! declaration, so the test REMOVES that row first to reach the undeclared half.
+//! lsp add` — the shipped operator door — is what LIFTS it. Java ships no
+//! declaration, so a fresh settings.db is the undeclared half.
 //!
 //! IT ALSO LOCKS THE BAR: the server it declares is `jdtls`, which need not be
 //! installed for this test to pass. The gate reads the registry ROW, never a
@@ -160,9 +160,6 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
     // File legs take root-relative paths and resolve them against the checkout
     // ingest records; this test runs no ingest, so it writes that one row.
     record_artifact_root(&tmp.path().join("state/settings.db"), artifact, &repo);
-    // Java ships a declaration, so the undeclared half of the gate only exists
-    // once that row is gone.
-    run_cli(&config, &["lsp", "remove", "java"]);
 
     let refused = graph_edit_create(&config, artifact, target_str, content);
     let tag = refused

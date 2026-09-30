@@ -18,8 +18,9 @@ use hylla_model::{ContainerScope, LanguageContainer, ReExportRule, UnitClass, Un
 use libsql::{Row, Value};
 
 use crate::lsp::LSP_SEED_SET;
+use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
-use crate::seed::{SeedRow, ShippedSeedReport, seed_set};
+use crate::seed::{SeedRow, ShippedSeedReport, seed_set, shipped_row_id};
 use crate::{SealDriverError, SettingsDb, SettingsError, util};
 
 /// The shipped defaults as data, grouped by class so a reviewer reads each
@@ -716,7 +717,101 @@ impl SettingsDb {
             edited_kept: kept.edited_kept,
         })
     }
+
+    /// Writes this release's whole declaration for `language` — its kind
+    /// rows, its requirement row and its call-hierarchy and re-export settings
+    /// — over what is stored, bringing back one the user removed. The seed
+    /// never rewrites a key it recorded, so this is the one way back.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped declaration names
+    /// `language`; seed, timestamp or driver failures.
+    pub async fn unit_rules_reset_to_shipped(&self, language: &str) -> Result<(), SettingsError> {
+        let key = language.to_ascii_lowercase();
+        let declared = seed_rules()?
+            .into_iter()
+            .find(|d| d.rules.language() == key)
+            .ok_or_else(|| SettingsError::NotShipped {
+                id: shipped_row_id(UNIT_RULES_SEED_SET, &key),
+            })?;
+        let rules = &declared.rules;
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        tx.execute(
+            "DELETE FROM unit_kind_rules WHERE language = ?1",
+            [Value::Text(key.clone())],
+        )
+        .await
+        .seal()?;
+        for (kind, class) in rules.iter() {
+            tx.execute(
+                "INSERT INTO unit_kind_rules (language, kind, class, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                vec![
+                    Value::Text(key.clone()),
+                    Value::Text(kind.to_string()),
+                    Value::Text(class.as_str().to_string()),
+                    Value::Text(now.clone()),
+                ],
+            )
+            .await
+            .seal()?;
+        }
+        tx.execute(
+            "INSERT INTO unit_language_rules
+                (language, requires_server, updated_at, container_kind, container_scope)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(language) DO UPDATE SET
+                requires_server = excluded.requires_server,
+                updated_at = excluded.updated_at,
+                container_kind = excluded.container_kind,
+                container_scope = excluded.container_scope",
+            vec![
+                Value::Text(key.clone()),
+                Value::Integer(i64::from(declared.requires_server)),
+                Value::Text(now.clone()),
+                container_value(declared.container.as_ref().map(|c| c.kind.as_str())),
+                container_value(declared.container.as_ref().map(|c| c.scope.as_str())),
+            ],
+        )
+        .await
+        .seal()?;
+        let mut settings = Vec::new();
+        let kinds: Vec<&str> = rules.call_hierarchy_kinds().collect();
+        if !kinds.is_empty() {
+            settings.push((call_hierarchy_key(&key), serde_json::to_string(&kinds)?));
+        }
+        if let Some(rule) = rules.re_exports() {
+            settings.push((re_exports_key(&key), serde_json::to_string(rule)?));
+        }
+        tx.execute(
+            "DELETE FROM settings WHERE key IN (?1, ?2)",
+            [
+                Value::Text(call_hierarchy_key(&key)),
+                Value::Text(re_exports_key(&key)),
+            ],
+        )
+        .await
+        .seal()?;
+        for (setting, value) in settings {
+            tx.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                [
+                    Value::Text(setting),
+                    Value::Text(value),
+                    Value::Text(now.clone()),
+                ],
+            )
+            .await
+            .seal()?;
+        }
+        commit_migration_tx(tx).await?;
+        Ok(())
+    }
 }
+
+/// The set a language's unit rules reset under, as `<set>/<language>`.
+pub const UNIT_RULES_SEED_SET: &str = "unit_language_rules";
 
 /// What [`SettingsDb::seed_default_ingest_declarations`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -752,51 +847,23 @@ mod tests {
 
     /// The languages whose cross-file edges only a language server can resolve,
     /// and so the only ones whose code ingests only with a runnable server.
-    const SERVER_LANGUAGES: [&str; 11] = [
-        "c",
-        "cpp",
-        "csharp",
-        "go",
-        "java",
-        "javascript",
-        "python",
-        "ruby",
-        "rust",
-        "tsx",
-        "typescript",
-    ];
+    const SERVER_LANGUAGES: [&str; 6] = ["go", "javascript", "python", "rust", "tsx", "typescript"];
 
     /// The languages whose units live INSIDE the file, so the file holds them
     /// and embeds only its summary. Every other language's file IS the unit.
-    const FILE_IS_CONTAINER: [&str; 11] = [
-        "c",
-        "cpp",
-        "csharp",
-        "go",
-        "java",
-        "javascript",
-        "python",
-        "ruby",
-        "rust",
-        "tsx",
-        "typescript",
-    ];
+    const FILE_IS_CONTAINER: [&str; 6] =
+        ["go", "javascript", "python", "rust", "tsx", "typescript"];
 
-    const SEEDED_LANGUAGES: [&str; 21] = [
+    const SEEDED_LANGUAGES: [&str; 16] = [
         "bash",
-        "c",
-        "cpp",
-        "csharp",
         "css",
         "go",
         "html",
-        "java",
         "javascript",
         "json",
         "makefile",
         "markdown",
         "python",
-        "ruby",
         "rust",
         "text",
         "toml",
@@ -805,6 +872,61 @@ mod tests {
         "xml",
         "yaml",
     ];
+
+    /// A language whose whole declaration the user removed comes back whole on
+    /// reset, and stays back across a re-seed; a language the release does not
+    /// ship cannot be reset into existence.
+    #[tokio::test]
+    async fn reset_brings_back_a_removed_language_whole() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        let shipped_rules = db.unit_rules("python").await.expect("load");
+        let shipped_re_exports = db.unit_re_exports("python").await.expect("re-exports");
+        let shipped_calls = db.unit_call_hierarchy("python").await.expect("calls");
+        for sql in [
+            "DELETE FROM unit_kind_rules",
+            "DELETE FROM unit_language_rules",
+            "DELETE FROM settings WHERE key LIKE 'unit_rules.%'",
+        ] {
+            db.conn().execute(sql, ()).await.expect("remove");
+        }
+        assert!(
+            db.unit_language_requirements()
+                .await
+                .expect("load")
+                .is_empty()
+        );
+
+        db.reset_to_shipped("unit_language_rules/python")
+            .await
+            .expect("python ships");
+        db.seed_default_unit_rules().await.expect("re-seed");
+        assert_eq!(
+            db.unit_language_requirements().await.expect("load"),
+            BTreeMap::from([("python".to_owned(), true)])
+        );
+        assert_eq!(db.unit_rules("python").await.expect("load"), shipped_rules);
+        assert_eq!(
+            db.unit_re_exports("python").await.expect("re-exports"),
+            shipped_re_exports
+        );
+        assert_eq!(
+            db.unit_call_hierarchy("python").await.expect("calls"),
+            shipped_calls
+        );
+        assert!(!shipped_calls.is_empty() && shipped_re_exports.is_some());
+
+        for retired in ["c", "java", "ruby"] {
+            let err = db
+                .reset_to_shipped(&format!("unit_language_rules/{retired}"))
+                .await
+                .expect_err("not shipped");
+            assert!(
+                matches!(err, SettingsError::NotShipped { .. }),
+                "{retired}: {err:?}"
+            );
+        }
+    }
 
     /// Every language whose units live inside the file ships both a unit and a
     /// graph-only declaration, so neither class is decided off the declaration.

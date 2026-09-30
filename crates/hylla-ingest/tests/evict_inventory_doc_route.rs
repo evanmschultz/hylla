@@ -242,6 +242,7 @@ async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_in
         Some(HeaderCheckedDocLoader),
         blob_store(&blob_dir),
     )
+    .with_language_servers(hylla_ingest::testing::serverless_languages())
     .with_content_embedding(hylla_ingest::testing::content_embedding_runtime())
     .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
     .ingest(

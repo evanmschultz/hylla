@@ -44,6 +44,7 @@ pub struct Node { pub kind: String, pub start_byte: usize, pub end_byte: usize,
 ```
 `Lang::for_path(path) -> Lang` is TOTAL (unknown => `Lang::Text` lossless fallback: whole file = `document` node, one `line` child per line). Also `Lang::from_name`, `Lang::name`, `Lang::ALL` (21 variants).
 Grammars (20): Go, TypeScript, TSX, JavaScript, Python, Rust, Java, C, C++, C#, Ruby, JSON, HTML, CSS, YAML, TOML(-ng), XML, Makefile, Bash, Markdown + `Text`.
+Parsing is not ingesting: Hylla's MVP code languages are Rust, TypeScript/TSX, JavaScript, Python and Go. C, C++, C#, Java and Ruby parse here but have no Hylla declaration, so their ingest refuses (SPEC INV-218).
 File convenience: `bage::inspect::open_file(path) -> OpenedFile { path, lang, tree }`.
 
 ## Declaration outline — `bage::inspect`
