@@ -3509,7 +3509,7 @@ mod tests {
             .settings
             .as_ref()
             .expect("settings wired")
-            .prompt_upsert(&group, &key.node_type, &key.action, &edited)
+            .prompt_upsert(&[], &group, &key.node_type, &key.action, &edited)
             .await
             .expect("replace the seeded body");
 

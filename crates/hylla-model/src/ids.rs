@@ -7,6 +7,7 @@
 //! producer (code builder, doc builder, GDD re-ingest) composes IDs the same
 //! way instead of hand-formatting strings.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -87,11 +88,136 @@ impl NodeIdBuilder {
     }
 }
 
+/// The escape character of a name segment, and the two sequences it starts.
+const ESCAPE: char = '%';
+const ESCAPED_ESCAPE: &str = "%25";
+const ESCAPED_SLASH: &str = "%2F";
+
+/// A declared NAME as one id segment: `/` becomes `%2F` and `%` becomes `%25`.
+///
+/// `/` is the segment separator, so a name holding one (`operator/`,
+/// `['a/b']`, `"pkg/sub"`) would otherwise split into segments that are not
+/// names, and a reader splitting on `/` would see a parent that does not
+/// exist. Percent-encoding is used because it is reversible
+/// ([`unescape_name_segment`]) and leaves every other character as written;
+/// the escape character is escaped too, or `a%2Fb` and `a/b` would collide.
+///
+/// Only a name goes through this. A file path is a chain of segments by
+/// design and enters an id verbatim.
+pub fn escape_name_segment(name: &str) -> Cow<'_, str> {
+    if !name.contains(['/', ESCAPE]) {
+        return Cow::Borrowed(name);
+    }
+    let mut out = String::with_capacity(name.len() + 4);
+    for c in name.chars() {
+        match c {
+            '/' => out.push_str(ESCAPED_SLASH),
+            ESCAPE => out.push_str(ESCAPED_ESCAPE),
+            other => out.push(other),
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// The name [`escape_name_segment`] wrote as `segment`, or `None` when
+/// `segment` is not something it can write: a raw `/`, or a `%` that does not
+/// start `%2F` or `%25`.
+pub fn unescape_name_segment(segment: &str) -> Option<String> {
+    let mut out = String::with_capacity(segment.len());
+    let mut rest = segment;
+    while let Some(at) = rest.find(['/', ESCAPE]) {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        if let Some(after) = tail.strip_prefix(ESCAPED_SLASH) {
+            out.push('/');
+            rest = after;
+        } else {
+            rest = tail.strip_prefix(ESCAPED_ESCAPE)?;
+            out.push(ESCAPE);
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// Names measured from real C++, TypeScript and Rust ingests, plus the
+    /// escape's own edge cases.
+    const NAMES: &[&str] = &[
+        "foo",
+        "operator/",
+        "operator/=",
+        "Frac::operator/",
+        "operator%",
+        "Box<4 / 2>",
+        "'/'",
+        "'//'",
+        "['a/b']",
+        "\"pkg/sub\"",
+        "a%2Fb",
+        "%",
+        "%%2F/",
+        "/",
+        "",
+    ];
+
+    #[test]
+    fn an_escaped_name_holds_no_separator_and_round_trips() {
+        for name in NAMES {
+            let segment = escape_name_segment(name);
+            assert!(!segment.contains('/'), "{name:?} -> {segment:?}");
+            assert_eq!(
+                unescape_name_segment(&segment).as_deref(),
+                Some(*name),
+                "{name:?} -> {segment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn distinct_names_never_share_a_segment() {
+        let segments: std::collections::HashSet<_> =
+            NAMES.iter().map(|n| escape_name_segment(n)).collect();
+        assert_eq!(segments.len(), NAMES.len());
+    }
+
+    #[test]
+    fn a_plain_name_is_its_own_segment() {
+        assert!(matches!(
+            escape_name_segment("parse_file"),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(escape_name_segment("operator/"), "operator%2F");
+        assert_eq!(escape_name_segment("a%2Fb"), "a%252Fb");
+    }
+
+    #[test]
+    fn a_name_segment_under_a_file_path_is_one_segment_of_the_id() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let id = NodeIdBuilder::new(&artifact)
+            .segment("src/frac.cpp")
+            .segment(escape_name_segment("Frac"))
+            .segment(escape_name_segment("operator/"))
+            .build();
+        assert_eq!(
+            id.as_str(),
+            "github.com/me/foo@main/src/frac.cpp/Frac/operator%2F"
+        );
+        let last = id.as_str().rsplit('/').next().unwrap();
+        assert_eq!(unescape_name_segment(last).as_deref(), Some("operator/"));
+    }
+
+    #[test]
+    fn a_segment_the_escape_cannot_write_is_refused() {
+        for segment in ["a/b", "%", "%2f", "%2", "a%41"] {
+            assert_eq!(unescape_name_segment(segment), None, "{segment:?}");
+        }
+    }
 
     #[test]
     fn builds_the_spec_example_id() {

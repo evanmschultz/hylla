@@ -10,7 +10,8 @@ import {
 
 /**
  * Automated accessibility floor (RULE ZERO §2), run against the LIVE devserver
- * on both real windows — the main window at `/` and `/graph.html`.
+ * on the app window at `/` and on the standalone graph route `/graph.html`,
+ * which only the dev server serves.
  *
  * EVERY TEST HERE STATES ITS SCOPE, and the scope is the claim. Two kinds are
  * used, and the difference matters: a REGION scope (the welcome pane) narrows
@@ -494,7 +495,15 @@ test.describe("accessibility floor", () => {
         waitUntil: "load",
       });
       await page.waitForLoadState("networkidle");
-      await page.getByRole("button", { name: "Command palette" }).click();
+      // A narrow window keeps the palette one menu away, under More.
+      const palette = page.getByRole("button", { name: "Command palette" });
+      const more = page.getByRole("button", { name: "More", exact: true });
+      await expect(palette.or(more).first()).toBeVisible();
+      if (await palette.isVisible()) await palette.click();
+      else {
+        await more.click();
+        await page.getByRole("menuitem", { name: /Command palette/ }).click();
+      }
       await page.getByPlaceholder("Type a command").fill(feature.command);
       await page
         .getByRole("option", { name: feature.command, exact: true })

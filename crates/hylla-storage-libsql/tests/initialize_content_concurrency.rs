@@ -75,6 +75,20 @@ fn create_missing(id: &NodeId) -> CasExpectation {
     }
 }
 
+/// Opens the nodes a create links to: a link to a node with no open row is
+/// refused before anything lands.
+async fn seed_targets(storage: &LibsqlStorage, segments: &[&str]) {
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: segments.iter().map(|s| concept(s, "target")).collect(),
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed link targets");
+}
+
 async fn raw_count(path: &std::path::Path, sql: &str, id: &NodeId) -> i64 {
     let db = libsql::Builder::new_local(path)
         .build()
@@ -422,6 +436,7 @@ async fn initialize_content_creates_the_node_with_its_outgoing_edges_in_one_writ
     let id = concept_id("created-with-links");
     let first = concept_id("link-target-one");
     let second = concept_id("link-target-two");
+    seed_targets(&storage, &["link-target-one", "link-target-two"]).await;
     let cs = ChangeSet {
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
@@ -464,6 +479,7 @@ async fn initialize_content_with_edges_that_fails_mid_write_lands_neither() {
 
     let id = concept_id("doomed-with-links");
     let healthy = concept_id("healthy-target");
+    seed_targets(&storage, &["healthy-target", "poison-target"]).await;
     let cs = ChangeSet {
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
@@ -654,4 +670,214 @@ async fn initialize_content_refuses_an_edge_whose_source_is_not_the_new_node() {
     );
     assert_eq!(node_rows(&path, &id).await, 0);
     assert_eq!(edge_rows_from(&path, &other).await, 0);
+}
+
+/// A forward write, plain or guarded, lands only strictly above everything its
+/// scope recorded — a close with no successor included — and a stale one is
+/// refused by the write transaction itself, naming the row, with nothing
+/// written.
+#[tokio::test]
+async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("forward-landing.db");
+    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    storage.ensure_schema().await.expect("ensure schema");
+    let at = |band: i64| Snapshot::committed(band).expect("band");
+    let placed = |segment: &str, band: i64| Node {
+        version: SnapshotWindow::open(at(band)),
+        ..concept(segment, "grounded content")
+    };
+
+    // The mark is a CLOSE at band 3, which no open row shows.
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![Node {
+                version: SnapshotWindow::open(at(1)).close(at(3)).expect("close"),
+                ..concept("earlier", "closed history")
+            }],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed a closed row");
+
+    let stale = |err: &LibsqlError, id: &NodeId| {
+        matches!(
+            err,
+            LibsqlError::CasDrift {
+                id: named,
+                cause: hylla_storage::CasDriftCause::StaleSnapshot,
+                ..
+            } if named == id
+        )
+    };
+    for band in [2, 3] {
+        let plain = storage
+            .apply_forward(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![placed("late", band)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect_err("a plain write at or below the mark");
+        assert!(stale(&plain, &concept_id("late")), "band {band}: {plain:?}");
+
+        let mut guarded_expect = create_missing(&concept_id("guarded"));
+        guarded_expect.expected_version_start = at(band);
+        let guarded = storage
+            .apply_cas_forward(
+                ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![placed("guarded", band)],
+                    edges: Vec::new(),
+                },
+                guarded_expect,
+            )
+            .await
+            .expect_err("a guarded write at or below the mark");
+        assert!(
+            stale(&guarded, &concept_id("guarded")),
+            "band {band}: {guarded:?}"
+        );
+    }
+    assert_eq!(node_rows(&path, &concept_id("late")).await, 0);
+    assert_eq!(node_rows(&path, &concept_id("guarded")).await, 0);
+
+    storage
+        .apply_forward(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![placed("late", 4)],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("a plain write above the mark lands");
+    let mut guarded_expect = create_missing(&concept_id("guarded"));
+    guarded_expect.expected_version_start = at(5);
+    storage
+        .apply_cas_forward(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![placed("guarded", 5)],
+                edges: Vec::new(),
+            },
+            guarded_expect,
+        )
+        .await
+        .expect("a guarded write above the new mark lands");
+    assert_eq!(node_rows(&path, &concept_id("late")).await, 1);
+    assert_eq!(node_rows(&path, &concept_id("guarded")).await, 1);
+}
+
+/// A write pinned to an artifact's mutation epoch lands only while no other
+/// write has touched the artifact since the pin was read — including a
+/// same-snapshot rewrite, which moves no high-water mark and so passes the
+/// landing rule alone. A corpus batch keeps no epoch, so a pin there refuses.
+#[tokio::test]
+async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artifact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("epoch-pin.db");
+    let pinned = LibsqlStorage::open_local(&path)
+        .await
+        .expect("pinned handle");
+    pinned.ensure_schema().await.expect("ensure schema");
+    let rival = LibsqlStorage::open_local(&path)
+        .await
+        .expect("rival handle");
+    let artifact =
+        hylla_model::ArtifactRef::new("github.com/hylla-io/epoch-pin", "shadow/p").expect("ref");
+    let scope = Scope::Artifact(artifact.clone());
+    let at = |band: i64| Snapshot::committed(band).expect("band");
+    let row = |segment: &str, content: &str, window: SnapshotWindow| Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(&artifact).segment(segment).build(),
+            scope: scope.clone(),
+            content: Some(content.to_string()),
+            ..concept(segment, content).core
+        },
+        version: window,
+        enrichment: None,
+    };
+    let batch = |nodes: Vec<Node>| ChangeSet {
+        scope: scope.clone(),
+        evict_file_paths: Vec::new(),
+        nodes,
+        edges: Vec::new(),
+    };
+    let open = row("n", "as read", SnapshotWindow::open(at(1)));
+    pinned.apply(batch(vec![open.clone()])).await.expect("seed");
+    let close = |read: &Node| {
+        batch(vec![Node {
+            version: read.version.close(at(2)).expect("close"),
+            ..read.clone()
+        }])
+    };
+
+    let epoch = pinned
+        .artifact_mutation_epoch(&artifact)
+        .await
+        .expect("epoch");
+    // Same snapshot, new content: the mark stays at c1.
+    rival
+        .apply(batch(vec![row(
+            "n",
+            "rewritten",
+            SnapshotWindow::open(at(1)),
+        )]))
+        .await
+        .expect("rival rewrite");
+    let err = pinned
+        .apply_forward_at_epoch(close(&open), epoch)
+        .await
+        .expect_err("the artifact changed since the pin");
+    assert!(
+        matches!(
+            &err,
+            LibsqlError::MutationEpochDrift { scope: s, expected, actual: Some(actual) }
+                if *s == scope && *expected == epoch && *actual == epoch + 1
+        ),
+        "{err:?}"
+    );
+    let held = pinned.get_node(&scope, &open.core.id).await.expect("open");
+    assert_eq!(held.version.version_end, None, "nothing closed");
+    assert_eq!(held.core.content.as_deref(), Some("rewritten"));
+
+    let epoch = pinned
+        .artifact_mutation_epoch(&artifact)
+        .await
+        .expect("epoch");
+    pinned
+        .apply_forward_at_epoch(close(&held), epoch)
+        .await
+        .expect("an unchanged artifact takes the pinned write");
+    assert!(pinned.get_node(&scope, &open.core.id).await.is_err());
+
+    let corpus = pinned
+        .apply_forward_at_epoch(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept("pinned-corpus", "c")],
+                edges: Vec::new(),
+            },
+            0,
+        )
+        .await
+        .expect_err("a corpus batch keeps no epoch");
+    assert!(
+        matches!(
+            corpus,
+            LibsqlError::MutationEpochDrift {
+                scope: Scope::Corpus,
+                actual: None,
+                ..
+            }
+        ),
+        "{corpus:?}"
+    );
+    assert_eq!(node_rows(&path, &concept_id("pinned-corpus")).await, 0);
 }

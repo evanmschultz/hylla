@@ -109,6 +109,8 @@ hylla-runtime = { path = "../../crates/hylla-runtime" }
 # DEV-only: pulls fe-api's `test-doubles` re-export so the test helper can
 # attach a real in-process embedding runtime. Not in the shipped dep graph.
 hylla-fe-api = { path = "../../crates/hylla-fe-api", features = ["test-doubles"] }
+# The real-app board proof seeds a card in the app's own work.db before launch.
+hylla-work = { path = "../../crates/hylla-work" }
 proptest = "=1.11.0"
 tempfile = "=3.27.0"
 tokio-tungstenite = "=0.29.0"

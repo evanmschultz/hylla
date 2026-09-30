@@ -9,6 +9,7 @@ export {
   resolveSidebarLayout,
   SIDEBAR_GROUP_LABEL,
 } from "./layout";
+export { PhoneDrawer } from "./PhoneDrawer";
 export { PhoneDrawerSection } from "./PhoneDrawerSection";
 export {
   FEATURE_LAUNCH,

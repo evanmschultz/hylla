@@ -7,7 +7,9 @@ same prefixes with bodies that are fake on purpose (repeated, x-filled, FAKE).
 
 import importlib.util
 import json
+import os
 import random
+import shlex
 import string
 import subprocess
 import sys
@@ -806,9 +808,9 @@ EVERYDAY = [
 # Command lines nested deeper than the guard reads are denied, never skipped.
 TOO_DEEP = "echo " + "$(" * 12 + "gh auth token" + ")" * 12
 # Size is never a reason to deny: big heredocs and PR bodies are ordinary work.
+# Each timing case runs at its size and at a quarter of it.
 ADVERSARIAL_SIZE = 200_000
 ORDINARY_SIZE = 2_000_000
-ORDINARY_LIMIT = 1.0
 
 
 def adversarial(size: int) -> dict[str, str]:
@@ -917,8 +919,22 @@ def rules(command: str) -> set[str]:
     return {f.rule for f in g.literal_secrets(command) + g.printers(command)}
 
 
-# Quadratic scans took seconds at 20 KB; linear ones take a fraction of this at 200 KB.
-TIME_LIMIT = 0.5
+def ordinary(size: int) -> str:
+    body = "## Summary\n- the token refresh path now reads key: value pairs = fine\n"
+    return "gh pr create --title t --body \"$(cat <<'EOF'\n" + body * (size // len(body)) + "EOF\n)\""
+
+
+# Scan time is judged by its SHAPE, not by seconds, because runners differ in speed:
+# a linear scan takes about 4x as long at 4x the size, a quadratic one about 16x.
+# The bound sits between them. Measured locally, every case grew 3.8x-5.7x.
+GROWTH_BOUND = 8.0
+GROWTH_FACTOR = 4
+REPEATS = 3
+# Absolute ceilings exist only so a hang still fails: about ten times the slowest
+# case on the slowest runner seen (0.55 s adversarial, 1.05 s ordinary).
+ADVERSARIAL_CEILING = 5.0
+ORDINARY_CEILING = 10.0
+ORDINARY_LABEL = "ordinary heredoc"
 
 
 def timed(command: str) -> float:
@@ -929,7 +945,66 @@ def timed(command: str) -> float:
     return time.process_time() - start
 
 
+def speed_failure(label: str, measured: str, limit: str) -> str:
+    load = ", ".join(f"{x:.1f}" for x in os.getloadavg())
+    return (
+        f"{label}: SYSTEM/SPEED LIMIT, not a correctness failure: {measured}, limit {limit}; "
+        f"load average {load}. Re-run this case alone when load is low: "
+        f"python3 -B .claude/hooks/secret_guard_test.py --timing {shlex.quote(label)}"
+    )
+
+
+def check_speed(label: str, small: str, large: str, ceiling: float) -> tuple[list[str], str]:
+    # Interleaved, so a load change mid-case moves both sizes alike; best of each,
+    # because noise only ever adds time.
+    t_small, t_large = [], []
+    for _ in range(REPEATS):
+        t_small.append(timed(small))
+        t_large.append(timed(large))
+    a, b = min(t_small), min(t_large)
+    ratio = b / max(a, 1e-9)
+    out = []
+    if ratio > GROWTH_BOUND:
+        out.append(
+            speed_failure(
+                label,
+                f"time grew {ratio:.1f}x from {len(small)} to {len(large)} chars ({a:.3f}s to {b:.3f}s); "
+                "near 16x means a scan went quadratic",
+                f"{GROWTH_BOUND}x",
+            )
+        )
+    if b > ceiling:
+        out.append(speed_failure(label, f"{b:.2f}s at {len(large)} chars", f"{ceiling}s"))
+    return out, f"{label}: {a:.3f}s at {len(small)} chars, {b:.3f}s at {len(large)} chars, {ratio:.2f}x"
+
+
+def timing_cases() -> dict[str, tuple[str, str, float]]:
+    """Every timing case by label: (input at a quarter size, input at full size, ceiling)."""
+    small, large = adversarial(ADVERSARIAL_SIZE // GROWTH_FACTOR), adversarial(ADVERSARIAL_SIZE)
+    cases = {label: (small[label], large[label], ADVERSARIAL_CEILING) for label in large}
+    cases[ORDINARY_LABEL] = (ordinary(ORDINARY_SIZE // GROWTH_FACTOR), ordinary(ORDINARY_SIZE), ORDINARY_CEILING)
+    return cases
+
+
+def run_timing(label: str) -> int:
+    cases = timing_cases()
+    if label not in cases:
+        print(f"no timing case {label!r}; the cases are: {', '.join(map(repr, cases))}")
+        return 2
+    failures, measured = check_speed(label, *cases[label])
+    for line in failures:
+        print(line)
+    print(measured)
+    print(f"secret_guard timing {label!r}: {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--timing"] and len(sys.argv) == 3:
+        return run_timing(sys.argv[2])
+    if sys.argv[1:]:
+        print("usage: secret_guard_test.py [--timing LABEL]")
+        return 2
     failures = []
     # Positive control first: if the instrument cannot fire, every allow below is vacuous.
     if run_hook(SECRET_DENIED[0][1]) is None:
@@ -970,15 +1045,11 @@ def main() -> int:
         failures.append(f"command lines nested past the depth limit must deny, got {why[:80]!r}")
 
     # Every scan is linear, so size never matters and nothing is capped.
-    for label, command in adversarial(ADVERSARIAL_SIZE).items():
-        took = min(timed(command) for _ in range(2))
-        if took > TIME_LIMIT:
-            failures.append(f"{label}: {took:.2f}s at {len(command)} chars, over {TIME_LIMIT}s")
-    body = "## Summary\n- the token refresh path now reads key: value pairs = fine\n"
-    big = "gh pr create --title t --body \"$(cat <<'EOF'\n" + body * (ORDINARY_SIZE // len(body)) + "EOF\n)\""
-    took = timed(big)
-    if took > ORDINARY_LIMIT or g.reason(big) is not None:
-        failures.append(f"a {len(big)}-char ordinary heredoc took {took:.2f}s or was denied")
+    for label, case in timing_cases().items():
+        failures.extend(check_speed(label, *case)[0])
+    big = ordinary(ORDINARY_SIZE)
+    if g.reason(big) is not None:
+        failures.append(f"a {len(big)}-char ordinary heredoc was denied")
     big_key = big.replace("## Summary", f"API_KEY={GENERIC}", 1)
     if "secret-assignment" not in (g.reason(big_key) or ""):
         failures.append("a key inside a 2 MB heredoc must still be found")

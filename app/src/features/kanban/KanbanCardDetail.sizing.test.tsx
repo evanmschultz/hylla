@@ -32,6 +32,7 @@ function longCard(): KanbanFreeCard {
     column: "waiting_on_human",
     branch: null,
     body: "",
+    version: "v-long",
     comments: [],
     questions: [
       {
@@ -54,6 +55,7 @@ function renderPanel() {
       client={{} as HyllaClient}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
+      onDeleted={vi.fn()}
     />,
   );
 }

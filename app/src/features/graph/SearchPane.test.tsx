@@ -10,7 +10,11 @@
  * and on the RENDERED TEXT, because that is what the person typing sees.
  */
 
-import { type HyllaClient, HyllaClientError } from "@/lib/hylla";
+import {
+  type HyllaClient,
+  HyllaClientError,
+  type SearchHit,
+} from "@/lib/hylla";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +28,10 @@ import { SEARCH_DEBOUNCE_MS } from "./useSearch";
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-const failure = vi.hoisted(() => ({ err: null as unknown }));
+const failure = vi.hoisted(() => ({
+  err: null as unknown,
+  hits: [] as SearchHit[],
+}));
 
 vi.mock("@/lib/hylla", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/hylla")>();
@@ -33,7 +40,8 @@ vi.mock("@/lib/hylla", async (importOriginal) => {
     createHyllaClient: (): HyllaClient =>
       ({
         search: vi.fn(async () => {
-          throw failure.err;
+          if (failure.err !== null) throw failure.err;
+          return { items: failure.hits, next_cursor: null, truncated: false };
         }),
       }) as unknown as HyllaClient,
   };
@@ -84,5 +92,52 @@ describe("SearchPane failure copy", () => {
 
     expect(alert.textContent).toContain("Can't reach Hylla");
     expect(alert.textContent).toContain("Check it is running");
+  });
+});
+
+describe("SearchPane hit location", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    failure.hits = [];
+  });
+
+  it("shows a parent whose name holds '/' whole, and never splits a hit's own name", async () => {
+    vi.useFakeTimers();
+    failure.err = null;
+    const hit = (id: string, name: string): SearchHit => ({
+      id,
+      name,
+      kind: "code.function_definition",
+      language: null,
+      score: 1,
+    });
+    failure.hits = [
+      hit('local/m@main/ambient.d.ts/anonymous/"pkg%2Fsub"/helper', "helper"),
+      hit("local/m@main/frac.cpp/num/Frac/operator%2F", "operator/"),
+    ];
+
+    render(<SearchPane focusNode={() => true} />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search query"), {
+        target: { value: "helper" },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+
+    const wheres = screen.getAllByTestId("search-hit-where");
+    const parts = wheres.map((w) =>
+      Array.from(w.children).map((c) => c.textContent),
+    );
+    expect(parts).toEqual([
+      ["ambient.d.ts/anonymous/", '"pkg/sub"'],
+      ["frac.cpp/num/", "Frac"],
+    ]);
+    const rows = screen.getAllByTestId("search-hit");
+    expect(rows[1].getAttribute("aria-label")).toBe(
+      "operator/, code.function_definition, in frac.cpp/num/Frac",
+    );
   });
 });

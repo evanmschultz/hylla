@@ -151,7 +151,13 @@ impl Fixture {
         self.settings.group_create(&name).await.expect("create");
         for key in keys {
             self.settings
-                .prompt_upsert(&name, key, SUMMARIZE_ACTION, &format!("summarize {key}"))
+                .prompt_upsert(
+                    &[],
+                    &name,
+                    key,
+                    SUMMARIZE_ACTION,
+                    &format!("summarize {key}"),
+                )
                 .await
                 .expect("seed body");
         }

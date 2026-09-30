@@ -132,9 +132,21 @@
             "override": "Archives a board card: hidden from the board, never deleted."
           }
         },
+        "hylla_card_attach": {
+          "presence": "keep",
+          "description": {
+            "override": "Attaches files on this machine to a board card or to something on it: recorded by path, size and hash, never copied."
+          }
+        },
         "hylla_card_comment": {
           "presence": "drop",
           "description": "passthrough"
+        },
+        "hylla_card_delete": {
+          "presence": "keep",
+          "description": {
+            "override": "Deletes a board card with its thread: gone from every board read, history kept at earlier snapshots."
+          }
         },
         "hylla_card_get": {
           "presence": "drop",

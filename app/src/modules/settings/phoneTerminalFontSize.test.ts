@@ -50,6 +50,16 @@ describe("the phone's terminal size is its own", () => {
     expect(written.keys).toEqual([["terminalFontSize", 20]]);
   });
 
+  it("starts the phone no smaller than the desktop, and at a size it offers", async () => {
+    const store = await import("./store");
+    expect(store.PHONE_TERMINAL_FONT_SIZE_DEFAULT).toBeGreaterThanOrEqual(
+      store.TERMINAL_FONT_SIZE_DEFAULT,
+    );
+    expect(store.TERMINAL_FONT_SIZES).toContain(
+      store.PHONE_TERMINAL_FONT_SIZE_DEFAULT,
+    );
+  });
+
   it("offers 11 px, as the editor does", async () => {
     const store = await import("./store");
     expect(store.TERMINAL_FONT_SIZES).toContain(11);

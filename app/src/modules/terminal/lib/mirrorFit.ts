@@ -1,7 +1,6 @@
 import {
   type CellRatio,
   FIT_MIN_FONT,
-  followsCursor,
   gridFontSize,
   gridPans,
   MAX_FONT,
@@ -96,6 +95,8 @@ export function useMirrorFit(
     let subs: { dispose(): void }[] = [];
     let lastHeight = 0;
     let following = true;
+    // Where the view actually landed the last time it was pinned, clamped or not.
+    let pinnedAt: number | null = null;
     // The box and font the screen was last measured for. The cell a renderer
     // measures moves with the font drawn at, because it rounds to device
     // pixels, and the font drawn at moves with the grid the screen asked for:
@@ -193,10 +194,18 @@ export function useMirrorFit(
       );
       const resized = lastHeight !== height;
       lastHeight = height;
-      if (pinsToCursor(resized, following, view.scrollTop, top, rowHeight)) {
+      following = pinsToCursor(
+        resized,
+        following,
+        view.scrollTop,
+        top,
+        rowHeight,
+        pinnedAt,
+      );
+      if (following) {
         view.scrollTop = top;
+        pinnedAt = view.scrollTop;
       }
-      following = followsCursor(view.scrollTop, top, rowHeight);
       if (gridPans(width, term.cols, ratio.advance, size)) {
         view.scrollLeft = panScrollLeft(
           term.buffer.active.cursorX,

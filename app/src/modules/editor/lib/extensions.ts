@@ -41,7 +41,7 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
     },
     ".cm-scroller": {
       fontFamily: detectMonoFontFamily(),
-      fontSize: "calc(var(--editor-font-size, 13px) * var(--app-zoom, 1))",
+      fontSize: "var(--editor-font-size, 13px)",
       lineHeight: "1.55",
       backgroundColor: "transparent !important",
     },

@@ -52,7 +52,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeFamily,
-    EdgeQuery, ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    EdgeQuery, ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
@@ -364,6 +364,18 @@ pub enum LibsqlError {
         expected: u64,
         /// Epoch observed inside the candidate transaction.
         actual: u64,
+    },
+
+    /// Backs [`hylla_storage::StorageError::MutationEpochDrift`].
+    #[error("write pinned to mutation epoch {expected} of {scope:?} found epoch {actual:?}")]
+    MutationEpochDrift {
+        /// The batch scope.
+        scope: Scope,
+        /// The epoch the caller pinned.
+        expected: u64,
+        /// The epoch the write transaction read; `None` where the scope keeps
+        /// none.
+        actual: Option<u64>,
     },
 
     /// Candidate application found committed state newer than its published head.
@@ -1023,6 +1035,15 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
+            LibsqlError::MutationEpochDrift {
+                scope,
+                expected,
+                actual,
+            } => hylla_storage::StorageError::MutationEpochDrift {
+                scope,
+                expected,
+                actual,
+            },
             LibsqlError::IngestUnpublishedStateDrift {
                 artifact,
                 expected_head,
@@ -1538,6 +1559,32 @@ impl Storage for LibsqlStorage {
             .map_err(StorageError::from)
     }
 
+    async fn apply_cas_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_cas_forward(self, cs, expect)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_forward(self, cs)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_forward_at_epoch(
+        &self,
+        cs: ChangeSet,
+        expected_mutation_epoch: u64,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_forward_at_epoch(self, cs, expected_mutation_epoch)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn apply_enrichment_submit(
         &self,
         changes: ChangeSet,
@@ -1675,6 +1722,12 @@ impl Storage for LibsqlStorage {
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
         LibsqlStorage::graph_head(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
+        LibsqlStorage::high_water(self, scope)
             .await
             .map_err(StorageError::from)
     }

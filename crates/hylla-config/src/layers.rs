@@ -20,6 +20,21 @@ use crate::provenance::Provenance;
 /// some other process/tool, not to a Hylla-required key going missing).
 pub const ENV_PREFIX: &str = "HYLLA_";
 
+/// The names of every [`ENV_PREFIX`] variable in the process environment,
+/// sorted, for a caller that must refuse to run while any is set.
+///
+/// Values are never read: one may be a secret, and one that is not unicode
+/// must not abort the refusal. A name that is not unicode is named lossily
+/// rather than skipped, so it is still refused.
+pub fn hylla_env_names() -> Vec<String> {
+    let mut names: Vec<String> = env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(ENV_PREFIX))
+        .collect();
+    names.sort();
+    names
+}
+
 /// A single flattened key -> value entry, tagged with the provenance of
 /// the exact leaf that produced it (not just the layer as a whole — an
 /// env layer's entries each carry the specific var name responsible).
@@ -473,5 +488,35 @@ mod tests {
                 .entries
                 .contains_key("test_from_env_unrelated_not_hylla")
         );
+    }
+
+    /// Reads the real process environment: a prefixed name appears exactly
+    /// while it is set, an unprefixed one never does, and the result is sorted
+    /// so a refusal names variables in a stable order.
+    #[test]
+    fn hylla_env_names_lists_only_set_prefixed_names_sorted() {
+        let _guard = crate::lock_env();
+        let first = "HYLLA_TEST_ENV_NAMES__A";
+        let second = "HYLLA_TEST_ENV_NAMES__B";
+        let unprefixed = "TEST_ENV_NAMES_NOT_HYLLA";
+        let _second = crate::RestoreVar::set(second, "value-never-read");
+        let first_var = crate::RestoreVar::unset(first);
+        let _other = crate::RestoreVar::set(unprefixed, "ignored");
+
+        let names = hylla_env_names();
+        assert!(names.iter().any(|n| n == second), "{names:?}");
+        assert!(!names.iter().any(|n| n == first), "{names:?}");
+        assert!(!names.iter().any(|n| n == unprefixed), "{names:?}");
+        assert!(names.iter().all(|n| n.starts_with(ENV_PREFIX)), "{names:?}");
+
+        first_var.overwrite("");
+        let names = hylla_env_names();
+        let a = names
+            .iter()
+            .position(|n| n == first)
+            .expect("set, even empty");
+        let b = names.iter().position(|n| n == second).expect("still set");
+        assert!(a < b, "{names:?}");
+        assert!(names.is_sorted(), "{names:?}");
     }
 }

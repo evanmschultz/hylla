@@ -12,15 +12,16 @@
 //! user-visible group name is one stored key whichever surface minted it
 //! (DL-297 obligation 2).
 
-use libsql::{Row, TransactionBehavior, Value};
+use libsql::{Row, Transaction, TransactionBehavior, Value};
 use time::OffsetDateTime;
 
 use crate::prompt_profile::{body_clashes, commit};
+use crate::prompt_seed::{component_present, shipped_layer_on};
 use crate::retry::{
     begin_with_lock_retry, count_returned_with_lock_retry, query_cursor_with_lock_retry,
 };
 use crate::util::{self, Listing, PREALLOC_CAP};
-use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
+use crate::{ComponentSeed, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 /// One `prompt_templates` row, keyed by the
 /// `(prompt_group, node_type, action)` triple.
@@ -99,16 +100,23 @@ impl SettingsDb {
     /// `(node_type, action)` would need a matching uniqueness constraint, which
     /// is exactly the constraint the group axis forbids.
     ///
-    /// The clash check and the write share one `IMMEDIATE` transaction, so a
-    /// profile or body a rival writes in between cannot slip past the check.
+    /// `shipped` is the shipped prompt definitions standing beneath the rows:
+    /// a shipped component counts as existing and a shipped body as held,
+    /// exactly as ingest resolves them.
+    ///
+    /// The checks and the write share one `IMMEDIATE` transaction, so a
+    /// component, profile or body a rival writes in between cannot slip past.
     ///
     /// # Errors
     /// [`SettingsError::BlankPromptTemplate`] for a body that instructs nothing;
-    /// [`SettingsError::PromptBodyOverlap`] when a stored profile naming `group`
-    /// would then hold two bodies for `(node_type, action)`; timestamp
+    /// [`SettingsError::UnknownPromptGroup`] when `group` is not a component;
+    /// [`SettingsError::PromptBodyOverlap`] when a NEW body — one `group` holds
+    /// neither as a row nor as a standing shipped body — would give a stored
+    /// profile naming `group` two bodies for `(node_type, action)`; timestamp
     /// formatting or driver failures.
     pub async fn prompt_upsert(
         &self,
+        shipped: &[ComponentSeed],
         group: &ProfileName,
         node_type: &str,
         action: &str,
@@ -120,7 +128,24 @@ impl SettingsDb {
             std::future::ready(())
         })
         .await?;
-        let clashes = body_clashes(&tx, group, node_type, action).await?;
+        let layer = shipped_layer_on(&tx, shipped).await?;
+        if !component_present(&tx, &layer, group).await? {
+            return Err(SettingsError::UnknownPromptGroup {
+                prompt_group: group.clone(),
+            });
+        }
+        // Rewriting a body the component already holds gives no profile a new
+        // holder, so only a NEW body is judged. Judging an edit too would lock
+        // a user out of their own body whenever a release's shipped body
+        // brought in a clash they cannot delete. A standing shipped body is
+        // held exactly as a row is: ingest serves it at this coordinate.
+        let held = layer.body(group, node_type, action).is_some()
+            || body_present(&tx, group, node_type, action).await?;
+        let clashes = if held {
+            Vec::new()
+        } else {
+            body_clashes(&tx, &layer, group, node_type, action).await?
+        };
         if !clashes.is_empty() {
             return Err(SettingsError::PromptBodyOverlap {
                 prompt_group: group.as_str().to_owned(),
@@ -321,6 +346,30 @@ fn row_to_prompt(row: &Row) -> Result<PromptTemplate, SettingsError> {
     })
 }
 
+/// Whether `group` already holds a stored body at `(node_type, action)`, read
+/// in the caller's transaction.
+async fn body_present(
+    tx: &Transaction,
+    group: &ProfileName,
+    node_type: &str,
+    action: &str,
+) -> Result<bool, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT 1 FROM prompt_templates
+             WHERE prompt_group = ?1 AND node_type = ?2 AND action = ?3",
+            [
+                Value::Text(group.as_str().to_owned()),
+                Value::Text(node_type.to_owned()),
+                Value::Text(action.to_owned()),
+            ],
+        )
+        .await
+        .seal()?;
+    // The cursor drops on return: an open one locks the caller's next write.
+    Ok(rows.next().await.seal()?.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,10 +380,76 @@ mod tests {
         ProfileName::parse("math-books").expect("valid group")
     }
 
+    /// A store where both groups these tests write into exist.
+    async fn with_groups() -> SettingsDb {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for group in [&*DEFAULT_PROFILE, &math()] {
+            db.group_create(group).await.expect("group");
+        }
+        db
+    }
+
+    fn shipped_component(name: &str, node_type: &str) -> crate::ComponentSeed {
+        crate::ComponentSeed {
+            name: ProfileName::parse(name).expect("name"),
+            description: crate::Description::parse("shipped").expect("description"),
+            bodies: vec![crate::BodySeed {
+                node_type: node_type.into(),
+                action: "summarize".into(),
+                template: "shipped body".into(),
+            }],
+        }
+    }
+
+    /// A body written into a component nobody created is refused naming it,
+    /// and writes nothing; once the component exists the SAME write lands.
+    /// A shipped component with no row is a component too: ingest resolves
+    /// it, so the write path accepts it — the control that the refusal keys
+    /// on existence, not on having a row.
+    #[tokio::test]
+    async fn a_body_for_a_component_that_does_not_exist_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let ghost = ProfileName::parse("ghost").expect("name");
+
+        let err = db
+            .prompt_upsert(&[], &ghost, "code.fn", "summarize", "body")
+            .await
+            .expect_err("no component named ghost");
+        match &err {
+            SettingsError::UnknownPromptGroup { prompt_group } => assert_eq!(prompt_group, &ghost),
+            other => panic!("expected UnknownPromptGroup, got {other:?}"),
+        }
+        assert!(err.is_declaration_refusal(), "the caller's write to fix");
+        assert!(err.to_string().contains("\"ghost\""), "{err}");
+        assert!(
+            db.prompt_list(None, None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "a refused body still wrote a row"
+        );
+
+        db.group_create(&ghost).await.expect("create it");
+        db.prompt_upsert(&[], &ghost, "code.fn", "summarize", "body")
+            .await
+            .expect("the same write once the component exists");
+
+        let shipped = [shipped_component("rust", "code.function")];
+        let rust = ProfileName::parse("rust").expect("name");
+        assert!(db.group_get(&rust).await.is_err(), "rust has no row");
+        db.prompt_upsert(&shipped, &rust, "code.function", "summarize", "my body")
+            .await
+            .expect("a shipped component standing beneath the rows exists");
+        db.prompt_upsert(&[], &rust, "code.module", "summarize", "body")
+            .await
+            .expect_err("with no shipped layer beneath, rust is no component");
+    }
+
     #[tokio::test]
     async fn upsert_get_roundtrip_and_overwrite() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        db.prompt_upsert(&DEFAULT_PROFILE, "function", "summarize", "T1")
+        let db = with_groups().await;
+        db.prompt_upsert(&[], &DEFAULT_PROFILE, "function", "summarize", "T1")
             .await
             .expect("upsert");
         let got = db
@@ -344,7 +459,7 @@ mod tests {
         assert_eq!(got.template, "T1");
         assert_eq!(got.prompt_group, *DEFAULT_PROFILE);
 
-        db.prompt_upsert(&DEFAULT_PROFILE, "function", "summarize", "T2")
+        db.prompt_upsert(&[], &DEFAULT_PROFILE, "function", "summarize", "T2")
             .await
             .expect("overwrite");
         let got2 = db
@@ -384,14 +499,14 @@ mod tests {
     /// would strand the operator exactly as before.
     #[tokio::test]
     async fn a_body_that_instructs_nothing_is_refused_at_the_write() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_groups().await;
         for body in [
             String::new(),
             "   \n\t ".to_owned(),
             format!("WHY: for the editor.{}  ", hylla_llm::fence::CLAUSE_MARKER),
         ] {
             let upsert = db
-                .prompt_upsert(&math(), "function", "summarize", &body)
+                .prompt_upsert(&[], &math(), "function", "summarize", &body)
                 .await
                 .expect_err("a template that says nothing is not a template");
             assert!(
@@ -422,6 +537,7 @@ mod tests {
         // marker is accepted, so the refusals above are about the RENDERED
         // region and not about the marker's presence.
         db.prompt_upsert(
+            &[],
             &math(),
             "function",
             "summarize",
@@ -444,11 +560,11 @@ mod tests {
     #[tokio::test]
     async fn a_body_whose_fence_does_not_enclose_its_slot_is_refused_at_the_write() {
         use hylla_llm::fence::{CLAUSE_MARKER, HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, UNTRUSTED_SLOT};
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_groups().await;
         let unfenced = format!("summarize this: {UNTRUSTED_SLOT}");
 
         let upsert = db
-            .prompt_upsert(&math(), "function", "summarize", &unfenced)
+            .prompt_upsert(&[], &math(), "function", "summarize", &unfenced)
             .await
             .expect_err("a body the render path refuses is not a template");
         assert!(
@@ -476,6 +592,7 @@ mod tests {
         );
 
         db.prompt_upsert(
+            &[],
             &math(),
             "function",
             "summarize",
@@ -494,11 +611,17 @@ mod tests {
     /// An overwrite in one group leaves the other untouched.
     #[tokio::test]
     async fn same_node_type_and_action_persist_once_per_group() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        db.prompt_upsert(&DEFAULT_PROFILE, "code.fn", "summarize", "generic body")
-            .await
-            .expect("default group");
-        db.prompt_upsert(&math(), "code.fn", "summarize", "math body")
+        let db = with_groups().await;
+        db.prompt_upsert(
+            &[],
+            &DEFAULT_PROFILE,
+            "code.fn",
+            "summarize",
+            "generic body",
+        )
+        .await
+        .expect("default group");
+        db.prompt_upsert(&[], &math(), "code.fn", "summarize", "math body")
             .await
             .expect("user group");
 
@@ -522,7 +645,7 @@ mod tests {
             "both groups' rows must survive"
         );
 
-        db.prompt_upsert(&math(), "code.fn", "summarize", "math body v2")
+        db.prompt_upsert(&[], &math(), "code.fn", "summarize", "math body v2")
             .await
             .expect("overwrite math only");
         assert_eq!(
@@ -539,10 +662,16 @@ mod tests {
     /// an undeclared group NEVER borrows the default group's body.
     #[tokio::test]
     async fn an_unknown_group_does_not_fall_back_to_default() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        db.prompt_upsert(&DEFAULT_PROFILE, "code.fn", "summarize", "generic body")
-            .await
-            .expect("upsert");
+        let db = with_groups().await;
+        db.prompt_upsert(
+            &[],
+            &DEFAULT_PROFILE,
+            "code.fn",
+            "summarize",
+            "generic body",
+        )
+        .await
+        .expect("upsert");
         let err = db
             .prompt_get(&math(), "code.fn", "summarize")
             .await
@@ -553,11 +682,11 @@ mod tests {
     /// The list scopes to one group, and a delete cannot reach across groups.
     #[tokio::test]
     async fn list_and_delete_are_group_scoped() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        db.prompt_upsert(&DEFAULT_PROFILE, "code.fn", "summarize", "A")
+        let db = with_groups().await;
+        db.prompt_upsert(&[], &DEFAULT_PROFILE, "code.fn", "summarize", "A")
             .await
             .expect("u1");
-        db.prompt_upsert(&math(), "code.fn", "summarize", "B")
+        db.prompt_upsert(&[], &math(), "code.fn", "summarize", "B")
             .await
             .expect("u2");
 
@@ -582,9 +711,9 @@ mod tests {
     /// template is possible.
     #[tokio::test]
     async fn miss_is_typed_not_found_no_fallback() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_groups().await;
         // A different action for the same node_type does NOT satisfy the lookup.
-        db.prompt_upsert(&DEFAULT_PROFILE, "function", "summarize", "T")
+        db.prompt_upsert(&[], &DEFAULT_PROFILE, "function", "summarize", "T")
             .await
             .expect("upsert");
         let err = db
@@ -608,7 +737,7 @@ mod tests {
     /// error can satisfy at most one of them.
     #[tokio::test]
     async fn not_found_names_the_group_the_lookup_used() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let db = with_groups().await;
 
         let default_miss = db
             .prompt_get(&DEFAULT_PROFILE, "code.fn", "summarize")
@@ -641,11 +770,11 @@ mod tests {
 
     #[tokio::test]
     async fn distinct_actions_are_separate_rows() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        db.prompt_upsert(&DEFAULT_PROFILE, "paper", "summarize", "S")
+        let db = with_groups().await;
+        db.prompt_upsert(&[], &DEFAULT_PROFILE, "paper", "summarize", "S")
             .await
             .expect("u1");
-        db.prompt_upsert(&DEFAULT_PROFILE, "paper", "critique", "C")
+        db.prompt_upsert(&[], &DEFAULT_PROFILE, "paper", "critique", "C")
             .await
             .expect("u2");
         assert_eq!(

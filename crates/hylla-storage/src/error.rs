@@ -245,12 +245,16 @@ pub enum CasDriftCause {
     /// embedding bounded by no or several node windows, a corrupt close). No
     /// retry fixes it.
     CorruptHistory,
+    /// A forward write lands at or below a snapshot its scope already
+    /// recorded, so a read pinned there would change after the fact. The same
+    /// request placed above the scope's high-water mark may land.
+    StaleSnapshot,
 }
 
 impl CasDriftCause {
     /// Every cause, remedy-bearing ones at one representative remedy — the
     /// vocabulary a test ranges over instead of re-listing it.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::AnchorDrift,
         Self::TargetAbsent,
         Self::MalformedIntent,
@@ -263,6 +267,7 @@ impl CasDriftCause {
         Self::WorkingBandAuthority,
         Self::WindowOverlap,
         Self::CorruptHistory,
+        Self::StaleSnapshot,
     ];
 
     /// The caller-supplied next step, for the causes that carry one.
@@ -275,7 +280,8 @@ impl CasDriftCause {
             | Self::MalformedIntent
             | Self::WorkingBandAuthority
             | Self::WindowOverlap
-            | Self::CorruptHistory => None,
+            | Self::CorruptHistory
+            | Self::StaleSnapshot => None,
         }
     }
 
@@ -299,6 +305,7 @@ impl std::fmt::Display for CasDriftCause {
             Self::WorkingBandAuthority => "working-band-authority",
             Self::WindowOverlap => "window-overlap",
             Self::CorruptHistory => "corrupt-history",
+            Self::StaleSnapshot => "stale-snapshot",
         })
     }
 }
@@ -772,6 +779,35 @@ pub enum StorageError {
     /// Mirrors the [`StorageError::EnrichmentSubmitUnsupported`] precedent.
     #[error("atomic multi-scope concept refine is not supported by this storage adapter")]
     ConceptRefineUnsupported,
+
+    /// [`crate::traits::Storage::apply_cas_forward`]'s DEFAULT reject: an
+    /// adapter that cannot read its high-water mark inside the write
+    /// transaction cannot promise the write lands above every pinned read, so
+    /// it refuses rather than landing in a past a read already saw. The
+    /// embedded libsql adapter OVERRIDES the method and never returns this.
+    #[error("a forward CAS write is not supported by this storage adapter")]
+    ForwardWriteUnsupported,
+
+    /// [`crate::traits::Storage::apply_forward_at_epoch`] found the batch
+    /// scope's mutation epoch was not the one the caller pinned: another write
+    /// landed since the caller read what it built the batch from. Nothing was
+    /// written; re-read and rebuild. `actual` is `None` for a scope that keeps
+    /// no epoch, where a pin can hold nothing.
+    #[error(
+        "write pinned to mutation epoch {expected} of {scope:?} refused: {}",
+        match actual {
+            Some(actual) => format!("the scope is at epoch {actual}, so it changed since it was read"),
+            None => "the scope keeps no mutation epoch".to_owned(),
+        }
+    )]
+    MutationEpochDrift {
+        /// The batch scope.
+        scope: Scope,
+        /// The epoch the caller read before building the batch.
+        expected: u64,
+        /// The epoch the write transaction read.
+        actual: Option<u64>,
+    },
 
     /// [`crate::traits::Storage::apply_cas`] under
     /// [`crate::CasIntent::VeracityWrite`] (or a plain [`crate::traits::Storage::apply`])
@@ -1421,7 +1457,8 @@ mod tests {
                 | CasDriftCause::MalformedIntent
                 | CasDriftCause::WorkingBandAuthority
                 | CasDriftCause::WindowOverlap
-                | CasDriftCause::CorruptHistory => None,
+                | CasDriftCause::CorruptHistory
+                | CasDriftCause::StaleSnapshot => None,
             };
             assert_eq!(cause.remedy(), expected, "{cause:?}");
         }

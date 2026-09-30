@@ -251,7 +251,7 @@ fn an_edited_template_is_the_body_a_real_enrichment_run_is_handed() {
     let mut editor = Serve::open(&config_path, &[]);
     let shipped = editor.call(
         "hylla_admin_prompt_get",
-        json!({"node_type": FUNCTION_KEY, "action": "summarize"}),
+        json!({"prompt_group": "default", "node_type": FUNCTION_KEY, "action": "summarize"}),
     )["template"]
         .as_str()
         .expect("the shipped function body")
@@ -262,7 +262,10 @@ fn an_edited_template_is_the_body_a_real_enrichment_run_is_handed() {
     );
     editor.call(
         "hylla_admin_prompt_upsert",
-        json!({"node_type": FUNCTION_KEY, "action": "summarize", "template": EDITED}),
+        json!({
+            "prompt_group": "default", "node_type": FUNCTION_KEY,
+            "action": "summarize", "template": EDITED,
+        }),
     );
     editor.close();
 

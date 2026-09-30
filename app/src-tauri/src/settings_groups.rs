@@ -5,8 +5,8 @@
 //! can be tested without constructing a Tauri application or managed state.
 
 use hylla_settings::{
-    Description, GroupDeleteError, ProfileName, PromptGroup, PromptGroupError, ReferencingTemplate,
-    SettingsDb, SettingsError,
+    Description, GroupCreateError, GroupDeleteError, ProfileName, PromptGroup, PromptGroupError,
+    ReferencingTemplate, SettingsDb, SettingsError,
 };
 use tauri::State;
 
@@ -49,6 +49,11 @@ pub enum GroupCommandError {
     /// The requested group does not exist.
     NotFound {
         /// The normalized key that was looked up.
+        name: String,
+    },
+    /// A create used a name that is taken (DL-383 item 2).
+    AlreadyExists {
+        /// The normalized key the create used.
         name: String,
     },
     /// Templates still reference the group, so deletion was refused.
@@ -119,6 +124,17 @@ impl From<PromptGroupError> for GroupCommandError {
     }
 }
 
+impl From<GroupCreateError> for GroupCommandError {
+    fn from(error: GroupCreateError) -> Self {
+        match error {
+            GroupCreateError::AlreadyExists { name } => Self::AlreadyExists {
+                name: name.as_str().to_owned(),
+            },
+            GroupCreateError::Settings(error) => error.into(),
+        }
+    }
+}
+
 impl From<GroupDeleteError> for GroupCommandError {
     fn from(error: GroupDeleteError) -> Self {
         match error {
@@ -131,8 +147,9 @@ impl From<GroupDeleteError> for GroupCommandError {
     }
 }
 
-/// Creates a described prompt group, or replaces an existing one's
-/// description. A component with no description cannot be chosen (DL-378).
+/// Creates a described prompt group; a name taken by a row or by a shipped
+/// component standing beneath the rows is refused (DL-383 item 2). A component
+/// with no description cannot be chosen (DL-378).
 pub async fn group_create_impl(
     settings: &SettingsDb,
     name: &str,
@@ -143,8 +160,12 @@ pub async fn group_create_impl(
         Description::parse(description).map_err(|_| GroupCommandError::InvalidDescription {
             message: "Add a description: say what this component is for.".to_owned(),
         })?;
+    let shipped =
+        hylla_workflow::shipped_prompt_components().map_err(|e| GroupCommandError::Settings {
+            message: e.to_string(),
+        })?;
     settings
-        .group_create_described(&name, &description)
+        .group_create_described(shipped, &name, &description)
         .await
         .map_err(Into::into)
 }

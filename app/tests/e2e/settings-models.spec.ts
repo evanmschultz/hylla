@@ -1,21 +1,21 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 // The shipped DTOs, not a local copy: a copy drifts silently from the types the
 // panel itself is written against.
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
+import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
  * Em4f: per-algo model settings acceptance against the real hylla-fe-api
  * devserver and a worker-owned, run-scoped on-disk settings.db. The suite
- * builds and spawns the exact devserver binary on an ephemeral port, waits for
+ * spawns the run's pinned devserver binary on an ephemeral port, waits for
  * the live route, and tears down that exact child before removing its temp dir.
  *
  * This suite never installs a CORS response shim. Browser fetches cross origin
@@ -29,7 +29,6 @@ import { collectBrowserErrors } from "./console-collectors";
 
 const SETTINGS_URL = "/settings.html?tab=models";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const execFileAsync = promisify(execFile);
 const LOG_LIMIT = 64 * 1024;
 
 /** Waits without blocking the Playwright worker event loop. */
@@ -205,62 +204,6 @@ async function waitForExit(
   });
 }
 
-/** Builds the current source and resolves Cargo's actual target directory. */
-async function buildDevserver(): Promise<{ executable: string; log: string }> {
-  const cargo = process.env.CARGO ?? "cargo";
-  let buildLog = "";
-  try {
-    const built = await execFileAsync(
-      cargo,
-      [
-        "build",
-        "-p",
-        "hylla-fe-api",
-        "--features",
-        "devserver",
-        "--bin",
-        "devserver",
-      ],
-      {
-        cwd: REPO_ROOT,
-        env: process.env,
-        encoding: "utf8",
-        maxBuffer: 10 * 1024 * 1024,
-      },
-    );
-    buildLog += `${built.stdout}${built.stderr}`;
-    const metadata = await execFileAsync(
-      cargo,
-      ["metadata", "--format-version", "1", "--no-deps"],
-      {
-        cwd: REPO_ROOT,
-        env: process.env,
-        encoding: "utf8",
-        maxBuffer: 10 * 1024 * 1024,
-      },
-    );
-    const targetDir = (
-      JSON.parse(metadata.stdout) as { target_directory: string }
-    ).target_directory;
-    const executable = join(
-      targetDir,
-      "debug",
-      process.platform === "win32" ? "devserver.exe" : "devserver",
-    );
-    const metadataOnDisk = await stat(executable);
-    if (!metadataOnDisk.isFile()) {
-      throw new Error(`Cargo output is not a regular file: ${executable}`);
-    }
-    return { executable, log: buildLog };
-  } catch (error) {
-    const detail = error as { stdout?: string; stderr?: string };
-    throw new Error(
-      `failed to build real hylla-fe-api devserver\n${buildLog}${detail.stdout ?? ""}${detail.stderr ?? ""}`,
-      { cause: error },
-    );
-  }
-}
-
 /** One worker's exact real-backend process + durable settings database. */
 class RealBackend {
   readonly origin: string;
@@ -273,25 +216,19 @@ class RealBackend {
     readonly runDir: string,
     readonly port: number,
     private readonly embeddings: EmbeddingsFixture,
-    buildLog: string,
   ) {
     this.origin = `http://127.0.0.1:${port}`;
     this.settingsDb = join(runDir, "settings.db");
-    this.appendLog(`[cargo build]\n${buildLog}`);
   }
 
   static async create(): Promise<RealBackend> {
-    const built = await buildDevserver();
+    // The run's pinned copy, built once before any worker started: a build
+    // here would re-create cargo's own copy under a sibling worker's spawn.
+    const executable = pinnedBinary(DEVSERVER);
     const port = await freshPort();
     const runDir = await mkdtemp(join(tmpdir(), "hylla-em4f-"));
     const embeddings = await spawnEmbeddingsFixture(EMBED_DIM);
-    const backend = new RealBackend(
-      built.executable,
-      runDir,
-      port,
-      embeddings,
-      built.log,
-    );
+    const backend = new RealBackend(executable, runDir, port, embeddings);
     try {
       await backend.start();
       return backend;
@@ -807,9 +744,9 @@ const liveRows = new Set<string>();
 
 test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => {
   test.beforeAll(async () => {
-    // A clean Rust target can legitimately compile for several minutes; this
-    // budget covers build + readiness and cannot weaken individual test limits.
-    test.setTimeout(600_000);
+    // Covers the fixture, the spawn and the backend's own 30 s readiness
+    // deadline on a loaded host; it cannot weaken individual test limits.
+    test.setTimeout(120_000);
     backend = await RealBackend.create();
   });
 

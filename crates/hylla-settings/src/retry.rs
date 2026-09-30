@@ -704,7 +704,7 @@ mod tests {
             }),
             ("prompt_upsert", |db| {
                 Box::pin(async move {
-                    db.prompt_upsert(&crate::DEFAULT_PROFILE, "fn", "summarize", "body")
+                    db.prompt_upsert(&[], &crate::DEFAULT_PROFILE, "fn", "summarize", "body")
                         .await
                 })
             }),
@@ -1544,7 +1544,9 @@ mod tests {
                 name: "prompt_delete",
                 prepare: |db, tag| {
                     Box::pin(async move {
-                        db.prompt_upsert(&profile_name(&tag)?, "code.fn", "summarize", "b")
+                        let group = profile_name(&tag)?;
+                        db.group_create(&group).await?;
+                        db.prompt_upsert(&[], &group, "code.fn", "summarize", "b")
                             .await?;
                         Ok::<(), BoxError>(())
                     })
@@ -1559,11 +1561,32 @@ mod tests {
                 },
             },
             PreparedWrite {
+                name: "group_create",
+                prepare: |_, _| Box::pin(async { Ok::<(), BoxError>(()) }),
+                run: |db, tag| {
+                    Box::pin(async move {
+                        let name = profile_name(&tag)?;
+                        let answered = |outcome| match outcome {
+                            Ok(()) => Ok(true),
+                            Err(crate::GroupCreateError::AlreadyExists { .. }) => Ok(false),
+                            Err(other) => Err(BoxError::from(other)),
+                        };
+                        let hit = answered(db.group_create(&name).await)?;
+                        let miss = answered(db.group_create(&name).await)?;
+                        Ok::<_, BoxError>((hit, miss))
+                    })
+                },
+            },
+            PreparedWrite {
                 name: "group_set_description",
                 prepare: |db, tag| {
                     Box::pin(async move {
-                        db.group_create_described(&profile_name(&tag)?, &description("before")?)
-                            .await?;
+                        db.group_create_described(
+                            &[],
+                            &profile_name(&tag)?,
+                            &description("before")?,
+                        )
+                        .await?;
                         Ok::<(), BoxError>(())
                     })
                 },
@@ -1588,9 +1611,9 @@ mod tests {
                 prepare: |db, tag| {
                     Box::pin(async move {
                         let part = profile_name(&format!("{tag}-part"))?;
-                        db.group_create_described(&part, &description("part")?)
+                        db.group_create_described(&[], &part, &description("part")?)
                             .await?;
-                        db.profile_create(&profile_name(&tag)?, &description("p")?, &[part])
+                        db.profile_create(&[], &profile_name(&tag)?, &description("p")?, &[part])
                             .await?;
                         Ok::<(), BoxError>(())
                     })
@@ -1681,7 +1704,7 @@ mod tests {
             let answer = (write.run)(db.clone(), tag).await;
             answers.push((write.name, answer.map_err(|e| e.to_string())));
         }
-        assert_eq!(answers.len(), 18, "every converted site is driven");
+        assert_eq!(answers.len(), 19, "every converted site is driven");
         let wrong: Vec<_> = answers
             .iter()
             .filter(|(_, answer)| *answer != Ok((true, false)))

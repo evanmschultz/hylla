@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  decodeIdSegment,
   hitLocation,
+  hitWhere,
+  idSegments,
   markRuns,
   sharedArtifact,
   splitHitId,
@@ -97,6 +100,85 @@ describe("hitLocation", () => {
     expect(hitLocation("hylla@main/./README.md", "README.md", true)).toBe(
       "README.md",
     );
+  });
+});
+
+/**
+ * Names holding `/` measured from a real C++/TypeScript ingest. Ingest escapes
+ * `/` as `%2F` and `%` as `%25` inside a name segment, so each of these ids
+ * is the one ingest now mints.
+ */
+const A = "local/bbv-mix@main/";
+const SLASH_NAMES: ReadonlyArray<{ id: string; name: string; where: string }> =
+  [
+    {
+      id: `${A}frac.cpp/num/Frac/operator%2F`,
+      name: "operator/",
+      where: "frac.cpp/num/Frac",
+    },
+    {
+      id: `${A}frac.cpp/num/Frac/operator%2F=`,
+      name: "operator/=",
+      where: "frac.cpp/num/Frac",
+    },
+    {
+      id: `${A}frac.cpp/num/Box<4 %2F 2>`,
+      name: "Box<4 / 2>",
+      where: "frac.cpp/num",
+    },
+    {
+      id: `${A}shapes.ts/Box/anonymous/['a%2Fb']`,
+      name: "['a/b']",
+      where: "shapes.ts/Box/anonymous",
+    },
+    {
+      id: `${A}ambient.d.ts/anonymous/"pkg%2Fsub"`,
+      name: '"pkg/sub"',
+      where: "ambient.d.ts/anonymous",
+    },
+    {
+      id: `${A}frac.cpp/Frac/operator%25`,
+      name: "operator%",
+      where: "frac.cpp/Frac",
+    },
+  ];
+
+describe("a name holding '/'", () => {
+  it("decodes each segment back to the name it was written from", () => {
+    expect(decodeIdSegment("operator%2F")).toBe("operator/");
+    expect(decodeIdSegment("a%252Fb")).toBe("a%2Fb");
+    expect(decodeIdSegment("100%-done.md")).toBe("100%-done.md");
+    expect(idSegments(`${A}ambient.d.ts/anonymous/"pkg%2Fsub"/helper`)).toEqual(
+      ["ambient.d.ts", "anonymous", '"pkg/sub"', "helper"],
+    );
+  });
+
+  it("locates the hit at its parent, never inside its own name", () => {
+    for (const { id, name, where } of SLASH_NAMES) {
+      expect(hitLocation(id, name, true)).toBe(where);
+    }
+  });
+
+  it("keeps a parent whose name holds '/' as one tail segment", () => {
+    const parts = hitWhere(
+      `${A}ambient.d.ts/anonymous/"pkg%2Fsub"/helper`,
+      "helper",
+      true,
+    );
+    expect(parts).toEqual({
+      head: "ambient.d.ts/anonymous/",
+      tail: '"pkg/sub"',
+    });
+  });
+
+  it("puts the artifact in the head when it is shown", () => {
+    expect(
+      hitWhere(`${A}frac.cpp/num/Frac/operator%2F`, "operator/", false),
+    ).toEqual({ head: "local/bbv-mix@main/frac.cpp/num/", tail: "Frac" });
+    expect(hitWhere("hylla@main", "hylla", false)).toEqual({
+      head: "",
+      tail: "hylla@main",
+    });
   });
 });
 

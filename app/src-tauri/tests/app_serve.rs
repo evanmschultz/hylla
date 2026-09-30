@@ -143,6 +143,7 @@ impl Sandbox {
         settings.group_create(&group).await.expect("prompt group");
         settings
             .prompt_upsert(
+                &[],
                 &group,
                 ROLE,
                 "probe",

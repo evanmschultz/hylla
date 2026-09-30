@@ -836,7 +836,8 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
     // `src` that closes and sweeps satisfies the key while the real owner sits
     // exempted and unguarded.
     for (file, required) in [
-        ("apply.rs", "apply"),
+        // The transaction `apply` and `apply_forward` share.
+        ("apply.rs", "apply_landing"),
         ("apply.rs", "apply_cas_attempt"),
         ("ingest_checkpoint.rs", "apply_ingest_candidate"),
         ("promote.rs", "promote_working"),

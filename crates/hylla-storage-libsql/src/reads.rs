@@ -351,6 +351,18 @@ impl LibsqlStorage {
         })
     }
 
+    /// Backs [`hylla_storage::Storage::high_water`]: one aggregate per table
+    /// over every row in `scope`, closed ones included, since a close with no
+    /// successor is exactly the snapshot an open-window marker cannot see.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] on a driver/transport failure.
+    pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, LibsqlError> {
+        let _read_guard = self.lock_read().await;
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        scope_high_water(&self.conn, scope_kind, artifact_id, branch).await
+    }
+
     /// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
     /// aggregate for one `table`, optionally scope-filtered. `table` is one of
     /// two hardcoded call-site literals (`"nodes"`/`"edges"`) — never caller
@@ -524,6 +536,34 @@ impl LibsqlStorage {
         self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
             .await
     }
+}
+
+/// The greatest snapshot any node or edge row of one scope opened or closed
+/// at, closed history included. Takes a connection so a write transaction
+/// reads it under its own lock, where no other writer can move it.
+///
+/// # Errors
+/// [`LibsqlError::Backend`] on a driver/transport failure.
+pub(crate) async fn scope_high_water(
+    conn: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<Snapshot, LibsqlError> {
+    let mut high = 0_i64;
+    for sql in [
+        "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM nodes
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+        "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM edges
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+    ] {
+        let mut rows = conn.query(sql, (scope_kind, artifact_id, branch)).await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            LibsqlError::CorruptRow("high-water aggregate returned no row".to_string())
+        })?;
+        high = high.max(row.get::<i64>(0)?);
+    }
+    Ok(Snapshot::new(high))
 }
 
 /// Rows one statement of a stream read fetches.

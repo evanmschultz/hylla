@@ -72,7 +72,7 @@ async fn setup() -> Setup {
     settings.group_create(&docs).await.expect("create profile");
     for key in ["markdown.document", "markdown.section", "code.project"] {
         settings
-            .prompt_upsert(&docs, key, "summarize", &format!("summarize {key}"))
+            .prompt_upsert(&[], &docs, key, "summarize", &format!("summarize {key}"))
             .await
             .expect("seed body");
     }

@@ -58,7 +58,7 @@ pub use components::{
 };
 pub use data_dir::{
     DATA_DIR_VAR, DataDirs, DataFlavor, HYLLA_APP_ID, PathProvenance, ResolvedPath,
-    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs,
+    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, user_ssh_dir,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
@@ -67,7 +67,7 @@ pub use ingest_wait::{
     resolve_ingest_wait,
 };
 pub use layered::resolve_layered;
-pub use layers::{ENV_PREFIX, Layer, PinnedLeaf};
+pub use layers::{ENV_PREFIX, Layer, PinnedLeaf, hylla_env_names};
 pub use log_directive::{RUST_LOG, resolve_log_directive};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
@@ -778,7 +778,7 @@ mod env_lock_scan_tests {
     /// call site and would otherwise be invisible to the scan. Entries with no
     /// call site in the crate today are deliberate: a listed shape that nobody
     /// writes costs nothing, an unlisted one that someone writes is a hole.
-    const ENV_CALLS: [&str; 20] = [
+    const ENV_CALLS: [&str; 21] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -799,6 +799,7 @@ mod env_lock_scan_tests {
         "llvm_profile_file(",
         "sessions_test_faults(",
         "sessions_test_fault(",
+        "hylla_env_names(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a

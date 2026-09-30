@@ -41,7 +41,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::OnceLock;
 
 use camino::Utf8Path;
 use hylla_config::{ConfigError, NodeType};
@@ -665,16 +664,15 @@ impl PlanGate for IngestPromptGate {
 /// a second arrangement rule here is how a row gets written that nothing serves.
 pub use hylla_llm::prompts::render::render_node_prompt;
 
-/// Every shipped prompt component, parsed once per process: the definitions
-/// are compiled in, so a second parse can only repeat the first.
-fn shipped_components() -> Result<&'static [ComponentSeed], ProfileResolveError> {
-    static SHIPPED: OnceLock<Vec<ComponentSeed>> = OnceLock::new();
-    if let Some(components) = SHIPPED.get() {
-        return Ok(components);
-    }
-    let (components, _profiles) = hylla_workflow::shipped_prompt_seeds()
-        .map_err(|e| ProfileResolveError::Shipped(Box::new(e)))?;
-    Ok(SHIPPED.get_or_init(|| components))
+/// Every shipped prompt component: the layer ingest resolves beneath the rows,
+/// and so the layer every prompt write must be judged against.
+///
+/// # Errors
+/// [`ProfileResolveError::Shipped`] when the compiled-in definitions do not
+/// parse — a build defect.
+pub fn shipped_components() -> Result<&'static [ComponentSeed], ProfileResolveError> {
+    hylla_workflow::shipped_prompt_components()
+        .map_err(|e| ProfileResolveError::Shipped(Box::new(e)))
 }
 
 /// The shipped prompt definitions standing beneath `settings`' rows (DL-390
@@ -1251,9 +1249,15 @@ mod tests {
         let group = name("py-ts");
         db.group_create(&group).await.expect("create");
         for key in &need {
-            db.prompt_upsert(&group, key, SUMMARIZE_ACTION, &format!("summarize {key}"))
-                .await
-                .expect("seed body");
+            db.prompt_upsert(
+                &[],
+                &group,
+                key,
+                SUMMARIZE_ACTION,
+                &format!("summarize {key}"),
+            )
+            .await
+            .expect("seed body");
         }
         gate(&db, "py-ts")
             .await
@@ -1413,6 +1417,7 @@ mod tests {
         db.group_create(group).await.expect("create profile");
         for (node_type, action) in shipped().required_coordinates() {
             db.prompt_upsert(
+                &[],
                 group,
                 &node_type,
                 &action,
@@ -1520,7 +1525,7 @@ mod tests {
                 .expect("the taxonomy requires at least one coordinate");
 
             let err = db
-                .prompt_upsert(&group, &node_type, &action, &body)
+                .prompt_upsert(&[], &group, &node_type, &action, &body)
                 .await
                 .expect_err("a template that says nothing is not a template");
             assert!(
@@ -1566,6 +1571,7 @@ mod tests {
 
         let err = db
             .prompt_upsert(
+                &[],
                 &group,
                 &node_type,
                 &action,
@@ -1590,7 +1596,7 @@ mod tests {
             "editor note\n{CLAUSE_MARKER}summarize the fenced node.\n\
              {HYLLA_DATA_OPEN}\n{UNTRUSTED_SLOT}\n{HYLLA_DATA_CLOSE}"
         );
-        db.prompt_upsert(&group, &node_type, &action, &fenced)
+        db.prompt_upsert(&[], &group, &node_type, &action, &fenced)
             .await
             .expect("the same body inside its fence is a template");
         assert_eq!(
@@ -1841,7 +1847,7 @@ mod tests {
         let default = name(hylla_settings::DEFAULT_PROFILE.as_str());
         let (key, action) = shipped_coordinate();
 
-        db.prompt_upsert(&default, &key, &action, "my own body")
+        db.prompt_upsert(&[], &default, &key, &action, "my own body")
             .await
             .expect("edit");
         let edited = resolve_node_body(&shipped(), &db, &default, OVERRIDDEN_RAW, &action)
