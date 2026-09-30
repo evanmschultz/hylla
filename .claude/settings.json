@@ -11,8 +11,7 @@
       "Bash(git log *)",
       "Bash(git show *)",
       "Bash(gh run *)",
-      "Edit(//Users/evanschultz/Developer/hylla/hylla/lanes/wt-*/**)",
-      "Write(//Users/evanschultz/Developer/hylla/hylla/lanes/wt-*/**)"
+      "Edit(//Users/evanschultz/Developer/hylla/hylla/lanes/wt-*/**)"
     ],
     "deny": [
       "Bash(git push --force:*)",
