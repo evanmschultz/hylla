@@ -125,6 +125,8 @@ node_types = [
   { raw = "code.class_specifier", semantic = "class", required = [{ action = "summarize", key = "code.class" }] },
   { raw = "code.type_definition", semantic = "type_alias", required = [{ action = "summarize", key = "code.type_alias" }] },
   { raw = "code.alias_declaration", semantic = "type_alias", required = [{ action = "summarize", key = "code.type_alias" }] },
+  { raw = "code.preproc_function_def", semantic = "macro", required = [{ action = "summarize", key = "code.macro" }] },
+  { raw = "code.concept_definition", semantic = "type_declaration", required = [{ action = "summarize", key = "code.type_declaration" }] },
   { raw = "code.namespace_definition", semantic = "module", required = [{ action = "summarize", key = "code.module" }] },
   { raw = "code.namespace_declaration", semantic = "module", required = [{ action = "summarize", key = "code.module" }] },
 

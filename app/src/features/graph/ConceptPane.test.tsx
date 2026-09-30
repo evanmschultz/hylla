@@ -136,6 +136,54 @@ describe("ConceptPane", () => {
     expect(members[0].textContent).not.toContain("not in this view");
   });
 
+  it("reads a member's real name, even one holding '/'", () => {
+    // Ingest escapes '/' inside a name as %2F, so each id below is one ingest
+    // mints. The first two are in the view (named from the node), the rest are
+    // not (named from the decoded segment).
+    const inView = [
+      { path: "frac.cpp/num/Frac/operator%2F", name: "operator/" },
+      { path: "frac.cpp/num/Box<4 %2F 2>", name: "Box<4 / 2>" },
+    ];
+    const offView = [
+      { path: "shapes.ts/Box/anonymous/['a%2Fb']", name: "['a/b']" },
+      { path: 'ambient.d.ts/anonymous/"pkg%2Fsub"', name: '"pkg/sub"' },
+    ];
+    const base = view();
+    useGraphStore.setState({
+      view: {
+        ...base,
+        nodes: inView.map(({ path, name }) => ({
+          id: member(path),
+          name,
+          kind: "code.function_definition",
+          has_children: false,
+          enriched: false,
+        })),
+        concept_groups: [
+          {
+            ...base.concept_groups[0],
+            members: [...inView, ...offView].map(({ path }) => member(path)),
+          },
+        ],
+      },
+      selection: null,
+      status: "ready",
+    });
+    render(<ConceptPane focusNode={() => true} />);
+    fireEvent.click(screen.getByTestId("concept-row"));
+
+    const rows = screen.getAllByTestId("concept-member").map((m) => {
+      const [leaf, where] = Array.from(m.children).map((c) => c.textContent);
+      return { leaf, where };
+    });
+    expect(rows).toEqual([
+      { leaf: "operator/", where: "frac.cpp/num/Frac" },
+      { leaf: "Box<4 / 2>", where: "frac.cpp/num" },
+      { leaf: "['a/b']", where: "shapes.ts/Box/anonymous · not in this view" },
+      { leaf: '"pkg/sub"', where: "ambient.d.ts/anonymous · not in this view" },
+    ]);
+  });
+
   it("says the corpus is empty rather than rendering a blank box", () => {
     useGraphStore.setState({
       view: { ...view(), concept_groups: [] },

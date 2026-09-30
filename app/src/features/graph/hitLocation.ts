@@ -40,8 +40,53 @@ export function splitHitId(id: string): SplitHitId {
 }
 
 /** Ingest writes repo-relative paths as `./x`; the `./` carries no information. */
-function stripDotSlash(path: string): string {
+export function stripDotSlash(path: string): string {
   return path.startsWith("./") ? path.slice(2) : path;
+}
+
+/**
+ * One id segment as the name it was written from.
+ *
+ * WHY: ingest escapes a declared name before it becomes a segment — `/` as
+ * `%2F`, `%` as `%25` (`hylla_model::escape_name_segment`) — so `operator/`
+ * stays ONE segment. This reverses exactly those two sequences and nothing
+ * else, so a file path segment that happens to hold a `%` reads as written.
+ */
+export function decodeIdSegment(segment: string): string {
+  return segment.replace(/%2F|%25/g, (seq) => (seq === "%2F" ? "/" : "%"));
+}
+
+/** Everything below the artifact, one decoded segment per entry. */
+export function idSegments(id: string): string[] {
+  const { path } = splitHitId(id);
+  return path === "" ? [] : path.split("/").map(decodeIdSegment);
+}
+
+/**
+ * The location line for one hit, split so the part that differs between two
+ * otherwise identical rows (`tail`) can be kept whole while the shared head
+ * gives way. Split here rather than by the caller: a decoded segment may itself
+ * hold a `/` (`"pkg/sub"`), so a joined string no longer says where one ends.
+ */
+export interface HitWhereParts {
+  head: string;
+  tail: string;
+}
+
+export function hitWhere(
+  id: string,
+  name: string,
+  hideArtifact: boolean,
+): HitWhereParts {
+  const segments = idSegments(id);
+  if (segments.length > 1 && segments[segments.length - 1] === name) {
+    segments.pop();
+  }
+  const artifact = hideArtifact ? "" : splitHitId(id).artifact;
+  const tail = segments.pop();
+  if (tail === undefined) return { head: "", tail: artifact };
+  const head = [artifact, ...segments].filter((s) => s !== "").join("/");
+  return { head: head === "" ? "" : `${head}/`, tail };
 }
 
 /**
@@ -69,14 +114,8 @@ export function hitLocation(
   name: string,
   hideArtifact: boolean,
 ): string {
-  const { artifact, path } = splitHitId(id);
-  const segments = path === "" ? [] : path.split("/");
-  if (segments.length > 1 && segments[segments.length - 1] === name) {
-    segments.pop();
-  }
-  const below = segments.join("/");
-  if (hideArtifact) return below;
-  return below === "" ? artifact : `${artifact}/${below}`;
+  const { head, tail } = hitWhere(id, name, hideArtifact);
+  return head + tail;
 }
 
 /** One run of a marked string: consecutive characters that all matched, or all did not. */
