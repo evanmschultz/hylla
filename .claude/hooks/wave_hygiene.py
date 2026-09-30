@@ -34,8 +34,10 @@ JUNK_SUFFIX = (".png", ".jpeg", ".jpg", ".gif", ".webp")
 # Ignored top-level entries of main/ that belong there: build output, and per-host state the
 # layout needs (`.hylla/MACHINE.md`, the downloaded native libs in `vendor/`).
 MAIN_EXPECTED = BUILD_DIRS | {".hylla", "vendor", ".DS_Store"}
-# Dirs whose images are a package's assets or a bundler's output, never a capture someone left.
-IMAGE_OWNERS = BUILD_DIRS | {"dist", "dist-mobile"}
+# Dirs whose images are a package's assets, a bundler's output, or a test runner's output, never a
+# capture someone left. Playwright's run dirs are rotated by its own config, so naming them made the
+# report change on every e2e run and speak on every prompt.
+IMAGE_OWNERS = BUILD_DIRS | {"dist", "dist-mobile", "test-results", "playwright-report"}
 # A bare repository's own entries. `gk` is a git client's per-repository state.
 GIT_DIR_NAMES = frozenset({"HEAD", "config", "description", "hooks", "info", "objects", "refs",
                            "packed-refs", "logs", "index", "COMMIT_EDITMSG", "FETCH_HEAD",
