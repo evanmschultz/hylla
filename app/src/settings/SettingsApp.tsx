@@ -21,7 +21,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { type JSX, lazy, Suspense, useEffect, useState } from "react";
+import { type JSX, lazy, Suspense, useEffect, useId, useState } from "react";
 import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
@@ -152,6 +152,9 @@ export function SettingsApp({
   );
   const init = usePreferencesStore((s) => s.init);
   const ActiveSection = VISIBLE_TABS.find((t) => t.id === active)?.component;
+  const ids = useId();
+  const panelId = `${ids}-panel`;
+  const tabId = (tab: SettingsTab) => `${ids}-tab-${tab}`;
 
   useEffect(() => {
     void init();
@@ -190,10 +193,16 @@ export function SettingsApp({
     };
   }, [embedded]);
 
-  // The whole window is one Tabs root, so each tab's aria-controls names the
-  // panel that is really there.
+  // One mounted panel whose content follows the tab, inside one Tabs root.
+  // Every tab controls THAT panel and it is named by the tab showing: Radix
+  // would point each tab at a panel of its own, and only the open one exists.
   const panel = (
-    <TabsContent value={active} className={PANEL_CLASS}>
+    <TabsContent
+      value={active}
+      id={panelId}
+      aria-labelledby={tabId(active)}
+      className={PANEL_CLASS}
+    >
       {ActiveSection && <ActiveSection />}
     </TabsContent>
   );
@@ -213,6 +222,8 @@ export function SettingsApp({
                 <TabsTrigger
                   key={t.id}
                   value={t.id}
+                  id={tabId(t.id)}
+                  aria-controls={panelId}
                   data-settings-tab={t.id}
                   className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[12px]"
                 >
@@ -254,6 +265,8 @@ export function SettingsApp({
               <TabsTrigger
                 key={t.id}
                 value={t.id}
+                id={tabId(t.id)}
+                aria-controls={panelId}
                 data-settings-tab={t.id}
                 className="h-6 shrink-0 grow-0 gap-1.5 px-2.5 text-[11.5px]"
               >

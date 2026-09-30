@@ -92,7 +92,15 @@ export default defineConfig(
           ]
         : []),
     ],
-    ...(mode === "mobile" ? { optimizeDeps: { exclude: TAURI_PACKAGES } } : {}),
+    // Its own dependency cache: the phone's optimizeDeps differs from the
+    // desktop's, and two dev servers sharing one cache re-optimize it out from
+    // under each other.
+    ...(mode === "mobile"
+      ? {
+          optimizeDeps: { exclude: TAURI_PACKAGES },
+          cacheDir: "node_modules/.vite-mobile",
+        }
+      : {}),
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),

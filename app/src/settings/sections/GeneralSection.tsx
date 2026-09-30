@@ -183,6 +183,7 @@ export function GeneralSection() {
           description="Include dot-prefixed files and folders (.env, .gitignore, .config) in the file explorer and search."
         >
           <Switch
+            aria-label="Show hidden files"
             checked={showHidden}
             onCheckedChange={(v) => void setShowHidden(v)}
           />
@@ -192,6 +193,7 @@ export function GeneralSection() {
           description="Tint changed files and dim gitignored entries in the file explorer."
         >
           <Switch
+            aria-label="Git decorations"
             checked={explorerGitDecorations}
             onCheckedChange={(v) => void setExplorerGitDecorations(v)}
           />
@@ -229,6 +231,7 @@ export function GeneralSection() {
           description="Hardware-accelerated rendering. Turn off if text shows corruption or blank tiles."
         >
           <Switch
+            aria-label="Use WebGL renderer"
             checked={terminalWebglEnabled}
             onCheckedChange={(v) => void setTerminalWebglEnabled(v)}
           />
@@ -238,6 +241,7 @@ export function GeneralSection() {
           description="Blink the terminal cursor. Off by default for lower idle CPU, matching VS Code and the macOS terminal."
         >
           <Switch
+            aria-label="Cursor blinking"
             checked={terminalCursorBlink}
             onCheckedChange={(v) => void setTerminalCursorBlink(v)}
           />
@@ -257,6 +261,7 @@ export function GeneralSection() {
             <SelectTrigger
               value={terminalFontWeight}
               className="h-8 w-28 text-[12px]"
+              aria-label="Font weight"
             >
               <SelectValue />
             </SelectTrigger>
@@ -292,6 +297,7 @@ export function GeneralSection() {
             <SelectTrigger
               value={terminalShell || SHELL_AUTO}
               className="h-8 w-40 text-[12px]"
+              aria-label="Integrated terminal shell"
             >
               <SelectValue />
             </SelectTrigger>
@@ -319,6 +325,7 @@ export function GeneralSection() {
               <SelectTrigger
                 value={defaultWorkspaceEnv}
                 className="h-8 w-40 text-[12px]"
+                aria-label="Workspace environment"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -358,7 +365,11 @@ export function GeneralSection() {
             value={String(terminalLetterSpacing)}
             onValueChange={(v) => void setTerminalLetterSpacing(Number(v))}
           >
-            <SelectTrigger size="sm" className="h-8 w-28 text-[12px]">
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-28 text-[12px]"
+              aria-label="Letter spacing"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -386,7 +397,11 @@ export function GeneralSection() {
                 : setTerminalFontSize(Number(v)))
             }
           >
-            <SelectTrigger size="sm" className="h-8 w-28 text-[12px]">
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-28 text-[12px]"
+              aria-label="Terminal font size"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -410,7 +425,11 @@ export function GeneralSection() {
             value={String(terminalScrollback)}
             onValueChange={(v) => void setTerminalScrollback(Number(v))}
           >
-            <SelectTrigger size="sm" className="h-8 w-36 text-[12px]">
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-36 text-[12px]"
+              aria-label="Scrollback"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -469,6 +488,7 @@ export function GeneralSection() {
               description="Open Hylla automatically when you sign in."
             >
               <Switch
+                aria-label="Launch at login"
                 checked={autostart}
                 onCheckedChange={(v) => void onToggleAutostart(v)}
               />
@@ -478,6 +498,7 @@ export function GeneralSection() {
               description="Reopen the main window where you left it. Applies on next launch."
             >
               <Switch
+                aria-label="Restore window position and size"
                 checked={restoreWindowState}
                 onCheckedChange={(v) => void setRestoreWindowState(v)}
               />
@@ -528,6 +549,7 @@ function FontFamilyInput({
     >
       <input
         type="text"
+        aria-label="Font family"
         value={draft}
         placeholder="Auto-detect"
         onChange={(e) => setDraft(e.target.value)}
