@@ -198,6 +198,9 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
+  "mount/phoneDrawer.tsx": "not-readiness",
+  "mount/settingsSheet.tsx": "not-readiness",
+  "palette.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
