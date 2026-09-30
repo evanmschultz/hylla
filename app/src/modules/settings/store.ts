@@ -299,8 +299,11 @@ const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
 
 export const TERMINAL_FONT_SIZE_DEFAULT = 14;
-/** A phone screen reads smaller text than a desktop at arm's length. */
-export const PHONE_TERMINAL_FONT_SIZE_DEFAULT = 12;
+/**
+ * Not smaller than the desktop's: the line being typed must read at a glance
+ * on a phone. Fewer columns is the price, and the reader can go down.
+ */
+export const PHONE_TERMINAL_FONT_SIZE_DEFAULT = 14;
 export const TERMINAL_FONT_SIZE_MIN = 8;
 export const TERMINAL_FONT_SIZE_MAX = 32;
 

@@ -1,5 +1,6 @@
 import { resolveFontFamily } from "@/lib/fonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { terminalBaseFontSize } from "@/modules/settings/store";
 import { buildTerminalTheme } from "@/styles/terminalTheme";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -11,6 +12,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { type FontWeight, Terminal } from "@xterm/xterm";
 import { shouldCursorBlink } from "./cursorBlink";
 import { terminalShellRewrite } from "./keymap";
+import { takePhoneKey } from "./phoneTyping";
 import {
   readTerminalClipboard,
   writeTerminalClipboard,
@@ -257,6 +259,8 @@ function createSlot(): Slot {
     if (leafId === null) return false;
     const bridge = adapter?.resolveLeaf(leafId);
     if (!bridge) return true;
+    // The phone build only: a desktop keyboard keeps xterm's own handling.
+    if (isPhoneBuild() && takePhoneKey(term, event)) return false;
     const rewrite = terminalShellRewrite(event, {
       isMac: IS_MAC,
       altScreen: isAltScreen(slot),
