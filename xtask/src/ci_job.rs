@@ -439,6 +439,8 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
         // land.py commits and merges; its refusals are what stop a bad merge.
         cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
+        // The graph rebuild land and lanes wait on; its refusals keep a stale graph from passing.
+        cmd(root, "python3", &["-B", ".claude/tools/lanegraph_test.py"]),
         // targetgc.py must stay report-only; its suite locks the absence of a delete path.
         cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
         // The device sweep deletes simulators and containers; its refusals need the same lock.
@@ -1487,6 +1489,7 @@ mod tests {
             ".claude/tools/reap_test.py",
             ".claude/tools/worktrees_test.py",
             ".claude/tools/land_test.py",
+            ".claude/tools/lanegraph_test.py",
             ".claude/tools/targetgc_test.py",
             ".claude/tools/devices_test.py",
             ".claude/tools/focus_test.py",

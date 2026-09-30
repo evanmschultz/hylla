@@ -19,16 +19,10 @@
     },
     "graphify": {
       "type": "stdio",
-      "command": "uv",
+      "command": "sh",
       "args": [
-        "run",
-        "--with",
-        "graphifyy",
-        "--with",
-        "mcp",
-        "-m",
-        "graphify.serve",
-        "${GRAPHIFY_GRAPH_JSON:-/Users/evanschultz/Developer/hylla/hylla/main/graphify-out/graph.json}"
+        "-c",
+        "exec uv run --with graphifyy --with mcp -m graphify.serve \"${GRAPHIFY_GRAPH_JSON:-$CLAUDE_PROJECT_DIR/graphify-out/graph.json}\""
       ]
     }
   }
