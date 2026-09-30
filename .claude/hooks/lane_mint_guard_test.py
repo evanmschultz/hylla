@@ -54,8 +54,28 @@ ALLOWED = [
 ]
 
 
+PRE_COMMIT = Path(__file__).resolve().parents[2] / ".githooks" / "pre-commit"
+
+
+def pre_commit_advice_failures() -> list[str]:
+    """The pre-commit refusal tells the reader how to start a lane. Advice this guard refuses sends
+    them from one denial straight into another, so every command it prints must pass here."""
+    lines = PRE_COMMIT.read_text(encoding="utf-8").splitlines()
+    try:
+        start = next(i for i, l in enumerate(lines) if "<<EOF" in l) + 1
+        end = lines.index("EOF", start)
+    except (StopIteration, ValueError):
+        return [f"no <<EOF advice block found in {PRE_COMMIT}"]
+    advice = [l.strip() for l in lines[start:end] if l.strip() and not l.strip().startswith("#")]
+    out = [f"pre-commit advice is refused by the guard: {l}" for l in advice if decide(l) != "allow"]
+    if not any("lanes.py new" in l for l in advice):
+        out.append("pre-commit advice no longer names `lanes.py new`, the only way to mint a lane")
+    return out
+
+
 def main() -> int:
-    failures = [f"should DENY: {c}" for c in DENIED if decide(c) != "deny"]
+    failures = pre_commit_advice_failures()
+    failures += [f"should DENY: {c}" for c in DENIED if decide(c) != "deny"]
     failures += [f"should ALLOW: {c}" for c in ALLOWED if decide(c) != "allow"]
     if decide("git worktree add x", tool="Read") != "allow":
         failures.append("should ALLOW: non-Bash tool")

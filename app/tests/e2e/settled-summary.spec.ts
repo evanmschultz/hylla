@@ -160,6 +160,10 @@ function isClaimant(disposition: Disposition): disposition is Claimant {
  */
 const LEDGER: Readonly<Record<string, Disposition>> = {
   "README.md": "not-readiness",
+  "a11y-ipc.ts": "not-readiness",
+  "a11y-phone.spec.ts": "not-readiness",
+  "a11y-scan.ts": "not-readiness",
+  "a11y-settings.spec.ts": "not-readiness",
   "a11y.spec.ts": "not-readiness",
   "ai-chat-hidden.spec.ts": "not-readiness",
   "artifacts.spec.ts": "not-readiness",

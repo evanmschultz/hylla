@@ -69,9 +69,9 @@ def _scratch_repo(files: dict[str, str], staged: bool, config: str | None = None
     return repo
 
 
-def _run_guard(repo: Path) -> tuple[int, str]:
+def _run_guard(repo: Path, message: str = "x") -> tuple[int, str]:
     payload = {"tool_name": "Bash", "cwd": str(repo),
-               "tool_input": {"command": f"git -C {repo} commit -m x"}}
+               "tool_input": {"command": f"git -C {repo} commit -m {message}"}}
     r = subprocess.run([sys.executable, "-B", str(HERE / "commit_fmt_guard.py")],
                        input=json.dumps(payload), capture_output=True, text=True,
                        env={k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"})
@@ -135,7 +135,24 @@ def biome_arm() -> tuple[list[str], int, str | None]:
         print(f"{'ok  ' if ok else 'FAIL'}  [{want_code}] BIOME: {label}")
         if not ok:
             failures.append(f"BIOME ARM: {label}: exit={code} stderr={err.strip()[:400]!r}")
-    return failures, len(BIOME_CASES), None
+    # The whole hook, not only `_is_commit`: a multi-line message reaches the
+    # format check and is denied on a dirty tree.
+    multiline = [
+        ("a multi-line -m message is DENIED on a dirty tree", '"subject\n\nbody"'),
+        ("a heredoc message is DENIED on a dirty tree",
+         "\"$(cat <<'EOF'\nsubject\n\ndon't\nEOF\n)\""),
+    ]
+    for label, message in multiline:
+        repo = _scratch_repo({"app/src/bad.ts": UNFORMATTED}, True)
+        try:
+            code, err = _run_guard(repo, message)
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+        ok = code == 2 and "app/src/bad.ts" in err
+        print(f"{'ok  ' if ok else 'FAIL'}  [2] BIOME: {label}")
+        if not ok:
+            failures.append(f"BIOME ARM: {label}: exit={code} stderr={err.strip()[:400]!r}")
+    return failures, len(BIOME_CASES) + len(multiline), None
 
 
 MUST_MATCH = [
@@ -157,6 +174,24 @@ MUST_MATCH = [
     "{ git commit; }",                           # (QA) brace grouping
     "git commit &",                              # (QA) backgrounded
     'git commit -m "fix: a && b"',               # separator inside the MESSAGE, still a commit
+    # A message spanning lines leaves the first line's quote open, so a lexer
+    # reading one line at a time never sees the commit.
+    'git commit -m "feat(x): subject\n\nbody line"',
+    "git commit -m 'subject\nbody'",
+    "git add -A && git commit -m \"subject\nbody\"",
+    "git -C /repo commit -m \"$(cat <<'EOF'\nfeat(x): subject\n\nbody\nEOF\n)\"",
+    # The apostrophe inside the heredoc cannot be read by either lexer alone.
+    "git commit -m \"$(cat <<'EOF'\nsubject\n\ndon't stop\nEOF\n)\"",
+    "git commit -F - <<'EOF'\nsubject\n\nit's the body\nEOF",
+    # A later apostrophe leaves the whole text unlexable and the commit's own
+    # line unbalanced, so no lexer reads it; its raw text still names a commit.
+    'git commit -m "subject\nbody"\necho don\'t',
+    "git \\\n  commit -m x",                     # line continuation splits the words
+    "cat <<EOF\ndon't\nEOF\ngit commit -m 'x'",  # unbalanced line BEFORE the commit
+    # Punctuation runs into the newline (`;\n` lexes as one token), and the
+    # multi-line message leaves only the whole-text pass to see the commit.
+    'git status;\ngit commit -m "subject\nbody"',
+    'git status &&\ngit commit -m "subject\nbody"',
 ]
 
 MUST_NOT_MATCH = [
@@ -172,6 +207,9 @@ MUST_NOT_MATCH = [
     "rg -n 'git status; git commit' docs/",      # (QA) separator INSIDE quotes
     'echo "a && git commit"',                    # (QA) same family
     "git log | rg 'fix; git commit'",            # (QA) same family
+    # Multi-line text that is QUOTED is a mention, whichever line it starts on.
+    "rg -n 'first line\nsecond: git commit-tree' docs/",
+    'echo "one\ntwo git status"',
 ]
 
 

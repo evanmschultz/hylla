@@ -79,7 +79,11 @@ export function EditorSection() {
             value={String(editorFontSize)}
             onValueChange={(v) => void setEditorFontSize(Number(v))}
           >
-            <SelectTrigger size="sm" className="h-8 w-28 text-[12px]">
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-28 text-[12px]"
+              aria-label="Editor font size"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -104,6 +108,7 @@ export function EditorSection() {
           description="Enable Vim keybindings in the code editor."
         >
           <Switch
+            aria-label="Vim mode"
             checked={vimMode}
             onCheckedChange={(v) => void setVimMode(v)}
           />
@@ -113,6 +118,7 @@ export function EditorSection() {
           description="Wrap long lines instead of scrolling horizontally."
         >
           <Switch
+            aria-label="Word wrap"
             checked={editorWordWrap}
             onCheckedChange={(v) => void setEditorWordWrap(v)}
           />
@@ -127,6 +133,7 @@ export function EditorSection() {
           description="Format the file when it saves. Not when saving after a delay."
         >
           <Switch
+            aria-label="Format on save"
             checked={editorFormatOnSave}
             onCheckedChange={(v) => void setEditorFormatOnSave(v)}
           />
@@ -138,6 +145,7 @@ export function EditorSection() {
               description="Language server formats the buffer before writing; external tools run on the saved file from your PATH."
             >
               <FormatterSelect
+                label="Formatter"
                 value={editorFormatter}
                 onChange={(v) => void setEditorFormatter(v)}
               />
@@ -209,15 +217,18 @@ const FORMATTER_OPTIONS: EditorFormatter[] = [
 ];
 
 function FormatterSelect({
+  label,
   value,
   onChange,
 }: {
+  /** What a screen reader calls the select; the row around it is not a label. */
+  label: string;
   value: EditorFormatter;
   onChange: (v: EditorFormatter) => void;
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as EditorFormatter)}>
-      <SelectTrigger className="h-8 w-40 text-[12px]">
+      <SelectTrigger className="h-8 w-40 text-[12px]" aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -245,6 +256,7 @@ function CustomFormatCommandInput() {
       description="Runs on the saved file; {file} is replaced with the quoted path (appended when omitted)."
     >
       <Input
+        aria-label="Custom format command"
         value={draft}
         placeholder="mytool --fix {file}"
         onChange={(e) => setDraft(e.target.value)}
@@ -301,7 +313,10 @@ function FormatterOverrides() {
               update(next);
             }}
           >
-            <SelectTrigger className="h-7 w-44 text-[12px]">
+            <SelectTrigger
+              className="h-7 w-44 text-[12px]"
+              aria-label="Override language"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -315,6 +330,7 @@ function FormatterOverrides() {
             </SelectContent>
           </Select>
           <FormatterSelect
+            label={`Formatter for ${EXPOSED_LANGUAGES.find((l) => l.ext === lang)?.name ?? lang}`}
             value={formatter}
             onChange={(v) => update({ ...byLang, [lang]: v })}
           />

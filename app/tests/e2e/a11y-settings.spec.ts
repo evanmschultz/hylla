@@ -1,0 +1,490 @@
+import { expect, type Page, test } from "@playwright/test";
+
+import {
+  answerAttachmentLimits,
+  answerCommands,
+  BACKEND,
+  SETTINGS_ROUTES,
+  settled,
+} from "./a11y-ipc";
+import {
+  assertClean,
+  hasVisibleIndicator,
+  judgePage,
+  MAX_PASS,
+  revealAll,
+  scanRevealed,
+  scanWithTargets,
+  selectionMark,
+  tabStops,
+} from "./a11y-scan";
+import { installTauriShellBridge } from "./tauri-shell-bridge";
+
+/**
+ * Automated accessibility floor (RULE ZERO §2) for the Settings window and the
+ * desktop's pairing surfaces, on the LIVE devserver.
+ *
+ * THE CLAIM, per test: zero WCAG 2.0–2.1 A/AA violations PLUS zero WCAG 2.2
+ * target-size violations over the WHOLE settings document — tab strip and
+ * section together, no region scope. Every tab is scanned, because a tab
+ * nobody opens in a gate is a tab nobody checks.
+ *
+ * Settings rows come from the devserver's real settings.db through the shell
+ * bridge. The phone-link and pairing commands have no devserver route — they
+ * are the desktop's native side — so those answer from typed fixtures shaped
+ * like the Rust views they name. A scan of them says how the pairing screens
+ * RENDER those answers, never how the link behaves.
+ */
+
+const NOW = 1_790_000_000;
+
+const QR_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges">' +
+  '<rect width="21" height="21" fill="#fff"/>' +
+  '<path fill="#000" d="M0 0h7v7H0zM14 0h7v7h-7zM0 14h7v7H0zM9 9h3v3H9zM15 15h2v2h-2z"/>' +
+  "</svg>";
+
+const SHIPPED = { enabled: false, listen: null, commands: [], tuning: {} };
+
+const LINK_OFF = {
+  settings: null,
+  unreadable: null,
+  listening: false,
+  stopped: false,
+  problem: null,
+  shipped: SHIPPED,
+  fullAppCommands: ["pty_spawn", "pty_write", "pty_resize"],
+  suggestedPort: 47823,
+  alwaysAllowed: [],
+};
+
+const LINK_ON = {
+  ...LINK_OFF,
+  settings: {
+    enabled: true,
+    listen: "100.101.102.103:47823",
+    commands: [],
+    tuning: {},
+  },
+  listening: true,
+};
+
+const LINK_FAILED = {
+  ...LINK_ON,
+  listening: false,
+  problem:
+    "Couldn't listen on 100.101.102.103:47823. Pick another address.\nos error 49: can't assign requested address",
+};
+
+const FINGERPRINT = "SHA256:q8V0cM1n4sZr6xYw2kLp9TtUe3HfGjB7aD5oRiNm0Qs";
+
+const PAIRING_ON = {
+  state: "on",
+  link: "http://100.101.102.103:47823/pair#v=2&o=offer",
+  qrSvg: QR_SVG,
+  expiresAtUnix: NOW + 600,
+  fingerprint: FINGERPRINT,
+  devices: [],
+  autoRevoked: [],
+  requests: [],
+};
+
+/** Every row the pairing panel can draw at once. */
+const PAIRING_BUSY = {
+  ...PAIRING_ON,
+  devices: [
+    {
+      id: "dev-1",
+      label: "Work iPhone",
+      enrolledAt: NOW - 86_400,
+      expiresAt: NOW + 30 * 86_400,
+      fingerprint: FINGERPRINT,
+      lastFault: { kind: "wrongKey", atUnix: NOW - 60 },
+    },
+  ],
+  autoRevoked: [{ label: "Old iPad", fingerprint: FINGERPRINT, failures: 5 }],
+  requests: [
+    { id: "req-1", label: "iPhone 17", fingerprint: FINGERPRINT, code: "4829" },
+  ],
+};
+
+/** Native answers every settings tab may ask for on mount. */
+function nativeAnswers(link: object, pairing: object): Record<string, unknown> {
+  return {
+    pty_list_shells: [],
+    wsl_list_distros: [],
+    remote_link_settings_show: link,
+    remote_link_addresses: [
+      { kind: "tailscale", ip: "100.101.102.103", take: true },
+      { kind: "lan", ip: "192.168.1.20", take: true },
+    ],
+    remote_pairing_show: pairing,
+    remote_pairing_panel: null,
+    remote_connections: [],
+    remote_paused: false,
+    remote_link_fault: null,
+    remote_pair_requests: [],
+  };
+}
+
+/**
+ * `visibleSettingsTabs()` on the desktop (`src/modules/settings/settingsSheet.ts`)
+ * and their labels. Agents is hidden while the in-app chat is; the test below
+ * fails if the strip and this list ever part.
+ */
+const TABS = [
+  ["general", "General"],
+  ["editor", "Editor"],
+  ["themes", "Themes"],
+  ["shortcuts", "Shortcuts"],
+  ["models", "Models"],
+  ["harness", "Harnesses"],
+  ["prompts", "Prompts"],
+  ["pairing", "Pairing"],
+  ["trust", "Trusted folders"],
+  ["about", "About & licences"],
+] as const;
+
+async function openSettings(
+  page: Page,
+  tab: string,
+  label: string,
+  link: object = LINK_ON,
+  pairing: object = PAIRING_ON,
+): Promise<void> {
+  await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES);
+  await answerCommands(page, {
+    ...nativeAnswers(link, pairing),
+    // The route's rows are whatever other specs stored a moment ago, so the
+    // trust list is a fixed one — one row of each decision, so both row
+    // shapes and their Remove buttons are drawn and judged.
+    hylla_trust_list: {
+      items: [
+        {
+          path: "/Users/someone/code/trusted-repo",
+          kind: "repo",
+          decision: "trusted",
+          decided_at: "2026-09-01T10:00:00Z",
+        },
+        {
+          path: "/Users/someone/code/untrusted-repo",
+          kind: "repo",
+          decision: "denied",
+          decided_at: "2026-09-02T10:00:00Z",
+        },
+      ],
+      truncated: false,
+    },
+  });
+  await answerAttachmentLimits(page);
+  await page.goto(`/settings.html?tab=${tab}`);
+  await expect(page.getByRole("tab", { name: label })).toHaveAttribute(
+    "aria-selected",
+    "true",
+    { timeout: 30_000 },
+  );
+  await settled(page);
+}
+
+const ERRORS = '[role="alert"], [data-tone="error"]';
+
+test.describe("settings and pairing accessibility floor", () => {
+  test.describe.configure({ timeout: 120_000 });
+
+  // A tab the strip shows and this list lacks is a tab no scan opens.
+  test("the scans cover every tab the strip shows", async ({ page }) => {
+    await openSettings(page, "general", "General");
+    await expect(page.getByRole("tab")).toHaveText(TABS.map(([, l]) => l));
+  });
+
+  // Contrast is a property of the palette, and each mode draws its own: a pass
+  // in one says nothing about the other.
+  for (const scheme of ["light", "dark"] as const) {
+    test.describe(`${scheme} mode`, () => {
+      test.use({ colorScheme: scheme });
+
+      for (const [tab, label] of TABS) {
+        test(`settings ${tab}: zero WCAG A/AA and target-size violations`, async ({
+          page,
+        }, testInfo) => {
+          await openSettings(page, tab, label);
+          // The scan judges the working screen, not an error standing in for it.
+          // Polled as text, so a failure names the error drawn.
+          await expect
+            .poll(() => page.locator(ERRORS).allTextContents())
+            .toEqual([]);
+          await judgePage(page, testInfo, `settings-${tab}-${scheme}`);
+        });
+      }
+
+      /**
+       * WCAG 1.4.1 / 1.4.11: which tab is open must show by more than a small
+       * change in text colour, with a mark of at least 3:1 against the strip.
+       * Every label passes contrast on its own, so axe never sees this.
+       */
+      test("the open tab is marked at 3:1 or more against the strip", async ({
+        page,
+      }, testInfo) => {
+        await openSettings(page, "general", "General");
+        const mark = await selectionMark(
+          page,
+          page.getByRole("tablist"),
+          page.getByRole("tab", { name: "General" }),
+          page.getByRole("tab", { name: "Editor" }),
+        );
+        await page
+          .getByRole("tablist")
+          .screenshot({ path: testInfo.outputPath(`tab-strip-${scheme}.png`) });
+        await testInfo.attach(`tab-mark-${scheme}.json`, {
+          body: JSON.stringify(mark, null, 2),
+          contentType: "application/json",
+        });
+        // The reference really is the bare strip: an unselected tab has no mark.
+        expect(mark.unselected, JSON.stringify(mark)).toBeLessThan(1.5);
+        expect(mark.selected, JSON.stringify(mark)).toBeGreaterThanOrEqual(3);
+      });
+
+      /**
+       * Every state the pairing tab draws beyond the plain code: the link off, a
+       * phone waiting for Allow, a paired phone with a fault, a phone Hylla
+       * unpaired, More settings open, and the link failing to start.
+       */
+      for (const state of [
+        {
+          name: "off",
+          link: LINK_OFF,
+          pairing: { state: "off" },
+          hasError: false,
+        },
+        {
+          name: "asking",
+          link: LINK_ON,
+          pairing: PAIRING_BUSY,
+          hasError: true,
+        },
+        {
+          name: "failed",
+          link: LINK_FAILED,
+          pairing: { state: "off" },
+          hasError: true,
+        },
+      ] as const) {
+        test(`pairing ${state.name}: zero WCAG A/AA and target-size violations`, async ({
+          page,
+        }, testInfo) => {
+          await openSettings(
+            page,
+            "pairing",
+            "Pairing",
+            state.link,
+            state.pairing,
+          );
+          const more = page.getByTestId("pairing-more");
+          await more.getByText("More settings", { exact: true }).click();
+          await expect(more).toHaveAttribute("open", "");
+          if (state.name === "asking") {
+            await expect(page.getByTestId("pairing-request")).toBeVisible();
+            await expect(page.getByTestId("pairing-device")).toBeVisible();
+          }
+          // An error surface exactly where this state is meant to draw one.
+          await expect(page.locator(ERRORS).first()).toBeAttached({
+            attached: state.hasError,
+          });
+          await judgePage(page, testInfo, `pairing-${state.name}-${scheme}`);
+        });
+      }
+    });
+  }
+
+  /**
+   * KEYBOARD: every stop on the pairing tab is reachable by Tab from the top
+   * and draws a focus indicator. Axe reads markup; this is the live browser.
+   */
+  test("pairing: every Tab stop shows a focus indicator", async ({
+    page,
+  }, testInfo) => {
+    await openSettings(page, "pairing", "Pairing", LINK_ON, PAIRING_BUSY);
+    await page
+      .getByTestId("pairing-more")
+      .getByText("More settings", { exact: true })
+      .click();
+    const stops = await tabStops(page);
+    await testInfo.attach("pairing-tab-stops.json", {
+      body: JSON.stringify(stops, null, 2),
+      contentType: "application/json",
+    });
+    expect(stops.length, "the pairing tab has no Tab stop").toBeGreaterThan(5);
+    const unindicated = stops.filter(
+      (s) => !s.focusVisible || !hasVisibleIndicator(s),
+    );
+    expect(
+      unindicated,
+      `stops with no visible focus indicator:\n${JSON.stringify(unindicated, null, 2)}`,
+    ).toEqual([]);
+  });
+
+  /**
+   * The desktop's Allow/Deny prompt, raised in the main window when a phone
+   * scans the code. Scoped to the dialog: the chrome behind it is the main
+   * window's own spec.
+   */
+  test("the pair-approval dialog has zero WCAG A/AA and target-size violations", async ({
+    page,
+  }, testInfo) => {
+    await installTauriShellBridge(page, BACKEND, {});
+    await answerCommands(page, {
+      ...nativeAnswers(LINK_ON, PAIRING_BUSY),
+      remote_pair_requests: PAIRING_BUSY.requests,
+      remote_pair_answered_in: { panel: false, focused: true },
+    });
+    await page.goto("/", { waitUntil: "load" });
+    const dialog = page.getByTestId("pair-approval");
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+    // Deny takes focus so Enter never allows, and the ring must be seen on it.
+    await expect(page.getByRole("button", { name: "Deny" })).toBeFocused();
+    await judgePage(
+      page,
+      testInfo,
+      "pair-approval",
+      '[data-testid="pair-approval"]',
+    );
+  });
+
+  /**
+   * POSITIVE CONTROL ON THE REVEAL. Axe judges contrast only on screen, so a
+   * scan that never grows the page passes whatever sits below the fold. This
+   * plants one unreadable line at the very bottom of the longest tab and
+   * watches the SAME verdict miss it unrevealed, catch it revealed, and clear
+   * once it is gone. DOM-only, reverted in the page.
+   */
+  test("the reveal reaches below the fold — a planted grey line goes red, removal goes green", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "instrument control, not a rendering property — runs once",
+    );
+    await openSettings(page, "general", "General");
+    await page.evaluate(() => {
+      const line = document.createElement("p");
+      line.id = "a11y-fold-control";
+      line.textContent = "Planted low-contrast line";
+      line.style.cssText = "color:#c8c8c8;background:#ffffff;margin:0";
+      document.querySelector('[role="tabpanel"]')?.append(line);
+    });
+    const planted = (r: { violations: { nodes: { target: unknown[] }[] }[] }) =>
+      r.violations
+        .flatMap((v) => v.nodes)
+        .some((n) => n.target.join(" ").includes("a11y-fold-control"));
+    await expect(page.locator("#a11y-fold-control")).not.toBeInViewport();
+
+    const folded = await scanWithTargets(page);
+    expect(planted(folded), "axe judged a line it could not see").toBe(false);
+
+    await revealAll(page);
+    await expect(page.locator("#a11y-fold-control")).toBeInViewport();
+    const revealed = await scanWithTargets(page);
+    expect(planted(revealed), "the reveal did not reach the fold").toBe(true);
+    expect(() => assertClean(revealed.violations, "planted")).toThrow();
+
+    await page.evaluate(() =>
+      document.getElementById("a11y-fold-control")?.remove(),
+    );
+    const cleared = await scanWithTargets(page);
+    assertClean(cleared.violations, "after removing the planted line");
+  });
+
+  /**
+   * POSITIVE CONTROL ON THE SLICES. A page taller than one pass is judged in
+   * slices, so its bottom is judged only by a later one. A spacer makes the
+   * General tab that tall, and a grey line under it must be missed by the
+   * first pass alone and caught by the sliced scan. DOM-only, in the page.
+   */
+  test("the sliced scan reaches the bottom of a page taller than one pass", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "instrument control, not a rendering property — runs once",
+    );
+    await openSettings(page, "general", "General");
+    await page.evaluate((tall) => {
+      const panel = document.querySelector('[role="tabpanel"]');
+      if (panel === null) throw new Error("no tab panel");
+      const spacer = document.createElement("div");
+      spacer.style.height = `${tall}px`;
+      const line = document.createElement("p");
+      line.id = "a11y-slice-control";
+      line.textContent = "Planted low-contrast line";
+      line.style.cssText = "color:#c8c8c8;background:#ffffff;margin:0";
+      panel.append(spacer, line);
+    }, MAX_PASS * 1.5);
+    const planted = (r: { violations: { nodes: { target: unknown[] }[] }[] }) =>
+      r.violations
+        .flatMap((v) => v.nodes)
+        .some((n) => n.target.join(" ").includes("a11y-slice-control"));
+
+    const height = await revealAll(page);
+    expect(height).toBeGreaterThan(MAX_PASS);
+    await expect(page.locator("#a11y-slice-control")).not.toBeInViewport();
+    const firstPass = await scanWithTargets(page);
+    expect(planted(firstPass), "one pass judged the page's bottom").toBe(false);
+
+    let slices = 0;
+    const sliced = await scanRevealed(page, undefined, async (_, of) => {
+      slices = of;
+    });
+    expect(slices).toBeGreaterThan(1);
+    expect(planted(sliced), "the slices did not reach the bottom").toBe(true);
+  });
+
+  /**
+   * POSITIVE CONTROL ON THE FOCUS CHECK the Tab walks rest on. Three planted
+   * buttons, walked by Tab like any other stop: one whose focus draws
+   * Tailwind's `ring-0` stack (zero shadows, the false green this check once
+   * gave), one that wears the same ring at rest and at focus, and one with a
+   * real 3px ring. Only the last may pass. DOM-only, in the page.
+   */
+  test("the focus check fires — a ring-0 or unchanged ring is red, a real ring is green", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "instrument control, not a rendering property — runs once",
+    );
+    await openSettings(page, "general", "General");
+    await page.evaluate(() => {
+      const style = document.createElement("style");
+      style.textContent = [
+        "#a11y-ring-zero:focus-visible{outline:none;box-shadow:0 0 #0000,0 0 0 0 rgb(0 0 0/.3)}",
+        "#a11y-ring-same,#a11y-ring-same:focus-visible{outline:none;box-shadow:0 0 0 3px rgb(0 0 0/.5)}",
+        "#a11y-ring-real{outline:none}",
+        "#a11y-ring-real:focus-visible{box-shadow:0 0 0 3px rgb(0 0 0/.5)}",
+      ].join("\n");
+      document.head.append(style);
+      const panel = document.querySelector('[role="tabpanel"]');
+      for (const id of ["a11y-ring-zero", "a11y-ring-same", "a11y-ring-real"]) {
+        const b = document.createElement("button");
+        b.id = id;
+        b.type = "button";
+        b.textContent = id;
+        panel?.prepend(b);
+      }
+    });
+    const stops = await tabStops(page);
+    const verdict = Object.fromEntries(
+      ["a11y-ring-zero", "a11y-ring-same", "a11y-ring-real"].map((id) => {
+        const stop = stops.find((s) => s.name === id);
+        return [
+          id,
+          stop === undefined ? "not reached" : hasVisibleIndicator(stop),
+        ];
+      }),
+    );
+    expect(verdict, JSON.stringify(stops, null, 2)).toEqual({
+      "a11y-ring-zero": false,
+      "a11y-ring-same": false,
+      "a11y-ring-real": true,
+    });
+  });
+});

@@ -26,6 +26,9 @@ Never passes --no-verify: the hooks are the point. The landing commit alone sets
 GRAPHIFY_SKIP_HOOK=1: that hook rebuilds a graph of a lane about to be deleted,
 detached and by absolute path, so it recreated the deleted lane's folder.
 
+A LANDING ENDS BY REBUILDING MAIN'S GRAPH (`lanegraph.rebuild`), waited for and bounded; a failed
+rebuild exits 1 after the merge and reap, naming the step.
+
 REAPING a lane, on either path, removes everything the lane minted: its
 worktree and branch, its six build dirs (`cargo clean`), and its test runtime
 (`lanetest.release`: recorded processes stopped by exact pid + identity, its
@@ -47,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # name the sweep does not recognise as owned.
 from worktrees import BRANCH_PREFIX, PREFIX  # noqa: E402
 import reap as reaptool  # noqa: E402  (`reap` is this module's own verb)
+import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import worktrees  # noqa: E402
 
@@ -517,6 +521,22 @@ def _main(args, lane_dir: Path, branch_name: str) -> int:
     if rc := reap(lane, branch):
         return rc
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
+    return rebuild_main_graph()
+
+
+def rebuild_main_graph() -> int:
+    """Rebuild main's graph now that the lane is in it, and wait for the result.
+
+    Nothing else does: `merge --no-ff` fires post-merge, which is not installed, and post-commit
+    exits while MERGE_HEAD exists. Waited for rather than detached because the next dispatch reads
+    this graph, and only a waited-for rebuild can fail the landing; a detached one fails into a log.
+    """
+    try:
+        nodes, secs = lanegraph.rebuild(REPO)
+    except lanegraph.GraphError as e:
+        print(f"FAILED at rebuild main's graph (merge and reap are done): {e}", file=sys.stderr)
+        return 1
+    print(f"ok rebuild main's graph ({nodes} nodes, {secs:.0f}s)")
     return 0
 
 

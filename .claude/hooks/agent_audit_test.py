@@ -170,7 +170,27 @@ DIGEST_CASES = [
 ]
 
 
+# --- BUCKETS ----------------------------------------------------------------
+# The servers this repository registers are `hylla_board` and `hylla_researcher`,
+# so a bucket keyed on `mcp__hylla__` alone counted every Hylla call as mcp_other.
+BUCKET_CASES = [
+    ("board server", "mcp__hylla_board__hylla_card_get", "hylla"),
+    ("researcher server", "mcp__hylla_researcher__hylla_search", "hylla"),
+    ("a server named plain hylla", "mcp__hylla__hylla_query", "hylla"),
+    ("another server stays mcp_other", "mcp__graphifyish__x", "mcp_other"),
+    ("a name that only starts like hylla is not hylla", "mcp__hyllax__y", "mcp_other"),
+]
+
 fails = 0
+
+for label, name, expected in BUCKET_CASES:
+    got = audit.categorize(name)
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{expected}] BUCKET: {label}")
+    if not ok:
+        print(f"        got={got} name={name}")
 
 for label, cmd, expected in GIT_CASES:
     got = audit.git_mutates(cmd)
@@ -222,7 +242,7 @@ for label, calls, expected in GRAPH_CASES:
     if not ok:
         print(f"        got={got}")
 
-total = (len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES)
+total = (len(BUCKET_CASES) + len(GIT_CASES) +len(DIGEST_CASES) + len(PARSE_MISS_CASES)
          + len(GRAPHIFY_CASES) + len(GRAPH_CASES))
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

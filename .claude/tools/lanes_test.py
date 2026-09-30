@@ -18,11 +18,14 @@ import tempfile
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
+import lanegraph  # noqa: E402
 import lanes  # noqa: E402
 import reap  # noqa: E402
 
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="lanes-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
+# Every `new` builds a real graph; its log stays in the box, never the host's shared log.
+lanegraph.LOG = os.path.join(BOX, "graphify-rebuild.log")
 os.environ[reap.CONFINE_VAR] = BOX
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
@@ -70,7 +73,8 @@ def make_case(name):
     write(f"{repo}/app/src/main.rs", "fn main() { println!(\"{}\", util::v()); }\n")
     write(f"{repo}/util/Cargo.toml", '[package]\nname = "util"\nversion = "0.0.0"\nedition = "2021"\n')
     write(f"{repo}/util/src/lib.rs", "pub fn v() -> u32 { 1 }\n")
-    write(f"{repo}/.gitignore", "/target\n")
+    # graphify-out as the real repository ignores it: every lane now carries one.
+    write(f"{repo}/.gitignore", "/target\ngraphify-out/\n")
     subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=repo, check=True,
                    capture_output=True)
     git("init", "-q", "-b", "main", cwd=repo)
@@ -294,6 +298,50 @@ def warm_lane_runs_its_own_code():
                               capture_output=True, text=True).stdout.strip()
     if seed_out != "1":
         fail(f"the lane's build reached back into the seed (seed binary prints {seed_out!r})")
+
+
+def graph_sources(checkout):
+    with open(lanegraph.graph_json(checkout)) as fh:
+        return {n.get("source_file") or "" for n in json.load(fh)["nodes"]}
+
+
+def lane_has_its_own_graph():
+    """`new` builds the lane's own graph of the lane's own branch with real graphify, logs where and
+    when, and names the query line; a build that fails fails `new`."""
+    repo, root = make_case("graph")
+    # Only on the lane's branch: a graph copied from main, or built anywhere else, lacks it.
+    git("checkout", "-q", "-b", "side", cwd=repo)
+    write(f"{repo}/util/src/extra.rs", "pub fn only_on_side() -> u32 { 7 }\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "feat(x): side", cwd=repo)
+    git("checkout", "-q", "main", cwd=repo)
+    lanes.refresh(repo, ["workspace"], root)
+    lane, _ = new(repo, "graphed", ["workspace"], root, pnpm=False, base="side")
+    if not os.path.isfile(lanegraph.graph_json(lane)):
+        return fail("a lane was minted with no graphify graph")
+    sources = graph_sources(lane)
+    if not any(s.endswith("util/src/extra.rs") for s in sources):
+        fail(f"the lane's graph lacks its own branch's file: {sorted(sources)}")
+    if os.path.exists(lanegraph.graph_json(repo)):
+        fail("minting a lane wrote a graph into main")
+    with open(lanegraph.LOG) as fh:
+        logged = fh.read()
+    if f"start cwd={os.path.realpath(lane)} " not in logged or "exit=0" not in logged:
+        fail(f"the rebuild log does not name the lane's cwd and exit: {logged[-400:]!r}")
+    lines = lanes.env_lines("graphed", root, repo=repo)
+    if not any(lanegraph.graph_json(lane) in line and "project_path" in line for line in lines):
+        fail(f"the env lines do not name the lane's graph: {lines}")
+
+    # A graphify that fails, and one that exits 0 and writes nothing: both refuse loudly.
+    saved = lanegraph.GRAPHIFY
+    try:
+        for fake, job in (("/usr/bin/false", "graphfail"), ("/usr/bin/true", "graphnone")):
+            lanegraph.GRAPHIFY = fake
+            _, err = attempt(lambda j=job: new(repo, j, ["workspace"], root, pnpm=False))
+            if not isinstance(err, lanes.LaneError) or "WITHOUT a graph" not in str(err):
+                fail(f"a lane whose graph build ran {fake} was minted quietly ({err!r})")
+    finally:
+        lanegraph.GRAPHIFY = saved
 
 
 def stale_seed_refused():
@@ -626,7 +674,7 @@ def main():
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
-                 lane_dirs_carry_cargos_tag):
+                 lane_dirs_carry_cargos_tag, lane_has_its_own_graph):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

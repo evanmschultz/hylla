@@ -439,6 +439,8 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
         // land.py commits and merges; its refusals are what stop a bad merge.
         cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
+        // The graph rebuild land and lanes wait on; its refusals keep a stale graph from passing.
+        cmd(root, "python3", &["-B", ".claude/tools/lanegraph_test.py"]),
         // targetgc.py must stay report-only; its suite locks the absence of a delete path.
         cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
         // The device sweep deletes simulators and containers; its refusals need the same lock.
@@ -459,7 +461,27 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             &["-B", ".claude/hooks/secret_guard_test.py"],
         ),
     ]
+    .into_iter()
+    .chain(
+        HOOK_GUARD_SUITES
+            .iter()
+            .map(|suite| cmd(root, "python3", &["-B", suite])),
+    )
+    .collect()
 }
+
+/// The remaining guard hooks' suites: each refusal is one no other gate re-checks. The first
+/// proves a crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1.
+const HOOK_GUARD_SUITES: [&str; 8] = [
+    ".claude/hooks/fail_closed_test.py",
+    ".claude/hooks/subagent_gate_test.py",
+    ".claude/hooks/board_write_guard_test.py",
+    ".claude/hooks/lane_mint_guard_test.py",
+    ".claude/hooks/commit_fmt_guard_test.py",
+    ".claude/hooks/rg_replace_guard_test.py",
+    ".claude/hooks/image_location_guard_test.py",
+    ".claude/hooks/image_location_guard_e2e_test.py",
+];
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
     match job.name {
@@ -1487,15 +1509,51 @@ mod tests {
             ".claude/tools/reap_test.py",
             ".claude/tools/worktrees_test.py",
             ".claude/tools/land_test.py",
+            ".claude/tools/lanegraph_test.py",
             ".claude/tools/targetgc_test.py",
             ".claude/tools/devices_test.py",
             ".claude/tools/focus_test.py",
             ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
+            ".claude/hooks/fail_closed_test.py",
+            ".claude/hooks/subagent_gate_test.py",
+            ".claude/hooks/board_write_guard_test.py",
+            ".claude/hooks/lane_mint_guard_test.py",
+            ".claude/hooks/commit_fmt_guard_test.py",
+            ".claude/hooks/rg_replace_guard_test.py",
+            ".claude/hooks/image_location_guard_test.py",
+            ".claude/hooks/image_location_guard_e2e_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
         }
+    }
+
+    /// A hook suite added beside the others is a guard no gate runs until someone lists it, so
+    /// the directory is the list: every one runs in `lint` unless it is named here as no guard.
+    #[test]
+    fn lint_runs_every_hook_suite_on_disk() {
+        // Hooks that record or remind; none of them refuses a tool call.
+        const NOT_GUARDS: [&str; 2] = ["agent_audit_test.py", "wave_hygiene_test.py"];
+        let l = labels("lint");
+        let dir = root().join(".claude/hooks");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).expect("read .claude/hooks") {
+            let name = entry.expect("dir entry").file_name();
+            let name = name.to_string_lossy();
+            if !name.ends_with("_test.py") || NOT_GUARDS.contains(&name.as_ref()) {
+                continue;
+            }
+            seen += 1;
+            let want = format!("python3 -B .claude/hooks/{name}");
+            assert!(l.contains(&want), "lint does not run {name}: {l:?}");
+        }
+        // Positive control: an empty or unreadable directory must not pass as "all listed".
+        assert!(
+            seen >= 9,
+            "found only {seen} hook suites in {}",
+            dir.display()
+        );
     }
 
     /// Watch mode never exits, and a project missing from the list is a suite no gate runs.
