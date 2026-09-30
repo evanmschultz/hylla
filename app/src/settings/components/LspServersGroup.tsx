@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -114,6 +115,7 @@ function ServerRow({
           </button>
         ) : null}
         <Switch
+          aria-label={`Use ${server.name}`}
           checked={enabled}
           onCheckedChange={(v) =>
             void setLspActivation(server.id, v ? "enabled" : "dismissed")
@@ -183,11 +185,15 @@ function AddCustomServerDialog({
     placeholder: string,
   ) => (
     <div className="flex flex-col gap-1">
-      <Label htmlFor={`${formId}-${label}`} className="text-[0.6875rem]">
+      {/* An id holds no spaces: "File extensions" would be two tokens. */}
+      <Label
+        htmlFor={`${formId}-${label.replace(/\s+/g, "-")}`}
+        className="text-[0.6875rem]"
+      >
         {label}
       </Label>
       <Input
-        id={`${formId}-${label}`}
+        id={`${formId}-${label.replace(/\s+/g, "-")}`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
@@ -210,6 +216,9 @@ function AddCustomServerDialog({
       <DialogContent className="max-w-sm">
         <DialogHeader>
           <DialogTitle className="text-sm">Custom language server</DialogTitle>
+          <DialogDescription className="text-[0.75rem]">
+            A server on your PATH for file types Hylla does not know.
+          </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2.5">
           {field("Name", name, setName, "Zig")}

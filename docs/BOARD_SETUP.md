@@ -64,10 +64,11 @@ hylla settings set notify '{"enabled":true,"kind":"ntfy","url":"https://<your-ma
 - **Pending your decision:** how the iOS ntfy app gets woken for a self-hosted server
   (Apple push needs a relay). Until then, test with the app open.
 
-Check the server by hand:
+Check the server by hand. The header goes in on stdin, so the token never sits on a command
+line where `ps` shows it:
 
 ```sh
-curl -H "Authorization: Bearer $NTFY_TOKEN" -d "hello from hylla" https://<your-mac>.<tailnet>.ts.net/<topic>
+printf 'Authorization: Bearer %s' "$NTFY_TOKEN" | curl -H @- -d "hello from hylla" https://<your-mac>.<tailnet>.ts.net/<topic>
 ```
 
 ## 5. Save how often to check for answers

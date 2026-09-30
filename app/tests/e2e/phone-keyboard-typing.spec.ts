@@ -489,6 +489,87 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
+  /**
+   * Upright on a zoomed phone the keyboard can leave the panel as short as a
+   * sideways strip, but a column far narrower. The box keeps the panel's
+   * width, with Send under it, before and after typing: side by side, Send
+   * squeezed the box to a sliver.
+   *
+   * Sizes are points over the zoom. An iPhone SE is 375 x 667 with a 304 pt
+   * keyboard (keys, suggestions and the form bar); an iPhone 17 Pro is
+   * 402 x 874 with 405 pt.
+   */
+  for (const phone of [
+    { name: "iPhone SE at 150%", w: 375, h: 667, kb: 304, zoom: 1.5 },
+    { name: "iPhone 17 Pro at 200%", w: 402, h: 874, kb: 405, zoom: 2 },
+  ]) {
+    test(`upright on an ${phone.name}, the answer box keeps the panel's width with Send under it`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(
+        !testInfo.project.name.endsWith("375x667"),
+        "sets its own phone size; one project per engine runs it",
+      );
+      const errors = collectBrowserErrors(page);
+      const card = await longCard(page, testInfo);
+      await page.setViewportSize({
+        width: Math.round(phone.w / phone.zoom),
+        height: Math.round(phone.h / phone.zoom),
+      });
+      const { detail } = await openOnPhone(page, card);
+      const keyboard = Math.round(phone.kb / phone.zoom);
+      await showKeyboard(page, keyboard);
+      expect(
+        await detail.evaluate((el) => el.getBoundingClientRect().height),
+        "short enough that a height-only rule reads it as sideways",
+      ).toBeLessThanOrEqual(260);
+
+      /** The box's width against its form's, and Send's place against it. */
+      const layout = () =>
+        page.evaluate(() => {
+          const box = document.activeElement;
+          if (!(box instanceof HTMLTextAreaElement)) return "no box focused";
+          const form = box.form;
+          const send = form?.querySelector('[type="submit"]');
+          if (!form || !(send instanceof HTMLElement)) return "no Send";
+          const b = box.getBoundingClientRect();
+          const s = send.getBoundingClientRect();
+          const inner =
+            form.clientWidth -
+            Number.parseFloat(getComputedStyle(form).paddingLeft) -
+            Number.parseFloat(getComputedStyle(form).paddingRight);
+          if (b.width < inner - 1)
+            return `box ${b.width}px wide in a ${inner}px form`;
+          if (s.top < b.bottom - 0.5)
+            return `Send beside the box: box ${b.top}..${b.bottom}, Send ${s.top}..${s.bottom}`;
+          return "full width, Send under";
+        });
+
+      await expect
+        .poll(layout, { timeout: 3_000 })
+        .toBe("full width, Send under");
+      await expectLineShown(page, "on opening the keyboard");
+      await expectSendShown(page, "Send on opening the keyboard");
+      await page.keyboard.type("Fjord");
+      await expect
+        .poll(layout, { timeout: 3_000 })
+        .toBe("full width, Send under");
+      await expectLineShown(page, "after one word");
+      await expectSendShown(page, "Send after one word");
+      await typeLines(page, true);
+      await expect
+        .poll(layout, { timeout: 3_000 })
+        .toBe("full width, Send under");
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `phone-typing-upright-${phone.zoom * 100}-${testInfo.project.name}.png`,
+        ),
+      });
+      await expect(page.locator('[role="alert"]')).toHaveCount(0);
+      expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+  }
+
   test("the keyboard put away and brought back, and the phone turned both ways, still show the line being typed", async ({
     page,
   }, testInfo) => {

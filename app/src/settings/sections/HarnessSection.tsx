@@ -342,7 +342,7 @@ export function HarnessSection() {
                 Edit
               </Button>
               <Button
-                variant="destructive"
+                variant="outline"
                 size="xs"
                 disabled={busy}
                 data-testid={`harness-delete-${p.name}`}

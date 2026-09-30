@@ -22,10 +22,13 @@ const buttonVariants = cva(
           "bg-secondary text-secondary-foreground hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:
           "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
-        // The theme's own red is too light for text on its own tint, so the
-        // label is that red pushed toward black (light) or white (dark).
+        // A solid fill with its own label colour: the one destructive pair that
+        // clears AA in every shipped theme; red text on the page does not.
+        // Many themes clear it by a hair, so hover keeps the fill and
+        // underlines the label, and focus keeps every button's own ring: a
+        // halo on hover would look like focus.
         destructive:
-          "bg-destructive/10 text-[color-mix(in_oklab,var(--destructive)_80%,black)] hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/15 dark:text-[color-mix(in_oklab,var(--destructive)_70%,white)] dark:hover:bg-destructive/20 dark:focus-visible:ring-destructive/40",
+          "bg-destructive text-destructive-foreground underline-offset-2 hover:underline",
         link: "text-[color-mix(in_oklab,var(--primary)_85%,var(--foreground))] underline-offset-4 hover:underline",
       },
       size: {

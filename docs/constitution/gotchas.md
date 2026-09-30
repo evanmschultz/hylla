@@ -176,6 +176,13 @@
   the pattern. This compounds §12, which already BLOCKS capability-absence claims until an
   accept-vs-control probe plus a second independent lens have attempted refutation — a
   `grep --no-ignore` "zero hits" is not even the first half of that bar.
+- **A SECRET NEVER GOES ON A COMMAND LINE — any local process can read argv (`ps`).**
+  `secret_guard.py` denies it. To check a key's value is ABSENT from files, feed the value as the
+  pattern on stdin, failing first if the key is unset (an empty pattern reads as "absent"):
+  `: "${OPENROUTER_API_KEY:?unset}" && printf %s "$OPENROUTER_API_KEY" | rg -F -c -f - <path>`. Never
+  `rg "$OPENROUTER_API_KEY"`. Naming the variable (`rg -c OPENROUTER_API_KEY docs`) is fine.
+  Pass a key into a program by a shell assignment (`NAME="$KEY" cmd`) or stdin, never
+  `env NAME="$KEY" cmd`. Check presence with `[ -n "${KEY+x}" ]`.
 - **`/clear` does NOT restart the process** — MCP stdio servers keep running the old binary. Fully
   restart the harness to pick up Hylla MCP changes.
 - `pkill -f` kills other sessions — track exact PIDs. Single-line Bash only (multi-line params

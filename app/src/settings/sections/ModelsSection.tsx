@@ -447,7 +447,7 @@ function ChatModelsSection() {
             <p className="text-[0.75rem] text-muted-foreground">
               No providers connected yet.
             </p>
-            <p className="mt-0.5 text-[0.65625rem] text-muted-foreground/70">
+            <p className="mt-0.5 text-[0.65625rem] text-muted-foreground">
               Click "Add provider" to connect a cloud or local model source.
             </p>
           </div>
@@ -803,6 +803,7 @@ function AutocompleteRow({
       <FieldRow label="Autocomplete">
         <div className="flex flex-1 items-center gap-2">
           <Switch
+            aria-label="Autocomplete"
             checked={enabled}
             onCheckedChange={(v) => void setAutocompleteEnabled(v)}
           />
@@ -882,7 +883,10 @@ function AutocompleteRow({
               void setAutocompleteTrigger(v as AutocompleteTrigger)
             }
           >
-            <SelectTrigger className="h-8 w-full text-[0.71875rem]">
+            <SelectTrigger
+              className="h-8 w-full text-[0.71875rem]"
+              aria-label="Autocomplete trigger"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

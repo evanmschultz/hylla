@@ -1575,6 +1575,7 @@ export function ThemesSection() {
             <SelectTrigger
               size="sm"
               className="h-8 w-44 max-w-full text-[0.75rem]"
+              aria-label="Editor theme"
             >
               <SelectValue />
             </SelectTrigger>
@@ -1673,7 +1674,7 @@ export function ThemesSection() {
         >
           <span className="flex flex-col items-center">
             <span>Drop an image here or choose a file</span>
-            <span className="text-[0.625rem] opacity-80">
+            <span className="text-[0.625rem]">
               Stored locally; inactive until selected.
             </span>
           </span>

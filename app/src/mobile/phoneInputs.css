@@ -75,11 +75,26 @@ body {
   overflow-y: auto;
 }
 
+/*
+ * A dialog tall enough to fill that space would put its title under the
+ * status bar and its last row under the home bar, so it is centred in what
+ * the two leave. With the keyboard up, the keyboard covers the home bar.
+ */
 [data-slot="dialog-content"],
 [data-slot="alert-dialog-content"] {
-  top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh) / 2);
-  max-height: var(--vv-height, 100dvh);
+  --dialog-inset-bottom: var(--safe-bottom, 0px);
+  --dialog-room: calc(
+    var(--vv-height, 100dvh) - var(--safe-top, 0px) -
+      var(--dialog-inset-bottom)
+  );
+  top: calc(var(--vv-top, 0px) + var(--safe-top, 0px) + var(--dialog-room) / 2);
+  max-height: var(--dialog-room);
   overflow-y: auto;
+}
+
+html[data-keyboard="open"] [data-slot="dialog-content"],
+html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
+  --dialog-inset-bottom: 0px;
 }
 
 /*
@@ -120,7 +135,13 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
 /*
  * Below a sideways iPad's strip (about 320 pt), which fits the header and the
  * box together, and above a sideways iPhone's (under 200 pt), which does not.
+ *
+ * Only when the screen itself is sideways. Upright on a zoomed phone the
+ * keyboard can leave a panel as short, but a column too narrow for Send
+ * beside the box, which it squeezes to a sliver. The keyboard shrinks only the
+ * visual viewport, so the media orientation is the screen's, keyboard or not.
  */
+@media (orientation: landscape) {
 @container card-panel (max-height: 260px) {
   html[data-keyboard="open"] [data-card-panel] [data-slot="sheet-header"] {
     position: absolute;
@@ -182,4 +203,5 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
     grid-column: 2;
     grid-row: 1;
   }
+}
 }

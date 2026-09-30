@@ -22,10 +22,10 @@ git_dir=$(git rev-parse --git-dir)
 cat >&2 <<EOF
 DENIED: direct commit on $branch.
 
-Work on a lane, then merge it:
-  git worktree add ../lanes/<name> -b <name>
+Work on a lane, then land it:
+  python3 -B .claude/tools/lanes.py new <job>
   # ...commit there...
-  git merge <name>
+  python3 -B .claude/tools/land.py <job> -m "<message>"
 
 A merge commit on $branch is allowed; this one is not a merge.
 EOF

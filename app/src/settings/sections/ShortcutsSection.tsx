@@ -104,6 +104,7 @@ export function ShortcutsSection() {
           className="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
         />
         <Input
+          aria-label="Search shortcuts"
           placeholder="Search shortcuts..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -118,9 +119,9 @@ export function ShortcutsSection() {
 
           return (
             <div key={group} className="flex flex-col gap-3">
-              <h3 className="text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">
+              <h2 className="text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">
                 {group}
-              </h3>
+              </h2>
               <div className="flex flex-col divide-y divide-border/40 rounded-lg border border-border/60 bg-card/40 overflow-hidden">
                 {items.map((s) => (
                   <ShortcutRow
