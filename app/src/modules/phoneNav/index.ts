@@ -1,4 +1,3 @@
 export { PhoneNav } from "./PhoneNav";
-export { type PhoneArea, PhoneTabBar } from "./PhoneTabBar";
-export { phoneAreaOf, terminalToShow } from "./route";
-export { TerminalsSheet } from "./TerminalsSheet";
+export { terminalsPanel } from "./TerminalsList";
+export { usePhoneDrawer } from "./usePhoneDrawer";

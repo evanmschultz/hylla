@@ -486,8 +486,9 @@ for (const zoom of [1, 1.5, 2]) {
     const rail = page
       .getByTestId("phone-drawer")
       .getByRole("toolbar", { name: "Sidebar panels" });
-    // Files and Source Control: the board and the graph are the tab bar's.
-    await expect(rail.getByRole("button")).toHaveCount(2, { timeout: 30_000 });
+    // Terminals, Files and Source Control: the board and the graph are the
+    // tab bar's.
+    await expect(rail.getByRole("button")).toHaveCount(3, { timeout: 30_000 });
     await page.evaluate(() => document.fonts.ready);
 
     const off = await rail.evaluate((el) => {

@@ -1,16 +1,23 @@
 /**
  * The phone's chrome, alone, for a spec to lay out and drive in a real
- * browser: the header the phone build draws at the top, and the tab bar and
- * terminal list it draws at the bottom. The phone build's own page needs a
- * paired desktop; this mounts the same header and the same `PhoneNav` the app
- * renders, with a board, a graph and two terminals, and records every action
- * a tap hands back to the app.
+ * browser: the header the phone build draws at the top, the tab bar at the
+ * bottom, and the one drawer both open, inside the same layout and sheet the
+ * app uses. The phone build's own page needs a paired desktop; this mounts the
+ * same pieces with a board, a graph and two terminals, and records every
+ * action a tap hands back to the app.
  *
  * Served by Vite as source: a spec imports it into a page of the app, so the
  * app's own stylesheet lays it out.
  */
+import { WorkspaceLayout } from "@/app/WorkspaceLayout";
 import { Header } from "@/modules/header";
-import { PhoneNav } from "@/modules/phoneNav";
+import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
+import { PhoneDrawer } from "@/modules/sidebar/PhoneDrawer";
+import {
+  type HyllaSidebarPanel,
+  SIDEBAR_PANELS,
+  type SidebarPanelContext,
+} from "@/modules/sidebar/panels";
 import type { Tab } from "@/modules/tabs";
 import { createRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -28,19 +35,48 @@ const TABS: Tab[] = [
   { id: 2, kind: "terminal", spaceId: "s", title: "desktop 1", customTitle: "desktop 1", paneTree: leaf(2), activeLeafId: 20 },
 ] as Tab[];
 
+const named = (p: HyllaSidebarPanel): HyllaSidebarPanel => ({
+  ...p,
+  badge: undefined,
+  render: () => <p className="p-3 text-sm">{`${p.label} panel`}</p>,
+});
+const PANELS = SIDEBAR_PANELS.map(named);
+
+// The layout's docked sidebars; the phone never draws them.
+const unused = {
+  panelRef: createRef<never>(),
+  defaultSize: "0px",
+  minSize: "0px",
+  maxSize: "0px",
+  collapsedSize: 0,
+  onResize: () => {},
+  content: null,
+};
+
 function Chrome() {
   const [tabs, setTabs] = useState<Tab[]>(TABS);
   const [activeId, setActiveId] = useState(2);
-  const [drawer, setDrawer] = useState(false);
+  const [open, setOpen] = useState(false);
+  const drawer = usePhoneDrawer(open, (o) => {
+    window.__phoneNav.push(o ? "drawer open" : "drawer shut");
+    setOpen(o);
+  });
   const note = (what: string) => window.__phoneNav.push(what);
-  const open = (kind: "kanban" | "graph", title: string) => {
+  const openFeature = (kind: "kanban" | "graph") => {
     note(`open ${kind}`);
     const found = tabs.find((t) => t.kind === kind);
     if (found) return setActiveId(found.id);
     const id = Math.max(...tabs.map((t) => t.id)) + 1;
+    const title = kind === "kanban" ? "Board" : "Graph";
     setTabs([...tabs, { id, kind, spaceId: "s", title } as Tab]);
     setActiveId(id);
   };
+  const after =
+    <A extends unknown[]>(fn: (...a: A) => void) =>
+    (...a: A) => {
+      fn(...a);
+      setOpen(false);
+    };
   const active = tabs.find((t) => t.id === activeId);
   return (
     <div
@@ -75,26 +111,51 @@ function Chrome() {
         onOverrideLanguage={() => {}}
         touch
       />
-      <main style={{ flex: 1 }} data-testid="phone-screen">
-        {active?.title}
+      <main style={{ flex: 1, minHeight: 0, display: "flex" }}>
+        <WorkspaceLayout
+          compact
+          drawerOpen={open}
+          onDrawerOpenChange={setOpen}
+          docked={[
+            { id: "a", ...unused },
+            { id: "b", ...unused },
+          ]}
+          drawer={
+            <PhoneDrawer
+              primary={{
+                panels: PANELS.filter((p) => p.group === "primary"),
+                activeView: "explorer",
+              }}
+              secondary={{
+                panels: PANELS.filter((p) => p.group === "secondary"),
+                activeView: null,
+              }}
+              lead={[
+                terminalsPanel({
+                  terminals: tabs.filter((t) => t.kind === "terminal"),
+                  activeId,
+                  onPick: after((id: number) => {
+                    note(`jump ${id}`);
+                    setActiveId(id);
+                  }),
+                  onNew: after(() => note("new terminal")),
+                  desktop: null,
+                }),
+              ]}
+              ctx={{} as SidebarPanelContext}
+              pick={drawer.view}
+              onPick={drawer.pick}
+              onSelectView={() => {}}
+            />
+          }
+          workspace={<div data-testid="phone-screen">{active?.title}</div>}
+        />
       </main>
       <PhoneNav
         tabs={tabs}
         activeId={activeId}
-        sidebarOpen={drawer}
-        openFeature={(kind) =>
-          open(kind, kind === "kanban" ? "Board" : "Graph")
-        }
-        jumpToTab={(id) => {
-          note(`jump ${id}`);
-          setActiveId(id);
-        }}
-        openNewTab={() => note("new terminal")}
-        toggleSidebar={() => {
-          note("sidebar");
-          setDrawer((d) => !d);
-        }}
-        desktop={null}
+        openFeature={openFeature}
+        drawer={drawer}
       />
     </div>
   );

@@ -6,6 +6,7 @@ import {
   Note01Icon,
 } from "@hugeicons/core-free-icons";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { type ComponentProps, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneDrawer } from "./PhoneDrawer";
 import type { HyllaSidebarPanel, SidebarPanelContext } from "./panels";
@@ -33,16 +34,23 @@ const graph = panel("graph", "Graph", HierarchyCircle01Icon, "secondary");
 // The panels render nothing from it here.
 const ctx = {} as SidebarPanelContext;
 
+/** The drawer with its pick held as the app holds it. */
+function Drawer(
+  props: Omit<ComponentProps<typeof PhoneDrawer>, "pick" | "onPick" | "ctx">,
+) {
+  const [pick, setPick] = useState<string | null>(null);
+  return <PhoneDrawer {...props} ctx={ctx} pick={pick} onPick={setPick} />;
+}
+
 describe("the phone's drawer", () => {
   // Each dock keeps its own view, so the docks alone left the drawer on the
   // primary's Files whatever was picked from the secondary group.
   it("shows the panel picked from the other sidebar's group", () => {
     const onSelectView = vi.fn();
     render(
-      <PhoneDrawer
+      <Drawer
         primary={{ panels: [files], activeView: "explorer" }}
         secondary={{ panels: [notes], activeView: "notes" }}
-        ctx={ctx}
         onSelectView={onSelectView}
       />,
     );
@@ -71,10 +79,9 @@ describe("the phone's drawer", () => {
 
   it("lists both groups' panels in one rail, the primary's first", () => {
     render(
-      <PhoneDrawer
+      <Drawer
         primary={{ panels: [files], activeView: null }}
         secondary={{ panels: [notes], activeView: null }}
-        ctx={ctx}
         onSelectView={() => {}}
       />,
     );
@@ -90,10 +97,9 @@ describe("the phone's drawer", () => {
   // entry for either was a second, slower way to the same screen.
   it("leaves out the board and the graph, and shows a listed panel instead", () => {
     render(
-      <PhoneDrawer
+      <Drawer
         primary={{ panels: [files], activeView: null }}
         secondary={{ panels: [graph, board, notes], activeView: "board" }}
-        ctx={ctx}
         onSelectView={() => {}}
       />,
     );
@@ -104,5 +110,31 @@ describe("the phone's drawer", () => {
       ),
     ).toEqual(["Files", "Notes"]);
     expect(screen.queryByText("Board panel")).toBeNull();
+  });
+
+  // The phone's terminal list is the drawer's own view: first in its rail,
+  // and never handed to the docks, which have no such panel.
+  it("lists a lead view first and keeps it from the docks", () => {
+    const onSelectView = vi.fn();
+    const terms = panel("phone-terminals", "Terminals", Note01Icon, "primary");
+    render(
+      <Drawer
+        primary={{ panels: [files], activeView: "explorer" }}
+        secondary={{ panels: [], activeView: null }}
+        lead={[terms]}
+        onSelectView={onSelectView}
+      />,
+    );
+    const rail = screen.getByRole("toolbar", { name: "Sidebar panels" });
+    expect(
+      [...rail.querySelectorAll("button")].map((b) =>
+        b.getAttribute("aria-label"),
+      ),
+    ).toEqual(["Terminals", "Files"]);
+    fireEvent.click(screen.getByRole("button", { name: "Terminals" }));
+    expect(screen.getByText("Terminals panel")).toBeTruthy();
+    expect(onSelectView).not.toHaveBeenCalled();
+    // A wrapping rail on the phone: words, never icons alone.
+    expect(rail.getAttribute("data-labels")).toBe("shown");
   });
 });

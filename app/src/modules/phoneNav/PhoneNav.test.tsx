@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
+import { PhoneDrawer } from "@/modules/sidebar/PhoneDrawer";
+import type {
+  HyllaSidebarPanel,
+  SidebarPanelContext,
+} from "@/modules/sidebar/panels";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
 import {
   cleanup,
   fireEvent,
@@ -10,6 +16,8 @@ import {
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneNav } from "./PhoneNav";
+import { terminalsPanel } from "./TerminalsList";
+import { usePhoneDrawer } from "./usePhoneDrawer";
 
 afterEach(cleanup);
 
@@ -32,61 +40,98 @@ const TABS = [
   terminal(3, "desktop 1"),
 ];
 
+const panel = (
+  id: string,
+  label: string,
+  icon: HyllaSidebarPanel["icon"],
+): HyllaSidebarPanel => ({
+  id,
+  label,
+  icon,
+  group: "primary",
+  render: () => <p>{`${label} panel`}</p>,
+});
+const FILES = panel("explorer", "Files", FolderTreeIcon);
+const GIT = panel("source-control", "Source Control", FolderGitTwoIcon);
+
 /**
- * The app's side of the wiring, as the app hands it over: a jump really
- * moves the open tab, so a second tap sees where the first one went.
+ * The app's side, wired as App wires it: one drawer holding the terminal list
+ * and the panels, opened by the bar through `usePhoneDrawer`, and a pick that
+ * really moves the open tab and shuts the drawer.
  */
 function Host(props: {
   start: number;
-  openFeature: (kind: "kanban" | "graph") => void;
-  jumped: (id: number) => void;
+  openFeature?: (kind: "kanban" | "graph") => void;
+  jumped?: (id: number) => void;
+  created?: () => void;
 }) {
   const [activeId, setActiveId] = useState(props.start);
+  const [open, setOpen] = useState(false);
+  const drawer = usePhoneDrawer(open, setOpen);
+  const after =
+    <A extends unknown[]>(fn: (...a: A) => void) =>
+    (...a: A) => {
+      fn(...a);
+      setOpen(false);
+    };
   return (
-    <PhoneNav
-      tabs={TABS}
-      activeId={activeId}
-      sidebarOpen={false}
-      openFeature={props.openFeature}
-      jumpToTab={(id) => {
-        props.jumped(id);
-        setActiveId(id);
-      }}
-      openNewTab={() => {}}
-      toggleSidebar={() => {}}
-      desktop={null}
-    />
+    <>
+      {open ? (
+        <div data-testid="drawer">
+          <PhoneDrawer
+            primary={{ panels: [FILES, GIT], activeView: "explorer" }}
+            secondary={{ panels: [], activeView: null }}
+            lead={[
+              terminalsPanel({
+                terminals: TABS.filter((t) => t.kind === "terminal"),
+                activeId,
+                onPick: after((id: number) => {
+                  props.jumped?.(id);
+                  setActiveId(id);
+                }),
+                onNew: after(() => props.created?.()),
+                desktop: null,
+              }),
+            ]}
+            ctx={{} as SidebarPanelContext}
+            pick={drawer.view}
+            onPick={drawer.pick}
+            onSelectView={() => {}}
+          />
+        </div>
+      ) : null}
+      <PhoneNav
+        tabs={TABS}
+        activeId={activeId}
+        openFeature={props.openFeature ?? (() => {})}
+        drawer={drawer}
+      />
+    </>
   );
 }
 
 const bar = () => screen.getByRole("navigation", { name: "Main" });
 const tap = (name: string) =>
   fireEvent.click(within(bar()).getByRole("button", { name }));
+const drawer = () => screen.queryByTestId("drawer");
 
 describe("what the phone's tab bar does in the app", () => {
   it("Board opens the board and Graph the graph", () => {
     const openFeature = vi.fn();
-    render(<Host start={1} openFeature={openFeature} jumped={() => {}} />);
+    render(<Host start={1} openFeature={openFeature} />);
     tap("Board");
     tap("Graph");
     expect(openFeature.mock.calls).toEqual([["kanban"], ["graph"]]);
+    expect(drawer()).toBeNull();
   });
 
-  it("from the board with no terminal used yet, Terminals opens the first", () => {
+  it("Terminals opens the sidebar on the list of terminals, and a pick goes to one", () => {
     const jumped = vi.fn();
-    render(<Host start={2} openFeature={() => {}} jumped={jumped} />);
+    render(<Host start={2} jumped={jumped} />);
     tap("Terminals");
-    expect(jumped.mock.calls).toEqual([[1]]);
-    expect(screen.queryByTestId("terminals-sheet")).toBeNull();
-  });
 
-  it("on a terminal, Terminals lists them all, and a pick opens one", () => {
-    const jumped = vi.fn();
-    render(<Host start={3} openFeature={() => {}} jumped={jumped} />);
-    tap("Terminals");
-    expect(jumped).not.toHaveBeenCalled();
-    const sheet = screen.getByTestId("terminals-sheet");
-    const here = within(sheet).getByRole("region", {
+    const list = within(drawer() as HTMLElement).getByTestId("terminals-list");
+    const here = within(list).getByRole("region", {
       name: "Open on this phone",
     });
     expect(
@@ -94,38 +139,82 @@ describe("what the phone's tab bar does in the app", () => {
         .getAllByRole("button")
         .map((b) => b.textContent),
     ).toEqual(["shell", "desktop 1"]);
-    fireEvent.click(within(here).getByRole("button", { name: "shell" }));
-    expect(jumped).toHaveBeenCalledWith(1);
+    // The drawer's own rail says the terminals are what it shows.
+    expect(
+      within(drawer() as HTMLElement)
+        .getByRole("button", { name: "Terminals", pressed: true })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      within(bar())
+        .getByRole("button", { name: "Terminals" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    // Opening the list is not a jump: nothing moves until a pick.
+    expect(jumped).not.toHaveBeenCalled();
+
+    fireEvent.click(within(here).getByRole("button", { name: "desktop 1" }));
+    expect(jumped).toHaveBeenCalledWith(3);
+    expect(drawer()).toBeNull();
+    expect(
+      within(bar())
+        .getByRole("button", { name: "Terminals" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
   });
 
-  it("remembers the terminal left for another screen", () => {
-    const jumped = vi.fn();
-    function Leaves() {
-      const [activeId, setActiveId] = useState(3);
-      return (
-        <>
-          <button type="button" onClick={() => setActiveId(2)}>
-            to the board
-          </button>
-          <PhoneNav
-            tabs={TABS}
-            activeId={activeId}
-            sidebarOpen={false}
-            openFeature={() => {}}
-            jumpToTab={(id) => {
-              jumped(id);
-              setActiveId(id);
-            }}
-            openNewTab={() => {}}
-            toggleSidebar={() => {}}
-            desktop={null}
-          />
-        </>
-      );
-    }
-    render(<Leaves />);
-    fireEvent.click(screen.getByRole("button", { name: "to the board" }));
+  it("+ New in the list starts a terminal and gets out of the way", () => {
+    const created = vi.fn();
+    render(<Host start={1} created={created} />);
     tap("Terminals");
-    expect(jumped).toHaveBeenCalledWith(3);
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(drawer()).toBeNull();
+  });
+
+  it("Sidebar opens the panels, not the list, and goes back to the panel last picked", () => {
+    render(<Host start={1} />);
+    tap("Sidebar");
+    expect(screen.getByText("Files panel")).toBeTruthy();
+    expect(screen.queryByTestId("terminals-list")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Source Control" }));
+    expect(screen.getByText("Source Control panel")).toBeTruthy();
+
+    // Over to the list, then back: the panel, not the list and not Files.
+    tap("Terminals");
+    expect(screen.getByTestId("terminals-list")).toBeTruthy();
+    tap("Sidebar");
+    expect(screen.getByText("Source Control panel")).toBeTruthy();
+    expect(
+      within(bar())
+        .getByRole("button", { name: "Sidebar" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      within(bar())
+        .getByRole("button", { name: "Terminals" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    // The list picked from the drawer's own rail is not a panel to go back to.
+    fireEvent.click(
+      within(screen.getByRole("toolbar", { name: "Sidebar panels" })).getByRole(
+        "button",
+        { name: "Terminals" },
+      ),
+    );
+    expect(screen.getByTestId("terminals-list")).toBeTruthy();
+    tap("Sidebar");
+    expect(screen.getByText("Source Control panel")).toBeTruthy();
+  });
+
+  it("a second tap on the part already showing shuts the drawer", () => {
+    render(<Host start={1} />);
+    tap("Terminals");
+    tap("Terminals");
+    expect(drawer()).toBeNull();
+    tap("Sidebar");
+    tap("Sidebar");
+    expect(drawer()).toBeNull();
   });
 });

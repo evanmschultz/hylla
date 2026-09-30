@@ -4,13 +4,16 @@ import { collectBrowserErrors } from "./console-collectors";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
- * THE PHONE'S WAY AROUND: the board, the terminals, the graph and the sidebar
- * are each one tap from any screen, named in words, finger-sized, reached in
- * a sensible keyboard order, and clean under axe — at 100%, 150% and 200%.
+ * THE PHONE'S WAY AROUND: the sidebar, the terminals, the graph and the board
+ * are each one tap from any screen, left to right in that order, named in
+ * words, finger-sized, reached in a sensible keyboard order, and clean under
+ * axe — at 100%, 150% and 200%. Terminals opens the sidebar on the list of
+ * terminals.
  *
  * The phone build's own page needs a paired desktop, so this mounts the same
- * header and the same `PhoneNav` the phone build draws (`mount/phoneNav.tsx`)
- * on a page Vite serves, and drives them in Chromium and WebKit. What the phone itself shows is seen on the simulator; this is
+ * header, the same drawer and the same `PhoneNav` the phone build draws
+ * (`mount/phoneNav.tsx`) on a page Vite serves, and drives them in Chromium
+ * and WebKit. What the phone itself shows is seen on the simulator; this is
  * the gate that keeps it true.
  */
 
@@ -18,7 +21,7 @@ const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 /** An iPhone 17 Pro's screen, in points. */
 const PHONE = { width: 402, height: 874 };
-const AREAS = ["Board", "Terminals", "Graph", "Sidebar"] as const;
+const AREAS = ["Sidebar", "Terminals", "Graph", "Board"] as const;
 
 function oneProjectPerEngine(info: TestInfo): void {
   test.skip(
@@ -75,6 +78,18 @@ for (const zoom of [1, 1.5, 2]) {
           bar.getByRole("button", { name, exact: true }),
         ).toBeVisible();
       }
+      // Left to right as the developer set it: Sidebar at the left end, where
+      // the drawer comes from, and Board at the right end.
+      const byX = await bar.evaluate((nav) =>
+        [...nav.querySelectorAll("button")]
+          .map((b) => ({
+            name: b.textContent ?? "",
+            x: b.getBoundingClientRect().left,
+          }))
+          .sort((a, b) => a.x - b.x)
+          .map((b) => b.name),
+      );
+      expect(byX).toEqual([...AREAS]);
 
       // Finger-sized, whole, and inside the screen.
       const problems = await bar.evaluate((nav) => {
@@ -132,25 +147,46 @@ for (const zoom of [1, 1.5, 2]) {
       await expect(
         bar.getByRole("button", { name: "Board" }),
       ).not.toHaveAttribute("aria-current", "page");
+      // Terminals opens the sidebar on the list; a pick goes there.
       await bar.getByRole("button", { name: "Terminals" }).click();
+      const drawer = page.getByRole("dialog", { name: "Sidebar" });
+      await expect(drawer.getByTestId("terminals-list")).toBeVisible();
+      // The open drawer is modal, so the page behind it, the bar included,
+      // leaves the accessibility tree until it shuts.
+      const barBehind = page.getByRole("navigation", {
+        name: "Main",
+        includeHidden: true,
+      });
+      const behind = (name: string) =>
+        barBehind.getByRole("button", { name, includeHidden: true });
+      await expect(behind("Terminals")).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      await drawer.getByRole("button", { name: "desktop 1" }).click();
+      await expect(drawer).toBeHidden();
       await expect(
         bar.getByRole("button", { name: "Terminals" }),
       ).toHaveAttribute("aria-current", "page");
+      // Sidebar opens the same drawer on its panels, not on the list.
       await bar.getByRole("button", { name: "Sidebar" }).click();
-      await expect(
-        bar.getByRole("button", { name: "Sidebar" }),
-      ).toHaveAttribute("aria-expanded", "true");
-      // Terminals goes back to the terminal open before the board.
+      await expect(behind("Sidebar")).toHaveAttribute("aria-expanded", "true");
+      await expect(drawer.getByText("Files panel")).toBeVisible();
+      await expect(drawer.getByTestId("terminals-list")).toHaveCount(0);
+      await page.screenshot({
+        path: info.outputPath(`phone-sidebar-${zoom * 100}.png`),
+      });
       expect(await routes(page)).toEqual([
         "open kanban",
         "open graph",
+        "drawer open",
         "jump 2",
-        "sidebar",
+        "drawer open",
       ]);
       expect(errors).toEqual([]);
     });
 
-    test("a second tap on Terminals lists every terminal, in words", async ({
+    test("Terminals opens the sidebar on every terminal, in words", async ({
       page,
     }, info) => {
       oneProjectPerEngine(info);
@@ -158,10 +194,13 @@ for (const zoom of [1, 1.5, 2]) {
       const bar = page.getByRole("navigation", { name: "Main" });
       await bar.getByRole("button", { name: "Terminals" }).click();
 
-      const sheet = page.getByTestId("terminals-sheet");
-      await expect(sheet).toBeVisible();
+      const sheet = page.getByRole("dialog", { name: "Sidebar" });
+      await expect(sheet.getByTestId("terminals-list")).toBeVisible();
       await expect(
         sheet.getByRole("heading", { name: "Terminals" }),
+      ).toBeVisible();
+      await expect(
+        sheet.getByRole("button", { name: "New terminal" }),
       ).toBeVisible();
       const rows = sheet
         .getByRole("region", { name: "Open on this phone" })
@@ -204,14 +243,27 @@ for (const zoom of [1, 1.5, 2]) {
       });
 
       const scan = await new AxeBuilder({ page })
-        .include('[data-testid="terminals-sheet"]')
+        .include('[data-testid="terminals-list"]')
         .withTags(WCAG_TAGS)
         .analyze();
       expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 
       await rows.filter({ hasText: "shell" }).click();
       await expect(sheet).toBeHidden();
-      expect(await routes(page)).toEqual(["jump 1"]);
+      expect(await routes(page)).toEqual(["drawer open", "jump 1"]);
+    });
+
+    test("+ New in the list starts a terminal", async ({ page }, info) => {
+      oneProjectPerEngine(info);
+      await mount(page, zoom);
+      await page
+        .getByRole("navigation", { name: "Main" })
+        .getByRole("button", { name: "Terminals" })
+        .click();
+      const sheet = page.getByRole("dialog", { name: "Sidebar" });
+      await sheet.getByRole("button", { name: "New terminal" }).click();
+      await expect(sheet).toBeHidden();
+      expect(await routes(page)).toEqual(["drawer open", "new terminal"]);
     });
   });
 }
@@ -249,7 +301,7 @@ test("the phone's chrome passes axe, and the keyboard reaches the bar in order",
           (el) => el.getAttribute("aria-label") ?? el.textContent?.trim() ?? "",
         ),
     );
-  const barAt = order.indexOf("Board");
+  const barAt = order.indexOf(AREAS[0]);
   expect(barAt).toBeGreaterThan(order.indexOf("More"));
   expect(order.slice(barAt)).toEqual([...AREAS]);
 
@@ -273,5 +325,5 @@ test("a phone-narrow desktop window gets no tab bar", async ({
   await page.goto("/", { waitUntil: "load" });
   await expect(page.locator("[data-room]")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("phone-tab-bar")).toHaveCount(0);
-  await expect(page.getByTestId("terminals-sheet")).toHaveCount(0);
+  await expect(page.getByTestId("terminals-list")).toHaveCount(0);
 });

@@ -1,91 +1,44 @@
-import { PhoneDrawerSection } from "@/modules/sidebar/PhoneDrawerSection";
-import type { Tab } from "@/modules/tabs/lib/useTabs";
-import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { useEffect, useMemo, useRef, useState } from "react";
+import type { FeatureKind } from "@/modules/tabs/lib/useTabs";
+import { DEFAULT_PHONE_CONTEXT, PHONE_BARS, type PhoneContextId } from "./bar";
 import { PhoneTabBar } from "./PhoneTabBar";
-import { phoneAreaOf, terminalToShow } from "./route";
-import { TerminalsSheet } from "./TerminalsSheet";
+import { barStateOf } from "./route";
+import type { PhoneDrawerControl } from "./usePhoneDrawer";
 
 type Props = {
-  tabs: readonly Tab[];
+  tabs: readonly { id: number; kind: string }[];
   activeId: number;
-  sidebarOpen: boolean;
+  /** What the phone is in, which names the bar's items. */
+  context?: PhoneContextId;
   /** The app's own way to open a board or graph screen. */
-  openFeature: (kind: "kanban" | "graph") => void;
-  /** The app's own way to bring a tab forward. */
-  jumpToTab: (id: number) => void;
-  openNewTab: () => void;
-  toggleSidebar: () => void;
-  /** The paired computer, or null where none is paired. */
-  desktop: { device: string; onAttach: (target: RemoteTarget) => void } | null;
+  openFeature: (kind: FeatureKind) => void;
+  /** The one drawer, which holds both the panels and the terminal list. */
+  drawer: Pick<PhoneDrawerControl, "showing" | "toggle">;
 };
 
 /**
- * Everything the phone draws at the bottom and what each tap there does, in
- * one place, so the app hands over its own actions and nothing else: which
- * area a tap opens, and where Terminals goes, are decided here and tested
- * here, against the component the app actually renders.
+ * The bar the phone draws at the bottom and what each tap there does, in one
+ * place, so the app hands over its own actions and nothing else. Which items
+ * show is the context's list; what each does is its declared action.
  */
 export function PhoneNav({
   tabs,
   activeId,
-  sidebarOpen,
+  context = DEFAULT_PHONE_CONTEXT,
   openFeature,
-  jumpToTab,
-  openNewTab,
-  toggleSidebar,
-  desktop,
+  drawer,
 }: Props) {
-  const [listOpen, setListOpen] = useState(false);
   const active = tabs.find((t) => t.id === activeId);
-  // The terminal Terminals goes back to from another screen.
-  const lastTerminal = useRef<number | null>(null);
-  useEffect(() => {
-    if (active?.kind === "terminal") lastTerminal.current = active.id;
-  }, [active]);
-
-  const showTerminals = () => {
-    const to = terminalToShow(tabs, activeId, lastTerminal.current);
-    if (to.kind === "tab") jumpToTab(to.id);
-    else setListOpen(true);
-  };
-  const terminals = useMemo(
-    () => tabs.filter((t) => t.kind === "terminal"),
-    [tabs],
-  );
-  const computer = useMemo(
-    () =>
-      desktop
-        ? {
-            device: desktop.device,
-            onAttach: (target: RemoteTarget) => {
-              setListOpen(false);
-              desktop.onAttach(target);
-            },
-          }
-        : null,
-    [desktop],
-  );
-
+  const items = PHONE_BARS[context].map((item) => ({
+    item,
+    state: barStateOf(item, active, drawer.showing),
+  }));
   return (
-    <>
-      <PhoneTabBar
-        current={phoneAreaOf(active)}
-        sidebarOpen={sidebarOpen}
-        onBoard={() => openFeature("kanban")}
-        onTerminals={showTerminals}
-        onGraph={() => openFeature("graph")}
-        onSidebar={toggleSidebar}
-      />
-      <TerminalsSheet
-        open={listOpen}
-        onOpenChange={setListOpen}
-        terminals={terminals}
-        activeId={activeId}
-        onPick={jumpToTab}
-        onNew={openNewTab}
-        computer={<PhoneDrawerSection desktop={computer} />}
-      />
-    </>
+    <PhoneTabBar
+      items={items}
+      onTap={({ action }) => {
+        if (action.kind === "feature") openFeature(action.feature);
+        else drawer.toggle(action.show);
+      }}
+    />
   );
 }

@@ -1,17 +1,20 @@
 /**
  * The phone's drawer, alone, for a spec to lay out in a real browser. The phone
  * build's own page needs a paired desktop; this mounts the same component with
- * the shipped panel list, each panel drawing only its name.
+ * the shipped panel list and the phone's terminal list first, each sidebar
+ * panel drawing only its name.
  *
  * Served by Vite as source: a spec imports it into a page of the app, so the
  * app's own stylesheet lays it out.
  */
+import { terminalsPanel } from "@/modules/phoneNav";
 import { PhoneDrawer } from "@/modules/sidebar/PhoneDrawer";
 import {
   type HyllaSidebarPanel,
   SIDEBAR_PANELS,
   type SidebarPanelContext,
 } from "@/modules/sidebar/panels";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 
 const named = (p: HyllaSidebarPanel): HyllaSidebarPanel => ({
@@ -19,6 +22,36 @@ const named = (p: HyllaSidebarPanel): HyllaSidebarPanel => ({
   badge: undefined,
   render: () => <p className="p-3 text-sm">{p.label}</p>,
 });
+
+function Drawer() {
+  const [pick, setPick] = useState<string | null>(null);
+  const panels = SIDEBAR_PANELS.map(named);
+  return (
+    <PhoneDrawer
+      primary={{
+        panels: panels.filter((p) => p.group === "primary"),
+        activeView: "explorer",
+      }}
+      secondary={{
+        panels: panels.filter((p) => p.group === "secondary"),
+        activeView: null,
+      }}
+      lead={[
+        terminalsPanel({
+          terminals: [],
+          activeId: 0,
+          onPick: () => {},
+          onNew: () => {},
+          desktop: null,
+        }),
+      ]}
+      ctx={{} as SidebarPanelContext}
+      pick={pick}
+      onPick={setPick}
+      onSelectView={() => {}}
+    />
+  );
+}
 
 /** Mounts the drawer at the phone's drawer width, as its sheet sizes it. */
 export function mountPhoneDrawer(): void {
@@ -36,19 +69,5 @@ export function mountPhoneDrawer(): void {
     background: "var(--background)",
   });
   document.body.append(host);
-  const panels = SIDEBAR_PANELS.map(named);
-  createRoot(host).render(
-    <PhoneDrawer
-      primary={{
-        panels: panels.filter((p) => p.group === "primary"),
-        activeView: "explorer",
-      }}
-      secondary={{
-        panels: panels.filter((p) => p.group === "secondary"),
-        activeView: null,
-      }}
-      ctx={{} as SidebarPanelContext}
-      onSelectView={() => {}}
-    />,
-  );
+  createRoot(host).render(<Drawer />);
 }

@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 
 import { LEGACY_SIDEBAR_LAYOUT_KEY } from "../../src/modules/sidebar/layout";
@@ -141,6 +142,144 @@ test.describe("two sidebars", () => {
       `expected a dropped-id warning, saw:\n${warnings.join("\n")}`,
     ).not.toHaveLength(0);
   });
+
+  /**
+   * THE PANEL BUTTONS SIT ON ONE LINE, and a sidebar narrowed past what their
+   * words need shows icons alone, each still named, with its name in a
+   * tooltip. Swept by dragging the real handle, down and back up, with the
+   * shipped panels and with three declared into one sidebar; the widths at
+   * which the words drop and return are written beside the screenshots.
+   */
+  for (const [label, declaration] of [
+    ["shipped", null],
+    [
+      "three-in-one",
+      {
+        groups: {
+          primary: ["explorer", "source-control", "graph"],
+          secondary: ["board"],
+        },
+        active: { primary: "explorer", secondary: "board" },
+      },
+    ],
+  ] as const) {
+    test(`the rail stays on one line and drops its words when narrow (${label})`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(
+        testInfo.project.name !== "desktop-1280x800",
+        "one wide window drags the sidebar through its whole range",
+      );
+      if (declaration) await declare(page, declaration);
+      await openShell(page);
+      await page.evaluate(() => document.fonts.ready);
+      const aside = page.getByRole("complementary", { name: "Workspace" });
+      const rail = page.getByRole("toolbar", { name: "Workspace panels" });
+      const handle = page.locator('[data-slot="resizable-handle"]').first();
+
+      const read = () =>
+        rail.evaluate((row) => {
+          const side = row.closest("aside")?.getBoundingClientRect();
+          const edge = row.getBoundingClientRect();
+          const buttons = [...row.querySelectorAll("button")];
+          const tops = new Set(
+            buttons.map((b) => Math.round(b.getBoundingClientRect().top)),
+          );
+          return {
+            width: Math.round(side?.width ?? 0),
+            labels: row.getAttribute("data-labels"),
+            lines: tops.size,
+            inside: buttons.every(
+              (b) => b.getBoundingClientRect().right <= edge.right + 0.5,
+            ),
+            names: buttons.map((b) => b.getAttribute("aria-label")),
+            words: buttons.map((b) => b.textContent?.trim() ?? ""),
+          };
+        });
+
+      const box = await handle.boundingBox();
+      if (!box) throw new Error("the Workspace sidebar has no handle");
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      const sweep: Awaited<ReturnType<typeof read>>[] = [];
+      const xs = [
+        ...Array.from({ length: 28 }, (_, i) => 500 - i * 10),
+        ...Array.from({ length: 28 }, (_, i) => 230 + i * 10),
+      ];
+      for (const x of xs) {
+        await page.mouse.move(x, y, { steps: 2 });
+        // A frame for the observer to measure and React to redraw.
+        await page.evaluate(
+          () => new Promise((r) => requestAnimationFrame(() => r(null))),
+        );
+        await page.evaluate(
+          () => new Promise((r) => requestAnimationFrame(() => r(null))),
+        );
+        sweep.push(await read());
+      }
+      await page.mouse.up();
+
+      const dropAt = sweep.find((s, i) => i > 0 && s.labels === "hidden");
+      const back = sweep.findLast((s) => s.labels === "hidden");
+      const widths = {
+        min: Math.min(...sweep.map((s) => s.width)),
+        max: Math.max(...sweep.map((s) => s.width)),
+        wordsDropAtOrBelow: dropAt?.width ?? null,
+        wordsReturnAbove: dropAt ? (back?.width ?? null) : null,
+      };
+      await testInfo.attach(`rail-widths-${label}.json`, {
+        body: JSON.stringify({ widths, sweep }, null, 2),
+        contentType: "application/json",
+      });
+      writeFileSync(
+        testInfo.outputPath(`rail-widths-${label}.json`),
+        JSON.stringify({ widths, sweep }, null, 2),
+      );
+
+      for (const s of sweep) {
+        expect(s.lines, `two lines at ${s.width}px`).toBe(1);
+        expect(s.inside, `a button past the edge at ${s.width}px`).toBe(true);
+        expect(s.names.every((n) => n && n.length > 0)).toBe(true);
+        if (s.labels === "shown") expect(s.words).toEqual(s.names);
+        else expect(s.words.every((w) => w === "")).toBe(true);
+      }
+      // Never a flicker: narrowing, once the words go they stay gone; widening,
+      // once they are back they stay back.
+      const half = sweep.length / 2;
+      const flips = (run: typeof sweep) =>
+        run.filter((s, i) => i > 0 && s.labels !== run[i - 1]?.labels).length;
+      expect(
+        flips(sweep.slice(0, half)),
+        "words flickered narrowing",
+      ).toBeLessThanOrEqual(1);
+      expect(
+        flips(sweep.slice(half)),
+        "words flickered widening",
+      ).toBeLessThanOrEqual(1);
+      expect(sweep.at(-1)?.labels).toBe("shown");
+
+      // Three widths, pictured: wide, middle and the narrowest it goes.
+      for (const x of [480, 330, 220]) {
+        const now = await handle.boundingBox();
+        if (!now) throw new Error("the handle went away");
+        await page.mouse.move(now.x + now.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(x, y, { steps: 4 });
+        await page.mouse.up();
+        await page.waitForTimeout(100);
+        const at = await read();
+        if (at.labels === "hidden") {
+          // The name a pointer reads off an icon alone.
+          await rail.getByRole("button").first().hover();
+          await expect(page.getByRole("tooltip")).toHaveText(at.names[0] ?? "");
+        }
+        await aside.screenshot({
+          path: testInfo.outputPath(`rail-${label}-${at.width}px.png`),
+        });
+      }
+    });
+  }
 
   /**
    * PHONE CHROME IS KEYED TO THE BUILD, NEVER TO WIDTH. This runs at every

@@ -51,7 +51,7 @@ import {
 import { setLspNavigator } from "@/modules/lsp";
 import { NoticesBridge } from "@/modules/notices/NoticesBridge";
 import { loadNoticeBoard, openTappedTerminal } from "@/modules/notices/open";
-import { PhoneNav } from "@/modules/phoneNav";
+import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -425,6 +425,7 @@ export default function App() {
   const bothSidebarsFit = useBothSidebarsFit();
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
     useSidebarDrawer(compact, sidebarGroups.primary.toggle);
+  const phoneDrawer = usePhoneDrawer(drawerOpen, setDrawerOpen);
 
   // The main area's views beside the tab stack (desktop only; the phone keeps
   // the board and graph as tabs, one screen at a time).
@@ -1722,7 +1723,24 @@ export default function App() {
                 <PhoneDrawer
                   primary={sidebarGroups.primary}
                   secondary={sidebarGroups.secondary}
+                  lead={
+                    isPhoneBuild()
+                      ? [
+                          terminalsPanel({
+                            terminals: tabs.filter(
+                              (t) => t.kind === "terminal",
+                            ),
+                            activeId,
+                            onPick: closeDrawerAfter(jumpToTab),
+                            onNew: closeDrawerAfter(openNewTab),
+                            desktop: desktopSessions,
+                          }),
+                        ]
+                      : []
+                  }
                   ctx={sidebarCtx}
+                  pick={phoneDrawer.view}
+                  onPick={phoneDrawer.pick}
                   onSelectView={cycleSidebarView}
                 />
               }
@@ -1798,12 +1816,8 @@ export default function App() {
             <PhoneNav
               tabs={tabs}
               activeId={activeId}
-              sidebarOpen={drawerOpen}
               openFeature={openHyllaFeature}
-              jumpToTab={jumpToTab}
-              openNewTab={openNewTab}
-              toggleSidebar={toggleSidebar}
-              desktop={desktopSessions}
+              drawer={phoneDrawer}
             />
           ) : null}
 
