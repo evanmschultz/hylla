@@ -53,7 +53,12 @@ vi.mock("./terminalClipboard", () => ({
 }));
 vi.mock("@/lib/fonts", () => ({ resolveFontFamily: (f: string) => f }));
 vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
-vi.mock("@/modules/settings/store", () => ({ terminalBaseFontSize: () => 14 }));
+vi.mock("@/modules/settings/store", () => ({
+  terminalBaseFontSize: () => 14,
+  terminalFontFamilyOf: () => "",
+  terminalFontWeightOf: () => "normal",
+  terminalLetterSpacingOf: () => 0,
+}));
 vi.mock("@/modules/settings/preferences", () => {
   const prefs = {
     terminalFontFamily: "",
