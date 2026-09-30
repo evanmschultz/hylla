@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import { collectBrowserErrors } from "./console-collectors";
+import { openCommandPalette } from "./palette";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,
@@ -102,8 +103,8 @@ test.describe("the graph is reachable from the app's first screen", () => {
     expect(await windowRequests(page)).toEqual([]);
 
     // The visible affordance a person actually clicks, not a shortcut they must
-    // already know.
-    await page.getByRole("button", { name: "Command palette" }).click();
+    // already know: the header button, or More where the row has no room.
+    await openCommandPalette(page);
     const paletteInput = page.getByPlaceholder("Type a command");
     await expect(paletteInput).toBeVisible();
 
