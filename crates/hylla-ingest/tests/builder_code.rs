@@ -682,9 +682,8 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
 /// `crates/hylla-model/src/artifact.rs`, copied byte-for-byte into the
 /// fixture dir) must never raise `BuildError::DuplicateNodeId` and must mint
 /// a DISTINCT primary id for every declaration — including the
-/// same-name-different-kind trio a from-scratch build hit live (`struct
-/// ArtifactRef`, `impl ArtifactRef`, `impl fmt::Display for ArtifactRef` all
-/// share the bare name `ArtifactRef`) and the `mod tests` block's repeated
+/// struct, inherent impl and trait impl of one type (`struct ArtifactRef` and
+/// `impl ArtifactRef` share the name `ArtifactRef`) and the `mod tests` block's repeated
 /// `#[test]` attributes (byte-for-byte identical siblings).
 #[tokio::test]
 async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaration() {
@@ -714,24 +713,28 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
         "every node minted for this file must resolve a distinct primary id"
     );
 
-    // The same-name-different-kind trio must have resolved three DISTINCT
-    // ids, never colliding on the bare name `ArtifactRef`.
-    let artifact_ref_named: Vec<_> = out
-        .nodes
-        .iter()
-        .filter(|n| n.core.name.as_str().starts_with("ArtifactRef"))
-        .collect();
-    assert!(
-        artifact_ref_named.len() >= 3,
-        "expected the struct + both impl blocks to all resolve names starting with ArtifactRef"
-    );
-    let artifact_ref_ids: std::collections::HashSet<_> = artifact_ref_named
-        .iter()
-        .map(|n| n.core.id.clone())
-        .collect();
+    // The struct and its inherent impl share the name `ArtifactRef`; the
+    // trait impl is named `<ArtifactRef as fmt::Display>`. All three resolve
+    // DISTINCT ids.
+    let named = |kind: &str, name: &str| {
+        out.nodes
+            .iter()
+            .find(|n| n.core.kind.as_str() == kind && n.core.name.as_str() == name)
+            .unwrap_or_else(|| panic!("{kind} {name:?} present"))
+            .core
+            .id
+            .clone()
+    };
+    let trio: std::collections::HashSet<_> = [
+        named("code.struct_item", "ArtifactRef"),
+        named("code.impl_item", "ArtifactRef"),
+        named("code.impl_item", "<ArtifactRef as fmt::Display>"),
+    ]
+    .into_iter()
+    .collect();
     assert_eq!(
-        artifact_ref_ids.len(),
-        artifact_ref_named.len(),
+        trio.len(),
+        3,
         "struct ArtifactRef / impl ArtifactRef / impl Display for ArtifactRef must not collide"
     );
 
@@ -1325,6 +1328,51 @@ async fn builder_code_a_slash_inside_a_name_stays_inside_one_id_segment() {
     assert!(
         named_with_slash >= 5,
         "the fixture must actually put names holding '/' through the builder: {named_with_slash}"
+    );
+}
+
+/// bage names an inherent impl by its type and a trait impl `<Type as Trait>`,
+/// so one type's inherent impl and two trait impls, each holding a method `m`,
+/// resolve to distinct ids, and a trait impl's id segment reads back as its
+/// name verbatim.
+#[tokio::test]
+async fn builder_code_inherent_and_trait_impls_of_one_type_get_distinct_ids() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/impl-names", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let path = write_fixture(
+        &dir,
+        "struct S;\n\nimpl S {\n    fn m(&self) {}\n}\n\nimpl Foo for S {\n    fn m(&self) {}\n}\n\n\
+         impl Bar for S {\n    fn m(&self) {}\n}\n",
+    );
+    let decls = build_and_apply(&storage, &artifact, 1, &path).await;
+    assert_distinct_ids(&decls);
+
+    let inherent = id_of(&decls, "code.impl_item", "S");
+    let foo = id_of(&decls, "code.impl_item", "<S as Foo>");
+    let bar = id_of(&decls, "code.impl_item", "<S as Bar>");
+    assert_ne!(inherent, foo);
+    assert_ne!(foo, bar);
+    assert_ne!(id_of(&decls, "code.struct_item", "S"), inherent);
+
+    let segment = foo.as_str().rsplit('/').next().unwrap();
+    assert_eq!(segment, "<S as Foo>");
+    assert_eq!(
+        hylla_model::unescape_name_segment(segment).as_deref(),
+        Some("<S as Foo>")
+    );
+
+    let methods: Vec<&NodeId> = decls
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "code.function_item" && n.core.name.as_str() == "m")
+        .map(|n| &n.core.id)
+        .collect();
+    assert_eq!(methods.len(), 3, "one `m` per impl: {decls:#?}");
+    assert!(
+        methods
+            .iter()
+            .any(|id| id.as_str().ends_with("/<S as Foo>/m")),
+        "Foo's `m` sits under its impl's segment: {methods:?}"
     );
 }
 

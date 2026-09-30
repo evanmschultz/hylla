@@ -157,14 +157,14 @@ async fn probe_trait_impl_scoped_deletion_resolves_by_chain_alone() {
         &artifact,
         &path,
         SRC,
-        find_block(&blocks, "impl_item", "Foo", 0),
+        find_block(&blocks, "impl_item", "<S as Foo>", 0),
         "lib.rs/implFoo",
     );
     let impl_bar = node_from_block(
         &artifact,
         &path,
         SRC,
-        find_block(&blocks, "impl_item", "Bar", 0),
+        find_block(&blocks, "impl_item", "<S as Bar>", 0),
         "lib.rs/implBar",
     );
     let m_foo = node_from_block(

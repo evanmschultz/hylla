@@ -159,6 +159,10 @@ mod tests {
         "'//'",
         "['a/b']",
         "\"pkg/sub\"",
+        "BlobRef",
+        "<BlobRef as Validate>",
+        "Wrapper<T>",
+        "<Wrapper<T> as fmt::Display>",
         "a%2Fb",
         "%",
         "%%2F/",
@@ -210,6 +214,32 @@ mod tests {
         );
         let last = id.as_str().rsplit('/').next().unwrap();
         assert_eq!(unescape_name_segment(last).as_deref(), Some("operator/"));
+    }
+
+    /// A trait impl's name (`<Type as Trait>`) holds `<`, `>` and spaces but no
+    /// separator, so it is one segment written as-is, distinct from the
+    /// inherent impl of the same type.
+    #[test]
+    fn a_trait_impl_name_is_one_verbatim_segment_distinct_from_its_inherent_impl() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let under_file = |name: &str| {
+            NodeIdBuilder::new(&artifact)
+                .segment("src/blob.rs")
+                .segment(escape_name_segment(name))
+                .build()
+        };
+        let inherent = under_file("BlobRef");
+        let trait_impl = under_file("<BlobRef as Validate>");
+        assert_eq!(
+            trait_impl.as_str(),
+            "github.com/me/foo@main/src/blob.rs/<BlobRef as Validate>"
+        );
+        assert_ne!(inherent, trait_impl);
+        let last = trait_impl.as_str().rsplit('/').next().unwrap();
+        assert_eq!(
+            unescape_name_segment(last).as_deref(),
+            Some("<BlobRef as Validate>")
+        );
     }
 
     #[test]
