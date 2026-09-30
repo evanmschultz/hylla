@@ -50,10 +50,15 @@ vi.mock("./useTerminalSession", () => ({
 }));
 
 const prefs = vi.hoisted(() => {
+  // The terminal's own font, so each case below moves one setting of it.
   const base = {
+    fontSize: 14,
+    codeFontFamily: "",
+    terminalFontOverride: true,
     terminalFontSize: 13,
     phoneTerminalFontSize: 13,
     terminalFontFamily: "",
+    terminalFontWeight: "normal",
     terminalLetterSpacing: 0,
   };
   const listeners = new Set<
@@ -342,6 +347,38 @@ describe("useMirrorFit screen", () => {
 
     expect(distinct(4)).toHaveLength(3);
     expect(said.screens.filter(([l]) => l === 4)).toHaveLength(3);
+  });
+
+  /**
+   * With the override off, the General size and code font are the reader's
+   * font: a General change must reach the phone's screen too, or the desktop
+   * keeps a grid measured at the old size.
+   */
+  it("re-measures when the General font moves and the override is off", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    setPrefs({ terminalFontOverride: false });
+    renderHook(() => useMirrorFit(6, true, { current: view(390, 700) }));
+    await frame();
+    expect(distinct(6)).toHaveLength(1);
+
+    for (const [pref, value, width] of [
+      ["fontSize", 18, 8.4],
+      ["codeFontFamily", "Wide Mono", 11.2],
+    ] as const) {
+      const at = pool.term.options.fontSize;
+      pool.term._core._renderService.dimensions.css.cell = {
+        width: (width / 14) * at,
+        height: (17.5 / 14) * at,
+      };
+      setPrefs({ [pref]: value });
+      await frame();
+    }
+    expect(said.screens.filter(([l]) => l === 6)).toHaveLength(3);
+
+    // The terminal's own settings count for nothing while it is off.
+    setPrefs({ terminalFontFamily: "Other Mono", terminalFontSize: 22 });
+    await frame();
+    expect(said.screens.filter(([l]) => l === 6)).toHaveLength(3);
   });
 
   it("does not re-measure for a setting that leaves the cell alone", async () => {

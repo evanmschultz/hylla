@@ -187,11 +187,11 @@ function DeviceFault({
       role="alert"
       data-tone="error"
       data-testid="pairing-device-fault"
-      className="mt-1 flex flex-col text-[12px] text-destructive"
+      className="mt-1 flex flex-col text-[0.75rem] text-destructive"
     >
       <span>{what}</span>
       <span>{fix}</span>
-      <span className="text-[11px] text-muted-foreground">
+      <span className="text-[0.6875rem] text-muted-foreground">
         Last tried {when(fault.atUnix)}
       </span>
     </span>
@@ -204,7 +204,7 @@ function Problem({ text }: { text: string }): JSX.Element {
       <div
         role="alert"
         data-tone="error"
-        className="text-[12px] text-destructive"
+        className="text-[0.75rem] text-destructive"
       >
         {problemHeadline(text)}
       </div>
@@ -237,15 +237,15 @@ function ScanCode({
         alt="Pairing QR code for this computer"
         className="size-56 rounded-lg bg-white p-3"
       />
-      <p className="text-[13px] font-medium">
+      <p className="text-[0.8125rem] font-medium">
         On your phone, open Hylla and tap Scan QR code.
       </p>
-      <p className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-x-2 text-[0.75rem] text-muted-foreground">
         <span>No camera?</span>
         <Button
           variant="link"
           size="sm"
-          className="h-auto p-0 text-[12px]"
+          className="h-auto p-0 text-[0.75rem]"
           onClick={onCopy}
         >
           Copy link
@@ -286,11 +286,11 @@ function Ask({
       data-testid="pairing-request"
       className="flex flex-col gap-3 rounded-lg border border-primary/40 p-4"
     >
-      <p className="text-[15px] font-semibold">
+      <p className="text-[0.9375rem] font-semibold">
         Allow “{request.label || "A phone"}” to use this computer?
       </p>
       <div className="flex flex-col gap-1">
-        <p className="text-[12px]">Allow only if your phone shows:</p>
+        <p className="text-[0.75rem]">Allow only if your phone shows:</p>
         <p
           data-testid="pairing-request-code"
           className="font-mono text-3xl font-semibold tracking-wider"
@@ -313,7 +313,7 @@ function Ask({
           Deny
         </Button>
       </div>
-      <details className="text-[11px] text-muted-foreground">
+      <details className="text-[0.6875rem] text-muted-foreground">
         <summary className="cursor-pointer">Phone fingerprint</summary>
         <code
           data-testid="pairing-request-fingerprint"
@@ -519,11 +519,11 @@ export function PairingPanel({
   const more = (
     <div className="flex flex-col gap-4">
       {on !== null && (
-        <div className="flex flex-col gap-1 text-[12px]">
+        <div className="flex flex-col gap-1 text-[0.75rem]">
           <span className="font-medium">This computer's fingerprint</span>
           <code
             data-testid="pairing-fingerprint"
-            className="select-text break-all font-mono text-[11px] text-muted-foreground"
+            className="select-text break-all font-mono text-[0.6875rem] text-muted-foreground"
           >
             {on.fingerprint}
           </code>
@@ -532,7 +532,7 @@ export function PairingPanel({
       {confirming ? (
         <div
           data-testid="pairing-rotate-confirm"
-          className="flex flex-col gap-2 rounded-md border border-destructive/50 px-3 py-2 text-[12px]"
+          className="flex flex-col gap-2 rounded-md border border-destructive/50 px-3 py-2 text-[0.75rem]"
         >
           <span>Every paired phone is unpaired and must scan again.</span>
           <div className="flex gap-2">
@@ -608,14 +608,14 @@ export function PairingPanel({
             key={gone.fingerprint}
             role="status"
             data-testid="pairing-auto-revoked"
-            className="flex flex-col gap-1 rounded-md border border-destructive/50 px-3 py-2 text-[12px]"
+            className="flex flex-col gap-1 rounded-md border border-destructive/50 px-3 py-2 text-[0.75rem]"
           >
             <span className="font-medium">Hylla unpaired {gone.label}.</span>
             <span>
               Something failed {gone.failures} times to prove it was that phone.
             </span>
             <span>Scan the code again to pair it.</span>
-            <details className="text-[11px] text-muted-foreground">
+            <details className="text-[0.6875rem] text-muted-foreground">
               <summary className="cursor-pointer">Details</summary>
               <code
                 data-testid="pairing-auto-revoked-fingerprint"
@@ -630,7 +630,7 @@ export function PairingPanel({
           <p
             role="status"
             data-testid="pairing-just-paired"
-            className="text-[13px] font-medium"
+            className="text-[0.8125rem] font-medium"
           >
             <span aria-hidden="true">✓ </span>
             {justPaired.label} is paired.
@@ -659,7 +659,7 @@ export function PairingPanel({
                 {asking.length > 1 && (
                   <p
                     data-testid="pairing-request-count"
-                    className="text-[13px] font-medium"
+                    className="text-[0.8125rem] font-medium"
                   >
                     {asking.length} phones are waiting. Allow only yours.
                   </p>
@@ -680,7 +680,7 @@ export function PairingPanel({
                   <p
                     role="status"
                     data-testid="pairing-denied"
-                    className="text-[13px] font-medium"
+                    className="text-[0.8125rem] font-medium"
                   >
                     Denied. New code shown.
                   </p>
@@ -709,7 +709,7 @@ export function PairingPanel({
         )}
         {on !== null && on.devices.length > 0 && (
           <div className="flex flex-col gap-2">
-            <h3 className="text-[12px] font-medium">Paired phones</h3>
+            <h3 className="text-[0.75rem] font-medium">Paired phones</h3>
             <ul className="flex flex-col gap-2">
               {on.devices.map((device) => (
                 <li
@@ -717,7 +717,7 @@ export function PairingPanel({
                   data-testid="pairing-device"
                   className="flex items-start justify-between gap-3 rounded-md border px-3 py-2"
                 >
-                  <div className="flex min-w-0 flex-col text-[12px]">
+                  <div className="flex min-w-0 flex-col text-[0.75rem]">
                     <span className="flex items-center gap-2">
                       <span
                         data-testid="pairing-device-label"
@@ -751,7 +751,7 @@ export function PairingPanel({
                     {device.lastFault ? (
                       <DeviceFault fault={device.lastFault} paused={paused} />
                     ) : null}
-                    <details className="text-[11px] text-muted-foreground">
+                    <details className="text-[0.6875rem] text-muted-foreground">
                       <summary className="cursor-pointer">Details</summary>
                       <code
                         data-testid="pairing-device-fingerprint"

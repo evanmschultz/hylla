@@ -10,7 +10,11 @@ import {
   screenGrid,
 } from "@/mobile/gridFit";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { terminalBaseFontSize } from "@/modules/settings/store";
+import {
+  terminalBaseFontSize,
+  terminalFontFamilyOf,
+  terminalLetterSpacingOf,
+} from "@/modules/settings/store";
 import type { Terminal } from "@xterm/xterm";
 import { type RefObject, useEffect, useRef } from "react";
 import { clampZoom, REFIT_MIN, trackPinch } from "./pinchGesture";
@@ -44,18 +48,16 @@ function cellRatio(term: Terminal): CellRatio | null {
  */
 export const SCREEN_SETTLE_MS = 300;
 
-type FontPrefs = Parameters<typeof terminalBaseFontSize>[0] & {
-  terminalFontFamily: string;
-  terminalLetterSpacing: number;
-};
+type FontPrefs = Parameters<typeof terminalBaseFontSize>[0];
 
 /**
- * Every reader setting that changes how many cells this screen holds. The
+ * Every reader setting that changes how many cells this screen holds, after
+ * the override rule, so a General change reaches the terminal here too. The
  * cell a renderer measures is left out on purpose: it moves with the grid
  * the screen asked for, so keying on it chases its own echo.
  */
 function fontMetrics(p: FontPrefs): string {
-  return `${terminalBaseFontSize(p)}|${p.terminalFontFamily}|${p.terminalLetterSpacing}`;
+  return `${terminalBaseFontSize(p)}|${terminalFontFamilyOf(p)}|${terminalLetterSpacingOf(p)}`;
 }
 
 /**

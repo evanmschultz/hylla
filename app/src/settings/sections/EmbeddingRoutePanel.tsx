@@ -873,7 +873,7 @@ function Field({
       </Label>
       {children}
       {hint ? (
-        <p id={`${id}-hint`} className="text-[11px] text-muted-foreground">
+        <p id={`${id}-hint`} className="text-[0.6875rem] text-muted-foreground">
           {hint}
         </p>
       ) : null}
@@ -885,7 +885,7 @@ function Field({
         <p
           role="status"
           data-testid={note.testId}
-          className="text-[11px] text-foreground empty:sr-only"
+          className="text-[0.6875rem] text-foreground empty:sr-only"
         >
           {note.text}
         </p>

@@ -90,7 +90,7 @@ export function StatusBar({
 
   if (compact) {
     return (
-      <footer className="flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[11px]">
+      <footer className="flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[0.6875rem]">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           <CwdBreadcrumb
             cwd={cwd}
@@ -118,7 +118,7 @@ export function StatusBar({
           <Button
             variant="ghost"
             size="sm"
-            className="h-11 shrink-0 gap-1.5 px-3 text-[13px]"
+            className="h-11 shrink-0 gap-1.5 px-3 text-[0.8125rem]"
             aria-label="Save file"
             onMouseDown={keepFocus}
             onClick={onSave}
@@ -144,7 +144,7 @@ export function StatusBar({
           </PopoverTrigger>
           <PopoverContent
             {...COMPACT_MENU_POSITION}
-            className="flex max-h-(--radix-popover-content-available-height) w-auto max-w-(--radix-popover-content-available-width) flex-col items-start gap-2 overflow-y-auto p-2 text-[11px]"
+            className="flex max-h-(--radix-popover-content-available-height) w-auto max-w-(--radix-popover-content-available-width) flex-col items-start gap-2 overflow-y-auto p-2 text-[0.6875rem]"
           >
             <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
             <LspStatusPill filePath={filePath ?? null} />
@@ -167,7 +167,7 @@ export function StatusBar({
   }
 
   return (
-    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-[11px]">
+    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-[0.6875rem]">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
         <CwdBreadcrumb
@@ -186,7 +186,7 @@ export function StatusBar({
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
+                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[0.65625rem] font-medium text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
               >
                 <HugeiconsIcon
                   icon={IncognitoIcon}
@@ -200,7 +200,7 @@ export function StatusBar({
             <PopoverContent
               side="top"
               align="start"
-              className="w-auto max-w-64 rounded-lg p-2 text-[11px] leading-relaxed"
+              className="w-auto max-w-64 rounded-lg p-2 text-[0.6875rem] leading-relaxed"
             >
               {PRIVATE_DETAIL}
             </PopoverContent>

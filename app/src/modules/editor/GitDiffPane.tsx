@@ -82,7 +82,7 @@ const DIFF_THEME = EditorView.theme({
   ".cm-collapsedLines": {
     backgroundColor: "transparent",
     color: "var(--muted-foreground, #9ca3af)",
-    fontSize: "10.5px",
+    fontSize: "0.65625rem",
     padding: "2px 8px",
     opacity: 0.7,
   },
@@ -272,27 +272,27 @@ export function GitDiffPane({ source, chipLabel, active }: Props) {
         <div className="flex min-w-0 items-center gap-2">
           <Badge
             variant="outline"
-            className="text-[10px] uppercase tracking-wide"
+            className="text-[0.625rem] uppercase tracking-wide"
           >
             {chipLabel ?? mode}
           </Badge>
           {isBinary ? (
-            <Badge variant="secondary" className="text-[10px]">
+            <Badge variant="secondary" className="text-[0.625rem]">
               Binary / patch fallback
             </Badge>
           ) : isTooLarge ? (
-            <Badge variant="secondary" className="text-[10px]">
+            <Badge variant="secondary" className="text-[0.625rem]">
               Large file / patch view
             </Badge>
           ) : null}
           <span
-            className="truncate font-mono text-[11px] text-muted-foreground"
+            className="truncate font-mono text-[0.6875rem] text-muted-foreground"
             title={path}
           >
             {path}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-3 text-[10.5px] tabular-nums text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-3 text-[0.65625rem] tabular-nums text-muted-foreground">
           <span className="truncate max-w-80 font-mono">{repoRoot}</span>
           {useFallback ? (
             <>
@@ -309,17 +309,17 @@ export function GitDiffPane({ source, chipLabel, active }: Props) {
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {currentState.kind === "loading" || currentState.kind === "idle" ? (
-          <div className="flex h-full items-center justify-center gap-2 text-[11px] text-muted-foreground">
+          <div className="flex h-full items-center justify-center gap-2 text-[0.6875rem] text-muted-foreground">
             <Spinner className="size-3" />
             Loading diff…
           </div>
         ) : currentState.kind === "error" ? (
-          <div className="flex h-full items-center justify-center px-6 text-center text-[11.5px] text-destructive">
+          <div className="flex h-full items-center justify-center px-6 text-center text-[0.71875rem] text-destructive">
             {currentState.message}
           </div>
         ) : useFallback ? (
           <ScrollArea className="h-full">
-            <pre className="min-h-full whitespace-pre-wrap wrap-break-word p-4 font-mono text-[12px] leading-relaxed text-muted-foreground">
+            <pre className="min-h-full whitespace-pre-wrap wrap-break-word p-4 font-mono text-[0.75rem] leading-relaxed text-muted-foreground">
               {fallbackPatch || "Diff preview is not available for this file."}
             </pre>
           </ScrollArea>

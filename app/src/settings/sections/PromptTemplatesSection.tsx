@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { codeFontStack } from "@/lib/fonts";
 import type { PromptTemplate } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
@@ -604,9 +605,9 @@ function TemplateEditor({
             if (u.docChanged) onChangeRef.current(u.state.doc.toString());
           }),
           EditorView.theme({
-            "&": { fontSize: "12.5px", borderRadius: "0.75rem" },
+            "&": { fontSize: "0.78125rem", borderRadius: "0.75rem" },
             ".cm-content": {
-              fontFamily: "var(--font-mono, monospace)",
+              fontFamily: codeFontStack(),
               minHeight: "8rem",
             },
             "&.cm-focused": { outline: "none" },

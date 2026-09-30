@@ -35,13 +35,13 @@ export function DesktopSessions({ device, onAttach }: Props) {
   return (
     <section aria-label="Desktop sessions" className="flex flex-col gap-1">
       <div className="flex items-center justify-between px-1">
-        <h2 className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        <h2 className="text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">
           Desktop sessions
         </h2>
         <button
           type="button"
           onClick={refresh}
-          className="rounded px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+          className="rounded px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
         >
           Refresh
         </button>
@@ -79,7 +79,7 @@ export function DesktopSessions({ device, onAttach }: Props) {
               >
                 <HugeiconsIcon icon={ComputerDesk01Icon} size={14} />
                 <span className="flex-1">Session {s.id}</span>
-                <span className="text-[11px] tabular-nums text-muted-foreground">
+                <span className="text-[0.6875rem] tabular-nums text-muted-foreground">
                   {s.cols}x{s.rows}
                 </span>
               </button>

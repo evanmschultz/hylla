@@ -235,11 +235,11 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
           <ScrollArea className="min-h-0 flex-1">
             <div className="py-1" ref={scrollRef}>
               {searching && results.length === 0 ? (
-                <div className="px-3 py-2 text-[11px] text-muted-foreground">
+                <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
                   Searching…
                 </div>
               ) : results.length === 0 ? (
-                <div className="px-3 py-2 text-[11px] text-muted-foreground">
+                <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
                   No matches
                 </div>
               ) : (
@@ -281,7 +281,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                             />
                           )}
                           <span className="truncate">{hit.name}</span>
-                          <span className="ml-auto truncate text-[10px] text-muted-foreground">
+                          <span className="ml-auto truncate text-[0.625rem] text-muted-foreground">
                             {hit.rel}
                           </span>
                         </button>
@@ -333,13 +333,13 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 })
               )}
               {truncated && results.length > 0 ? (
-                <div className="px-3 py-1.5 text-[10px] text-muted-foreground">
+                <div className="px-3 py-1.5 text-[0.625rem] text-muted-foreground">
                   Showing partial results — refine your query.
                 </div>
               ) : null}
               {skippedProtected.length > 0 ? (
                 <div
-                  className="px-3 py-1.5 text-[10px] text-muted-foreground"
+                  className="px-3 py-1.5 text-[0.625rem] text-muted-foreground"
                   title={skippedProtected.join("\n")}
                   data-testid="explorer-search-skipped-protected"
                 >

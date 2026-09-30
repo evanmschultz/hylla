@@ -802,7 +802,7 @@ export const FileExplorer = memo(
                 {pendingAtRoot ? (
                   <div
                     role="none"
-                    className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[13px]"
+                    className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]"
                     style={{ paddingLeft: 6 }}
                   >
                     <span className="size-3.5 shrink-0" />
@@ -828,7 +828,7 @@ export const FileExplorer = memo(
                 {root?.status === "loading" && (
                   <div
                     role="status"
-                    className="px-3 py-2 text-[11px] text-muted-foreground"
+                    className="px-3 py-2 text-[0.6875rem] text-muted-foreground"
                   >
                     Loading…
                   </div>
@@ -836,7 +836,7 @@ export const FileExplorer = memo(
                 {root?.status === "error" && (
                   <div
                     role="alert"
-                    className="px-3 py-2 text-[11px] text-destructive"
+                    className="px-3 py-2 text-[0.6875rem] text-destructive"
                   >
                     {root.message}
                   </div>
@@ -1030,7 +1030,7 @@ export const FileExplorer = memo(
         {dnd.dragLabel ? (
           <div
             ref={dnd.ghostRef}
-            className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-1.5 rounded-sm border border-border/70 bg-card/95 px-2 py-1 text-[12px] text-foreground shadow-md"
+            className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-1.5 rounded-sm border border-border/70 bg-card/95 px-2 py-1 text-[0.75rem] text-foreground shadow-md"
           >
             {dnd.dragLabel}
           </div>

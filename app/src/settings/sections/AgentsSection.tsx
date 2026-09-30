@@ -84,7 +84,7 @@ export function AgentsSection() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1.5 px-2 text-[11px]"
+            className="h-7 gap-1.5 px-2 text-[0.6875rem]"
             onClick={() =>
               setEditingAgent({
                 id: newAgentId(),
@@ -118,7 +118,7 @@ export function AgentsSection() {
         <div className="flex items-center justify-between">
           <div className="flex flex-col">
             <Label>Snippets</Label>
-            <span className="text-[10.5px] text-muted-foreground">
+            <span className="text-[0.65625rem] text-muted-foreground">
               Reusable instructions you can drop into any prompt with{" "}
               <code className="rounded bg-muted/50 px-1 font-mono">
                 #handle
@@ -129,7 +129,7 @@ export function AgentsSection() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1.5 px-2 text-[11px]"
+            className="h-7 gap-1.5 px-2 text-[0.6875rem]"
             onClick={() =>
               setEditingSnippet({
                 id: newSnippetId(),
@@ -146,7 +146,7 @@ export function AgentsSection() {
         </div>
 
         {snippets.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-6 text-center text-[11px] text-muted-foreground">
+          <div className="rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-6 text-center text-[0.6875rem] text-muted-foreground">
             No snippets yet. Create one and insert it with{" "}
             <code className="font-mono">#handle</code> in the AI input.
           </div>
@@ -157,15 +157,15 @@ export function AgentsSection() {
                 key={s.id}
                 className="flex items-center gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2"
               >
-                <code className="rounded bg-muted/50 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                <code className="rounded bg-muted/50 px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground">
                   #{s.handle}
                 </code>
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[12px] font-medium">
+                  <span className="truncate text-[0.75rem] font-medium">
                     {s.name}
                   </span>
                   {s.description ? (
-                    <span className="truncate text-[10.5px] text-muted-foreground">
+                    <span className="truncate text-[0.65625rem] text-muted-foreground">
                       {s.description}
                     </span>
                   ) : null}
@@ -252,15 +252,15 @@ function AgentCard({
           <HugeiconsIcon icon={Icon} size={14} strokeWidth={1.5} />
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="flex items-center gap-1.5 text-[12.5px] font-medium">
+          <span className="flex items-center gap-1.5 text-[0.78125rem] font-medium">
             {agent.name}
             {agent.builtIn ? (
-              <span className="rounded bg-muted/50 px-1 py-0.5 text-[9px] tracking-wide text-muted-foreground uppercase">
+              <span className="rounded bg-muted/50 px-1 py-0.5 text-[0.5625rem] tracking-wide text-muted-foreground uppercase">
                 Built-in
               </span>
             ) : null}
           </span>
-          <span className="line-clamp-2 text-[10.5px] leading-relaxed text-muted-foreground">
+          <span className="line-clamp-2 text-[0.65625rem] leading-relaxed text-muted-foreground">
             {agent.description}
           </span>
         </div>
@@ -270,7 +270,7 @@ function AgentCard({
           size="sm"
           variant={active ? "default" : "outline"}
           onClick={onActivate}
-          className="h-6 gap-1 px-2 text-[10.5px]"
+          className="h-6 gap-1 px-2 text-[0.65625rem]"
         >
           {active ? (
             <>
@@ -337,7 +337,7 @@ function AgentEditorDialog({
     <Dialog open={!!agent} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle className="text-[14px]">
+          <DialogTitle className="text-[0.875rem]">
             {isNew ? "New agent" : "Edit agent"}
           </DialogTitle>
         </DialogHeader>
@@ -372,7 +372,7 @@ function AgentEditorDialog({
               <Input
                 value={draft.name}
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                className="h-8 text-[12px]"
+                className="h-8 text-[0.75rem]"
                 placeholder="e.g. Test Engineer"
               />
             </div>
@@ -385,7 +385,7 @@ function AgentEditorDialog({
                 setDraft({ ...draft, description: e.target.value })
               }
               placeholder="One line — shown in the agent picker"
-              className="h-8 text-[12px]"
+              className="h-8 text-[0.75rem]"
             />
           </div>
           <div className="flex flex-col gap-1">
@@ -396,7 +396,7 @@ function AgentEditorDialog({
                 setDraft({ ...draft, instructions: e.target.value })
               }
               placeholder="Persona & rules. Appended to Hylla's core system prompt."
-              className="min-h-40 resize-y text-[12px] leading-relaxed"
+              className="min-h-40 resize-y text-[0.75rem] leading-relaxed"
             />
           </div>
         </div>
@@ -448,7 +448,7 @@ function SnippetEditorDialog({
     <Dialog open={!!snippet} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle className="text-[14px]">
+          <DialogTitle className="text-[0.875rem]">
             {existing.some((s) => s.id === draft.id)
               ? "Edit snippet"
               : "New snippet"}
@@ -459,7 +459,7 @@ function SnippetEditorDialog({
             <div className="flex w-32 flex-col gap-1">
               <Label>Handle</Label>
               <div className="relative">
-                <span className="absolute top-1/2 left-2 -translate-y-1/2 font-mono text-[11.5px] text-muted-foreground">
+                <span className="absolute top-1/2 left-2 -translate-y-1/2 font-mono text-[0.71875rem] text-muted-foreground">
                   #
                 </span>
                 <Input
@@ -471,11 +471,11 @@ function SnippetEditorDialog({
                     })
                   }
                   placeholder="review"
-                  className="h-8 pl-5 font-mono text-[11.5px]"
+                  className="h-8 pl-5 font-mono text-[0.71875rem]"
                 />
               </div>
               {handleErr ? (
-                <span className="text-[10px] text-destructive">
+                <span className="text-[0.625rem] text-destructive">
                   {handleErr}
                 </span>
               ) : null}
@@ -486,7 +486,7 @@ function SnippetEditorDialog({
                 value={draft.name}
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 placeholder="e.g. Pre-merge review checklist"
-                className="h-8 text-[12px]"
+                className="h-8 text-[0.75rem]"
               />
             </div>
           </div>
@@ -498,7 +498,7 @@ function SnippetEditorDialog({
                 setDraft({ ...draft, description: e.target.value })
               }
               placeholder="One line — shown in the # picker"
-              className="h-8 text-[12px]"
+              className="h-8 text-[0.75rem]"
             />
           </div>
           <div className="flex flex-col gap-1">
@@ -507,7 +507,7 @@ function SnippetEditorDialog({
               value={draft.content}
               onChange={(e) => setDraft({ ...draft, content: e.target.value })}
               placeholder="Inserted into the prompt as a <snippet> block when you use #handle."
-              className="min-h-40 resize-y font-mono text-[11.5px] leading-relaxed"
+              className="min-h-40 resize-y font-mono text-[0.71875rem] leading-relaxed"
             />
           </div>
         </div>
@@ -540,7 +540,7 @@ function CustomInstructionsBlock({ value }: { value: string }) {
       <div className="flex items-center justify-between">
         <Label>Custom instructions</Label>
         {/* {savedTick > 0 ? (
-          <span className="text-[10px] text-muted-foreground">Saved</span>
+          <span className="text-[0.625rem] text-muted-foreground">Saved</span>
         ) : null} */}
         {draft && (
           <Button size="xs" onClick={() => void setCustomInstructions(draft)}>
@@ -552,7 +552,7 @@ function CustomInstructionsBlock({ value }: { value: string }) {
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         placeholder="e.g. Always reply in concise bullet points. Prefer pnpm over npm. My machine is an M-series Mac."
-        className="min-h-[100px] resize-y bg-card/60 font-sans text-[12px] leading-relaxed border border-border"
+        className="min-h-[100px] resize-y bg-card/60 font-sans text-[0.75rem] leading-relaxed border border-border"
       />
     </div>
   );
@@ -560,7 +560,7 @@ function CustomInstructionsBlock({ value }: { value: string }) {
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
+    <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
       {children}
     </span>
   );

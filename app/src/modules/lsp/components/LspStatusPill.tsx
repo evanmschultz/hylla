@@ -25,7 +25,7 @@ type Props = {
 };
 
 const PILL_CLASS =
-  "hylla-pill-in ml-1.5 flex h-6 shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-full border border-border/50 bg-accent/50 px-2 text-[10.5px] font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
+  "hylla-pill-in ml-1.5 flex h-6 shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-full border border-border/50 bg-accent/50 px-2 text-[0.65625rem] font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
 
 export function LspStatusPill({ filePath }: Props) {
   const hint = useLspHint(filePath);
@@ -98,7 +98,7 @@ function ErrorPill({ preset, reason }: { preset: LspPreset; reason: string }) {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void restartPresetSessions(preset.id)}
           >
             <HugeiconsIcon icon={RefreshIcon} size={11} strokeWidth={1.9} />
@@ -106,7 +106,7 @@ function ErrorPill({ preset, reason }: { preset: LspPreset; reason: string }) {
           </button>
           <button
             type="button"
-            className="rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-md border border-border px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void setLspActivation(preset.id, "dismissed")}
           >
             Disable
@@ -173,7 +173,7 @@ function InstallPill({ preset }: { preset: LspPreset }) {
           PATH. Install it, then check again:
         </p>
         {install ? (
-          <div className="mb-2 flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-[11px]">
+          <div className="mb-2 flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-[0.6875rem]">
             <span className="min-w-0 flex-1 truncate select-text">
               {install.command}
             </span>
@@ -205,7 +205,7 @@ function InstallPill({ preset }: { preset: LspPreset }) {
           )}
           <button
             type="button"
-            className="rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
+            className="rounded-md bg-primary px-2 py-1 text-[0.6875rem] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
             onClick={checkAgain}
             disabled={checking}
           >
@@ -262,7 +262,7 @@ function ActivePill({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void restartPresetSessions(preset.id)}
           >
             <HugeiconsIcon icon={RefreshIcon} size={11} strokeWidth={1.9} />
@@ -270,7 +270,7 @@ function ActivePill({
           </button>
           <button
             type="button"
-            className="rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-md border border-border px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void setLspActivation(preset.id, "dismissed")}
           >
             Disable

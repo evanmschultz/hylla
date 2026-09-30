@@ -1,7 +1,12 @@
 import { resolveFontFamily } from "@/lib/fonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { terminalBaseFontSize } from "@/modules/settings/store";
+import {
+  terminalBaseFontSize,
+  terminalFontFamilyOf,
+  terminalFontWeightOf,
+  terminalLetterSpacingOf,
+} from "@/modules/settings/store";
 import { buildTerminalTheme } from "@/styles/terminalTheme";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { FitAddon } from "@xterm/addon-fit";
@@ -177,9 +182,9 @@ function bgActive(
 function termOptions() {
   const prefs = usePreferencesStore.getState();
   return {
-    fontFamily: resolveFontFamily(prefs.terminalFontFamily),
-    fontWeight: prefs.terminalFontWeight as FontWeight,
-    letterSpacing: prefs.terminalLetterSpacing,
+    fontFamily: resolveFontFamily(terminalFontFamilyOf(prefs)),
+    fontWeight: terminalFontWeightOf(prefs) as FontWeight,
+    letterSpacing: terminalLetterSpacingOf(prefs),
     // Page zoom scales the terminal with the rest of the window.
     fontSize: terminalBaseFontSize(prefs),
     theme: buildTerminalTheme(),

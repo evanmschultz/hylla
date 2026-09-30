@@ -22,6 +22,14 @@ import {
   resolveAutoSaveMode,
 } from "@/modules/settings/autoSaveMode";
 import {
+  clampFontSize,
+  EDITOR_DESIGN_SIZE,
+  FONT_SETTINGS_VERSION,
+  FONT_SIZE_DEFAULT,
+  migrateFontPrefs,
+  terminalFont,
+} from "@/modules/settings/fontSettings";
+import {
   checkReplayRing,
   REPLAY_RING_DEFAULT,
   REPLAY_RING_KEY,
@@ -141,7 +149,17 @@ export type Preferences = {
   backgroundBlur: number;
   defaultModelId: ModelId;
   editorTheme: EditorThemePref;
+  /** The General size: every font in the app follows it. */
+  fontSize: number;
+  /** The General interface face; blank is the bundled one. */
+  uiFontFamily: string;
+  /** The General code face for terminal, editor and code; blank auto-detects. */
+  codeFontFamily: string;
+  /** While off, the editor ignores `editorFontSize`. */
+  editorFontOverride: boolean;
   editorFontSize: number;
+  /** While off, the terminal ignores its own four font settings. */
+  terminalFontOverride: boolean;
   customInstructions: string;
   autostart: boolean;
   restoreWindowState: boolean;
@@ -240,6 +258,12 @@ const KEY_BG_BLUR = "backgroundBlur";
 const KEY_DEFAULT_MODEL = "defaultModelId";
 const KEY_EDITOR_THEME = "editorTheme";
 const KEY_EDITOR_FONT_SIZE = "editorFontSize";
+const KEY_FONT_SIZE = "fontSize";
+const KEY_UI_FONT_FAMILY = "uiFontFamily";
+const KEY_CODE_FONT_FAMILY = "codeFontFamily";
+const KEY_EDITOR_FONT_OVERRIDE = "editorFontOverride";
+const KEY_TERMINAL_FONT_OVERRIDE = "terminalFontOverride";
+const KEY_FONT_SETTINGS_VERSION = "fontSettingsVersion";
 const KEY_CUSTOM_INSTRUCTIONS = "customInstructions";
 const KEY_AUTOSTART = "autostart";
 const KEY_RESTORE_WINDOW = "restoreWindowState";
@@ -298,12 +322,13 @@ const KEY_EDITOR_CUSTOM_FORMAT_COMMAND = "editorCustomFormatCommand";
 const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
 
-export const TERMINAL_FONT_SIZE_DEFAULT = 14;
+/** The General size, so switching the override on changes nothing until the size moves. */
+export const TERMINAL_FONT_SIZE_DEFAULT = FONT_SIZE_DEFAULT;
 /**
  * Not smaller than the desktop's: the line being typed must read at a glance
  * on a phone. Fewer columns is the price, and the reader can go down.
  */
-export const PHONE_TERMINAL_FONT_SIZE_DEFAULT = 14;
+export const PHONE_TERMINAL_FONT_SIZE_DEFAULT = FONT_SIZE_DEFAULT;
 export const TERMINAL_FONT_SIZE_MIN = 8;
 export const TERMINAL_FONT_SIZE_MAX = 32;
 
@@ -311,7 +336,7 @@ export const TERMINAL_FONT_SIZES = [
   10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24,
 ] as const;
 
-export const EDITOR_FONT_SIZE_DEFAULT = 13;
+export const EDITOR_FONT_SIZE_DEFAULT = EDITOR_DESIGN_SIZE;
 export const EDITOR_FONT_SIZE_MIN = 8;
 export const EDITOR_FONT_SIZE_MAX = 32;
 export const EDITOR_FONT_SIZES = [
@@ -334,7 +359,12 @@ export const DEFAULT_PREFERENCES: Preferences = {
   backgroundBlur: 0,
   defaultModelId: DEFAULT_MODEL_ID,
   editorTheme: EDITOR_THEME_AUTO,
+  fontSize: FONT_SIZE_DEFAULT,
+  uiFontFamily: "",
+  codeFontFamily: "",
+  editorFontOverride: false,
   editorFontSize: EDITOR_FONT_SIZE_DEFAULT,
+  terminalFontOverride: false,
   customInstructions: "",
   autostart: false,
   restoreWindowState: true,
@@ -414,6 +444,7 @@ export async function loadPreferences(): Promise<Preferences> {
   }
   const ring = readReplayRing(map.get(REPLAY_RING_KEY));
   if (ring.fault) console.error(`[hylla] ${ring.fault}`);
+  await migrateFonts(map);
   return {
     ...updates.prefs,
     updateFaults: updates.faults,
@@ -444,9 +475,22 @@ export async function loadPreferences(): Promise<Preferences> {
         return stored;
       return DEFAULT_PREFERENCES.editorTheme;
     })(),
+    fontSize: clampFontSize(
+      get<number>(KEY_FONT_SIZE) ?? DEFAULT_PREFERENCES.fontSize,
+    ),
+    uiFontFamily:
+      get<string>(KEY_UI_FONT_FAMILY) ?? DEFAULT_PREFERENCES.uiFontFamily,
+    codeFontFamily:
+      get<string>(KEY_CODE_FONT_FAMILY) ?? DEFAULT_PREFERENCES.codeFontFamily,
+    editorFontOverride:
+      get<boolean>(KEY_EDITOR_FONT_OVERRIDE) ??
+      DEFAULT_PREFERENCES.editorFontOverride,
     editorFontSize: clampEditorFontSize(
       get<number>(KEY_EDITOR_FONT_SIZE) ?? DEFAULT_PREFERENCES.editorFontSize,
     ),
+    terminalFontOverride:
+      get<boolean>(KEY_TERMINAL_FONT_OVERRIDE) ??
+      DEFAULT_PREFERENCES.terminalFontOverride,
     customInstructions:
       get<string>(KEY_CUSTOM_INSTRUCTIONS) ??
       DEFAULT_PREFERENCES.customInstructions,
@@ -591,6 +635,50 @@ export async function loadPreferences(): Promise<Preferences> {
       get<LspCustomServer[]>(KEY_LSP_CUSTOM_SERVERS) ??
       DEFAULT_PREFERENCES.lspCustomServers,
   };
+}
+
+/**
+ * Turns on the override for any area whose saved font predates the General
+ * one, and records that it ran. Written before the prefs are read back, so
+ * the first frame after an upgrade already draws each area at its old size.
+ * A failed write fails the load: half a migration would change a size the
+ * user never touched.
+ */
+async function migrateFonts(map: Map<string, unknown>): Promise<void> {
+  const migration = migrateFontPrefs((k) => map.get(k), isPhoneBuild());
+  if (migration === null) return;
+  const writes: [string, unknown][] = [
+    [KEY_TERMINAL_FONT_OVERRIDE, migration.terminalFontOverride],
+    [KEY_EDITOR_FONT_OVERRIDE, migration.editorFontOverride],
+    [KEY_FONT_SETTINGS_VERSION, FONT_SETTINGS_VERSION],
+  ];
+  for (const [key, value] of writes) {
+    // A switch the user already set is theirs, never the migration's.
+    if (key !== KEY_FONT_SETTINGS_VERSION && map.has(key)) continue;
+    await store.set(key, value);
+    map.set(key, value);
+  }
+  await store.save();
+}
+
+export async function setFontSize(value: number): Promise<void> {
+  await writePref(KEY_FONT_SIZE, clampFontSize(value));
+}
+
+export async function setUiFontFamily(value: string): Promise<void> {
+  await writePref(KEY_UI_FONT_FAMILY, value.trim());
+}
+
+export async function setCodeFontFamily(value: string): Promise<void> {
+  await writePref(KEY_CODE_FONT_FAMILY, value.trim());
+}
+
+export async function setEditorFontOverride(value: boolean): Promise<void> {
+  await writePref(KEY_EDITOR_FONT_OVERRIDE, value);
+}
+
+export async function setTerminalFontOverride(value: boolean): Promise<void> {
+  await writePref(KEY_TERMINAL_FONT_OVERRIDE, value);
 }
 
 export async function setLspActivation(
@@ -861,15 +949,36 @@ export async function setPhoneTerminalFontSize(value: number): Promise<void> {
   );
 }
 
+type TerminalFontPrefs = Parameters<typeof terminalFont>[0];
+
 /**
- * Terminal size for THIS build. The phone keeps its own, so a size chosen at
- * arm's length on a 6-inch screen never reaches the desktop's setting.
+ * Terminal size for THIS build: the General size, or the terminal's own while
+ * its override is on. The phone keeps its own override size, so a size chosen
+ * at arm's length on a 6-inch screen never reaches the desktop's setting.
  */
-export function terminalBaseFontSize(prefs: {
+export function terminalBaseFontSize(prefs: TerminalFontPrefs): number {
+  return terminalFont(prefs, isPhoneBuild()).size;
+}
+
+/** The terminal override's own size on this build, whether or not it is on. */
+export function terminalOwnFontSize(prefs: {
   terminalFontSize: number;
   phoneTerminalFontSize: number;
 }): number {
   return isPhoneBuild() ? prefs.phoneTerminalFontSize : prefs.terminalFontSize;
+}
+
+/** The terminal's face as typed (blank auto-detects), after the override rule. */
+export function terminalFontFamilyOf(prefs: TerminalFontPrefs): string {
+  return terminalFont(prefs, isPhoneBuild()).family;
+}
+
+export function terminalFontWeightOf(prefs: TerminalFontPrefs): string {
+  return terminalFont(prefs, isPhoneBuild()).weight;
+}
+
+export function terminalLetterSpacingOf(prefs: TerminalFontPrefs): number {
+  return terminalFont(prefs, isPhoneBuild()).letterSpacing;
 }
 
 function clampScrollback(value: number): number {
@@ -1003,6 +1112,11 @@ export async function onPreferencesChange(
     [KEY_DEFAULT_MODEL]: "defaultModelId",
     [KEY_EDITOR_THEME]: "editorTheme",
     [KEY_EDITOR_FONT_SIZE]: "editorFontSize",
+    [KEY_FONT_SIZE]: "fontSize",
+    [KEY_UI_FONT_FAMILY]: "uiFontFamily",
+    [KEY_CODE_FONT_FAMILY]: "codeFontFamily",
+    [KEY_EDITOR_FONT_OVERRIDE]: "editorFontOverride",
+    [KEY_TERMINAL_FONT_OVERRIDE]: "terminalFontOverride",
     [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
     [KEY_AUTOSTART]: "autostart",
     [KEY_RESTORE_WINDOW]: "restoreWindowState",

@@ -147,6 +147,8 @@ export const GraphRail = memo(function GraphRail({
           y={midY + 3}
           textAnchor="end"
           className="fill-muted-foreground"
+          // Px on purpose: a mark inside the rail's px-drawn lanes, placed by
+          // `y` for this size. Scaled with the text it would leave the rail.
           style={{ fontSize: 8 }}
         >
           +{row.laneCount - visible}

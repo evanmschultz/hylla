@@ -183,7 +183,7 @@ function AddCustomServerDialog({
     placeholder: string,
   ) => (
     <div className="flex flex-col gap-1">
-      <Label htmlFor={`${formId}-${label}`} className="text-[11px]">
+      <Label htmlFor={`${formId}-${label}`} className="text-[0.6875rem]">
         {label}
       </Label>
       <Input
@@ -199,7 +199,11 @@ function AddCustomServerDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]">
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-6 px-2 text-[0.6875rem]"
+        >
           Add custom server
         </Button>
       </DialogTrigger>
