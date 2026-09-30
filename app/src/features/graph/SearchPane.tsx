@@ -293,7 +293,7 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
                   >
                     <span className="flex w-full min-w-0 items-baseline gap-2">
                       <HitName name={hit.name} query={resultQuery} />
-                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                      <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
                         {hit.kind}
                       </span>
                     </span>

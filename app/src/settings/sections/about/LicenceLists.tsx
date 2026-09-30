@@ -117,13 +117,15 @@ function Group({
       data-testid={testId}
       open={query.trim() !== "" || undefined}
     >
-      <summary className="cursor-pointer rounded-xl px-3 py-2 text-[13px] font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/30">
+      <summary className="cursor-pointer rounded-xl px-3 py-2 text-[0.8125rem] font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/30">
         {title} <span className="text-muted-foreground">({count})</span>
       </summary>
       {shown.length === 0 ? (
-        <p className="px-3 pb-3 text-[13px] text-muted-foreground">No match.</p>
+        <p className="px-3 pb-3 text-[0.8125rem] text-muted-foreground">
+          No match.
+        </p>
       ) : (
-        <ul className="max-h-80 overflow-y-auto border-t border-border/60 px-3 py-2 text-[12.5px]">
+        <ul className="max-h-80 overflow-y-auto border-t border-border/60 px-3 py-2 text-[0.78125rem]">
           {shown.map((p) => (
             <li
               key={`${p.name}@${p.version}`}
@@ -134,7 +136,7 @@ function Group({
                   wraps there, rather than being squeezed to nothing. */}
               <span className="max-w-full shrink-0 break-words">
                 {p.name}{" "}
-                <span className="font-mono text-[11.5px] text-muted-foreground">
+                <span className="font-mono text-[0.71875rem] text-muted-foreground">
                   {p.version}
                 </span>
               </span>
@@ -186,7 +188,7 @@ export function LicenceLists({
       <h2 id="about-licences-heading" className="text-sm font-semibold">
         Open-source licences
       </h2>
-      <p className="text-[13px] text-muted-foreground">
+      <p className="text-[0.8125rem] text-muted-foreground">
         Hylla is built with these packages. Each keeps its own licence. Choose a
         licence to read its full text.
       </p>
@@ -199,7 +201,7 @@ export function LicenceLists({
       ) : null}
 
       {file === null && !error ? (
-        <p className="text-[13px] text-muted-foreground" role="status">
+        <p className="text-[0.8125rem] text-muted-foreground" role="status">
           Loading…
         </p>
       ) : null}
@@ -207,7 +209,7 @@ export function LicenceLists({
       {file ? (
         <>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor={filterId} className="text-[13px] font-medium">
+            <label htmlFor={filterId} className="text-[0.8125rem] font-medium">
               Find a package or licence
             </label>
             <Input
@@ -216,7 +218,7 @@ export function LicenceLists({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="e.g. serde or MIT"
-              className="h-8 text-[13px]"
+              className="h-8 text-[0.8125rem]"
               autoComplete="off"
               spellCheck={false}
             />

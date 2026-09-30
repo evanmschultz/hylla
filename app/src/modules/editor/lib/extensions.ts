@@ -1,4 +1,4 @@
-import { detectMonoFontFamily } from "@/lib/fonts";
+import { codeFontStack } from "@/lib/fonts";
 import { indentUnit } from "@codemirror/language";
 import { lintGutter } from "@codemirror/lint";
 import { search } from "@codemirror/search";
@@ -40,8 +40,9 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
       padding: "8px",
     },
     ".cm-scroller": {
-      fontFamily: detectMonoFontFamily(),
-      fontSize: "var(--editor-font-size, 13px)",
+      fontFamily: codeFontStack(),
+      // Already resolved from the General size or the editor's override.
+      fontSize: "var(--editor-font-size, 0.8125rem)",
       lineHeight: "1.55",
       backgroundColor: "transparent !important",
     },

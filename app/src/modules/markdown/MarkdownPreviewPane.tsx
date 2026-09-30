@@ -65,20 +65,20 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
       <div className="flex-1 overflow-auto">
         <div className="px-8 py-6">
           {status.kind === "loading" && (
-            <p className="text-[12px] text-muted-foreground">Loading…</p>
+            <p className="text-[0.75rem] text-muted-foreground">Loading…</p>
           )}
           {status.kind === "error" && (
-            <p className="text-[12px] text-destructive">
+            <p className="text-[0.75rem] text-destructive">
               Failed to read file: {status.message}
             </p>
           )}
           {status.kind === "binary" && (
-            <p className="text-[12px] text-muted-foreground">
+            <p className="text-[0.75rem] text-muted-foreground">
               Binary file — cannot render as markdown.
             </p>
           )}
           {status.kind === "toolarge" && (
-            <p className="text-[12px] text-muted-foreground">
+            <p className="text-[0.75rem] text-muted-foreground">
               File is {status.size} bytes; limit {status.limit}.
             </p>
           )}

@@ -4,6 +4,10 @@
  * also blocks accessibility pinch-zoom, so field text is floored at 16px.
  * max() keeps a larger user choice. Loaded by the phone entry only.
  *
+ * The floor is px, never rem, on purpose: WebKit compares the field's computed
+ * px, and a rem floor would drop under 16px whenever the General font size
+ * shrinks the root.
+ *
  * In `phone-floor` (phoneLayers.css), because Tailwind's utilities live in a
  * layer and an important utility there outranks any unlayered !important.
  */
@@ -29,7 +33,7 @@ select,
 /* Floored on the scroller, not only the content, so gutter numbers keep the
  * same line box as the text they label. */
 .cm-editor .cm-scroller {
-  font-size: max(16px, var(--editor-font-size, 13px)) !important;
+  font-size: max(16px, var(--editor-font-size, 0.8125rem)) !important;
 }
 }
 

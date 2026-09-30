@@ -188,7 +188,7 @@ function AddCustomServerDialog({
       {/* An id holds no spaces: "File extensions" would be two tokens. */}
       <Label
         htmlFor={`${formId}-${label.replace(/\s+/g, "-")}`}
-        className="text-[11px]"
+        className="text-[0.6875rem]"
       >
         {label}
       </Label>
@@ -205,14 +205,18 @@ function AddCustomServerDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]">
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-6 px-2 text-[0.6875rem]"
+        >
           Add custom server
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-sm">
         <DialogHeader>
           <DialogTitle className="text-sm">Custom language server</DialogTitle>
-          <DialogDescription className="text-[12px]">
+          <DialogDescription className="text-[0.75rem]">
             A server on your PATH for file types Hylla does not know.
           </DialogDescription>
         </DialogHeader>

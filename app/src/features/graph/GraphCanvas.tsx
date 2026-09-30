@@ -1192,7 +1192,7 @@ export function GraphCanvas({
             // Width is a BACKSTOP, not the cut: `labelText` already bounds the
             // string, so a clip here would silently drop the tail that names
             // the node — which is the whole reason the cut lives in code.
-            className="absolute max-w-[14rem] -translate-x-1/2 -translate-y-full truncate rounded bg-background/85 px-1 text-[11px] leading-tight text-foreground data-[pinned=true]:font-semibold data-[pinned=true]:ring-1 data-[pinned=true]:ring-primary"
+            className="absolute max-w-[14rem] -translate-x-1/2 -translate-y-full truncate rounded bg-background/85 px-1 text-[0.6875rem] leading-tight text-foreground data-[pinned=true]:font-semibold data-[pinned=true]:ring-1 data-[pinned=true]:ring-primary"
             style={{ left: label.x, top: label.y }}
           >
             {label.text}

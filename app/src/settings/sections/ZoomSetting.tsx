@@ -37,7 +37,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
   const percent = asPercent(shown);
   // The same 12px text as the section's other controls.
   const target = cn(
-    "text-[12px] aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+    "text-[0.75rem] aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
     phone ? "h-11 min-w-11" : "h-8",
   );
   const keys = [
@@ -55,26 +55,26 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
 
   return (
     <div className="flex flex-col gap-2">
-      <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
+      <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
         Zoom
       </span>
       <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
         <div className="flex items-baseline justify-between gap-3">
           <div className="flex flex-col gap-0.5">
-            <span className="text-[12px] text-foreground">
+            <span className="text-[0.75rem] text-foreground">
               Size of all text and controls
             </span>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-[0.6875rem] text-muted-foreground">
               {phone ? "Sizes the whole app." : "Sizes every window."}
             </span>
             {!phone && keys && (
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-[0.6875rem] text-muted-foreground">
                 Keys: {keys}
               </span>
             )}
           </div>
           <span
-            className="tabular-nums text-[12px] text-foreground"
+            className="tabular-nums text-[0.75rem] text-foreground"
             data-testid="zoom-percent"
           >
             {percent}
@@ -139,7 +139,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
             data-tone="error"
             className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-2.5 py-2"
           >
-            <span className="text-[12px] text-foreground">
+            <span className="text-[0.75rem] text-foreground">
               {error}. This window is at {asPercent(applied)}.
             </span>
             <Button

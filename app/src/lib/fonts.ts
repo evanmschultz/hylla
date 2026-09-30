@@ -62,6 +62,15 @@ export async function hasNerdFont(): Promise<boolean> {
   return found.includes(true);
 }
 
+/**
+ * The General code font for a style built once and never rebuilt, such as a
+ * CodeMirror theme: the CSS variable follows a changed setting, and the
+ * detected stack stands in until a window has written it.
+ */
+export function codeFontStack(): string {
+  return `var(--code-font-family, ${detectMonoFontFamily()})`;
+}
+
 export function detectMonoFontFamily(): string {
   if (detected) return detected;
   if (typeof document === "undefined" || !document.fonts) {

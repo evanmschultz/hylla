@@ -527,7 +527,7 @@ export function TabBar({
                       />
                       <div className="flex flex-1 flex-col">
                         <span>Auto Detect</span>
-                        <span className="text-[10px] text-muted-foreground italic">
+                        <span className="text-[0.625rem] text-muted-foreground italic">
                           Mode: {resolveDisplayName(t.title)}
                         </span>
                       </div>
@@ -743,7 +743,7 @@ export function TabBar({
                     onCloseAutoFocus={(e) => e.preventDefault()}
                   >
                     <ContextMenuItem
-                      className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                      className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
                       onSelect={() => setEditingId(t.id)}
                     >
                       <HugeiconsIcon
@@ -755,7 +755,7 @@ export function TabBar({
                     </ContextMenuItem>
                     {onSetLaunch && launchable(t) && (
                       <ContextMenuItem
-                        className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                        className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
                         onSelect={() => setLaunchTabId(t.id)}
                       >
                         <HugeiconsIcon
@@ -770,7 +770,7 @@ export function TabBar({
                       <>
                         <ContextMenuSeparator />
                         <ContextMenuItem
-                          className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                          className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
                           onSelect={() => onClose(t.id)}
                         >
                           <HugeiconsIcon

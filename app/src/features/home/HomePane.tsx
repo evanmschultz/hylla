@@ -42,7 +42,7 @@ export function HomePane({ onOpenGraph, onOpenTerminal }: Props) {
           >
             Hylla
           </h1>
-          <p className="text-[15px] leading-relaxed text-muted-foreground">
+          <p className="text-[0.9375rem] leading-relaxed text-muted-foreground">
             Your code and docs, as a graph you can search.
           </p>
         </div>

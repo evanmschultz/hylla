@@ -295,7 +295,7 @@ function BranchDropdown({
         <button
           type="button"
           disabled={checkingOut}
-          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-default disabled:opacity-70"
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[0.71875rem] font-medium leading-none text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-default disabled:opacity-70"
         >
           <HugeiconsIcon
             icon={FolderGitTwoIcon}
@@ -308,19 +308,19 @@ function BranchDropdown({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
         {loading ? (
-          <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-2 px-3 py-3 text-[0.6875rem] text-muted-foreground">
             <Spinner className="size-3" />
             Loading branches…
           </div>
         ) : error ? (
-          <div className="px-3 py-3 text-[11px] leading-snug text-destructive">
+          <div className="px-3 py-3 text-[0.6875rem] leading-snug text-destructive">
             {error}
           </div>
         ) : (
           <>
             {localBranches.length > 0 && (
               <>
-                <DropdownMenuLabel className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85">
+                <DropdownMenuLabel className="text-[0.65625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85">
                   Local Branches
                 </DropdownMenuLabel>
                 <DropdownMenuGroup>
@@ -328,7 +328,7 @@ function BranchDropdown({
                     <DropdownMenuItem
                       key={b.name}
                       onSelect={() => void handleCheckout(b.name)}
-                      className="flex cursor-pointer items-center gap-2 text-[12px]"
+                      className="flex cursor-pointer items-center gap-2 text-[0.75rem]"
                     >
                       {b.isHead ? (
                         <HugeiconsIcon
@@ -349,7 +349,7 @@ function BranchDropdown({
             {worktrees.length > 0 && (
               <>
                 {localBranches.length > 0 && <DropdownMenuSeparator />}
-                <DropdownMenuLabel className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85">
+                <DropdownMenuLabel className="text-[0.65625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85">
                   Worktrees
                 </DropdownMenuLabel>
                 <DropdownMenuGroup>
@@ -361,7 +361,7 @@ function BranchDropdown({
                           onNavigateToPath(b.worktreePath);
                         }
                       }}
-                      className="flex cursor-pointer items-center gap-2 text-[12px]"
+                      className="flex cursor-pointer items-center gap-2 text-[0.75rem]"
                     >
                       <HugeiconsIcon
                         icon={Folder01Icon}
@@ -372,7 +372,7 @@ function BranchDropdown({
                       <div className="flex min-w-0 flex-col">
                         <span className="truncate">{b.name}</span>
                         {b.worktreePath && (
-                          <span className="truncate text-[10px] text-muted-foreground">
+                          <span className="truncate text-[0.625rem] text-muted-foreground">
                             {b.worktreePath}
                           </span>
                         )}
@@ -383,7 +383,7 @@ function BranchDropdown({
               </>
             )}
             {branches.length === 0 && (
-              <div className="px-3 py-3 text-[11px] text-muted-foreground">
+              <div className="px-3 py-3 text-[0.6875rem] text-muted-foreground">
                 No branches found.
               </div>
             )}
@@ -716,7 +716,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               onRefresh={handleRefresh}
             />
             {scm.status && (scm.status.ahead > 0 || scm.status.behind > 0) ? (
-              <div className="flex shrink-0 items-center gap-0.5 text-[10px] font-semibold tabular-nums leading-none text-muted-foreground">
+              <div className="flex shrink-0 items-center gap-0.5 text-[0.625rem] font-semibold tabular-nums leading-none text-muted-foreground">
                 {scm.status.ahead > 0 ? (
                   <span className="inline-flex items-center gap-0.5 rounded-md border border-border/60 px-1 py-0.5">
                     <HugeiconsIcon
@@ -740,7 +740,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               </div>
             ) : null}
             {scm.status?.isDetached ? (
-              <span className="rounded bg-muted/55 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+              <span className="rounded bg-muted/55 px-1.5 py-0.5 text-[0.625rem] font-medium uppercase tracking-wider text-muted-foreground">
                 detached
               </span>
             ) : null}
@@ -820,7 +820,9 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               strokeWidth={1.85}
               className="shrink-0"
             />
-            <span className="flex-1 text-[12px] font-medium">Commit Graph</span>
+            <span className="flex-1 text-[0.75rem] font-medium">
+              Commit Graph
+            </span>
             <HugeiconsIcon
               icon={ArrowRight01Icon}
               size={12}
@@ -872,10 +874,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                   placeholder="Commit message"
                   rows={3}
                   className={cn(
-                    "min-h-[72px] border-border resize-none rounded-lg bg-transparent px-3 pb-7 pt-2.5 text-[12.5px] leading-snug shadow-none placeholder:text-muted-foreground/65 focus-visible:ring-0 focus:border-0",
+                    "min-h-[72px] border-border resize-none rounded-lg bg-transparent px-3 pb-7 pt-2.5 text-[0.78125rem] leading-snug shadow-none placeholder:text-muted-foreground/65 focus-visible:ring-0 focus:border-0",
                   )}
                 />
-                <div className="pointer-events-none absolute inset-x-3 bottom-1.5 flex items-center justify-between p-1 gap-2 text-[10px] tabular-nums text-muted-foreground/55">
+                <div className="pointer-events-none absolute inset-x-3 bottom-1.5 flex items-center justify-between p-1 gap-2 text-[0.625rem] tabular-nums text-muted-foreground/55">
                   {scm.commitMessage.length > 0 ? (
                     <span>Ch: {scm.commitMessage.length}</span>
                   ) : (
@@ -914,7 +916,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                         side="left"
                         className={cn(
                           SOURCE_CONTROL_TOOLTIP_CLASS,
-                          "text-[10.5px]",
+                          "text-[0.65625rem]",
                         )}
                       >
                         {`${scm.generateCommitMessageHint} (${generateShortcut})`}
@@ -924,7 +926,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                 )}
               </div>
 
-              <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground">
+              <div className="flex min-w-0 items-center gap-1.5 text-[0.65625rem] text-muted-foreground">
                 <span
                   className={cn(
                     "size-1.5 shrink-0 rounded-full transition-colors",
@@ -950,7 +952,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                   <TooltipTrigger asChild>
                     <Button
                       size="xs"
-                      className="h-7 cursor-pointer text-[11.5px] font-semibold tracking-tight shadow-sm disabled:cursor-not-allowed disabled:shadow-none"
+                      className="h-7 cursor-pointer text-[0.71875rem] font-semibold tracking-tight shadow-sm disabled:cursor-not-allowed disabled:shadow-none"
                       disabled={!canCommit}
                       onClick={() => void scm.commit()}
                     >
@@ -961,7 +963,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                     side="bottom"
                     className={cn(
                       SOURCE_CONTROL_TOOLTIP_CLASS,
-                      "text-[10.5px]",
+                      "text-[0.65625rem]",
                     )}
                   >
                     {commitHint}
@@ -972,7 +974,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                     <Button
                       size="xs"
                       variant="secondary"
-                      className="h-7 cursor-pointer text-[11.5px] font-medium disabled:cursor-not-allowed"
+                      className="h-7 cursor-pointer text-[0.71875rem] font-medium disabled:cursor-not-allowed"
                       disabled={!scm.canPush || !!scm.actionBusy}
                       onClick={() => void scm.push()}
                     >
@@ -983,7 +985,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                     side="bottom"
                     className={cn(
                       SOURCE_CONTROL_TOOLTIP_CLASS,
-                      "max-w-64 text-[10.5px]",
+                      "max-w-64 text-[0.65625rem]",
                     )}
                   >
                     {pushDisabledReason}
@@ -1127,7 +1129,7 @@ function PanelCenter({
     <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
       <div className="text-sm font-medium">{title}</div>
       {body ? (
-        <div className="max-w-64 text-[11px] leading-relaxed text-muted-foreground">
+        <div className="max-w-64 text-[0.6875rem] leading-relaxed text-muted-foreground">
           {body}
         </div>
       ) : null}
@@ -1146,10 +1148,10 @@ function CleanTreeHint({ repoLabel }: { repoLabel: string }) {
           strokeWidth={1.6}
         />
       </div>
-      <div className="text-[12px] font-medium text-foreground">
+      <div className="text-[0.75rem] font-medium text-foreground">
         Working tree clean
       </div>
-      <div className="text-[10.5px] leading-snug text-muted-foreground">
+      <div className="text-[0.65625rem] leading-snug text-muted-foreground">
         on <span className="font-mono text-foreground/80">{repoLabel}</span>
       </div>
     </div>
@@ -1186,7 +1188,7 @@ const RowRenderer = memo(function RowRenderer(props: RowRendererProps) {
 function DivergedBanner() {
   return (
     <div className="flex h-8 shrink-0 items-center">
-      <div className="mx-2 flex h-7 w-[calc(100%-1rem)] items-center gap-1.5 rounded-md border border-border/60 bg-foreground/[0.04] px-2 text-[10.5px] leading-none text-muted-foreground">
+      <div className="mx-2 flex h-7 w-[calc(100%-1rem)] items-center gap-1.5 rounded-md border border-border/60 bg-foreground/[0.04] px-2 text-[0.65625rem] leading-none text-muted-foreground">
         <HugeiconsIcon
           icon={Alert02Icon}
           size={11}
@@ -1221,17 +1223,17 @@ function ListHeader({
       className="flex h-7 items-center gap-2 px-3"
     >
       <th scope="col" className="flex min-w-0 items-center gap-2">
-        <span className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
+        <span className="text-[0.65625rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
           Changes
         </span>
-        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[9.5px] font-semibold tabular-nums text-muted-foreground">
+        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[0.59375rem] font-semibold tabular-nums text-muted-foreground">
           {row.count}
         </span>
       </th>
       <th
         scope="col"
         colSpan={2}
-        className="ml-auto flex shrink-0 select-none items-center gap-1.5 text-[10.5px] font-medium text-muted-foreground hover:text-foreground"
+        className="ml-auto flex shrink-0 select-none items-center gap-1.5 text-[0.65625rem] font-medium text-muted-foreground hover:text-foreground"
       >
         <span>All</span>
         <Checkbox
@@ -1327,7 +1329,7 @@ const EntryRow = memo(function EntryRow({
               <div className="flex min-w-0 flex-1 items-baseline gap-1.5 leading-none">
                 <span
                   className={cn(
-                    "truncate text-[12px] leading-tight",
+                    "truncate text-[0.75rem] leading-tight",
                     isSelected || focused
                       ? "font-semibold text-foreground"
                       : "font-medium text-foreground/95",
@@ -1337,7 +1339,7 @@ const EntryRow = memo(function EntryRow({
                   {fileName}
                 </span>
                 {pathLabel ? (
-                  <span className="min-w-0 flex-1 truncate text-[10.5px] leading-tight text-muted-foreground/75">
+                  <span className="min-w-0 flex-1 truncate text-[0.65625rem] leading-tight text-muted-foreground/75">
                     {pathLabel}
                   </span>
                 ) : null}
@@ -1487,7 +1489,7 @@ function IconActionButton({
       </TooltipTrigger>
       <TooltipContent
         side={side}
-        className={cn(SOURCE_CONTROL_TOOLTIP_CLASS, "text-[10.5px]")}
+        className={cn(SOURCE_CONTROL_TOOLTIP_CLASS, "text-[0.65625rem]")}
       >
         {label}
       </TooltipContent>
@@ -1530,7 +1532,7 @@ function CommitFeedback({
   return (
     <div
       className={cn(
-        "pointer-events-none absolute inset-x-3 top-[calc(100%-0.25rem)] z-20 flex min-w-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug shadow-lg shadow-black/15 backdrop-blur transition-all duration-200",
+        "pointer-events-none absolute inset-x-3 top-[calc(100%-0.25rem)] z-20 flex min-w-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[0.6875rem] leading-snug shadow-lg shadow-black/15 backdrop-blur transition-all duration-200",
         isVisible ? "translate-y-0 opacity-100" : "-translate-y-1 opacity-0",
         isError
           ? "border-destructive/30 bg-card/95 text-destructive"

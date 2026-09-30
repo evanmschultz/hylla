@@ -76,12 +76,32 @@ describe("the phone's terminal size is its own", () => {
     );
   });
 
-  it("each build reads its own size", async () => {
+  it("each build reads its own size while the terminal override is on", async () => {
     const store = await import("./store");
-    const prefs = { terminalFontSize: 14, phoneTerminalFontSize: 11 };
-    expect(store.terminalBaseFontSize(prefs)).toBe(14);
+    const prefs = {
+      ...store.DEFAULT_PREFERENCES,
+      terminalFontOverride: true,
+      terminalFontSize: 16,
+      phoneTerminalFontSize: 11,
+    };
+    expect(store.terminalBaseFontSize(prefs)).toBe(16);
+    expect(store.terminalOwnFontSize(prefs)).toBe(16);
     build.phone = true;
     expect(store.terminalBaseFontSize(prefs)).toBe(11);
+    expect(store.terminalOwnFontSize(prefs)).toBe(11);
+  });
+
+  it("neither build's own size counts while the override is off", async () => {
+    const store = await import("./store");
+    const prefs = {
+      ...store.DEFAULT_PREFERENCES,
+      fontSize: 18,
+      terminalFontSize: 16,
+      phoneTerminalFontSize: 11,
+    };
+    expect(store.terminalBaseFontSize(prefs)).toBe(18);
+    build.phone = true;
+    expect(store.terminalBaseFontSize(prefs)).toBe(18);
   });
 
   // The seam is only as good as its last reader: one surface left on the raw
@@ -102,6 +122,8 @@ describe("the phone's terminal size is its own", () => {
         }
         if (!/\.tsx?$/.test(e.name) || /\.test\./.test(e.name)) continue;
         if (at.endsWith("modules/settings/store.ts")) continue;
+        // The override rule itself, which branches on the build it is given.
+        if (at.endsWith("modules/settings/fontSettings.ts")) continue;
         if (/\.terminalFontSize\b/.test(readFileSync(at, "utf8"))) {
           offenders.push(at.slice(src.length));
         }

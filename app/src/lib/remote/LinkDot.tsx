@@ -90,7 +90,7 @@ export function LinkDot({
         aria-expanded={open}
         title={label}
         onClick={toggle}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/60"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[0.625rem] text-muted-foreground hover:bg-muted/60"
       >
         <span
           data-testid="link-dot"
@@ -107,7 +107,7 @@ export function LinkDot({
           tabIndex={-1}
           aria-label={`${label} detail`}
           data-place={place}
-          className={`absolute right-0 z-50 flex w-56 flex-col gap-1 rounded-md border bg-popover p-2 text-[11px] shadow-md ${
+          className={`absolute right-0 z-50 flex w-56 flex-col gap-1 rounded-md border bg-popover p-2 text-[0.6875rem] shadow-md ${
             place === "above" ? "bottom-full mb-1" : "top-full mt-1"
           }`}
         >

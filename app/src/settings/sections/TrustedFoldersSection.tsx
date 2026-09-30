@@ -133,7 +133,7 @@ export function TrustedFoldersSection({ client: injected }: Props = {}) {
                 className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
               >
                 <div className="flex min-w-0 flex-col gap-1">
-                  <span className="font-mono text-[12px] break-all">
+                  <span className="font-mono text-[0.75rem] break-all">
                     {row.path}
                   </span>
                   <span className="text-xs text-muted-foreground">

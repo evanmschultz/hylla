@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
@@ -272,6 +273,8 @@ function usePhoneZoom(): void {
     });
   }, [init]);
   useApplyZoom();
+  // The pair and lock screens draw before the app does, and follow it too.
+  useApplyFonts();
 }
 
 export function MobileApp(): React.ReactElement {
