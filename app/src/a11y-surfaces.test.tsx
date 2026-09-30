@@ -116,9 +116,11 @@ async function settingsApp() {
   for (const [path, name] of SECTIONS) {
     vi.doMock(path, () => ({ [name]: () => <p>{name} body</p> }));
   }
+  // The shell applies the font settings, so it reads real default values.
+  const { DEFAULT_PREFERENCES } = await import("@/modules/settings/store");
   vi.doMock("@/modules/settings/preferences", () => ({
-    usePreferencesStore: (select: (s: { init: () => void }) => unknown) =>
-      select({ init: () => {} }),
+    usePreferencesStore: (select: (s: object) => unknown) =>
+      select({ ...DEFAULT_PREFERENCES, init: () => {} }),
   }));
   vi.doMock("@/settings/components/ShippedDefaultsNotice", () => ({
     ShippedDefaultsNotice: () => null,

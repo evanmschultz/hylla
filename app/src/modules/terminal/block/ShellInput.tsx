@@ -3,7 +3,10 @@ import { fmtShortcut, MOD_KEY } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { terminalBaseFontSize } from "@/modules/settings/store";
+import {
+  terminalBaseFontSize,
+  terminalFontFamilyOf,
+} from "@/modules/settings/store";
 import { useEffect, useRef } from "react";
 import {
   clearLeafBlockSelection,
@@ -64,7 +67,7 @@ export default function ShellInput({
     };
   }, []);
 
-  const fontFamilyPref = usePreferencesStore((p) => p.terminalFontFamily);
+  const fontFamilyPref = usePreferencesStore(terminalFontFamilyOf);
   const fontSize = usePreferencesStore(terminalBaseFontSize);
   const fontFamily = resolveFontFamily(fontFamilyPref);
   const fontRef = useRef({ fontFamily, fontSize });

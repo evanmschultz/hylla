@@ -146,6 +146,9 @@ vi.mock("@/modules/settings/store", () => ({
   setTerminalFontSize: saved.setTerminalFontSize,
   setPhoneTerminalFontSize: saved.setPhoneTerminalFontSize,
   terminalBaseFontSize: (p: { terminalFontSize: number }) => p.terminalFontSize,
+  terminalFontFamilyOf: () => "",
+  terminalFontWeightOf: () => "normal",
+  terminalLetterSpacingOf: () => 0,
   TERMINAL_FONT_SIZE_MIN: 8,
   TERMINAL_FONT_SIZE_MAX: 32,
 }));

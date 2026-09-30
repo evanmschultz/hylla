@@ -1,4 +1,4 @@
-import { detectMonoFontFamily } from "@/lib/fonts";
+import { codeFontStack } from "@/lib/fonts";
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
@@ -132,6 +132,7 @@ const TOOLTIP_ENTER = {
     "cm-tooltip-enter var(--dur-fast, 120ms) var(--ease-premium, ease-out)",
 };
 
+// Text sizes are rem so they follow the General font size on the root.
 const chrome = EditorView.theme({
   "@keyframes cm-tooltip-enter": {
     from: { opacity: 0, transform: "scale(0.98) translateY(2px)" },
@@ -155,28 +156,28 @@ const chrome = EditorView.theme({
     maxWidth: "420px",
     maxHeight: "320px",
     overflowY: "auto",
-    fontSize: "12px",
+    fontSize: "0.75rem",
     lineHeight: "1.55",
     fontFamily: "inherit",
     "& p": { margin: "0 0 6px 0" },
     "& p:last-child": { margin: "0" },
     "& a": { color: "var(--primary)" },
     "& h1, & h2, & h3, & h4": {
-      fontSize: "12px",
+      fontSize: "0.75rem",
       fontWeight: "600",
       margin: "8px 0 4px 0",
     },
     "& ul, & ol": { margin: "4px 0", paddingLeft: "18px" },
     "& code": {
-      fontFamily: detectMonoFontFamily(),
-      fontSize: "11px",
+      fontFamily: codeFontStack(),
+      fontSize: "0.6875rem",
       backgroundColor: "color-mix(in srgb, var(--muted) 70%, transparent)",
       borderRadius: "4px",
       padding: "1px 4px",
     },
     "& pre": {
-      fontFamily: detectMonoFontFamily(),
-      fontSize: "11px",
+      fontFamily: codeFontStack(),
+      fontSize: "0.6875rem",
       backgroundColor: "color-mix(in srgb, var(--muted) 70%, transparent)",
       border: "1px solid color-mix(in srgb, var(--border) 60%, transparent)",
       borderRadius: "6px",
@@ -194,8 +195,8 @@ const chrome = EditorView.theme({
   ".cm-tooltip.cm-tooltip-autocomplete": {
     padding: "4px",
     "& > ul": {
-      fontFamily: detectMonoFontFamily(),
-      fontSize: "12px",
+      fontFamily: codeFontStack(),
+      fontSize: "0.75rem",
       maxHeight: "246px",
       minWidth: "220px",
       maxWidth: "460px",
@@ -228,7 +229,7 @@ const chrome = EditorView.theme({
     marginLeft: "auto",
     paddingLeft: "12px",
     fontStyle: "normal",
-    fontSize: "10.5px",
+    fontSize: "0.65625rem",
     color: "var(--muted-foreground)",
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -261,7 +262,7 @@ const chrome = EditorView.theme({
   },
   ".cm-diagnostic": {
     padding: "6px 10px",
-    fontSize: "12px",
+    fontSize: "0.75rem",
     lineHeight: "1.5",
     fontFamily: "inherit",
   },
@@ -270,7 +271,7 @@ const chrome = EditorView.theme({
       "1px solid color-mix(in srgb, var(--border) 60%, transparent)",
   },
   ".cm-diagnosticSource": {
-    fontSize: "10px",
+    fontSize: "0.625rem",
     color: "var(--muted-foreground)",
     opacity: "1",
     marginTop: "2px",
@@ -283,15 +284,15 @@ const chrome = EditorView.theme({
     alignItems: "center",
     gap: "6px",
     padding: "6px 8px",
-    fontSize: "12px",
+    fontSize: "0.75rem",
     fontFamily: "inherit",
     backgroundColor: "var(--popover)",
     borderBottom: "1px solid var(--border)",
   },
   ".cm-panel.cm-search br": { display: "none" },
   ".cm-panel .cm-textfield": {
-    fontFamily: detectMonoFontFamily(),
-    fontSize: "12px",
+    fontFamily: codeFontStack(),
+    fontSize: "0.75rem",
     backgroundColor: "color-mix(in srgb, var(--muted) 50%, transparent)",
     color: "var(--foreground)",
     border: "1px solid var(--border)",
@@ -310,7 +311,7 @@ const chrome = EditorView.theme({
     border: "1px solid var(--border)",
     borderRadius: "6px",
     padding: "3px 10px",
-    fontSize: "11.5px",
+    fontSize: "0.71875rem",
     cursor: "pointer",
     textTransform: "capitalize",
     "&:hover": { backgroundColor: "var(--accent)" },
@@ -320,7 +321,7 @@ const chrome = EditorView.theme({
     display: "inline-flex",
     alignItems: "center",
     gap: "4px",
-    fontSize: "11px",
+    fontSize: "0.6875rem",
     color: "var(--muted-foreground)",
     textTransform: "capitalize",
   },
@@ -338,7 +339,7 @@ const chrome = EditorView.theme({
     border: "none",
     background: "transparent",
     color: "var(--muted-foreground)",
-    fontSize: "14px",
+    fontSize: "0.875rem",
     cursor: "pointer",
     "&:hover": {
       backgroundColor: "var(--accent)",
@@ -355,8 +356,8 @@ const chrome = EditorView.theme({
   },
   ".cm-lsp-rename-input": {
     flex: "1",
-    fontFamily: detectMonoFontFamily(),
-    fontSize: "12px",
+    fontFamily: codeFontStack(),
+    fontSize: "0.75rem",
     backgroundColor: "color-mix(in srgb, var(--muted) 50%, transparent)",
     color: "var(--foreground)",
     border: "1px solid var(--border)",
@@ -369,13 +370,13 @@ const chrome = EditorView.theme({
   },
 
   ".cm-lsp-locations": {
-    fontFamily: detectMonoFontFamily(),
-    fontSize: "12px",
+    fontFamily: codeFontStack(),
+    fontSize: "0.75rem",
     backgroundColor: "var(--popover)",
     color: "var(--popover-foreground)",
     "& .cm-lsp-locations-header": {
       padding: "5px 10px",
-      fontSize: "10.5px",
+      fontSize: "0.65625rem",
       fontWeight: "600",
       textTransform: "uppercase",
       letterSpacing: "0.04em",

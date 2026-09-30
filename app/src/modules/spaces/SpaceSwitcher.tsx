@@ -303,7 +303,7 @@ export function SpaceSwitcher({
         <div className="flex items-center justify-between px-1.5 pb-1.5 pt-0.5">
           <span className="text-xs font-semibold text-foreground">Spaces</span>
           {shortcut && (
-            <Kbd className="h-5 bg-muted/70 text-[10px]">{shortcut}</Kbd>
+            <Kbd className="h-5 bg-muted/70 text-[0.625rem]">{shortcut}</Kbd>
           )}
         </div>
         <div className="-mx-0.5 max-h-[60vh] overflow-y-auto px-0.5">
@@ -494,7 +494,7 @@ function SpaceRow({
         )}
         {!editing && (
           <>
-            <span className="shrink-0 px-1 text-[10px] tabular-nums text-muted-foreground/50 group-hover:hidden">
+            <span className="shrink-0 px-1 text-[0.625rem] tabular-nums text-muted-foreground/50 group-hover:hidden">
               {tabs.length}
             </span>
             <div
@@ -540,7 +540,7 @@ function SpaceRow({
             />
           ))}
           {tabs.length === 0 && (
-            <span className="px-2 py-1 text-[10.5px] text-muted-foreground/50">
+            <span className="px-2 py-1 text-[0.65625rem] text-muted-foreground/50">
               {draggingTabFromOther ? "Drop to move here" : "No tabs"}
             </span>
           )}
@@ -604,11 +604,11 @@ function TabRow({
       >
         <TabIcon tab={tab} />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[11.5px] leading-tight">
+          <span className="truncate text-[0.71875rem] leading-tight">
             {labelFor(tab)}
           </span>
           {subtitle && (
-            <span className="truncate text-[9.5px] leading-tight text-muted-foreground/55">
+            <span className="truncate text-[0.59375rem] leading-tight text-muted-foreground/55">
               {subtitle}
             </span>
           )}

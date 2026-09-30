@@ -142,7 +142,7 @@ export function SidebarRail({
               aria-pressed={isActive}
               onClick={() => onSelectView(item.id)}
               className={cn(
-                "group relative flex min-h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1.5 text-[11px] font-medium whitespace-nowrap outline-none transition-colors duration-[var(--dur-base)]",
+                "group relative flex min-h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1.5 text-[0.6875rem] font-medium whitespace-nowrap outline-none transition-colors duration-[var(--dur-base)]",
                 "focus-visible:ring-2 focus-visible:ring-primary/40",
                 iconsOnly && "min-w-7",
                 isActive
@@ -158,7 +158,7 @@ export function SidebarRail({
               />
               {iconsOnly ? null : <span>{item.label}</span>}
               {showBadge ? (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[0.5625rem] font-semibold leading-none tabular-nums text-muted-foreground/95">
                   {badge > 99 ? "99+" : badge}
                 </span>
               ) : null}

@@ -452,7 +452,7 @@ for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
       });
       if (tab === "general") {
         await sheet
-          .getByText("Font family", { exact: true })
+          .getByText("Own font for the terminal", { exact: true })
           .scrollIntoViewIfNeeded();
         await page.screenshot({
           path: info.outputPath(`settings-terminal-${width}-${zoom * 100}.png`),

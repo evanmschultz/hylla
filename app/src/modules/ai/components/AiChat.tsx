@@ -48,7 +48,7 @@ function CommandSnippet({ name }: { name: string }) {
   const meta = SLASH_COMMANDS[name];
   if (!meta) {
     return (
-      <div className="inline-flex items-center gap-1.5 rounded-md border border-border/50 bg-muted/40 px-2 py-1 font-mono text-[11px]">
+      <div className="inline-flex items-center gap-1.5 rounded-md border border-border/50 bg-muted/40 px-2 py-1 font-mono text-[0.6875rem]">
         /{name}
       </div>
     );
@@ -61,10 +61,10 @@ function CommandSnippet({ name }: { name: string }) {
         strokeWidth={1.75}
         className="shrink-0 text-foreground"
       />
-      <span className="font-mono text-[11px] text-foreground">
+      <span className="font-mono text-[0.6875rem] text-foreground">
         {meta.invocation}
       </span>
-      <span className="truncate text-[11px] text-muted-foreground">
+      <span className="truncate text-[0.6875rem] text-muted-foreground">
         {meta.label}
       </span>
     </div>
@@ -83,7 +83,7 @@ const ContextChips = memo(function ContextChips({
       {chips.map((c) => (
         <span
           key={c.key}
-          className="inline-flex items-center gap-1 rounded-md border border-border/50 bg-card/60 px-1.5 py-0.5 text-[10.5px] text-muted-foreground"
+          className="inline-flex items-center gap-1 rounded-md border border-border/50 bg-card/60 px-1.5 py-0.5 text-[0.65625rem] text-muted-foreground"
         >
           {chipIcon(c)}
           <span className="font-medium text-foreground">{chipLabel(c)}</span>
@@ -238,7 +238,7 @@ const CompactionNotice = memo(function CompactionNotice({
   onDismiss: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border/40 bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+    <div className="flex items-center gap-2 rounded-md border border-border/40 bg-muted/30 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
       <span className="size-1.5 shrink-0 rounded-full bg-amber-500/80" />
       <span className="flex-1 truncate">
         Context compacted — {droppedCount} older tool result
@@ -247,7 +247,7 @@ const CompactionNotice = memo(function CompactionNotice({
       <button
         type="button"
         onClick={onDismiss}
-        className="text-[10.5px] underline opacity-70 hover:opacity-100"
+        className="text-[0.65625rem] underline opacity-70 hover:opacity-100"
       >
         Dismiss
       </button>
@@ -261,14 +261,14 @@ const ContinueRow = memo(function ContinueRow({
   onContinue: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border/50 bg-card/60 px-2.5 py-1.5 text-[11px]">
+    <div className="flex items-center gap-2 rounded-md border border-border/50 bg-card/60 px-2.5 py-1.5 text-[0.6875rem]">
       <span className="flex-1 text-muted-foreground">
         Hit the step limit. Continue to keep going.
       </span>
       <button
         type="button"
         onClick={onContinue}
-        className="rounded-md border border-border/60 bg-background px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+        className="rounded-md border border-border/60 bg-background px-2 py-0.5 text-[0.6875rem] font-medium text-foreground transition-colors hover:bg-accent"
       >
         Continue
       </button>
@@ -473,7 +473,7 @@ const ReadGroup = memo(function ReadGroup({ parts }: { parts: AnyPart[] }) {
     <Collapsible className="group/read overflow-hidden rounded-md border border-border/50 bg-card/50">
       <CollapsibleTrigger
         className={cn(
-          "flex w-full items-center gap-2 px-2 py-1.5 text-left text-[12px]",
+          "flex w-full items-center gap-2 px-2 py-1.5 text-left text-[0.75rem]",
           "transition-colors hover:bg-muted/50",
           "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         )}
@@ -494,11 +494,11 @@ const ReadGroup = memo(function ReadGroup({ parts }: { parts: AnyPart[] }) {
           className="shrink-0 text-muted-foreground"
         />
         <span className="shrink-0 font-medium text-foreground">Read</span>
-        <span className="shrink-0 text-[11px] text-muted-foreground">
+        <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
           {count} file{count === 1 ? "" : "s"}
         </span>
         {paths.length > 0 ? (
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground/80 group-data-[state=open]/read:invisible">
+          <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-muted-foreground/80 group-data-[state=open]/read:invisible">
             · {preview}
           </span>
         ) : null}
@@ -508,7 +508,7 @@ const ReadGroup = memo(function ReadGroup({ parts }: { parts: AnyPart[] }) {
           {paths.map((path) => (
             <li
               key={path}
-              className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
+              className="flex items-center gap-1.5 font-mono text-[0.6875rem] text-muted-foreground"
             >
               <HugeiconsIcon
                 icon={File01Icon}
@@ -543,7 +543,7 @@ const ReadRow = memo(function ReadRow({ part }: { part: AnyPart }) {
   const state = (part as { state?: string }).state ?? "";
   const isError = state === "output-error";
   return (
-    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12px]">
+    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[0.75rem]">
       <span
         className={cn(
           "size-1.5 shrink-0 rounded-full",
@@ -559,7 +559,7 @@ const ReadRow = memo(function ReadRow({ part }: { part: AnyPart }) {
         className="shrink-0 text-muted-foreground"
       />
       <span className="shrink-0 font-medium text-foreground">Read</span>
-      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+      <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-muted-foreground">
         {path ?? ""}
       </span>
     </div>

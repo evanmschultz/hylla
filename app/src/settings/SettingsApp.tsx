@@ -1,10 +1,12 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WindowControls } from "@/components/WindowControls";
+import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import { useSecondaryWindowZoom } from "@/lib/useZoom";
 import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { visibleSettingsTabs } from "@/modules/settings/settingsSheet";
+import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import {
   AiScanIcon,
   CommandLineIcon,
@@ -19,7 +21,6 @@ import {
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type JSX, lazy, Suspense, useEffect, useId, useState } from "react";
 import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
@@ -163,6 +164,8 @@ export function SettingsApp({
   // The settings window is its own webview; an embedded sheet shares the
   // main window's, which already zooms and owns the keys.
   useSecondaryWindowZoom(!embedded);
+  // Unlike zoom, harmless when embedded: the same prefs write the same values.
+  useApplyFonts();
 
   // The phone sheet's tab strip scrolls, so a tab opened by name must be
   // brought into view.
@@ -225,7 +228,7 @@ export function SettingsApp({
                   id={tabId(t.id)}
                   aria-controls={panelId}
                   data-settings-tab={t.id}
-                  className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[12px]"
+                  className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[0.75rem]"
                 >
                   <HugeiconsIcon icon={t.icon} size={13} strokeWidth={1.75} />
                   <span>{t.label}</span>
@@ -268,7 +271,7 @@ export function SettingsApp({
                 id={tabId(t.id)}
                 aria-controls={panelId}
                 data-settings-tab={t.id}
-                className="h-6 shrink-0 grow-0 gap-1.5 px-2.5 text-[11.5px]"
+                className="h-6 shrink-0 grow-0 gap-1.5 px-2.5 text-[0.71875rem]"
               >
                 <HugeiconsIcon icon={t.icon} size={12} strokeWidth={1.75} />
                 <span>{t.label}</span>

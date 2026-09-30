@@ -71,10 +71,10 @@ export function UpdatesSettings() {
   const [refused, setRefused] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-2">
-      <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
+      <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
         Updates
       </span>
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-[0.6875rem] text-muted-foreground">
         No updater yet. Your choices are saved for it.
       </p>
       {ROWS.map((row) => (
@@ -89,7 +89,7 @@ export function UpdatesSettings() {
         <p
           role="alert"
           data-tone="error"
-          className="text-[12px] text-destructive"
+          className="text-[0.75rem] text-destructive"
         >
           Not saved. {refused}
         </p>
@@ -124,14 +124,14 @@ function UpdateRow({
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-48 text-[12px]"
+            className="h-8 w-48 text-[0.75rem]"
             aria-label={row.title}
           >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {row.options.map((o) => (
-              <SelectItem key={o} value={o} className="text-[12px]">
+              <SelectItem key={o} value={o} className="text-[0.75rem]">
                 {row.labels[o]}
               </SelectItem>
             ))}
@@ -142,7 +142,7 @@ function UpdateRow({
         <p
           role="alert"
           data-tone="error"
-          className="flex flex-col text-[12px] text-destructive"
+          className="flex flex-col text-[0.75rem] text-destructive"
         >
           <span>{fault}</span>
           <span>Using “{row.labels[value]}” until you pick one.</span>

@@ -63,7 +63,7 @@ function EntryRowImpl(props: EntryRowProps) {
         aria-expanded={isDir ? isExpanded : undefined}
         aria-selected={isSelected}
         tabIndex={-1}
-        className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[13px]"
+        className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]"
         style={{ paddingLeft }}
       >
         <span className="size-3.5 shrink-0" />
@@ -101,7 +101,7 @@ function EntryRowImpl(props: EntryRowProps) {
       onClick={handleClick}
       onDoubleClick={() => !isDir && actions.beginRename(path)}
       className={cn(
-        "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[13px] transition-colors hover:bg-accent/70",
+        "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[0.8125rem] transition-colors hover:bg-accent/70",
         isSelected
           ? "bg-accent text-foreground"
           : // Ignored rows read as quieter, never as under 4.5:1: a faded
@@ -161,7 +161,7 @@ export function PendingRow({
   return (
     <div
       role="none"
-      className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[13px]"
+      className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]"
       style={{ paddingLeft: 6 + depth * 12 }}
     >
       <span className="size-3.5 shrink-0" />
@@ -195,7 +195,7 @@ export function StatusRow({
     <div
       role={tone === "error" ? "alert" : "status"}
       className={cn(
-        "h-6 truncate px-2 text-[11px] leading-6",
+        "h-6 truncate px-2 text-[0.6875rem] leading-6",
         tone === "error" ? "text-destructive" : "text-muted-foreground",
       )}
       style={{ paddingLeft: 6 + depth * 12 + 18 }}

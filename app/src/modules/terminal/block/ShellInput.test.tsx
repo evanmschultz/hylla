@@ -42,6 +42,8 @@ vi.mock("@/modules/settings/preferences", () => {
 });
 vi.mock("@/modules/settings/store", () => ({
   terminalBaseFontSize: (p: { terminalFontSize: number }) => p.terminalFontSize,
+  terminalFontFamilyOf: (p: { terminalFontFamily: string }) =>
+    p.terminalFontFamily,
 }));
 
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";

@@ -23,7 +23,7 @@ export function AgentStatusPill({ onClick }: Props) {
       type="button"
       onClick={onClick}
       className={cn(
-        "flex h-6 items-center gap-1.5 rounded-md border px-1.5 text-[11px] transition-colors",
+        "flex h-6 items-center gap-1.5 rounded-md border px-1.5 text-[0.6875rem] transition-colors",
         "animate-in fade-in-0 slide-in-from-top-1 duration-150 ease-out",
         tone,
       )}

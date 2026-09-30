@@ -4,7 +4,12 @@ import type { CloseInfo } from "@/lib/remote/frames";
 import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { terminalBaseFontSize } from "@/modules/settings/store";
+import {
+  terminalBaseFontSize,
+  terminalFontFamilyOf,
+  terminalFontWeightOf,
+  terminalLetterSpacingOf,
+} from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -1633,17 +1638,17 @@ export function useTerminalSession({
     applyFontSize(fontSize);
   }, [fontSize]);
 
-  const fontFamily = usePreferencesStore((p) => p.terminalFontFamily);
+  const fontFamily = usePreferencesStore(terminalFontFamilyOf);
   useEffect(() => {
     applyFontFamily(fontFamily);
   }, [fontFamily]);
 
-  const fontWeight = usePreferencesStore((p) => p.terminalFontWeight);
+  const fontWeight = usePreferencesStore(terminalFontWeightOf);
   useEffect(() => {
     applyFontWeight(fontWeight);
   }, [fontWeight]);
 
-  const letterSpacing = usePreferencesStore((p) => p.terminalLetterSpacing);
+  const letterSpacing = usePreferencesStore(terminalLetterSpacingOf);
   useEffect(() => {
     applyLetterSpacing(letterSpacing);
   }, [letterSpacing]);

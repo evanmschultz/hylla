@@ -7,8 +7,8 @@ import type { SpaceMeta } from "./lib/store";
 type Size = "sm" | "md";
 
 const SIZES: Record<Size, string> = {
-  sm: "size-5 rounded-[5px] text-[10px]",
-  md: "size-7 rounded-md text-[12px]",
+  sm: "size-5 rounded-[5px] text-[0.625rem]",
+  md: "size-7 rounded-md text-[0.75rem]",
 };
 
 type Props = {

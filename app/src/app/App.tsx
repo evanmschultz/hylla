@@ -32,7 +32,6 @@ import { CommandPalette, createCommandItems } from "@/modules/command-palette";
 import {
   type EditorPaneHandle,
   NewEditorDialog,
-  useApplyEditorFontSize,
   useEditorFileSync,
 } from "@/modules/editor";
 import { useDraftNotice } from "@/modules/editor/lib/drafts";
@@ -56,6 +55,7 @@ import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import {
   type ShortcutHandlers,
   type ShortcutId,
@@ -261,7 +261,7 @@ export default function App() {
   const [gitHistoryHandle, setGitHistoryHandle] =
     useState<GitHistorySearchHandle | null>(null);
   const { zoomIn, zoomOut, zoomReset } = useZoom();
-  useApplyEditorFontSize();
+  useApplyFonts();
   useTerminalFileDrop();
   const explorerRef = useRef<FileExplorerHandle>(null);
 
