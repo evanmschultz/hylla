@@ -51,6 +51,7 @@ import {
 import { setLspNavigator } from "@/modules/lsp";
 import { NoticesBridge } from "@/modules/notices/NoticesBridge";
 import { loadNoticeBoard, openTappedTerminal } from "@/modules/notices/open";
+import { PhoneNav } from "@/modules/phoneNav";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -66,7 +67,6 @@ import {
   FeatureLaunchPanel,
   KIND_OF_VIEW,
   PhoneDrawer,
-  PhoneDrawerSection,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_PANELS,
@@ -928,9 +928,10 @@ export default function App() {
 
   // A mirrored desktop session carries no cwd until the desktop shell's next
   // OSC 7; naming the session beats reading as a terminal that has no folder.
+  // The same name its tab and the terminal list give it.
   const activeSessionName =
     activeTab?.kind === "terminal" && activeTab.remote !== undefined
-      ? `Desktop session ${activeTab.remote.sessionId}`
+      ? `desktop ${activeTab.remote.sessionId}`
       : null;
 
   const activeFilePath = (() => {
@@ -1723,7 +1724,6 @@ export default function App() {
                   secondary={sidebarGroups.secondary}
                   ctx={sidebarCtx}
                   onSelectView={cycleSidebarView}
-                  footer={<PhoneDrawerSection desktop={desktopSessions} />}
                 />
               }
               workspace={withMainViews(
@@ -1791,6 +1791,21 @@ export default function App() {
               onSave={saveActiveFile}
             />
           )}
+
+          {/* Phone chrome, keyed to the phone build and never to width: a
+              narrow desktop window is still the desktop app. */}
+          {isPhoneBuild() && !zenMode ? (
+            <PhoneNav
+              tabs={tabs}
+              activeId={activeId}
+              sidebarOpen={drawerOpen}
+              openFeature={openHyllaFeature}
+              jumpToTab={jumpToTab}
+              openNewTab={openNewTab}
+              toggleSidebar={toggleSidebar}
+              desktop={desktopSessions}
+            />
+          ) : null}
 
           <AgentNotificationsBridge
             tabs={tabs}

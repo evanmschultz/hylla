@@ -33,34 +33,41 @@ export function DesktopSessions({ device, onAttach }: Props) {
   useEffect(refresh, [refresh]);
 
   return (
-    <section aria-label="Desktop sessions" className="flex flex-col gap-1">
-      <div className="flex items-center justify-between px-1">
-        <h2 className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-          Desktop sessions
+    <section
+      aria-labelledby="terminals-computer"
+      className="flex flex-col gap-1"
+    >
+      <div className="flex items-center justify-between pl-2">
+        <h2
+          id="terminals-computer"
+          className="text-sm font-medium text-muted-foreground"
+        >
+          On your computer
         </h2>
+        {/* 44 pt: the smallest target a finger hits reliably. */}
         <button
           type="button"
           onClick={refresh}
-          className="rounded px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+          className="min-h-11 rounded-md px-3 text-sm text-muted-foreground hover:text-foreground"
         >
           Refresh
         </button>
       </div>
       {listing.kind === "loading" ? (
-        <p role="status" className="px-1 text-xs text-muted-foreground">
+        <p role="status" className="px-2 text-sm text-muted-foreground">
           Loading...
         </p>
       ) : listing.kind === "failed" ? (
         <p
           role="alert"
           data-tone="error"
-          className="px-1 text-xs text-destructive"
+          className="px-2 text-sm text-destructive"
         >
-          Could not list desktop sessions: {listing.reason}
+          Could not list the computer's terminals: {listing.reason}
         </p>
       ) : listing.sessions.length === 0 ? (
-        <p className="px-1 text-xs text-muted-foreground">
-          No shared desktop sessions.
+        <p className="px-2 text-sm text-muted-foreground">
+          No terminals shared from the computer.
         </p>
       ) : (
         <ul className="flex flex-col">
@@ -75,13 +82,16 @@ export function DesktopSessions({ device, onAttach }: Props) {
                     shellPid: s.shell_pid,
                   })
                 }
-                className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-foreground/[0.06]"
+                className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 py-2 text-left text-base hover:bg-foreground/[0.06]"
               >
-                <HugeiconsIcon icon={ComputerDesk01Icon} size={14} />
-                <span className="flex-1">Session {s.id}</span>
-                <span className="text-[11px] tabular-nums text-muted-foreground">
-                  {s.cols}x{s.rows}
-                </span>
+                <HugeiconsIcon
+                  icon={ComputerDesk01Icon}
+                  size={16}
+                  aria-hidden="true"
+                />
+                {/* The name its tab carries once open here, so one shell
+                    goes by one name in both lists. */}
+                <span className="flex-1">desktop {s.id}</span>
               </button>
             </li>
           ))}

@@ -18,6 +18,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Transforms the graph `freshMobileApp` re-imports while collecting, where no
@@ -1174,6 +1175,29 @@ describe("phone boot", () => {
     expect(screen.queryByRole("button", { name: /try again/i })).toBe(null);
   }, 90_000);
 
+  // PhoneNav's own spec proves what each button asks for; only the real App
+  // can prove it hands over the right action for each ask, so this taps the
+  // bar App draws and reads the area App then says is open.
+  it("the tab bar App draws opens the board, the graph, and goes back to the terminal", async () => {
+    await bootPaired();
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    const tab = (name: string) =>
+      within(bar).getByRole("button", { name: new RegExp(`^${name}$`) });
+    const open = () =>
+      within(bar)
+        .getAllByRole("button")
+        .filter((b) => b.getAttribute("aria-current") === "page")
+        .map((b) => b.textContent);
+    await waitFor(() => expect(open()).toEqual(["Terminals"]));
+
+    fireEvent.click(tab("Board"));
+    await waitFor(() => expect(open()).toEqual(["Board"]));
+    fireEvent.click(tab("Graph"));
+    await waitFor(() => expect(open()).toEqual(["Graph"]));
+    fireEvent.click(tab("Terminals"));
+    await waitFor(() => expect(open()).toEqual(["Terminals"]));
+  }, 90_000);
+
   /** Every attach the phone made, oldest first. */
   function attached(socket: NativeDesktop): unknown[] {
     return socket.calls
@@ -1196,7 +1220,10 @@ describe("phone boot", () => {
       timeout: 20_000,
     });
     expect(socket.calls.map((c) => c.cmd)).toContain("remote_sessions");
-    expect(await screen.findByText(/desktop 11/)).toBeTruthy();
+    // The header and the status bar both name it, by the one name it has.
+    expect((await screen.findAllByText(/desktop 11/)).length).toBeGreaterThan(
+      0,
+    );
   }, 90_000);
 
   // A drop and its redial through a REAL RpcClient: its close is what marks

@@ -104,6 +104,7 @@ vi.mock("../lib/rendererPool", () => {
     setLeafOwnsSize: noop,
     setSlotFocused: noop,
     focusSlot: noop,
+    focusSlotOnShow: noop,
     poolSize: () => 0,
     poolSlotStats: () => [],
     applyBackgroundActive: noop,

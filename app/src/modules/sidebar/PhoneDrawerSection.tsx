@@ -7,9 +7,9 @@ type Props = {
 };
 
 /**
- * The drawer's reach beyond panels: the paired desktop's terminals.
- * Graph and Board are registry panels now, so the phone and the desktop read
- * ONE list and cannot drift apart again.
+ * The paired computer's terminals, as the phone's terminal list shows them.
+ * They sit with the phone's own terminals rather than in the sidebar, so every
+ * terminal is found in one place.
  */
 export function PhoneDrawerSection({ desktop }: Props) {
   if (!desktop) return null;

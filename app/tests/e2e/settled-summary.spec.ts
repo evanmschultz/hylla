@@ -1,6 +1,5 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-
 import { expect, test } from "@playwright/test";
 
 /**
@@ -199,9 +198,11 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
   "mount/phoneDrawer.tsx": "not-readiness",
+  "mount/phoneNav.tsx": "not-readiness",
   "mount/settingsSheet.tsx": "not-readiness",
   "palette.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
+  "phone-nav.spec.ts": "not-readiness",
   "phone-terminal-typing.spec.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter

@@ -13,6 +13,12 @@ export function drawerView(
   primary: SidebarViewId | null,
   secondary: SidebarViewId | null,
 ): SidebarViewId | null {
-  if (pick !== null && panels.some((p) => p.id === pick)) return pick;
-  return primary ?? secondary;
+  const listed = (view: SidebarViewId | null): view is SidebarViewId =>
+    view !== null && panels.some((p) => p.id === view);
+  if (listed(pick)) return pick;
+  // A dock may be showing a view the drawer does not list, such as the board,
+  // which the phone opens from its tab bar instead.
+  if (listed(primary)) return primary;
+  if (listed(secondary)) return secondary;
+  return null;
 }

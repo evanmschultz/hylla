@@ -23,4 +23,14 @@ describe("the phone drawer's view", () => {
   it("drops a pick whose panel is no longer declared", () => {
     expect(drawerView("gone", panels, "explorer", null)).toBe("explorer");
   });
+
+  // The phone's drawer leaves the board out; a dock showing it must not leave
+  // the drawer naming a panel it cannot draw.
+  it("passes over a dock's view the drawer does not list", () => {
+    const listed = [{ id: "explorer" }, { id: "source-control" }];
+    expect(drawerView(null, listed, "board", "source-control")).toBe(
+      "source-control",
+    );
+    expect(drawerView(null, listed, null, "board")).toBeNull();
+  });
 });

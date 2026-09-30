@@ -527,7 +527,7 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
         slot.term.refresh(0, slot.term.rows - 1);
       } catch {}
     }
-    if (adapter?.isLeafFocused(p.leafId)) slot.term.focus();
+    if (focusesOnShow() && adapter?.isLeafFocused(p.leafId)) slot.term.focus();
   } else {
     scheduleUnhide(slot, stale || hadWebgl);
   }
@@ -547,7 +547,11 @@ function scheduleUnhide(slot: Slot, stale: boolean): void {
         } catch {}
       }
       const leafId = slot.currentLeafId;
-      if (leafId !== null && adapter?.isLeafFocused(leafId)) {
+      if (
+        focusesOnShow() &&
+        leafId !== null &&
+        adapter?.isLeafFocused(leafId)
+      ) {
         slot.term.focus();
       }
     });
@@ -957,6 +961,21 @@ export function applyTheme(): void {
 export function focusSlot(leafId: number): void {
   const slot = slots.find((s) => s.currentLeafId === leafId);
   slot?.term.focus();
+}
+
+/**
+ * Whether a terminal coming on screen takes focus by itself. On the phone,
+ * focus raises the keyboard, which covers half the screen and the tab bar
+ * with it, so a terminal reached by navigation waits for a tap into it, as
+ * iOS's own apps do. On the desktop focus is free and typing starts at once.
+ */
+export function focusesOnShow(): boolean {
+  return !isPhoneBuild();
+}
+
+/** Focuses a terminal that has just come on screen, where that is wanted. */
+export function focusSlotOnShow(leafId: number): void {
+  if (focusesOnShow()) focusSlot(leafId);
 }
 
 export function setSlotFocused(leafId: number, focused: boolean): void {
