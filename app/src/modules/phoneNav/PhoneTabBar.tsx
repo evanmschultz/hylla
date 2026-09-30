@@ -1,0 +1,59 @@
+import { cn } from "@/lib/utils";
+import { HugeiconsIcon } from "@hugeicons/react";
+import type { PhoneBarItem } from "./bar";
+import type { PhoneBarState } from "./route";
+
+type Props = {
+  /** The context's items, in the order the bar shows them. */
+  items: readonly { item: PhoneBarItem; state: PhoneBarState }[];
+  onTap: (item: PhoneBarItem) => void;
+};
+
+/**
+ * The phone's way around, at the bottom where a thumb already is, as every
+ * iPhone app puts it. Each item is one tap and one plain word; nothing is
+ * behind a menu first. What it holds is the context's list, never its own.
+ */
+export function PhoneTabBar({ items, onTap }: Props) {
+  return (
+    <nav
+      aria-label="Main"
+      data-testid="phone-tab-bar"
+      // The keyboard covers this bar on every iPhone app; here the page
+      // shrinks above the keyboard instead, so the bar steps aside rather than
+      // take rows from what is being typed into.
+      className="flex shrink-0 justify-center border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden"
+    >
+      {items.map(({ item, state }) => {
+        const lit = state.current || state.expanded === true;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onTap(item)}
+            // A page for a screen; a drawer part is a panel over it, so it
+            // says open or shut instead.
+            aria-current={state.current ? "page" : undefined}
+            aria-expanded={state.expanded}
+            className={cn(
+              // 49 pt is the iPhone tab bar; 44 pt is the smallest target a
+              // finger hits reliably, and the label may wrap under a big zoom.
+              // Capped so an iPad's bar keeps its items together in the middle,
+              // as its own tab bar does, rather than at the far edges.
+              "flex min-h-[49px] max-w-32 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-xs leading-tight font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
+              lit ? "text-primary" : "text-muted-foreground",
+            )}
+          >
+            <HugeiconsIcon
+              icon={item.icon}
+              size={22}
+              strokeWidth={lit ? 2 : 1.75}
+              aria-hidden="true"
+            />
+            <span className="text-center break-words">{item.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}

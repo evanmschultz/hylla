@@ -176,13 +176,16 @@ describe("desktop sessions in the drawer", () => {
       }),
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: /Session 7/ }));
+    const row = await screen.findByRole("button", { name: /desktop 7/ });
+    fireEvent.click(row);
     const attached = tabs.result.current.tabs.find(
       (t) => t.kind === "terminal" && t.remote !== undefined,
     );
     if (attached?.kind !== "terminal" || !attached.remote) {
       throw new Error("no attached terminal tab");
     }
+    // One shell, one name: the row it was picked from and the tab it opens.
+    expect(attached.customTitle).toBe(row.textContent);
     expect(tabs.result.current.activeId).toBe(attached.id);
     expect(attached.remote.sessionId).toBe(7);
 

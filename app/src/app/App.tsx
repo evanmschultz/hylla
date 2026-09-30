@@ -50,6 +50,7 @@ import {
 import { setLspNavigator } from "@/modules/lsp";
 import { NoticesBridge } from "@/modules/notices/NoticesBridge";
 import { loadNoticeBoard, openTappedTerminal } from "@/modules/notices/open";
+import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -66,7 +67,6 @@ import {
   FeatureLaunchPanel,
   KIND_OF_VIEW,
   PhoneDrawer,
-  PhoneDrawerSection,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_PANELS,
@@ -425,6 +425,7 @@ export default function App() {
   const bothSidebarsFit = useBothSidebarsFit();
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
     useSidebarDrawer(compact, sidebarGroups.primary.toggle);
+  const phoneDrawer = usePhoneDrawer(drawerOpen, setDrawerOpen);
 
   // The main area's views beside the tab stack (desktop only; the phone keeps
   // the board and graph as tabs, one screen at a time).
@@ -928,9 +929,10 @@ export default function App() {
 
   // A mirrored desktop session carries no cwd until the desktop shell's next
   // OSC 7; naming the session beats reading as a terminal that has no folder.
+  // The same name its tab and the terminal list give it.
   const activeSessionName =
     activeTab?.kind === "terminal" && activeTab.remote !== undefined
-      ? `Desktop session ${activeTab.remote.sessionId}`
+      ? `desktop ${activeTab.remote.sessionId}`
       : null;
 
   const activeFilePath = (() => {
@@ -1721,9 +1723,25 @@ export default function App() {
                 <PhoneDrawer
                   primary={sidebarGroups.primary}
                   secondary={sidebarGroups.secondary}
+                  lead={
+                    isPhoneBuild()
+                      ? [
+                          terminalsPanel({
+                            terminals: tabs.filter(
+                              (t) => t.kind === "terminal",
+                            ),
+                            activeId,
+                            onPick: closeDrawerAfter(jumpToTab),
+                            onNew: closeDrawerAfter(openNewTab),
+                            desktop: desktopSessions,
+                          }),
+                        ]
+                      : []
+                  }
                   ctx={sidebarCtx}
+                  pick={phoneDrawer.view}
+                  onPick={phoneDrawer.pick}
                   onSelectView={cycleSidebarView}
-                  footer={<PhoneDrawerSection desktop={desktopSessions} />}
                 />
               }
               workspace={withMainViews(
@@ -1791,6 +1809,17 @@ export default function App() {
               onSave={saveActiveFile}
             />
           )}
+
+          {/* Phone chrome, keyed to the phone build and never to width: a
+              narrow desktop window is still the desktop app. */}
+          {isPhoneBuild() && !zenMode ? (
+            <PhoneNav
+              tabs={tabs}
+              activeId={activeId}
+              openFeature={openHyllaFeature}
+              drawer={phoneDrawer}
+            />
+          ) : null}
 
           <AgentNotificationsBridge
             tabs={tabs}

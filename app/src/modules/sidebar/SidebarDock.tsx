@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 import type { HyllaSidebarPanel, SidebarPanelContext } from "./panels";
-import { SidebarRail } from "./SidebarRail";
+import { type RailFit, SidebarRail } from "./SidebarRail";
 import type { SidebarSide, SidebarViewId } from "./types";
 
 type Props = {
@@ -17,6 +17,8 @@ type Props = {
   /** Folded: the sidebar becomes a thin edge you click to bring it back. */
   folded?: boolean;
   onUnfold?: () => void;
+  /** How the rail meets a narrow sidebar; see `SidebarRail`. */
+  railFit?: RailFit;
 };
 
 /** One sidebar: the showing panel, then its rail. */
@@ -30,6 +32,7 @@ export function SidebarDock({
   footer,
   folded = false,
   onUnfold,
+  railFit = "collapse",
 }: Props) {
   const active = panels.find((p) => p.id === activeView) ?? null;
   const edge = side === "left" ? "border-r" : "border-l";
@@ -80,6 +83,7 @@ export function SidebarDock({
         }))}
         activeView={activeView}
         onSelectView={onSelectView}
+        fit={railFit}
       />
     </aside>
   );

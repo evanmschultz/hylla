@@ -115,9 +115,7 @@ export function Header(props: Props) {
       onSelect={props.onSelect}
       onNew={props.onNew}
       onClose={props.onClose}
-      onToggleSidebar={props.onToggleSidebar}
       onOpenCommandPalette={props.onOpenCommandPalette}
-      onOpenGraph={props.onOpenGraph}
       onActivateAgent={props.onActivateAgent}
       onActivateLocalAgent={props.onActivateLocalAgent}
       onOpenSettings={props.onOpenSettings}

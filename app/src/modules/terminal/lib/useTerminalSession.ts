@@ -59,6 +59,7 @@ import {
   discardRetainedSlot,
   disposeLeafSlot,
   focusSlot,
+  focusSlotOnShow,
   getLiveSlotForLeaf,
   getSlotForLeaf,
   isLeafAltScreen,
@@ -1612,7 +1613,7 @@ export function useTerminalSession({
         onExit: (c) => cbRef.current.onExit?.(c),
         onCwd: (c) => cbRef.current.onCwd?.(c),
       });
-      if (s.visibleNow && s.focusedNow && !s.blocks) focusSlot(leafId);
+      if (s.visibleNow && s.focusedNow && !s.blocks) focusSlotOnShow(leafId);
     });
     return () => {
       cancelled = true;
@@ -1684,7 +1685,7 @@ export function useTerminalSession({
       if (s.container && !s.hasSlot) bindLeafToSlot(leafId, s);
       else if (s.hasSlot) refreshLeafSlot(leafId);
       setSlotFocused(leafId, focused);
-      if (focused && !blocks) focusSlot(leafId);
+      if (focused && !blocks) focusSlotOnShow(leafId);
     } else if (s.hasSlot) {
       // Always park first (keeps the grid live, pauses rendering); release
       // only after confirming nothing owns the terminal. Sync signals (OSC

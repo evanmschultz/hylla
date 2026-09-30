@@ -24,6 +24,9 @@ target=${SELFPAIR_TARGET:?declare a cargo target dir}
 # The runtime the phone app runs on. iOS 27 refuses to launch it: the Tauri iOS
 # template has not adopted the UIScene life cycle, which that SDK requires.
 runtime=${SELFPAIR_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-4}
+# The device the phone runs on: a layout judged on one screen size says nothing
+# about the others, so a walkthrough names the phone or tablet it looks at.
+device_type=${SELFPAIR_DEVICE_TYPE:-iPhone 17}
 # How long to keep the paired phone and its desktop alive after the checks,
 # for a walkthrough driven from outside. Bounded, so a forgotten hold still
 # ends and still deletes the simulator. 0 = exit at once.
@@ -127,7 +130,7 @@ link=$(jq -r '.value.view.link // empty' <<<"$view")
 say "fingerprint $(jq -r '.value.view.fingerprint' <<<"$view")"
 
 # 5. This agent's own simulator.
-udid=$(xcrun simctl create "$device_name" "iPhone 17" "$runtime")
+udid=$(xcrun simctl create "$device_name" "$device_type" "$runtime")
 say "simulator $udid"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b

@@ -486,7 +486,9 @@ for (const zoom of [1, 1.5, 2]) {
     const rail = page
       .getByTestId("phone-drawer")
       .getByRole("toolbar", { name: "Sidebar panels" });
-    await expect(rail.getByRole("button")).toHaveCount(4, { timeout: 30_000 });
+    // Terminals, Files and Source Control: the board and the graph are the
+    // tab bar's.
+    await expect(rail.getByRole("button")).toHaveCount(3, { timeout: 30_000 });
     await page.evaluate(() => document.fonts.ready);
 
     const off = await rail.evaluate((el) => {
@@ -507,11 +509,10 @@ for (const zoom of [1, 1.5, 2]) {
     });
     expect(off).toEqual([]);
     // Every name is still one tap away, however the rail wrapped.
-    await rail.getByRole("button", { name: "Board" }).click();
-    await expect(rail.getByRole("button", { name: "Board" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await rail.getByRole("button", { name: "Source Control" }).click();
+    await expect(
+      rail.getByRole("button", { name: "Source Control" }),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 }
 

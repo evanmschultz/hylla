@@ -54,8 +54,8 @@ export function TerminalOwnerCursor({
 }: {
   pty: number | null;
   /**
-   * Runs inside the tap itself, before the desktop answers: iOS raises the
-   * keyboard only for a focus made during the gesture. A refusal is shown on
+   * Runs inside the tap's click, before the desktop answers: iOS raises the
+   * keyboard only for a focus made there (`focusAfresh`). A refusal is shown on
    * the blur, which stays up.
    */
   onTap?: () => void;
@@ -103,7 +103,8 @@ export function TerminalOwnerCursor({
 
   return (
     // Never focusable: keyboard focus stays in the terminal beneath, where
-    // typing takes control. The pointer handler is that same act by finger.
+    // typing takes control. The click handler is that same act by finger.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: never a tab stop by design; a keyboard takes control by typing into the terminal beneath.
     <div
       data-testid="terminal-owner-blur"
       data-held="them"
@@ -112,10 +113,11 @@ export function TerminalOwnerCursor({
       // A focus change here would leave the keyboard typing into nothing:
       // the terminal underneath keeps it.
       onMouseDown={(e) => e.preventDefault()}
-      onPointerDown={(e) => {
-        e.preventDefault();
+      // The tap is the click, never the press: see `focusAfresh`. A handler
+      // that cancels the press would cancel the click with it.
+      onClick={() => {
         setRefused(null);
-        onTap?.();
+        focusAfresh(onTap);
         takeTerminal(pty).catch((refusal: unknown) =>
           setRefused(refusalText(refusal)),
         );
@@ -139,6 +141,24 @@ export function TerminalOwnerCursor({
       )}
     </div>
   );
+}
+
+/**
+ * Focuses the terminal from inside a click so that the phone's keyboard comes
+ * up with it.
+ *
+ * iOS moves DOM focus for a `focus()` made on the press (`pointerdown`,
+ * `pointerup`) but starts no keyboard for it; only the click that completes a
+ * tap raises one. After a press-time focus the field is already focused, so the
+ * click's own `focus()` changes nothing and raises nothing either, and the tap
+ * reads as ignored until a second one. So whatever holds focus is let go
+ * first: a field focused again raises nothing.
+ */
+export function focusAfresh(focus: (() => void) | undefined): void {
+  if (!focus) return;
+  const held = document.activeElement;
+  if (held instanceof HTMLElement && held !== document.body) held.blur();
+  focus();
 }
 
 /**
