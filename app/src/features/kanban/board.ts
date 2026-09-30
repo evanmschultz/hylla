@@ -84,6 +84,19 @@ export function layoutBoard(
   };
 }
 
+/** Every file on a card: its own, and those on anything in its thread. */
+export function attachmentCount(card: KanbanCard | KanbanFreeCard): number {
+  const n = (x: { attachments?: unknown[] }): number =>
+    x.attachments?.length ?? 0;
+  let total = n(card);
+  for (const e of [...card.comments, ...card.outcomes]) total += n(e);
+  for (const q of card.questions) {
+    total += n(q);
+    for (const a of q.answers) total += n(a);
+  }
+  return total;
+}
+
 /** A question as the reader meets it: one line first, the rest on request. */
 export interface QuestionText {
   headline: string;

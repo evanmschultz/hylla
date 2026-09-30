@@ -384,6 +384,111 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
+  /**
+   * The same iPhone at 150%, on a card whose title wraps to two lines and
+   * whose question is one line: the header then takes most of what the
+   * keyboard leaves, and a one-line question gives the body nothing to scroll
+   * Send up with. Send was seen under the keyboard's bar until the box grew.
+   */
+  test("on an iPhone at 150%, a card whose title wraps still shows Send above the keyboard", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      !testInfo.project.name.endsWith("375x667"),
+      "sets its own phone size; one project per engine runs it",
+    );
+    const errors = collectBrowserErrors(page);
+    const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
+    expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
+    const card = (
+      (await res.json()) as { free_cards: FreeCard[] }
+    ).free_cards.find((c) => c.id.endsWith("/e2e-shorttall-mobile-375x667"));
+    if (card === undefined)
+      throw new Error("no short-question card seeded; run with --seed-board");
+    expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
+    await page.setViewportSize({
+      width: Math.round(402 / 1.5),
+      height: Math.round(874 / 1.5),
+    });
+    await page.addInitScript(fakeKeyboard);
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.id}"]`);
+    await expect(opener).toBeVisible({ timeout: 30_000 });
+    await opener.click();
+    await page.addScriptTag({
+      type: "module",
+      content: [
+        'import "/src/mobile/phoneInputs.css";',
+        'import { trackVisualViewport } from "/src/mobile/viewport.ts";',
+        "trackVisualViewport(document.documentElement);",
+      ].join("\n"),
+    });
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-keyboard",
+      "closed",
+    );
+    const detail = page.getByTestId("kanban-card-detail");
+    const box = detail.getByRole("textbox", {
+      name: "Your answer to: Fjord or Lagom?",
+    });
+    // The box takes focus on opening, which is what raises the keyboard.
+    await expect(box).toBeFocused();
+    const title = detail.locator('[data-slot="sheet-title"]');
+    const lines = await title.evaluate(
+      (el) =>
+        el.getBoundingClientRect().height /
+        Number.parseFloat(getComputedStyle(el).lineHeight),
+    );
+    expect(lines, "the title wraps, as the case needs").toBeGreaterThanOrEqual(
+      1.9,
+    );
+
+    const remove = detail.getByRole("button", { name: /^Delete card/ });
+    await showKeyboard(page, Math.round(405 / 1.5));
+    await expectLineShown(page, "on opening the keyboard");
+    await expectSendShown(page, "Send on opening the keyboard");
+    // The header gives way: the title keeps one line, and the column and
+    // Delete wait for the keyboard to go. The panel is still named by it.
+    const titleLines = () =>
+      title.evaluate(
+        (el) =>
+          el.getBoundingClientRect().height /
+          Number.parseFloat(getComputedStyle(el).lineHeight),
+      );
+    expect(await titleLines()).toBeLessThan(1.1);
+    await expect(title).toBeVisible();
+    await expect(remove).toBeHidden();
+    await expect(detail).toHaveAccessibleName(
+      (await title.textContent()) ?? "",
+    );
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `phone-typing-150-title-open-${testInfo.project.name}.png`,
+      ),
+    });
+    await page.keyboard.type("Fjord.");
+    await expectLineShown(page, "after one line");
+    await expectSendShown(page, "Send after one line");
+    await expect(
+      detail.getByRole("button", { name: "Send answer" }),
+    ).toBeEnabled();
+    await typeLines(page, true);
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `phone-typing-150-title-typed-${testInfo.project.name}.png`,
+      ),
+    });
+
+    // Put away, everything the header held is back: the whole title, the
+    // column, Delete.
+    await box.blur();
+    await showKeyboard(page, 0);
+    await expect(remove).toBeVisible();
+    expect(await titleLines()).toBeGreaterThanOrEqual(1.9);
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
   test("the keyboard put away and brought back, and the phone turned both ways, still show the line being typed", async ({
     page,
   }, testInfo) => {
@@ -457,6 +562,138 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
         `phone-typing-landscape-${testInfo.project.name}.png`,
       ),
     });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * Sideways on an iPhone, Safari's visual viewport measured 62 pt with the
+   * keyboard up, under a 64 pt toolbar the app does not have: about 126 pt in
+   * the app, less than the card's header alone takes.
+   * The header gives way while the keyboard is up, so the box, the line
+   * being typed and Send all show in that strip, and it comes back after.
+   */
+  test("landscape phone: a strip shorter than the header still shows the box and its Send", async ({
+    page,
+  }, testInfo) => {
+    const viewport = testInfo.project.use.viewport;
+    test.skip(
+      viewport == null ||
+        viewport.width >= viewport.height ||
+        viewport.width > 500,
+      "a phone held sideways only",
+    );
+    if (viewport == null) throw new Error("no viewport");
+    const errors = collectBrowserErrors(page);
+    const card = await longCard(page, testInfo);
+    await page.setViewportSize({
+      width: viewport.height,
+      height: viewport.width,
+    });
+    const { detail, box } = await openOnPhone(page, card);
+    const title = detail.locator('[data-slot="sheet-title"]');
+    const remove = detail.getByRole("button", { name: /^Delete card/ });
+    await expect(title).toBeVisible();
+    await expect(remove).toBeVisible();
+    const header = detail.locator('[data-slot="sheet-header"]');
+    const headerHeight = () =>
+      header.evaluate((el) => el.getBoundingClientRect().height);
+    const headerPx = await headerHeight();
+
+    const STRIP = 126;
+    expect(headerPx, "the header alone fills the strip").toBeGreaterThan(
+      STRIP / 2,
+    );
+    await showKeyboard(page, viewport.width - STRIP);
+    const send = detail.getByRole("button", { name: "Send answer" });
+
+    /** Box and Send both wholly inside the strip, nothing drawn over Send. */
+    const inStrip = async (): Promise<string> =>
+      page.evaluate(
+        ({ strip }) => {
+          const box = document.activeElement;
+          if (!(box instanceof HTMLTextAreaElement)) return "no box focused";
+          const send = box.form?.querySelector('[type="submit"]');
+          if (!(send instanceof HTMLElement)) return "no Send";
+          const b = box.getBoundingClientRect();
+          const s = send.getBoundingClientRect();
+          if (b.top < 0 || b.bottom > strip)
+            return `box outside the strip: ${b.top}..${b.bottom}`;
+          if (s.top < 0 || s.bottom > strip)
+            return `Send outside the strip: ${s.top}..${s.bottom}`;
+          const hit = document.elementFromPoint(
+            s.left + s.width / 2,
+            s.top + s.height / 2,
+          );
+          // A disabled Send takes no pointer, so the hit falls through to
+          // what holds it; anything drawn over it holds nothing of it.
+          if (hit === null || !(send.contains(hit) || hit.contains(send)))
+            return `Send covered by ${hit?.outerHTML.slice(0, 80)}`;
+          return "shown";
+        },
+        { strip: STRIP },
+      );
+
+    await expect.poll(inStrip, { timeout: 3_000 }).toBe("shown");
+    // Out of sight but still read out: the title names the panel.
+    expect(await headerHeight()).toBeLessThanOrEqual(1);
+    await expect(title).toBeAttached();
+    await expect(detail).toHaveAccessibleName(
+      (await title.textContent()) ?? "",
+    );
+    await expect(remove).toBeHidden();
+    await expect(
+      detail.getByRole("separator", { name: "Resize answer box" }),
+    ).toBeHidden();
+    await expectLineShown(page, "on opening the keyboard");
+
+    await typeLines(page);
+    await expect.poll(inStrip, { timeout: 3_000 }).toBe("shown");
+    await expect(send).toBeEnabled();
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `phone-typing-landscape-strip-${testInfo.project.name}.png`,
+      ),
+    });
+
+    // The keyboard put away: the header is back, whole.
+    await box.blur();
+    await showKeyboard(page, 0);
+    await expect.poll(headerHeight).toBe(headerPx);
+    await expect(remove).toBeVisible();
+    await expect(box).toHaveValue(LINES.join("\n"));
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * A sideways iPad leaves about 320 pt above its keyboard: room for the
+   * header and the box together, so the header stays.
+   */
+  test("landscape tablet: a strip with room for both keeps the header", async ({
+    page,
+  }, testInfo) => {
+    const viewport = testInfo.project.use.viewport;
+    test.skip(
+      viewport == null ||
+        viewport.width >= viewport.height ||
+        viewport.width <= 500,
+      "a tablet held sideways only",
+    );
+    if (viewport == null) throw new Error("no viewport");
+    const errors = collectBrowserErrors(page);
+    const card = await longCard(page, testInfo);
+    await page.setViewportSize({
+      width: viewport.height,
+      height: viewport.width,
+    });
+    const { detail } = await openOnPhone(page, card);
+    const remove = detail.getByRole("button", { name: /^Delete card/ });
+    await showKeyboard(page, viewport.width - 320);
+    await expect(page.locator("html")).toHaveAttribute("data-keyboard", "open");
+    await expect(remove).toBeVisible();
+    await expect(
+      detail.getByRole("separator", { name: "Resize answer box" }),
+    ).toBeVisible();
+    await expectLineShown(page, "on opening the keyboard");
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });

@@ -3,9 +3,9 @@ import { Dialog as SheetPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { CloseOnBack, HoldOnBack } from "@/components/ui/close-on-back";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
-import { trackBackSwipe } from "@/mobile/backSwipe";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
@@ -46,23 +46,6 @@ function SheetOverlay({
   );
 }
 
-/**
- * A panel that slides in over a screen is left the way iOS leaves any screen:
- * by the back swipe. Mounted only while the panel is, so a closed sheet
- * listens for nothing.
- */
-function BackSwipe({
-  close,
-}: {
-  close: React.RefObject<HTMLButtonElement | null>;
-}) {
-  React.useEffect(
-    () => trackBackSwipe(document, () => close.current?.click()),
-    [close],
-  );
-  return null;
-}
-
 function SheetContent({
   className,
   children,
@@ -73,7 +56,6 @@ function SheetContent({
   side?: "top" | "right" | "bottom" | "left";
   showCloseButton?: boolean;
 }) {
-  const closeRef = React.useRef<HTMLButtonElement>(null);
   const phone = isPhoneBuild();
   return (
     <SheetPortal>
@@ -91,8 +73,13 @@ function SheetContent({
         {...props}
       >
         {children}
+        {side === "bottom" ? (
+          <HoldOnBack />
+        ) : (
+          <CloseOnBack as={SheetPrimitive.Close} />
+        )}
         {showCloseButton && (
-          <SheetPrimitive.Close data-slot="sheet-close" asChild ref={closeRef}>
+          <SheetPrimitive.Close data-slot="sheet-close" asChild>
             <Button
               variant="ghost"
               className={cn(
@@ -112,9 +99,6 @@ function SheetContent({
             </Button>
           </SheetPrimitive.Close>
         )}
-        {showCloseButton && phone && side === "right" ? (
-          <BackSwipe close={closeRef} />
-        ) : null}
       </SheetPrimitive.Content>
     </SheetPortal>
   );

@@ -75,6 +75,51 @@
       "questions": []
     },
     {
+      "key": "e2e-attach-mobile-375x667",
+      "title": "Linked files (phone)",
+      "column": "backlog",
+      "body": "A card that links to files on the desktop.",
+      "questions": [],
+      "attachments": [
+        "../mobile/src-tauri/icons/128x128.png",
+        "../app/tests/e2e/README.md"
+      ]
+    },
+    {
+      "key": "e2e-attach-tablet-768x1024",
+      "title": "Linked files (tablet)",
+      "column": "backlog",
+      "body": "A card that links to files on the desktop.",
+      "questions": [],
+      "attachments": [
+        "../mobile/src-tauri/icons/128x128.png",
+        "../app/tests/e2e/README.md"
+      ]
+    },
+    {
+      "key": "e2e-attach-desktop-1280x800",
+      "title": "Linked files (desktop)",
+      "column": "backlog",
+      "body": "A card that links to files on the desktop.",
+      "questions": [],
+      "attachments": [
+        "../mobile/src-tauri/icons/128x128.png",
+        "../app/tests/e2e/README.md"
+      ]
+    },
+    {
+      "key": "e2e-shorttall-mobile-375x667",
+      "title": "Pick the name the next release build ships under",
+      "column": "waiting_on_human",
+      "body": "",
+      "questions": [
+        {
+          "key": "e2e-shorttall-mobile-375x667-q1",
+          "body": "Fjord or Lagom?"
+        }
+      ]
+    },
+    {
       "key": "e2e-long-mobile-375x667",
       "title": "Long question (phone)",
       "column": "waiting_on_human",

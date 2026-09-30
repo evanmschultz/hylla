@@ -1493,7 +1493,9 @@ export function ThemesSection() {
                     void onSelectTheme(t.id);
                   }}
                   disabled={themeControlsDisabled}
-                  className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+                  // The name moves below the swatch once it would not fit
+                  // beside it whole.
+                  className="flex min-w-0 flex-1 flex-wrap items-center gap-3 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
                 >
                   <div
                     className="flex h-10 w-14 shrink-0 items-center justify-center gap-1 rounded-md border border-border/40"
@@ -1512,8 +1514,10 @@ export function ThemesSection() {
                       style={{ background: swatchMuted }}
                     />
                   </div>
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[12.5px] font-medium">
+                  <div className="flex min-w-0 flex-[1_1_5rem] flex-col">
+                    {/* The name wraps rather than end early: it is what the
+                        card is picked by. */}
+                    <span className="text-[12.5px] font-medium break-words">
                       {t.name}
                     </span>
                     {t.description ? (

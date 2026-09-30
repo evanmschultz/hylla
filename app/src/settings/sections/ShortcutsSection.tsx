@@ -207,7 +207,9 @@ function ShortcutRow({
             <button
               type="button"
               onClick={onStartRecording}
-              className="flex min-w-[100px] cursor-pointer items-center justify-end gap-1"
+              // As wide as its keys: beside the name they end at the row's
+              // edge, and below it they start where the name does.
+              className="flex cursor-pointer items-center gap-1"
               aria-label={`Record shortcut for ${shortcut.label}`}
             >
               {hasBindings ? (

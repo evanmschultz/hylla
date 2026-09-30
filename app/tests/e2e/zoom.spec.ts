@@ -41,6 +41,17 @@ function desktopOnly(info: TestInfo): void {
   );
 }
 
+/**
+ * The phone's own views, in Chromium and in WebKit, the engine the phone
+ * renders with; one project per engine, since each case sets its own size.
+ */
+function phoneEngines(info: TestInfo): void {
+  test.skip(
+    !["desktop-1280x800", "webkit-1280x800"].includes(info.project.name),
+    "each case sets its own viewport; one project per engine covers them",
+  );
+}
+
 async function openShell(page: Page, width: number): Promise<void> {
   await page.setViewportSize({ width, height: 400 });
   await installTauriShellBridge(page, BACKEND, {});
@@ -210,6 +221,16 @@ async function crowded(page: Page): Promise<string[]> {
       }
       if (main.scrollWidth > main.clientWidth + 1)
         out.add("<the panel scrolls sideways>");
+      // A name ended early with an ellipsis. A line of description may end
+      // early by design; a name of a few words, never a sentence, is what a
+      // row is picked by.
+      for (const el of main.querySelectorAll<HTMLElement>("*")) {
+        if (getComputedStyle(el).textOverflow !== "ellipsis") continue;
+        const text = el.textContent?.trim() ?? "";
+        if (text.split(/\s+/).length > 3 || /[.!?]$/.test(text)) continue;
+        if (drawn(el) && el.scrollWidth > el.clientWidth + 1)
+          out.add(`"${text.slice(0, 30)}" is cut short`);
+      }
       const range = document.createRange();
       const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -217,6 +238,41 @@ async function crowded(page: Page): Promise<string[]> {
         if (words === "" || n.parentElement === null) continue;
         range.selectNodeContents(n);
         const laid = [...range.getClientRects()];
+        const lines = new Set(
+          laid.filter((r) => r.width > 0).map((r) => Math.round(r.top)),
+        ).size;
+        if (lines > 1 && seen(n.parentElement)) {
+          // More lines than words: a word broken where it has no break,
+          // except where breaking anywhere was chosen for a name with none.
+          const parts = words.split(/[\s\-‐–—/_]+/).filter(Boolean).length;
+          if (
+            lines > parts &&
+            getComputedStyle(n.parentElement).overflowWrap !== "anywhere"
+          )
+            out.add(`"${words.slice(0, 30)}" is broken inside a word`);
+          // Wrapped in a column a word or two wide, beside a control that
+          // took the rest of the row: the control belongs below the words.
+          // A control's own name is laid out by the control, not beside one.
+          const column = n.parentElement.getBoundingClientRect();
+          const own = controls.some(({ el }) => el.contains(n));
+          if (!own && column.width < 112) {
+            const beside = controls.find(({ el, at }) => {
+              if (el.contains(n)) return false;
+              const b = el.getBoundingClientRect();
+              return (
+                Math.min(b.bottom, column.bottom) -
+                  Math.max(b.top, column.top) >
+                  1 &&
+                (b.left >= column.right - 1 || b.right <= column.left + 1) &&
+                at.right > at.left
+              );
+            });
+            if (beside)
+              out.add(
+                `"${words.slice(0, 30)}" is squeezed beside ${name(beside.el)}`,
+              );
+          }
+        }
         // Only words laid out under a control are worth the clipping walk.
         const under = controls.filter(
           ({ el, at }) => !el.contains(n) && laid.some((r) => overlap(r, at)),
@@ -235,6 +291,36 @@ async function crowded(page: Page): Promise<string[]> {
 }
 
 /**
+ * Every shortcut whose keys moved below its name but do not start where the
+ * name does: a column that starts at a different place on each row is hard
+ * to scan down.
+ */
+async function raggedKeys(page: Page): Promise<string[]> {
+  return page
+    .getByTestId("phone-settings")
+    .locator("main")
+    .evaluate((main) => {
+      const out: string[] = [];
+      for (const keys of main.querySelectorAll<HTMLElement>(
+        'button[aria-label^="Record shortcut for "]',
+      )) {
+        const row = keys.parentElement?.parentElement;
+        const name = row?.firstElementChild;
+        const first = keys.firstElementChild;
+        if (!row || !name || !first) continue;
+        const n = name.getBoundingClientRect();
+        const k = first.getBoundingClientRect();
+        if (k.top < n.bottom - 1) continue;
+        if (Math.abs(k.left - n.left) > 1)
+          out.push(
+            `${keys.getAttribute("aria-label")}: keys start ${Math.round(k.left - n.left)}px from the name`,
+          );
+      }
+      return out;
+    });
+}
+
+/**
  * The phone zooms by laying its page out `1/zoom` as wide and scaling it up,
  * so a phone at 150% is this page at two thirds of the phone's width. The
  * settings are the phone sheet's own embedded app; rows only the phone build
@@ -245,6 +331,7 @@ const PHONE_SETTINGS: [string, number, number, number][] = [
   ["iPhone 17 Pro", 402, 874, 1.5],
   ["iPhone SE", 375, 667, 1.5],
   ["iPhone 17 Pro", 402, 874, 2],
+  ["iPhone SE", 375, 667, 2],
 ];
 
 /** The settings tabs the phone shows that open without a backend of their own. */
@@ -254,7 +341,7 @@ for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
   test(`Settings on an ${phone} at ${zoom * 100}%: no control covers its words or runs off the edge`, async ({
     page,
   }, info) => {
-    desktopOnly(info);
+    phoneEngines(info);
     test.setTimeout(120_000);
     const css = {
       width: Math.round(width / zoom),
@@ -263,7 +350,11 @@ for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
     await page.setViewportSize(css);
     await installTauriShellBridge(page, BACKEND, SETTINGS_ROUTES, {
       store: "settings",
-      entries: [],
+      // A background image chosen: its row then holds two buttons, not one.
+      entries: [
+        ["backgroundKind", "image"],
+        ["backgroundImageId", "e2e-zoom-background"],
+      ],
     });
     const errors = collectBrowserErrors(page);
     const found: string[] = [];
@@ -309,6 +400,53 @@ for (const [phone, width, height, zoom] of PHONE_SETTINGS) {
       await page.evaluate(() => document.fonts.ready);
       for (const problem of await crowded(page))
         found.push(`${tab}: ${problem}`);
+      if (tab === "themes") {
+        const remove = sheet.getByRole("button", {
+          name: "Remove",
+          exact: true,
+        });
+        await expect(remove).toBeVisible();
+        await sheet
+          .getByRole("button", { name: /^Kanagawa Dragon/ })
+          .scrollIntoViewIfNeeded();
+        await page.screenshot({
+          path: info.outputPath(`settings-cards-${width}-${zoom * 100}.png`),
+        });
+        await remove.scrollIntoViewIfNeeded();
+        await page.screenshot({
+          path: info.outputPath(
+            `settings-background-${width}-${zoom * 100}.png`,
+          ),
+        });
+      }
+      if (tab === "shortcuts") {
+        const ragged = await raggedKeys(page);
+        found.push(...ragged.map((p) => `${tab}: ${p}`));
+        // Wide enough that no key moved below its name, the check checked
+        // nothing: at least one row must be wrapped at a zoomed phone width.
+        if (zoom > 1) {
+          const wrapped = await sheet.locator("main").evaluate(
+            (main) =>
+              [
+                ...main.querySelectorAll<HTMLElement>(
+                  'button[aria-label^="Record shortcut for "]',
+                ),
+              ].filter((keys) => {
+                const name =
+                  keys.parentElement?.parentElement?.firstElementChild;
+                return (
+                  name != null &&
+                  keys.getBoundingClientRect().top >=
+                    name.getBoundingClientRect().bottom - 1
+                );
+              }).length,
+          );
+          expect(
+            wrapped,
+            "rows whose keys moved below the name",
+          ).toBeGreaterThan(0);
+        }
+      }
       await page.screenshot({
         path: info.outputPath(`settings-${tab}-${width}-${zoom * 100}.png`),
       });
@@ -329,7 +467,7 @@ for (const zoom of [1, 1.5, 2]) {
   test(`the phone's drawer at ${zoom * 100}% keeps every panel's name on the drawer`, async ({
     page,
   }, info) => {
-    desktopOnly(info);
+    phoneEngines(info);
     const css = {
       width: Math.round(402 / zoom),
       height: Math.round(874 / zoom),

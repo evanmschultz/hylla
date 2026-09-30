@@ -203,9 +203,10 @@ export function AboutSection({ loadTexts }: { loadTexts?: LoadTexts } = {}) {
           description="Version, credits and the open-source software Hylla uses."
         />
 
-        <div className="flex items-center gap-4 rounded-xl border border-border/60 bg-card/60 p-5">
+        {/* The words move below the logo once a word would not fit beside it. */}
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-border/60 bg-card/60 p-5">
           <img src="/logo.png" alt="" className="size-12" draggable={false} />
-          <div className="flex min-w-0 flex-col break-words">
+          <div className="flex min-w-0 flex-[1_1_8rem] flex-col break-words">
             <span className="text-[15px] font-semibold tracking-tight">
               {name}
             </span>

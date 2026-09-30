@@ -91,7 +91,7 @@ pub enum Commands {
     Lsp(lsp::LspArgs),
     /// Agent-route declarations `workflow run` resolves a spawn through.
     Routes(routes::RoutesArgs),
-    /// Settings rows: notify, board.channel, models, providers.
+    /// Settings rows: notify, board.channel, board.attachment_limits, models, providers.
     Settings(settings::SettingsArgs),
     /// Keyword search over the corpus; omit a pin for open windows only.
     Search(search::SearchArgs),

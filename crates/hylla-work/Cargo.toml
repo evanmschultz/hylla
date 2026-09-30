@@ -21,10 +21,16 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 camino = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+
+# WHY: opening a named pipe blocks until a writer appears; `O_NONBLOCK` lets an
+# attachment read refuse one instead of hanging. Same exact pin as hylla-harness.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.186"
 
 [dev-dependencies]
 async-trait = { workspace = true }
-tokio = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

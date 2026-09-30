@@ -17,9 +17,9 @@ use hylla_config::{
     AlgoModelSetting, Cascade, Component, Provenance, ProviderSetting, ResolvedField,
 };
 use hylla_settings::{
-    AssetOrigin, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LagomAsset,
-    MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX, SettingsDb, ShippedDifference,
-    model_setting_key, provider_setting_key,
+    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, CorruptAsset, DENY_SET_PREFIX,
+    LAGOM_POLICY_PREFIX, LagomAsset, MODEL_SETTING_PREFIX, PROVIDER_SETTING_PREFIX, SettingsDb,
+    ShippedDifference, model_setting_key, provider_setting_key, shipped_attachment_limits,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -39,12 +39,12 @@ pub struct SettingsArgs {
 pub enum SettingsAction {
     /// Stores a row. `notify`, `board.channel`, `doc.pdf_gate` and
     /// `ingest.wait` merge the given fields over the stored row;
-    /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` and
-    /// `deny_set.<name>` replace it whole.
+    /// `board.attachment_limits`, `models.<algo>`, `providers.<id>`,
+    /// `lagom.policy.<name>` and `deny_set.<name>` replace it whole.
     Set {
-        /// `notify`, `board.channel`, `doc.pdf_gate`, `ingest.wait`,
-        /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
-        /// `deny_set.<name>`.
+        /// `notify`, `board.channel`, `board.attachment_limits`, `doc.pdf_gate`,
+        /// `ingest.wait`, `models.<algo>`, `providers.<id>`,
+        /// `lagom.policy.<name>` or `deny_set.<name>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         value: String,
@@ -232,8 +232,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     }
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
-        "`{key}` is not a settings row; use one of {}, models.<algo>, providers.<id>, \
-         lagom.policy.<name> or deny_set.<name>",
+        "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, models.<algo>, \
+         providers.<id>, lagom.policy.<name> or deny_set.<name>",
         components.join(", ")
     )
 }
@@ -245,6 +245,13 @@ pub async fn run(
 ) -> anyhow::Result<SettingsReport> {
     match args.action {
         SettingsAction::Set { key, value } => {
+            if key == ATTACHMENT_LIMITS_KEY {
+                let db = common::open_settings_db(config_path).await?;
+                let stored = set_attachment_limits(&db, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 // The raw text goes to the document reader, never through a generic JSON
                 // parse first, so what is checked is exactly what the user wrote.
@@ -263,6 +270,11 @@ pub async fn run(
             Ok(SettingsReport::Set { key, stored })
         }
         SettingsAction::Get { key } => {
+            if key == ATTACHMENT_LIMITS_KEY {
+                return Ok(SettingsReport::Get(
+                    get_attachment_limits(config_path).await?,
+                ));
+            }
             if let Some((kind, name)) = lagom_key(&key) {
                 let db = common::settings_for_read(config_path).await?;
                 return Ok(SettingsReport::Get(get_asset(&db, kind, name).await?));
@@ -273,6 +285,7 @@ pub async fn run(
         SettingsAction::List => {
             let cascade = common::build_cascade_with_settings(config_path).await?;
             let mut rows = list(&cascade)?;
+            rows.push(get_attachment_limits(config_path).await?);
             let db = common::settings_for_read(config_path).await?;
             rows.extend(list_assets(&db).await?);
             Ok(SettingsReport::List { rows })
@@ -299,6 +312,18 @@ pub async fn run(
                         e => anyhow::Error::new(e)
                             .context(format!("refused to reset `{key}`; nothing was written")),
                     })?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if key == ATTACHMENT_LIMITS_KEY {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(config_path).await?;
+                // Back to the shipped limit, never to no row: with no limit
+                // declared, every attach is refused.
+                db.attachment_limits_set(&shipped_attachment_limits()?)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
             }
             if let Some((kind, name)) = lagom_key(&key) {
@@ -534,6 +559,46 @@ fn deny_set_view(entry: hylla_settings::DenySetEntry) -> anyhow::Result<AssetVie
         origin: entry.origin,
         document: entry.document()?,
         note: entry.note,
+    })
+}
+
+/// Stores the attachment size limit, a whole row, after the same typed reader
+/// every attach uses accepts it: an unknown field or a zero writes nothing.
+async fn set_attachment_limits(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+    let limits: AttachmentLimits = serde_json::from_str(value).with_context(|| {
+        format!("`{ATTACHMENT_LIMITS_KEY}` takes {{\"max_bytes\": <bytes, above 0>}}")
+    })?;
+    db.attachment_limits_set(&limits).await?;
+    let stored = db
+        .attachment_limits()
+        .await?
+        .context("the attachment limit is absent after it was saved")?;
+    Ok(serde_json::to_value(stored)?)
+}
+
+/// The attachment size limit and where it comes from. A root with no
+/// `settings.db` yet reads the shipped limit, which its first open seeds; a
+/// removed row reads as unset, which refuses every attach.
+async fn get_attachment_limits(config_path: Option<&Utf8Path>) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(config_path).await?;
+    let (value, source) = match db.attachment_limits().await? {
+        Some(limits) => (
+            Some(limits.max_bytes.get()),
+            Some(format!("settings:{ATTACHMENT_LIMITS_KEY}")),
+        ),
+        None if !common::settings_db_exists(config_path)? => (
+            Some(shipped_attachment_limits()?.max_bytes.get()),
+            Some("shipped".to_owned()),
+        ),
+        None => (None, None),
+    };
+    Ok(RowEntry {
+        key: ATTACHMENT_LIMITS_KEY.to_owned(),
+        fields: vec![FieldEntry {
+            key: format!("{ATTACHMENT_LIMITS_KEY}.max_bytes"),
+            value: value.map(Json::from),
+            source,
+        }],
     })
 }
 

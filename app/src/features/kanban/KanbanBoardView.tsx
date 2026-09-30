@@ -11,7 +11,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import type { ReactElement } from "react";
-import { layoutBoard } from "./board";
+import { LinkMark } from "./Attachments";
+import { attachmentCount, layoutBoard } from "./board";
 
 /** Opens a card's detail; the button is handed back so focus can return to it. */
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
@@ -70,19 +71,35 @@ function BoardCard({
   onOpenCard?: OpenCard;
 }): ReactElement {
   const open = card.questions.filter((q) => q.answers.length === 0).length;
+  const files = attachmentCount(card);
+  const filesText = `${files} linked file${files === 1 ? "" : "s"}`;
   return (
     <button
       type="button"
       data-board-card-id={card.id}
-      aria-label={`Open ${card.title}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}`}
+      aria-label={`Open ${card.title}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}`}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
       className="flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
     >
       <span className="break-words">{card.title}</span>
-      {open > 0 && (
-        <Badge variant="secondary" aria-hidden>
-          {open} open
-        </Badge>
+      {(open > 0 || files > 0) && (
+        <span className="flex flex-wrap gap-1">
+          {open > 0 && (
+            <Badge variant="secondary" aria-hidden>
+              {open} open
+            </Badge>
+          )}
+          {files > 0 && (
+            <Badge
+              variant="outline"
+              aria-hidden
+              data-testid="kanban-card-files"
+            >
+              <LinkMark size={12} />
+              {filesText}
+            </Badge>
+          )}
+        </span>
       )}
     </button>
   );

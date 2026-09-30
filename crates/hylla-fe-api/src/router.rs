@@ -247,6 +247,9 @@ pub fn router(state: RouterState) -> Router {
         .route("/workflow_events", get(workflow_events))
         .route("/workflow_run", post(workflow_run_route))
         .route("/kanban_board", get(kanban_board_route))
+        .route("/attachment", get(attachment_route))
+        .route("/attachment_limits", get(attachment_limits_get))
+        .route("/attachment_limits_set", post(attachment_limits_set))
         .route("/card_answer", post(card_answer_route))
         .route("/card_delete", post(card_delete_route))
         .with_state(state)
@@ -432,6 +435,91 @@ async fn kanban_board_route(
     Ok(Json(kanban_board(&state.work, &state.settings).await?))
 }
 
+#[derive(Deserialize)]
+struct AttachmentQuery {
+    id: String,
+}
+
+/// `GET /attachment?id=`: one attachment's bytes, by attachment id only, with
+/// its recorded media type. A file gone, changed since it was attached, or
+/// over the declared size limit, or no limit declared at all, is a 409 naming
+/// which, never other bytes. A
+/// refusal's body is the desktop's own words: `error` names the file, and
+/// `detail` holds the path.
+async fn attachment_route(
+    State(state): State<RouterState>,
+    Query(q): Query<AttachmentQuery>,
+) -> Result<Response, SettingsHttpError> {
+    use hylla_work::WorkError as W;
+    match crate::work_board::attachment_read(&state.work, &state.settings, &q.id).await {
+        Ok((meta, bytes)) => {
+            let media = HeaderValue::from_str(&meta.media_type)
+                .map_err(|e| SettingsHttpError::Internal(e.to_string()))?;
+            Ok(([(header::CONTENT_TYPE, media)], bytes).into_response())
+        }
+        Err(e) => {
+            let status = match &e {
+                KanbanBoardError::Work(W::UnknownAttachment { .. }) => StatusCode::NOT_FOUND,
+                KanbanBoardError::Work(
+                    W::AttachmentGone { .. }
+                    | W::AttachmentChanged { .. }
+                    | W::AttachmentRefused { .. }
+                    | W::AttachmentTooLarge { .. },
+                ) => StatusCode::CONFLICT,
+                // A settings gap the reader can fix, refused in the same words
+                // the desktop app shows, never a server fault.
+                KanbanBoardError::AttachmentLimitsUndeclared => StatusCode::CONFLICT,
+                _ => return Err(e.into()),
+            };
+            let refusal = crate::work_board::attachment_refusal(&e);
+            Ok((status, Json(refusal)).into_response())
+        }
+    }
+}
+
+/// The board attachment size limit on the wire; `max_bytes` is absent from
+/// the `GET` answer's `limits` when none is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentLimitsWire {
+    max_bytes: u64,
+}
+
+/// `GET /attachment_limits`: `{ "limits": { "max_bytes" } | null }`.
+async fn attachment_limits_get(
+    State(state): State<RouterState>,
+) -> Result<Json<serde_json::Value>, SettingsHttpError> {
+    let limits = state
+        .settings
+        .attachment_limits()
+        .await?
+        .map(|l| AttachmentLimitsWire {
+            max_bytes: l.max_bytes.get(),
+        });
+    Ok(Json(serde_json::json!({ "limits": limits })))
+}
+
+/// `POST /attachment_limits_set { "max_bytes" }`: a zero is a 400 before any
+/// write; the answer is the row read back.
+async fn attachment_limits_set(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<AttachmentLimitsWire>,
+) -> Result<Json<AttachmentLimitsWire>, SettingsHttpError> {
+    let max_bytes = std::num::NonZeroU64::new(req.max_bytes)
+        .ok_or_else(|| SettingsHttpError::Bad("max_bytes must be greater than zero".into()))?;
+    let _write = state.settings_write.lock().await;
+    state
+        .settings
+        .attachment_limits_set(&hylla_settings::AttachmentLimits { max_bytes })
+        .await?;
+    let stored = state.settings.attachment_limits().await?.ok_or_else(|| {
+        SettingsHttpError::Internal("the attachment limit is absent after a write".into())
+    })?;
+    Ok(Json(AttachmentLimitsWire {
+        max_bytes: stored.max_bytes.get(),
+    }))
+}
+
 /// `POST /card_delete`: the developer deletes a board card with its thread.
 async fn card_delete_route(
     State(state): State<RouterState>,
@@ -559,6 +647,7 @@ impl From<KanbanBoardError> for SettingsHttpError {
         match e {
             KanbanBoardError::Settings(e) => SettingsHttpError::Settings(e),
             other @ (KanbanBoardError::Corrupt { .. }
+            | KanbanBoardError::AttachmentLimitsUndeclared
             | KanbanBoardError::Work(_)
             | KanbanBoardError::Storage(_)
             | KanbanBoardError::Model(_)) => SettingsHttpError::Internal(other.to_string()),
@@ -2114,6 +2203,218 @@ mod tests {
         ))
         .await
         .expect("work schema")
+    }
+
+    /// `GET /attachment` serves an attachment's bytes by its id alone, 404s any
+    /// other id, and 409s a file changed since it was attached.
+    #[tokio::test]
+    async fn attachment_route_serves_by_id_and_refuses_other_ids_and_changes() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("seed limits");
+        let policy = hylla_work::AttachPolicy::new(
+            settings
+                .attachment_limits()
+                .await
+                .expect("read limits")
+                .expect("seeded")
+                .max_bytes,
+        );
+        let work = empty_work().await;
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "c".into(),
+                    author: hylla_work::Author::new("orch").expect("author"),
+                    title: "C".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &hylla_work::DeclaredColumns::new(["todo"]).expect("cols"),
+            )
+            .await
+            .expect("card");
+        let dir = tempfile::tempdir().expect("dir");
+        let png = dir.path().join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").expect("png");
+        let attached = work
+            .attach(
+                &card.id,
+                hylla_work::Author::new("orch").expect("author"),
+                hylla_work::AttachmentFile::probe(&png, None, &policy).expect("probe"),
+            )
+            .await
+            .expect("attach");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(RouterState::new(api, settings, work).await.expect("state"));
+        let get = |id: &str| {
+            let uri = format!("/attachment?id={}", urlencoding(id));
+            oneshot(
+                app.clone(),
+                axum::http::Request::get(uri)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+        };
+
+        let ok = get(attached.id.as_str()).await.expect("infallible");
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.headers()[header::CONTENT_TYPE], "image/png");
+        let bytes = axum::body::to_bytes(ok.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        assert_eq!(&bytes[..], b"\x89PNG\r\n\x1a\nbody");
+
+        for other in [card.id.as_str(), png.to_str().expect("utf8")] {
+            let refused = get(other).await.expect("infallible");
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{other}");
+        }
+
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nBODY").expect("edit");
+        let changed = get(attached.id.as_str()).await.expect("infallible");
+        assert_eq!(changed.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(changed.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("a JSON refusal");
+        assert_eq!(
+            body["error"],
+            "The file shot.png changed after it was attached. Attach it again to share the new version."
+        );
+        let detail = body["detail"].as_str().expect("the path waits behind More");
+        assert!(detail.contains("shot.png"), "{detail}");
+    }
+
+    /// With no size limit declared, `GET /attachment` is the same refusal the
+    /// desktop app gives, a 409 in plain words, never a 500.
+    #[tokio::test]
+    async fn attachment_route_refuses_an_undeclared_limit_as_the_app_does() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        assert!(settings.attachment_limits().await.expect("read").is_none());
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let uri = format!(
+            "/attachment?id={}",
+            urlencoding("hylla.work@main/attachment/any")
+        );
+        let refused = oneshot(
+            app,
+            axum::http::Request::get(uri)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("infallible");
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(refused.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("a JSON refusal");
+        let want =
+            crate::work_board::attachment_refusal(&KanbanBoardError::AttachmentLimitsUndeclared);
+        assert_eq!(body, serde_json::to_value(&want).expect("json"));
+    }
+
+    /// The devserver reads and sets the attachment size limit the attach
+    /// path checks; a zero is refused with the prior limit left in place.
+    #[tokio::test]
+    async fn attachment_limits_routes_read_and_set_the_declared_limit() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let body = |r: Response| async move {
+            let status = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let get = || {
+            oneshot(
+                app.clone(),
+                axum::http::Request::get("/attachment_limits")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+        };
+        let set = |json: &'static str| {
+            oneshot(
+                app.clone(),
+                axum::http::Request::post("/attachment_limits_set")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json))
+                    .expect("request"),
+            )
+        };
+
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (StatusCode::OK, r#"{"limits":null}"#.to_owned())
+        );
+        assert_eq!(
+            body(set(r#"{"max_bytes":4096}"#).await.expect("infallible")).await,
+            (StatusCode::OK, r#"{"max_bytes":4096}"#.to_owned())
+        );
+        let (status, _) = body(set(r#"{"max_bytes":0}"#).await.expect("infallible")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(get().await.expect("infallible")).await,
+            (
+                StatusCode::OK,
+                r#"{"limits":{"max_bytes":4096}}"#.to_owned()
+            )
+        );
+        assert_eq!(
+            settings
+                .attachment_limits()
+                .await
+                .expect("read")
+                .map(|l| l.max_bytes.get()),
+            Some(4096),
+            "the row the attach path reads"
+        );
+    }
+
+    /// Percent-encodes everything but unreserved characters, so an id or a
+    /// path travels as one query value.
+    fn urlencoding(raw: &str) -> String {
+        raw.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
     }
 
     /// `GET /kanban_board` serves the work-graph read with declared columns.

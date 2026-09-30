@@ -652,6 +652,58 @@ describe("the line being typed and the keyboard", () => {
     expect(caretLineBottom(p.box) - LINE).toBeGreaterThanOrEqual(0);
   });
 
+  // Typing there keeps them edge to edge: keeping the usual space for the
+  // line alone would slide Send back under the keyboard on the first key.
+  it("typing keeps the typed line and Send edge to edge", () => {
+    restore = layOutCaretLines();
+    const fake = install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    // Line and Send 148 in all; 150 shows, 126 of it between the margins,
+    // so the line lands 2px from the top edge, inside the top margin.
+    const p = answerForm(300);
+    p.box.focus();
+    fake.vv.height = 150;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(150);
+
+    type(p.box, "F");
+    runFrames();
+
+    const send = p.send.getBoundingClientRect();
+    expect(send.bottom).toBeLessThanOrEqual(150);
+    expect(send.top).toBeGreaterThanOrEqual(0);
+    expect(caretLineBottom(p.box) - LINE).toBeGreaterThanOrEqual(0);
+  });
+
+  // Too little room for even the typed line and Send edge to edge: the
+  // typed line wins, never the box's top, which is lines away from it.
+  it("with room for neither the box nor Send, the typed line still shows", () => {
+    restore = layOutCaretLines();
+    const fake = install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    // Ten lines, 300..540, caret on the last; Send 548..592.
+    const p = answerForm(300);
+    p.box.value = Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\n");
+    p.box.setSelectionRange(p.box.value.length, p.box.value.length);
+    p.box.focus();
+
+    // 90px: the typed line and the one above it fit, not those and Send.
+    fake.vv.height = 90;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(caretLineBottom(p.box)).toBeLessThanOrEqual(90);
+    expect(caretLineBottom(p.box) - 2 * LINE).toBeGreaterThanOrEqual(0);
+
+    type(p.box, " more");
+    runFrames();
+    expect(caretLineBottom(p.box)).toBeLessThanOrEqual(90);
+    expect(caretLineBottom(p.box) - 2 * LINE).toBeGreaterThanOrEqual(0);
+  });
+
   it("with the keyboard down, typing leaves a Send below the screen alone", () => {
     restore = layOutCaretLines();
     install(874);

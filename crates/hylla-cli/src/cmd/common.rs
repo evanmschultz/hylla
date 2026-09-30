@@ -435,6 +435,10 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     db.seed_question_link(dirs.flavor())
         .await
         .with_context(|| format!("seed the question link into {path}"))?;
+    // Insert-if-absent: attaching a file refuses without a declared size limit.
+    db.seed_default_attachment_limits()
+        .await
+        .with_context(|| format!("seed the attachment size limit into {path}"))?;
     Ok(db)
 }
 
@@ -445,6 +449,17 @@ pub fn reset_refusal(e: hylla_settings::SettingsError, id: &str) -> anyhow::Erro
         e @ hylla_settings::SettingsError::NotShipped { .. } => anyhow::Error::new(e),
         e => anyhow::Error::new(e).context(format!("refused to reset `{id}`; nothing was written")),
     }
+}
+
+/// Whether the production `settings.db` exists yet. A root without one reads
+/// the shipped definitions, which its first open seeds.
+///
+/// # Errors
+/// An unreadable config or an unresolvable data directory.
+pub fn settings_db_exists(config_path: Option<&Utf8Path>) -> anyhow::Result<bool> {
+    let cascade = build_cascade(config_path)?;
+    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
+    Ok(dirs.settings_db.path.is_file())
 }
 
 /// The production `settings.db` for a READ, opened only when it exists. With no file there, an
