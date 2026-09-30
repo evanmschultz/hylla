@@ -798,6 +798,31 @@ for label, clone_args, fetch_spec in (("heads refspec", ["--bare"], "+refs/heads
                   "push URLs" in (report["remote_error"] or "")
                   and "refs/heads/r-merged2" in remote_heads(remote), str(report["remote_error"]))
 
+# A REMOTE DELETE NEVER REACHES A LOCAL REF: git >= 2.56 maps a push to a bare URL onto the uniquely
+# matching remote's fetch refspec, which in a `+refs/heads/*:refs/heads/*` bare clone is the
+# same-named local branch. The delete itself, with no fetch or classification in front of it.
+with tempfile.TemporaryDirectory() as tmp:
+    seed = fresh_repo(tmp)
+    remote = os.path.join(tmp, "remote.git")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote], check=True)
+    git(seed, "push", "-q", remote, "main", "main:refs/heads/shared")
+    proj = os.path.join(tmp, "proj.git")
+    subprocess.run(["git", "clone", "-q", "--bare", remote, proj], check=True)
+    git(proj, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+    remote_tip = ref_sha(remote, "refs/heads/shared")
+    tree = git(proj, "rev-parse", "shared^{tree}").strip()
+    local_tip = git(proj, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree",
+                    "-p", "shared", "-m", "unpushed", tree).strip()
+    git(proj, "update-ref", "refs/heads/shared", local_tip, remote_tip)
+    acts = wt._delete_remote_merged(proj, "origin", "main",
+                                    [{"branch": "shared", "tip": remote_tip, "class": "MERGED"}])
+    check("remote delete: the remote branch goes, the same-named local branch and its unpushed "
+          "commit stay (bare clone, +refs/heads/*:refs/heads/*)",
+          ref_sha(remote, "refs/heads/shared") is None
+          and ref_sha(proj, "refs/heads/shared") == local_tip and wt._has_commit(proj, local_tip)
+          and any("deleted remote branch origin/shared" in a for a in acts),
+          f"local {ref_sha(proj, 'refs/heads/shared')} want {local_tip}; {acts}")
+
 # REPOSITORY IDENTITY: one key per GitHub repository whatever the spelling; anything else verbatim.
 SAME = ("https://github.com/o/r", "https://github.com/o/r.git", "https://github.com/o/r/",
         "git@github.com:o/r.git", "git@github.com:o/r", "ssh://git@github.com/o/r.git",

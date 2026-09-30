@@ -48,6 +48,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reap  # noqa: E402
@@ -673,14 +674,63 @@ def _porcelain(p):
     return tos, flags
 
 
-def push_target(repo, url, ref, tip):
+# Repository-setup keys describe the repository they sit in; applied to the empty pusher they would
+# describe the wrong one. `remote.*` is what git matches a pushed URL against.
+_UNCARRIED = re.compile(r"^(remote\.|extensions\.|core\.(bare|worktree|repositoryformatversion)$)",
+                        re.IGNORECASE)
+
+
+@contextlib.contextmanager
+def _ref_free_pusher(repo):
+    """A `git` runner for pushes that has no local refs of `repo` to change.
+
+    A successful push also updates the pushing repository's remote-tracking ref for what it
+    pushed, found through the fetch refspec of the remote it pushed to; since git 2.56 a push to a
+    bare URL uses a configured remote whose URL uniquely matches (RelNotes/2.56.0.adoc). Under a
+    `+refs/heads/*:refs/heads/*` or mirror refspec that ref IS the same-named local branch, so a
+    remote delete from `repo` deletes local work. A delete sends no objects, so it runs from an
+    empty bare repository instead: no git version's matching rule can reach `repo`'s refs from
+    there. `repo`'s own config, minus `_UNCARRIED`, rides along in the environment (never argv:
+    `http.extraHeader` can hold a token), so its `insteadOf`, `pushInsteadOf`, credential and
+    transport settings still apply. `repo`'s hooks do not run; the tracked pre-push has nothing to
+    check in a deletion-only push.
+    """
+    fmt = _git(repo, "rev-parse", "--show-object-format").strip()
+    carried, listing = [], _git(repo, "config", "--local", "--includes", "--list", "-z")
+    for entry in filter(None, listing.split("\0")):
+        key, nl, value = entry.partition("\n")
+        if not _UNCARRIED.match(key):
+            carried.append((key, value if nl else "true"))
+    env = dict(os.environ)
+    base = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for i, (key, value) in enumerate(carried, base):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value
+    env["GIT_CONFIG_COUNT"] = str(base + len(carried))
+    with tempfile.TemporaryDirectory(prefix="wt-push-") as box:
+        # An empty template: a user's `init.templateDir` could otherwise install hooks here.
+        _git(box, "init", "-q", "--bare", "--template=", f"--object-format={fmt}", box)
+
+        def run(*args):
+            try:
+                return subprocess.run(["git", "-C", box, *args], capture_output=True, env=env,
+                                      timeout=NET_TIMEOUT)
+            except subprocess.TimeoutExpired as e:
+                raise WorktreeError(f"git {' '.join(args)}: timed out after {NET_TIMEOUT}s") from e
+        yield run
+
+
+def push_target(repo, url, ref, tip, pusher=None):
     """Where `git push <url> --delete <ref>` would go, asked of git itself with every config applied.
 
     `url.*.pushInsteadOf` rewrites even an explicit push URL, so the URL passed is not evidence of the
-    destination; a dry run's `To` line is. Raises unless exactly one target is named.
+    destination; a dry run's `To` line is. Asked of the same pusher the real delete uses, so both
+    see one config. Raises unless exactly one target is named.
     """
-    p = _run(repo, "push", "--dry-run", *_PUSH_FLAGS, f"--force-with-lease={ref}:{tip}", url,
-             "--delete", ref, timeout=NET_TIMEOUT)
+    if pusher is None:
+        with _ref_free_pusher(repo) as own:
+            return push_target(repo, url, ref, tip, own)
+    p = pusher("push", "--dry-run", *_PUSH_FLAGS, f"--force-with-lease={ref}:{tip}", url,
+               "--delete", ref)
     tos, _ = _porcelain(p)
     if len(set(tos)) != 1:
         raise WorktreeError(f"dry-run push to {url} named targets {tos}, not exactly one: "
@@ -691,33 +741,42 @@ def push_target(repo, url, ref, tip):
 def _delete_remote_merged(repo, remote, head, items):
     """Push-delete each MERGED remote branch, leased to its classified tip; never the default.
 
-    Pushes to the URL, never the remote name: by name, a successful delete also deletes the local
-    ref the remote's fetch refspec maps it to, which is `refs/heads/<b>` in a mirror or a
-    `+refs/heads/*:refs/heads/*` clone, and `remote.<r>.mirror` would refuse every refspec.
+    Pushes to the URL, never the remote name (`remote.<r>.mirror` would refuse every refspec), and
+    from `_ref_free_pusher`, never from `repo`: a push from `repo` also deletes the local ref the
+    remote's fetch refspec maps the branch to, which in a mirror or `+refs/heads/*:refs/heads/*`
+    clone is the same-named local branch and its unpushed commits.
 
     Each delete first asks git where it would push (`push_target`) and is refused unless that is the
     classified fetch URL's repository (`repo_key`); the real push's own `To` line is checked again,
     and a delete that landed elsewhere anyway is reported as such, never as success.
     """
     url = _one_url(repo, remote)
+    merged = [i for i in items if i["class"] == "MERGED"]
+    if not merged:
+        return []
+    with _ref_free_pusher(repo) as pusher:
+        return _push_deletes(repo, remote, head, merged, url, pusher)
+
+
+def _push_deletes(repo, remote, head, merged, url, pusher):
     want = repo_key(url)
     acts = []
-    for it in (i for i in items if i["class"] == "MERGED"):
+    for it in merged:
         b = it["branch"]
         if b == head:
             acts.append(f"KEPT remote {remote}/{b}: the default branch")
             continue
         ref = f"refs/heads/{b}"
         try:
-            to = push_target(repo, url, ref, it["tip"])
+            to = push_target(repo, url, ref, it["tip"], pusher)
         except WorktreeError as e:
             acts.append(f"KEPT remote {remote}/{b}: push target unverifiable: {e}")
             continue
         if repo_key(to) != want:
             acts.append(f"KEPT remote {remote}/{b}: a push would go to {to}, not the classified {url}")
             continue
-        p = _run(repo, "push", *_PUSH_FLAGS, f"--force-with-lease={ref}:{it['tip']}", url,
-                 "--delete", ref, timeout=NET_TIMEOUT)
+        p = pusher("push", *_PUSH_FLAGS, f"--force-with-lease={ref}:{it['tip']}", url,
+                   "--delete", ref)
         tos, flags = _porcelain(p)
         if any(repo_key(t) != want for t in tos):
             acts.append(f"FAILED remote {remote}/{b}: the push went to {tos}, not the classified "
