@@ -1,17 +1,29 @@
 // @vitest-environment jsdom
 
 import { fireEvent } from "@testing-library/dom";
-import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const pool = vi.hoisted(() => {
   const resized = new Set<() => void>();
+  const moved = new Set<() => void>();
   const term = {
     cols: 80,
     rows: 24,
     options: { fontSize: 14 } as { fontSize: number },
     buffer: { active: { cursorX: 0, cursorY: 0 } },
-    onCursorMove: () => ({ dispose: () => {} }),
+    onCursorMove: (fn: () => void) => {
+      moved.add(fn);
+      return { dispose: () => moved.delete(fn) };
+    },
     onResize: (fn: () => void) => {
       resized.add(fn);
       return { dispose: () => resized.delete(fn) };
@@ -22,7 +34,7 @@ const pool = vi.hoisted(() => {
       },
     },
   };
-  return { term, resized };
+  return { term, resized, moved };
 });
 
 vi.mock("./rendererPool", () => ({
@@ -90,6 +102,7 @@ afterEach(() => {
   pool.term.options.fontSize = 14;
   pool.term.cols = 80;
   pool.term.rows = 24;
+  pool.term.buffer.active.cursorY = 0;
   pool.term._core._renderService.dimensions.css.cell = {
     width: 8.4,
     height: 17.5,
@@ -379,5 +392,109 @@ describe("useMirrorFit pinch", () => {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
     });
     expect(pool.term.options.fontSize).toBeLessThan(fitted);
+  });
+});
+
+describe("useMirrorFit opens on the latest output", () => {
+  const dims = pool.term._core._renderService.dimensions;
+  beforeEach(() => {
+    // Earlier specs leave their hooks mounted on the same terminal.
+    cleanup();
+    // A renderer's cell scales with the font it draws at.
+    const font = () => pool.term.options.fontSize;
+    dims.css = {
+      get cell() {
+        return { width: 0.6 * font(), height: 1.25 * font() };
+      },
+    };
+  });
+  afterEach(() => {
+    cleanup();
+    dims.css = { cell: { width: 8.4, height: 17.5 } };
+  });
+
+  /**
+   * A view that scrolls as a browser's does: scrollTop is clamped to what the
+   * content reaches now, and the content grows only once the grid has drawn.
+   */
+  function scroller(width: number, height: number) {
+    const box = { reach: 0, top: 0 };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "clientWidth", { value: width });
+    Object.defineProperty(el, "clientHeight", { value: height });
+    Object.defineProperty(el, "scrollTop", {
+      get: () => box.top,
+      set: (v: number) => {
+        box.top = Math.max(0, Math.min(box.reach, v));
+      },
+    });
+    document.body.append(el);
+    return { el, box };
+  }
+
+  const cursorMoves = async () => {
+    for (const fn of [...pool.moved]) fn();
+    await frame();
+  };
+
+  /** Where the pin puts the cursor row, at the font the hook chose. */
+  async function pinFor(cursorRow: number, viewHeight: number) {
+    const { pinScrollTop } = await import("@/mobile/gridFit");
+    const row = 1.25 * pool.term.options.fontSize;
+    return pinScrollTop(cursorRow, row, pool.term.rows * row, viewHeight);
+  }
+
+  // The desktop's grid arrives as one replay: the cursor goes from the top
+  // row to the prompt many rows down between two frames.
+  it("follows a replay that moves the cursor many rows at once", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.rows = 60;
+    const { el, box } = scroller(390, 700);
+    box.reach = 10_000;
+    renderHook(() => useMirrorFit(11, true, { current: el }));
+    await frame();
+    expect(el.scrollTop).toBe(0);
+
+    pool.term.buffer.active.cursorY = 55;
+    await cursorMoves();
+
+    const pin = await pinFor(55, 700);
+    expect(pin).toBeGreaterThan(0);
+    expect(el.scrollTop).toBe(pin);
+  });
+
+  // The first pin lands before the grid has grown, so the browser holds the
+  // view at the top. That is the view not reaching, not the reader leaving.
+  it("still reaches the prompt once the grid has grown under a clamped pin", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.rows = 60;
+    pool.term.buffer.active.cursorY = 55;
+    const { el, box } = scroller(390, 700);
+    renderHook(() => useMirrorFit(12, true, { current: el }));
+    await frame();
+    expect(el.scrollTop).toBe(0);
+
+    box.reach = 10_000;
+    await cursorMoves();
+
+    expect(el.scrollTop).toBe(await pinFor(55, 700));
+  });
+
+  it("does not drag back a reader who scrolled up", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.rows = 60;
+    pool.term.buffer.active.cursorY = 55;
+    const { el, box } = scroller(390, 700);
+    box.reach = 10_000;
+    renderHook(() => useMirrorFit(13, true, { current: el }));
+    await frame();
+    const pin = await pinFor(55, 700);
+    expect(el.scrollTop).toBe(pin);
+
+    el.scrollTop = 0;
+    pool.term.buffer.active.cursorY = 56;
+    await cursorMoves();
+
+    expect(el.scrollTop).toBe(0);
   });
 });

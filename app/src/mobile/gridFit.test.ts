@@ -164,6 +164,29 @@ describe("cursor pinning", () => {
     expect(pinsToCursor(false, false, pin, pin, RH)).toBe(true);
     expect(pinsToCursor(false, true, pin - RH * 3, pin, RH)).toBe(false);
   });
+
+  it("a cursor that jumped many rows keeps a view still at its last pin", () => {
+    const was = pinScrollTop(10, RH, GRID, VIEW);
+    const now = pinScrollTop(50, RH, GRID, VIEW);
+    expect(pinsToCursor(false, true, was, now, RH, was)).toBe(true);
+  });
+
+  it("a pin the browser clamped short is not the reader leaving", () => {
+    const pin = pinScrollTop(50, RH, GRID, VIEW);
+    expect(pinsToCursor(false, true, 0, pin, RH, 0)).toBe(true);
+  });
+
+  it("a reader who scrolled up from the last pin stays where they are", () => {
+    const was = pinScrollTop(50, RH, GRID, VIEW);
+    const now = pinScrollTop(51, RH, GRID, VIEW);
+    expect(pinsToCursor(false, true, was - RH * 3, now, RH, was)).toBe(false);
+  });
+
+  it("a reader who stopped following is not pulled back by the last pin", () => {
+    const was = pinScrollTop(10, RH, GRID, VIEW);
+    const now = pinScrollTop(50, RH, GRID, VIEW);
+    expect(pinsToCursor(false, false, was, now, RH, was)).toBe(false);
+  });
 });
 
 describe("horizontal pan", () => {

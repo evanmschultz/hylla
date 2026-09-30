@@ -35,7 +35,8 @@ export function onLinkStatus(fn: (status: LinkStatus) => void): () => void {
  *
  * One line per source, so a drop in one terminal never hides a drop in
  * another; a source's later line replaces its earlier one, since both say the
- * same thing about the same place.
+ * same thing about the same place. Two sources with the same words show one
+ * line: the same sentence twice reads as two losses where there was one.
  */
 const notices = new Map<string, string>();
 // One array per change, so a reader subscribed through `useSyncExternalStore`
@@ -44,7 +45,7 @@ let noticeLines: readonly string[] = [];
 const noticeListeners = new Set<() => void>();
 
 function noticesChanged(): void {
-  noticeLines = [...notices.values()];
+  noticeLines = [...new Set(notices.values())];
   for (const fn of [...noticeListeners]) fn();
 }
 
