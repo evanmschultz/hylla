@@ -192,10 +192,28 @@ describe("phone: every focusable text field renders >= 16px", () => {
       '[data-slot="dialog-content"]',
       '[data-slot="alert-dialog-content"]',
     ]) {
-      expect(rule(dialog)?.getPropertyValue("max-height")).toBe(
-        "var(--vv-height, 100dvh)",
-      );
+      const style = rule(dialog);
+      expect(style?.getPropertyValue("max-height")).toBe("var(--dialog-room)");
+      // jsdom drops the spaces inside a custom property's value.
+      const flat = (name: string) =>
+        (style?.getPropertyValue(name) ?? "").replace(/\s+/g, "");
+      expect(flat("--dialog-room")).toContain("var(--vv-height,100dvh)");
+      // Clear of the status bar: the viewer's title sat under the clock.
+      expect(flat("--dialog-room")).toContain("-var(--safe-top,0px)");
+      expect(flat("top")).toContain("+var(--safe-top,0px)");
     }
+  });
+
+  // A height-only query also fires upright on a zoomed phone with the keyboard
+  // up, where Send beside the box squeezes it to a sliver. jsdom evaluates no
+  // container or media query, so this reads the nesting; the Playwright
+  // upright cases are the layout proof.
+  it("the side-by-side answer applies only with the screen sideways", () => {
+    const code = CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(code).toMatch(
+      /@media \(orientation: landscape\) \{\s*@container card-panel \(max-height: 260px\) \{/,
+    );
+    expect(code.match(/@container card-panel/g)).toHaveLength(1);
   });
 
   it("is loaded only by the phone entry", () => {

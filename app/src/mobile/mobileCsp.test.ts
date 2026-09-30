@@ -40,4 +40,21 @@ describe("phone webview CSP", () => {
       devCsp: undefined,
     });
   });
+
+  // A card's image attachments arrive as bytes and show from blob: URLs the
+  // page mints itself; without blob: the phone shows only the file name.
+  // Nothing else gains a source, and no other directive admits blob:.
+  it("images admit the page's own blob: URLs and nothing wider", () => {
+    const conf = JSON.parse(readFileSync(CONF, "utf8")) as {
+      app: { security: { csp: string } };
+    };
+    const { csp } = conf.app.security;
+    expect(directive(csp, "img-src")).toEqual(["'self'", "data:", "blob:"]);
+    const others = csp
+      .split(";")
+      .map((p) => p.trim())
+      .filter((p) => !p.startsWith("img-src"));
+    expect(others.filter((p) => /\bblob:/.test(p))).toEqual([]);
+    expect(directive(csp, "object-src")).toEqual(["'none'"]);
+  });
 });
