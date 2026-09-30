@@ -676,6 +676,14 @@ ARGV_DENIED = [
     "rg \"$OPENROUTER_API_KEY x 'oops",
     # Inside double quotes a single quote is literal, so the name still expands.
     "rg \"it is '$OPENROUTER_API_KEY'\" docs",
+    # A quoted assignment is a command name: bash and zsh run it, and "command not found" names it.
+    '"ANTHROPIC_AUTH_TOKEN=$OPENROUTER_API_KEY" claude -p hi',
+    # ANSI-C quoting the lexer cannot balance: the crude split reads every `$NAME` as expanded.
+    "rg $'\\''\"$OPENROUTER_API_KEY\" x",
+    # Echoed substitutions, here-strings passed through, and deno eval all feed a builder or argv.
+    'echo "$(gh auth token)" | xargs rg',
+    'cat <<< "$OPENROUTER_API_KEY" | xargs rg',
+    "rg \"$(deno eval 'console.log(Deno.env.get(\"OPENROUTER_API_KEY\"))')\" x",
 ]
 
 ARGV_ALLOWED = [
@@ -706,6 +714,9 @@ ARGV_ALLOWED = [
     "printenv OPENROUTER_API_KEY | wc -c",
     # The NAME, not the value.
     "rg -n OPENROUTER_API_KEY docs",
+    "grep -c OPENROUTER_API_KEY docs/x.md",
+    'grep -c "OPENROUTER_API_KEY" docs/x.md',
+    "rg -c 'NTFY_TOKEN|OPENROUTER_API_KEY' docs",
     "docker run --rm -e OPENROUTER_API_KEY app",
     "gh secret set OPENROUTER_API_KEY < /tmp/key",
     "env -u ANTHROPIC_API_KEY claude -p hi",

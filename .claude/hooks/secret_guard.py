@@ -1424,7 +1424,8 @@ ARGV_FIX = (
     '`NAME="$KEY" cmd` (not `env NAME=...` or `sudo NAME=...`: those words are argv), '
     "`docker run -e NAME`, `printf %s \"$KEY\" | cmd --password-stdin`, or "
     "`printf 'Authorization: Bearer %s' \"$KEY\" | curl -H @- URL`. "
-    "To check a key is absent from files: `printf %s \"$KEY\" | rg -F -c -f - PATH`. "
+    "To check a key is absent from files (failing if it is unset, since an empty pattern "
+    "reads as absent): `: \"${KEY:?unset}\" && printf %s \"$KEY\" | rg -F -c -f - PATH`. "
     'Check presence: `[ -n "${KEY+x}" ]`.'
 )
 
