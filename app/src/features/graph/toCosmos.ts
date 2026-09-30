@@ -207,15 +207,27 @@ export const LABEL_MAX_CHARS = 28;
  * A path also keeps its last TWO segments rather than one, because a bare leaf
  * repeats across a tree (`mod.rs`, `tests`) and the parent is what separates
  * them.
+ *
+ * A name is a path only when it IS the node's id below the artifact — a file.
+ * A declared name may hold `/` (`operator/`, `"pkg/sub"`, `Box<4 / 2>`), and
+ * ingest escapes it inside the id, so such a name never ends its own id and
+ * reads as written.
  */
-export function labelText(name: string): string {
+export function labelText(name: string, id: string): string {
+  const isFile = id === name || id.endsWith(`/${name}`);
+  if (!isFile) return cutSymbol(name);
   const parts = name.split("/").filter((s) => s !== "" && s !== ".");
   const isPath = parts.length > 1;
   const short = parts.length > 2 ? parts.slice(-2).join("/") : parts.join("/");
   const text = short === "" ? name : short;
-  if (text.length <= LABEL_MAX_CHARS) return text;
-  return isPath
-    ? `…${text.slice(text.length - LABEL_MAX_CHARS + 1)}`
+  if (text.length <= LABEL_MAX_CHARS || !isPath) return cutSymbol(text);
+  return `…${text.slice(text.length - LABEL_MAX_CHARS + 1)}`;
+}
+
+/** A symbol is found by its head, so it is cut from the right. */
+function cutSymbol(text: string): string {
+  return text.length <= LABEL_MAX_CHARS
+    ? text
     : `${text.slice(0, LABEL_MAX_CHARS - 1)}…`;
 }
 
@@ -358,7 +370,7 @@ export function toCosmos(
     indexToId[i] = node;
     kindAt[i] = attrs.kind;
     enrichedAt[i] = attrs.enriched;
-    pointLabels[i] = labelText(attrs.label);
+    pointLabels[i] = labelText(attrs.label, node);
     kindCounts.set(attrs.kind, (kindCounts.get(attrs.kind) ?? 0) + 1);
 
     const [x, y] = seedPosition(i, total);
