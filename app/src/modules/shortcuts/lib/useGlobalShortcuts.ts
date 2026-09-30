@@ -6,6 +6,7 @@ import {
   type ShortcutId,
   shortcutOnThisBuild,
 } from "../shortcuts";
+import { isRecordingShortcut } from "./recording";
 
 export type ShortcutHandler = (e: KeyboardEvent) => void;
 export type ShortcutHandlers = Partial<Record<ShortcutId, ShortcutHandler>>;
@@ -26,6 +27,7 @@ export function useGlobalShortcuts(
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isRecordingShortcut()) return;
       const { handlers, options } = latest.current;
       for (const s of SHORTCUTS) {
         // Before matching: the first match owns the key, so a shortcut this

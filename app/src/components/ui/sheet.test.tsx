@@ -53,12 +53,10 @@ describe("sheet on the phone build", () => {
     vi.stubEnv("MODE", "mobile");
     panel("right");
     const close = screen.getByRole("button", { name: "Close" });
-    expect(close.className).toContain(
-      "top-[calc(env(safe-area-inset-top)+1rem)]",
-    );
+    expect(close.className).toContain("top-[calc(var(--safe-top)+1rem)]");
     expect(close.className).toMatch(/\bsize-11\b/);
     expect(screen.getByRole("dialog").className).toContain(
-      "data-[side=right]:pt-[env(safe-area-inset-top)]",
+      "data-[side=right]:pt-[var(--safe-top)]",
     );
   });
 

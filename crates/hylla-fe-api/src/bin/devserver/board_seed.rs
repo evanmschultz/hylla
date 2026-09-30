@@ -222,7 +222,8 @@ mod tests {
 
     /// The committed fixture seeds, per viewport, a board card with a follow-up
     /// the board reads back linked to its original, a card holding one long
-    /// question, a card to delete with no thread, and a card linking to files.
+    /// question, a card to delete with no thread, and a card linking to files;
+    /// and, for the phone only, a short question under a title that wraps.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
@@ -241,7 +242,7 @@ mod tests {
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 12, "{:?}", board.free_cards);
+        assert_eq!(board.free_cards.len(), 13, "{:?}", board.free_cards);
         let with_prefix = |prefix: &str| -> Vec<_> {
             board
                 .free_cards
@@ -249,15 +250,22 @@ mod tests {
                 .filter(|c| c.id.contains(prefix))
                 .collect()
         };
-        let (long, delete, linked, files) = (
+        let (long, delete, linked, files, short_tall) = (
             with_prefix("/e2e-long-"),
             with_prefix("/e2e-delete-"),
             with_prefix("/e2e-board-"),
             with_prefix("/e2e-attach-"),
+            with_prefix("/e2e-shorttall-"),
         );
         assert_eq!(
-            (long.len(), delete.len(), linked.len(), files.len()),
-            (3, 3, 3, 3)
+            (
+                long.len(),
+                delete.len(),
+                linked.len(),
+                files.len(),
+                short_tall.len()
+            ),
+            (3, 3, 3, 3, 1)
         );
         for card in files {
             // The board lists attachments by id, which is minted, not by file.

@@ -141,6 +141,33 @@ export function answerLimits(
 }
 
 /**
+ * Marks `panel` with `data-card-tight` while its body, under the whole
+ * header, is too short for the open answer box at its smallest together with
+ * its Send. `phoneInputs.css` then gives most of the header's height to the
+ * answer while the keyboard is up: a title that wraps, on a zoomed phone,
+ * otherwise leaves Send under the keyboard however the body scrolls.
+ *
+ * Decided with the header whole, so the header giving way never feeds back
+ * into the decision. The flip is read and undone inside one task, before any
+ * paint.
+ */
+export function markTightPanel(panel: HTMLElement): void {
+  delete panel.dataset.cardTight;
+  const body = panel.querySelector('[data-testid="kanban-card-body"]');
+  const form = panel.querySelector('[data-testid="kanban-answer-form"]');
+  const box = form?.querySelector("textarea");
+  const send = form?.querySelector('[type="submit"]');
+  if (!body || !box || !send) return;
+  const need =
+    ANSWER_MIN_PX +
+    Math.max(
+      0,
+      send.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom,
+    );
+  if (body.clientHeight < need) panel.dataset.cardTight = "";
+}
+
+/**
  * The answer box's height. Untouched, it fits its text between the minimum
  * and the auto limit. Once the developer chooses a height, that is its
  * height, even below what the text needs, which then scrolls inside: a box
@@ -937,6 +964,19 @@ export function KanbanCardDetail({
 
   const cardFiles = card?.attachments ?? [];
 
+  // Re-decided when the keyboard or a turn resizes the panel, and when the
+  // card's header or answer box may have changed.
+  const [panel, setPanel] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (panel !== null) markTightPanel(panel);
+  });
+  useEffect(() => {
+    if (panel === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => markTightPanel(panel));
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [panel]);
+
   return (
     <AttachmentContext.Provider
       value={{
@@ -947,6 +987,7 @@ export function KanbanCardDetail({
       <Sheet open={card !== null} onOpenChange={(open) => !open && onClose()}>
         {card !== null && (
           <SheetContent
+            ref={setPanel}
             data-testid="kanban-card-detail"
             data-card-id={card.id}
             data-card-kind={board ? "board" : "step"}
@@ -1003,7 +1044,10 @@ export function KanbanCardDetail({
                     data-card-head-extra=""
                     className="flex flex-wrap items-center justify-between gap-2"
                   >
-                    <SheetDescription className="min-w-0 flex-1">
+                    {/* Delete moves below the column once both do not fit one
+                        line: a column name has no space to wrap at, and would
+                        run under the button. */}
+                    <SheetDescription className="min-w-0 flex-[1_1_9rem] [overflow-wrap:anywhere]">
                       In {card.column}
                       {card.branch !== null && <> · branch {card.branch}</>}
                     </SheetDescription>

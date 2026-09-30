@@ -71,7 +71,10 @@ export function EditorSection() {
 
       <div className="flex flex-col gap-2">
         <Label>Appearance</Label>
-        <SettingRow title="Font size" description="Code editor text size.">
+        <SettingRow
+          title="Editor font size"
+          description="Code editor text only. Zoom, in General, sizes everything."
+        >
           <Select
             value={String(editorFontSize)}
             onValueChange={(v) => void setEditorFontSize(Number(v))}

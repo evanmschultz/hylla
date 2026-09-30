@@ -136,9 +136,12 @@ describe("a swipe in from the left edge", () => {
     touch(document.body, "touchstart", [at(4, 300)]);
     touch(document.body, "touchmove", [at(40, 300)]);
     // The second finger lands mid-swipe, then lifts before the first.
-    touch(document.body, "touchstart", [at(40, 300), at(150, 500)], [
-      at(150, 500),
-    ]);
+    touch(
+      document.body,
+      "touchstart",
+      [at(40, 300), at(150, 500)],
+      [at(150, 500)],
+    );
     touch(document.body, "touchend", [at(120, 300)], [at(150, 500)]);
     touch(document.body, "touchend", [], [at(200, 300)]);
     expect(back).not.toHaveBeenCalled();

@@ -178,10 +178,8 @@ function termOptions() {
     fontFamily: resolveFontFamily(prefs.terminalFontFamily),
     fontWeight: prefs.terminalFontWeight as FontWeight,
     letterSpacing: prefs.terminalLetterSpacing,
-    fontSize: Math.max(
-      4,
-      Math.round(terminalBaseFontSize(prefs) * prefs.zoomLevel),
-    ),
+    // Page zoom scales the terminal with the rest of the window.
+    fontSize: terminalBaseFontSize(prefs),
     theme: buildTerminalTheme(),
     cursorBlink: false,
     cursorStyle: "bar" as const,

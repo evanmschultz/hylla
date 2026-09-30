@@ -104,9 +104,11 @@ function EntryRowImpl(props: EntryRowProps) {
         "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[13px] transition-colors hover:bg-accent/70",
         isSelected
           ? "bg-accent text-foreground"
-          : gitignored
-            ? "text-muted-foreground/70"
-            : "text-foreground/85",
+          : // Ignored rows read as quieter, never as under 4.5:1: a faded
+            // colour on the light theme's white fell to 3.2:1.
+            gitignored
+            ? "text-muted-foreground"
+            : "text-foreground",
         isDropTarget && "bg-primary/10 ring-1 ring-inset ring-primary/60",
       )}
       style={{ paddingLeft }}

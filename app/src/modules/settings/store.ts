@@ -549,7 +549,9 @@ export async function loadPreferences(): Promise<Preferences> {
     lastWslDistro:
       get<string | null>(KEY_LAST_WSL_DISTRO) ??
       DEFAULT_PREFERENCES.lastWslDistro,
-    zoomLevel: get<number>(KEY_ZOOM_LEVEL) ?? DEFAULT_PREFERENCES.zoomLevel,
+    zoomLevel: clampZoomLevel(
+      get<number>(KEY_ZOOM_LEVEL) ?? DEFAULT_PREFERENCES.zoomLevel,
+    ),
     agentNotifications:
       get<boolean>(KEY_AGENT_NOTIFICATIONS) ??
       DEFAULT_PREFERENCES.agentNotifications,
@@ -888,8 +890,25 @@ export async function setLastWslDistro(value: string | null): Promise<void> {
   await writePref(KEY_LAST_WSL_DISTRO, value);
 }
 
+export const ZOOM_MAX = 2.0;
+export const ZOOM_MIN_DESKTOP = 0.5;
+/** Phone targets are drawn at 44pt, so zooming out would shrink them under it. */
+export const ZOOM_MIN_PHONE = 1.0;
+
+/** The smallest zoom THIS build allows. */
+export function zoomMin(): number {
+  return isPhoneBuild() ? ZOOM_MIN_PHONE : ZOOM_MIN_DESKTOP;
+}
+
+/** Rounds to whole percents so repeated steps never drift off 10% marks. */
+export function clampZoomLevel(value: number): number {
+  if (!Number.isFinite(value)) return 1.0;
+  const rounded = Math.round(value * 100) / 100;
+  return Math.max(zoomMin(), Math.min(ZOOM_MAX, rounded));
+}
+
 export async function setZoomLevel(value: number): Promise<void> {
-  await writePref(KEY_ZOOM_LEVEL, value);
+  await writePref(KEY_ZOOM_LEVEL, clampZoomLevel(value));
 }
 
 export const AUTO_SAVE_DELAY_MIN = 100;

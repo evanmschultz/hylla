@@ -106,10 +106,7 @@ export const TerminalPane = memo(
 
     if (blocks) {
       return (
-        <div
-          className="zoom-exempt flex h-full w-full flex-col"
-          style={hideStyle}
-        >
+        <div className="flex h-full w-full flex-col" style={hideStyle}>
           <div className="relative min-h-0 flex-1">
             {/* biome-ignore lint/a11y/noStaticElementInteractions: terminal surface; pointer selects command blocks */}
             <div
@@ -161,7 +158,7 @@ export const TerminalPane = memo(
           <div
             ref={scrollRef}
             data-mirror-scroll
-            className="zoom-exempt h-full w-full overflow-auto"
+            className="h-full w-full overflow-auto"
             // pan-x pan-y leaves the browser its scrolling and keeps the pinch,
             // which sizes the font here rather than zooming the page.
             style={{ touchAction: "pan-x pan-y" }}
@@ -178,7 +175,7 @@ export const TerminalPane = memo(
 
     return (
       <div className="relative h-full w-full" style={hideStyle}>
-        <div ref={containerRef} className="zoom-exempt h-full w-full" />
+        <div ref={containerRef} className="h-full w-full" />
         <LeafOwnerCursor leafId={leafId} onTap={() => session.focus()} />
       </div>
     );

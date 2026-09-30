@@ -223,6 +223,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",
   "trust.spec.ts": "not-readiness",
+  "zoom.spec.ts": "not-readiness",
 };
 
 /**

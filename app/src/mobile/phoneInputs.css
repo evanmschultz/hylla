@@ -29,7 +29,7 @@ select,
 /* Floored on the scroller, not only the content, so gutter numbers keep the
  * same line box as the text they label. */
 .cm-editor .cm-scroller {
-  font-size: max(16px, calc(var(--editor-font-size, 13px) * var(--app-zoom, 1))) !important;
+  font-size: max(16px, var(--editor-font-size, 13px)) !important;
 }
 }
 
@@ -87,6 +87,30 @@ body {
  */
 [data-card-panel] {
   container: card-panel / size;
+}
+
+/*
+ * Upright on a zoomed phone, a title that wraps can leave the body too short
+ * for the answer box and its Send (`data-card-tight`, `markTightPanel`). The
+ * title keeps one line beside the close, level with it, and the column and
+ * Delete give way until the keyboard goes.
+ *
+ * Ahead of the sideways rules below, at the same specificity: where both
+ * apply, the header gives way entirely, as they say.
+ */
+html[data-keyboard="open"] [data-card-tight] [data-slot="sheet-header"] {
+  padding-top: 1.5rem;
+  padding-bottom: 0.5rem;
+}
+
+html[data-keyboard="open"] [data-card-tight] [data-slot="sheet-title"] {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
+  display: none;
 }
 
 /*

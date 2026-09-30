@@ -5,7 +5,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
   Tooltip,
@@ -34,7 +33,6 @@ import {
   setTerminalScrollback,
   setTerminalShell,
   setTerminalWebglEnabled,
-  setZoomLevel,
   TERMINAL_FONT_SIZES,
   TERMINAL_FONT_WEIGHTS,
   TERMINAL_SCROLLBACK_PRESETS,
@@ -56,6 +54,7 @@ import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
 import { NoticesSettings } from "./NoticesSettings";
 import { ReplayRingSetting } from "./ReplayRingSetting";
 import { UpdatesSettings } from "./UpdatesSettings";
+import { ZoomSetting } from "./ZoomSetting";
 
 const APPEARANCE: {
   id: ThemePref;
@@ -71,9 +70,6 @@ const LETTER_SPACINGS = [-4, -3, -2, -1, 0, 1, 2, 3, 4] as const;
 
 type ShellInfo = { name: string; path: string; integrated: boolean };
 const SHELL_AUTO = "auto";
-const ZOOM_MIN = 0.5;
-const ZOOM_MAX = 2.0;
-const ZOOM_STEP = 0.05;
 
 export function GeneralSection() {
   const { mode, setMode } = useTheme();
@@ -101,7 +97,6 @@ export function GeneralSection() {
   );
   const terminalFontSize = usePreferencesStore(terminalBaseFontSize);
   const terminalScrollback = usePreferencesStore((s) => s.terminalScrollback);
-  const zoomLevel = usePreferencesStore((s) => s.zoomLevel);
   const agentNotifications = usePreferencesStore((s) => s.agentNotifications);
 
   useEffect(() => {
@@ -172,28 +167,7 @@ export function GeneralSection() {
         </p>
       </div>
 
-      <div className="flex flex-col gap-2">
-        <Label>Zoom</Label>
-        <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[11.5px] text-muted-foreground">
-              UI zoom level
-            </span>
-            <span className="tabular-nums text-[11px] text-muted-foreground">
-              {Math.round(zoomLevel * 100)}%
-            </span>
-          </div>
-          <Slider
-            value={[zoomLevel]}
-            thumbAriaLabels={["UI zoom level"]}
-            thumbAriaValueTexts={[`${Math.round(zoomLevel * 100)}%`]}
-            min={ZOOM_MIN}
-            max={ZOOM_MAX}
-            step={ZOOM_STEP}
-            onValueChange={(v) => void setZoomLevel(v[0] ?? 1)}
-          />
-        </div>
-      </div>
+      <ZoomSetting phone={phone} />
 
       {phone && (
         <div className="flex flex-col gap-2">
@@ -397,11 +371,11 @@ export function GeneralSection() {
           </Select>
         </SettingRow>
         <SettingRow
-          title="Font size"
+          title="Terminal font size"
           description={
             phone
-              ? "Terminal text size on this phone. Your desktop keeps its own."
-              : "Terminal text size."
+              ? "Terminal text on this phone only. Zoom sizes everything else."
+              : "Terminal text only. Zoom sizes everything."
           }
         >
           <Select

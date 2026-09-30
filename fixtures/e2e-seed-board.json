@@ -108,6 +108,18 @@
       ]
     },
     {
+      "key": "e2e-shorttall-mobile-375x667",
+      "title": "Pick the name the next release build ships under",
+      "column": "waiting_on_human",
+      "body": "",
+      "questions": [
+        {
+          "key": "e2e-shorttall-mobile-375x667-q1",
+          "body": "Fjord or Lagom?"
+        }
+      ]
+    },
+    {
       "key": "e2e-long-mobile-375x667",
       "title": "Long question (phone)",
       "column": "waiting_on_human",

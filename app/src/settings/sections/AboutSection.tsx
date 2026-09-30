@@ -203,9 +203,10 @@ export function AboutSection({ loadTexts }: { loadTexts?: LoadTexts } = {}) {
           description="Version, credits and the open-source software Hylla uses."
         />
 
-        <div className="flex items-center gap-4 rounded-xl border border-border/60 bg-card/60 p-5">
+        {/* The words move below the logo once a word would not fit beside it. */}
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-border/60 bg-card/60 p-5">
           <img src="/logo.png" alt="" className="size-12" draggable={false} />
-          <div className="flex min-w-0 flex-col break-words">
+          <div className="flex min-w-0 flex-[1_1_8rem] flex-col break-words">
             <span className="text-[15px] font-semibold tracking-tight">
               {name}
             </span>
@@ -246,15 +247,22 @@ export function AboutSection({ loadTexts }: { loadTexts?: LoadTexts } = {}) {
             <button
               type="button"
               onClick={() => void openUrl(REPO_URL)}
-              className="inline-flex items-center gap-1.5 rounded-md underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/30"
+              // Breaks anywhere: the name has no space to wrap at, and the
+              // column is what is left of a zoomed phone's width.
+              className="inline-flex max-w-full items-center gap-1.5 rounded-md text-left [overflow-wrap:anywhere] underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/30"
             >
-              <HugeiconsIcon icon={GithubIcon} size={12} strokeWidth={1.75} />
+              <HugeiconsIcon
+                icon={GithubIcon}
+                size={12}
+                strokeWidth={1.75}
+                className="shrink-0"
+              />
               evanmschultz/hylla
             </button>
           </dd>
         </dl>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
             size="sm"

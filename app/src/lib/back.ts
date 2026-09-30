@@ -64,11 +64,7 @@ export const BELOW_EVERY_SCREEN = 0;
  * pass a fresh closure every render. `order` is the place in the stack; by
  * default, the place of a screen drawn now.
  */
-export function useBack(
-  run: () => void,
-  active = true,
-  order?: number,
-): void {
+export function useBack(run: () => void, active = true, order?: number): void {
   const [drawnAt] = useState(() => order ?? nextBackOrder());
   const latest = useRef(run);
   latest.current = run;

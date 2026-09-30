@@ -35,6 +35,7 @@ import {
 } from "./fastPath";
 import { SurfaceLayer } from "./SurfaceLayer";
 import type { Theme } from "./types";
+import { withoutTransitions } from "./withoutTransitions";
 
 export type { Theme };
 export type ThemeModePref = ThemePref;
@@ -322,20 +323,19 @@ export function ThemeProvider({
   const resolvedMode: "dark" | "light" =
     mode === "system" ? (systemDark ? "dark" : "light") : mode;
 
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.remove("light", "dark");
-    root.classList.add(resolvedMode);
-  }, [resolvedMode]);
-
   const effectiveThemeId = previewId ?? themeId;
   // No id is special here: the default carries its own palette, and the
   // stylesheet tokens are the Terax theme's, not the default's.
   useEffect(() => {
-    applyTheme(
-      resolveAuthorizedTheme(effectiveThemeId, customThemes),
-      resolvedMode,
-    );
+    withoutTransitions(() => {
+      const root = document.documentElement;
+      root.classList.remove("light", "dark");
+      root.classList.add(resolvedMode);
+      applyTheme(
+        resolveAuthorizedTheme(effectiveThemeId, customThemes),
+        resolvedMode,
+      );
+    });
   }, [effectiveThemeId, resolvedMode, customThemes]);
 
   const setMode = useCallback((next: ThemePref) => {
@@ -431,7 +431,7 @@ export function ThemeProvider({
         <div
           role="alert"
           // Below a phone's status bar, which draws over the page.
-          className="fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-xs text-destructive shadow-lg backdrop-blur"
+          className="fixed inset-x-3 top-[calc(var(--safe-top)+0.75rem)] z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-xs text-destructive shadow-lg backdrop-blur"
         >
           {themeAuthorityError}
         </div>

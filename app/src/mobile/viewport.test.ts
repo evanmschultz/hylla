@@ -560,6 +560,165 @@ describe("the line being typed and the keyboard", () => {
     expect(box.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
   });
 
+  /**
+   * The board's answer box: it grows a line per line typed and pushes its
+   * Send down under it. Revealing only the line being typed left Send behind
+   * the keyboard's bar on the iPhone, unpressable until the keyboard went.
+   */
+  /** An answer box at `fieldTop` growing a line per line, its Send below it. */
+  function answerForm(fieldTop: number) {
+    const p = pane(fieldTop, () => {
+      const form = document.createElement("form");
+      form.append(document.createElement("textarea"));
+      const send = document.createElement("button");
+      send.type = "submit";
+      form.append(send);
+      return form;
+    });
+    undo.push(p.remove);
+    const box = p.field.querySelector("textarea") as HTMLTextAreaElement;
+    const send = p.field.querySelector("button") as HTMLButtonElement;
+    const boxAt = () => {
+      const lines = Math.max(4, box.value.split("\n").length);
+      return new DOMRect(0, fieldTop - p.scroller.scrollTop, 390, lines * LINE);
+    };
+    box.getBoundingClientRect = boxAt;
+    send.getBoundingClientRect = () =>
+      new DOMRect(0, boxAt().bottom + 8, 120, 44);
+    return { ...p, box, send };
+  }
+
+  it("typing line after line keeps the answer's Send above the keyboard too", () => {
+    restore = layOutCaretLines();
+    const stop = keyboardUp();
+    const p = answerForm(200);
+    p.box.focus();
+    runFrames();
+
+    for (let i = 0; i < 12; i++) {
+      type(p.box, `line ${i}\n`);
+      runFrames();
+      expect(caretLineBottom(p.box), `line ${i}`).toBeLessThanOrEqual(520);
+      const send = p.send.getBoundingClientRect();
+      expect(send.bottom, `Send after line ${i}`).toBeLessThanOrEqual(520);
+      expect(send.top, `Send after line ${i}`).toBeGreaterThanOrEqual(0);
+    }
+    stop();
+  });
+
+  // A zoomed phone leaves too little above the keyboard for the whole box
+  // and its Send: the line being typed and Send come before the box's top.
+  it("opening the keyboard over too little room brings the typed line and Send, not the box's top", () => {
+    restore = layOutCaretLines();
+    const fake = install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    // Box 300..396 (four lines), Send 404..448.
+    const p = answerForm(300);
+    p.box.value = "one\ntwo\nthree\nfour";
+    p.box.setSelectionRange(p.box.value.length, p.box.value.length);
+    p.box.focus();
+
+    // 160px shows: 136 between the margins, less than the box and Send's 148.
+    fake.vv.height = 160;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    const send = p.send.getBoundingClientRect();
+    expect(send.bottom).toBeLessThanOrEqual(160);
+    expect(send.top).toBeGreaterThanOrEqual(0);
+    expect(caretLineBottom(p.box)).toBeLessThanOrEqual(160);
+    expect(caretLineBottom(p.box) - LINE).toBeGreaterThanOrEqual(0);
+  });
+
+  // The iPhone at 150%: the typed line and Send fit only edge to edge, with
+  // none of the usual space kept at the keyboard. Send still comes up.
+  it("brings the typed line and Send edge to edge when the kept space would not fit them", () => {
+    restore = layOutCaretLines();
+    const fake = install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    // An empty box at 300: its line 300..324, Send 404..448, 148 in all.
+    const p = answerForm(300);
+    p.box.focus();
+
+    // 160px shows: 136 between the margins, 160 edge to edge.
+    fake.vv.height = 160;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    const send = p.send.getBoundingClientRect();
+    expect(send.bottom).toBeLessThanOrEqual(160);
+    expect(caretLineBottom(p.box) - LINE).toBeGreaterThanOrEqual(0);
+  });
+
+  // Typing there keeps them edge to edge: keeping the usual space for the
+  // line alone would slide Send back under the keyboard on the first key.
+  it("typing keeps the typed line and Send edge to edge", () => {
+    restore = layOutCaretLines();
+    const fake = install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    // Line and Send 148 in all; 150 shows, 126 of it between the margins,
+    // so the line lands 2px from the top edge, inside the top margin.
+    const p = answerForm(300);
+    p.box.focus();
+    fake.vv.height = 150;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+    expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(150);
+
+    type(p.box, "F");
+    runFrames();
+
+    const send = p.send.getBoundingClientRect();
+    expect(send.bottom).toBeLessThanOrEqual(150);
+    expect(send.top).toBeGreaterThanOrEqual(0);
+    expect(caretLineBottom(p.box) - LINE).toBeGreaterThanOrEqual(0);
+  });
+
+  // Too little room for even the typed line and Send edge to edge: the
+  // typed line wins, never the box's top, which is lines away from it.
+  it("with room for neither the box nor Send, the typed line still shows", () => {
+    restore = layOutCaretLines();
+    const fake = install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    // Ten lines, 300..540, caret on the last; Send 548..592.
+    const p = answerForm(300);
+    p.box.value = Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\n");
+    p.box.setSelectionRange(p.box.value.length, p.box.value.length);
+    p.box.focus();
+
+    // 90px: the typed line and the one above it fit, not those and Send.
+    fake.vv.height = 90;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(caretLineBottom(p.box)).toBeLessThanOrEqual(90);
+    expect(caretLineBottom(p.box) - 2 * LINE).toBeGreaterThanOrEqual(0);
+
+    type(p.box, " more");
+    runFrames();
+    expect(caretLineBottom(p.box)).toBeLessThanOrEqual(90);
+    expect(caretLineBottom(p.box) - 2 * LINE).toBeGreaterThanOrEqual(0);
+  });
+
+  it("with the keyboard down, typing leaves a Send below the screen alone", () => {
+    restore = layOutCaretLines();
+    install(874);
+    undo.push(trackVisualViewport(document.createElement("div")));
+    // Box 780..876, Send 884..928: below the 874px screen, no keyboard up.
+    const p = answerForm(780);
+    p.box.focus();
+    runFrames();
+
+    type(p.box, "a line");
+    runFrames();
+
+    expect(p.scroller.scrollTop).toBe(0);
+  });
+
   it("stops following typing once released", () => {
     restore = layOutCaretLines();
     const stop = keyboardUp();

@@ -63,6 +63,9 @@ const NOT_TYPED = new Set([
 /** Space kept between a revealed field and the keyboard's edge. */
 const REVEAL_MARGIN = 12;
 
+/** A stretch of the screen, top to bottom, in viewport px. */
+type Span = { top: number; bottom: number };
+
 /** Lines kept in view above the one being typed, so it is read in context. */
 const CONTEXT_LINES = 1;
 
@@ -171,8 +174,19 @@ export function caretSpan(field: HTMLElement): { top: number; bottom: number } {
     const caret = textAreaCaret(field);
     if (caret.height > 0) {
       const top = box.top + caret.top;
+      // The first line has none above it; the padding above it is no line
+      // to keep in view, and counting it can crowd Send off the space.
+      const firstLine =
+        box.top +
+        field.clientTop +
+        (Number.parseFloat(getComputedStyle(field).paddingTop) || 0) -
+        field.scrollTop;
       return {
-        top: Math.max(box.top, top - caret.height * CONTEXT_LINES),
+        top: Math.max(
+          box.top,
+          Math.min(firstLine, top),
+          top - caret.height * CONTEXT_LINES,
+        ),
         bottom: Math.min(box.bottom, top + caret.height),
       };
     }
@@ -198,9 +212,13 @@ export function caretSpan(field: HTMLElement): { top: number; bottom: number } {
  * are moved: the shell is fixed, so the pinned layout viewport cannot carry
  * the field up the way WebKit's own focus scroll would.
  *
- * `whole` brings the field, and its Send where both fit; otherwise only the
- * line being typed is kept in view, so typing moves nothing while that line
- * shows. Either way the caret's line is never left under the keyboard.
+ * `whole` brings the field and its Send where both fit, else the line being
+ * typed and Send, else the field alone. Otherwise only the line being typed
+ * is kept in view, so typing moves nothing while that line and, with `send`,
+ * the form's Send below it show. A box that grows as it fills pushes its Send
+ * down a line at a time, and a Send under the keyboard cannot be pressed
+ * until the keyboard is put away. Either way the caret's line is never left
+ * under the keyboard.
  *
  * A text box whose text outgrew it scrolls inside itself, and its own scroll
  * can hide the caret's line where no pane holding it can reach: its text
@@ -212,26 +230,54 @@ export function revealField(
   field: HTMLElement,
   band: { top: number; bottom: number },
   whole = true,
+  send = whole,
 ): void {
   const box = field instanceof HTMLTextAreaElement ? field : null;
   if (box) keepCaretInBox(box, box.getBoundingClientRect());
   // A field in a form is typed to be sent: its Send comes up with it when
   // both fit, or the answer cannot be sent until the keyboard goes away.
-  const send = field
-    .closest("form")
-    ?.querySelector<HTMLElement>('[type="submit"]');
+  const submit = send
+    ? field.closest("form")?.querySelector<HTMLElement>('[type="submit"]')
+    : null;
   for (let pane = field.parentElement; pane; pane = pane.parentElement) {
     const { overflowY } = getComputedStyle(pane);
     if (overflowY !== "auto" && overflowY !== "scroll") continue;
     if (pane.scrollHeight <= pane.clientHeight) continue;
     const shown = pane.getBoundingClientRect();
-    const top = Math.max(shown.top, band.top) + REVEAL_MARGIN;
-    const bottom = Math.min(shown.bottom, band.bottom) - REVEAL_MARGIN;
-    const room = bottom - top;
+    const edge = {
+      top: Math.max(shown.top, band.top),
+      bottom: Math.min(shown.bottom, band.bottom),
+    };
+    const spaced = {
+      top: edge.top + REVEAL_MARGIN,
+      bottom: edge.bottom - REVEAL_MARGIN,
+    };
     const fieldBox = field.getBoundingClientRect();
-    const at = whole ? withSend(fieldBox, send, room) : fieldBox;
-    const target = whole && at.bottom - at.top <= room ? at : caretSpan(field);
-    scrollInto(pane, field, target, top, bottom);
+    const caret = caretSpan(field);
+    const sendBottom = submit?.getBoundingClientRect().bottom;
+    const toSend = (from: Span): Span =>
+      sendBottom === undefined
+        ? from
+        : { top: from.top, bottom: Math.max(from.bottom, sendBottom) };
+    // The most that fits, Send before the rest of the field: the answer can
+    // be sent, and the line being typed shows, whatever else is scrolled off.
+    // A zoomed phone leaves so little that the line and Send may fit only
+    // edge to edge, and that still beats leaving Send under the keyboard.
+    const tries: [Span, Span][] = whole
+      ? [
+          [toSend(fieldBox), spaced],
+          [toSend(caret), spaced],
+          [toSend(caret), edge],
+          [fieldBox, spaced],
+        ]
+      : [
+          [toSend(caret), spaced],
+          [toSend(caret), edge],
+        ];
+    const [target, within] = tries.find(
+      ([t, room]) => t.bottom - t.top <= room.bottom - room.top,
+    ) ?? [caret, spaced];
+    scrollInto(pane, field, target, within.top, within.bottom);
   }
   if (box) keepCaretInBox(box, shownOf(box, band));
 }
@@ -325,23 +371,6 @@ function scrollInto(
 }
 
 /**
- * The span from `field` down to its form's Send, where that fits in `room`;
- * otherwise the field alone, since typing is what the keyboard is up for.
- */
-function withSend(
-  field: DOMRect,
-  send: HTMLElement | null | undefined,
-  room: number,
-): { top: number; bottom: number } {
-  if (!send) return field;
-  const at = send.getBoundingClientRect();
-  if (at.bottom <= field.bottom) return field;
-  return at.bottom - field.top <= room
-    ? { top: field.top, bottom: at.bottom }
-    : field;
-}
-
-/**
  * Pins `root` to the visual viewport via CSS vars; returns the unsubscribe.
  * iOS fires resize and scroll together for one keyboard animation, so the
  * write is coalesced to one per frame and skipped when the box is unchanged:
@@ -349,9 +378,10 @@ function withSend(
  *
  * With the keyboard up, the focused field is brought above it, on the frame
  * after the shell has shrunk and again whenever focus moves to another field.
- * Each keystroke and caret move then keeps the line being typed above it: a
- * box that grows as it fills, or a caret moved down a long answer, would
- * otherwise carry the text under the keyboard where no one can read it.
+ * Each keystroke and caret move then keeps the line being typed above it, and
+ * the form's Send with it where both fit: a box that grows as it fills, or a
+ * caret moved down a long answer, would otherwise carry the text, or the one
+ * button that sends it, under the keyboard.
  *
  * The caret's line is kept in view with the keyboard down too, and after the
  * phone turns: a turn re-wraps a text box's text without moving its own
@@ -368,7 +398,8 @@ export function trackVisualViewport(root: HTMLElement): () => void {
   const reveal = () => {
     revealFrame = 0;
     // With no keyboard to clear, only the line being typed is kept in view.
-    const all = whole && root.dataset.keyboard === "open";
+    const up = root.dataset.keyboard === "open";
+    const all = whole && up;
     whole = false;
     const field = document.activeElement;
     if (!isTypingField(field)) return;
@@ -376,6 +407,7 @@ export function trackVisualViewport(root: HTMLElement): () => void {
       field,
       { top: vv.offsetTop, bottom: vv.offsetTop + vv.height },
       all,
+      up,
     );
   };
   // A frame later, so the shell's new height, or the box's new text, has
