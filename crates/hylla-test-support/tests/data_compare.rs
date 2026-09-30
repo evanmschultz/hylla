@@ -1010,7 +1010,10 @@ async fn a_dropped_or_gained_tables_rows_are_counted_in_the_totals() {
             .find(|t| t.table == table)
             .map(|t| (t.old_rows, t.new_rows))
     };
-    assert_eq!(tally(1, "lsp_servers"), Some((11, 0)), "{comparison}");
+    // Read from the fixture, not written down: the shipped server seed changes.
+    let servers = table_rows(&old.path().join("settings.db")).await["lsp_servers"];
+    assert!(servers > 0, "control: the fixture ships language servers");
+    assert_eq!(tally(1, "lsp_servers"), Some((servers, 0)), "{comparison}");
     assert_eq!(tally(3, "extra"), Some((0, 2)), "{comparison}");
 }
 

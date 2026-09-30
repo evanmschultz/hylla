@@ -25,7 +25,7 @@
           "version_start": 1000000,
           "version_end": 2000000,
           "bytes": 6144,
-          "sha256": "cc94f920240b6f899178f5acde9e292979b28250516342d86785f53da7030eac"
+          "sha256": "6e40f52ef2072c3437f51f0f221affd87711f9c27cf7f179ba5f7b08b6564517"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
@@ -33,7 +33,7 @@
           "version_start": 2000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "597a32aa06170d43f01b448df5532f470ab9a6bd25b58bbd8b1ebc93754dbbcc"
+          "sha256": "030a2f66112863edb19349d100b60619d8c75ab291b17cfb1c916e2467f59980"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
@@ -49,7 +49,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "39d002cfb7a65efb975393aac90c6973cc310dab0916e21c1d577852cb16cae2"
+          "sha256": "7d756e84905169410ce8f1b2b3dff5b79ead0908f0e3574b6226fba1b95776c6"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -57,7 +57,7 @@
           "version_start": 1000000,
           "version_end": 2000000,
           "bytes": 6144,
-          "sha256": "0ced99a7dced664d9166a2f6ebfe1e8e9a6aae9af9b8deae58d8566f000f8f9d"
+          "sha256": "26a431fda63df6db3195652407f66207da501a6b2fa0821ca30f3da39f46e1af"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -73,7 +73,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "03132471735165ccbedf8b66d572accfe96590f20c58124b235a77b8882516ac"
+          "sha256": "504bb992e7b6cc5725797718fb073160e054d90d14b3f7c2241bc5d810cb1084"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
@@ -81,7 +81,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "cfe9c95717de1208ef59fb9db2d49cdaa094152ba341e09e1d6ce4f4e6127e7c"
+          "sha256": "7cb24af78433b2164bc8d70bf568146fb229eac00a1a5161e398ab899245acb0"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
@@ -89,7 +89,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "c90f95a4c0a5e1a4de4af952b9897af779ef927ace173c4efea1c54ca29e43ab"
+          "sha256": "2bda8b66643232203ec102b2f46ab435b54a816b63266ee8aa99c220fa3bd0b4"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
@@ -97,7 +97,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "feb93d562bffcf0c0a1d4125fdd4cc85d41e8cfecd84be951b9e7f376d4fc3d7"
+          "sha256": "4650e7aa146ce0db895d6b50499d2740d095adc1978ea2faac3609e50cc1bf95"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
@@ -105,7 +105,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "2a4891f8b137ff00dcd118f8d22c700cb43c696993034ebedcbbac12d7acf53c"
+          "sha256": "515553ee7754304b743e55d03c81879cba7a9f298abb734559721beebe5640e4"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
@@ -113,7 +113,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "cd1262795525cfaae8d52efb08bbd593f208130e8afe4502fff72a0cde2465a3"
+          "sha256": "9aa049eb57c9bca0d7c09dfa4dc85baf957caab5eb2d4b95ad7d2b5aea72793d"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
@@ -121,7 +121,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "fcc6cc57e3c0c8257b9800bf6a5987f11e8b632f4e80ffe43034ddaf7ae084c4"
+          "sha256": "e933b6fefd87a9d3a985d1c17d3f0d354658d3f6c8966d2f1157a51692c45500"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
@@ -137,7 +137,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "aa7e025c4a0496d2442327cbd16f9462a563e9d7ee83e8e83bf85189ea4d7c63"
+          "sha256": "f793b51a61f53e0d2e163e413079689c4657e80c17142af13d672f78d9ca1b90"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
@@ -145,7 +145,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "c5ce1a744e8feba9ded259c3ed15a72759fb401e5f31de8b927ba8dc349d8c82"
+          "sha256": "c224c0d387ecc5a2f5a47ccac0faf3d50da3809be2edb88c27f2867e4439df39"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
@@ -153,7 +153,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "dedd41c6c9be35ff6970b57e6285fe966a249d456b896e40adb2c14ed65a4b99"
+          "sha256": "0061ff603f71b680cdcba2483c9818df70f443506f5a0e459b367990525da210"
         }
       ],
       "exact": [
@@ -163,7 +163,7 @@
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.5799334049224854",
+              "score": "0.5799841284751892",
               "facet": "Content",
               "approximate": false
             },
@@ -175,13 +175,13 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.46581947803497314",
+              "score": "0.46583622694015503",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.4457489252090454",
+              "score": "0.4457547068595886",
               "facet": "Content",
               "approximate": false
             },
@@ -193,19 +193,19 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.418351948261261",
+              "score": "0.418362021446228",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.4086216688156128",
+              "score": "0.40862756967544556",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.39388906955718994",
+              "score": "0.3938572406768799",
               "facet": "Content",
               "approximate": false
             },
@@ -217,37 +217,37 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.28395867347717285",
+              "score": "0.28386741876602173",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.2600628137588501",
+              "score": "0.2600383758544922",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.22735631465911865",
+              "score": "0.22740554809570313",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.20576584339141846",
+              "score": "0.2057427167892456",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.19427859783172607",
+              "score": "0.19424015283584595",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.12616807222366333",
+              "score": "0.1261947751045227",
               "facet": "Content",
               "approximate": false
             }
@@ -256,7 +256,7 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.42006656527519226"
+              "distance": "0.4200158715248108"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
@@ -266,12 +266,12 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.5341805219650269"
+              "distance": "0.534163773059845"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.5542510747909546"
+              "distance": "0.5542452931404114"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -281,17 +281,17 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.581648051738739"
+              "distance": "0.581637978553772"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.5913783311843872"
+              "distance": "0.5913724303245544"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.6061109304428101"
+              "distance": "0.6061427593231201"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
@@ -301,32 +301,32 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.7160413265228271"
+              "distance": "0.7161325812339783"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.7399371862411499"
+              "distance": "0.7399616241455078"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.7726436853408813"
+              "distance": "0.7725944519042969"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.7942341566085815"
+              "distance": "0.7942572832107544"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.8057214021682739"
+              "distance": "0.805759847164154"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.8738319277763367"
+              "distance": "0.8738052248954773"
             }
           ]
         },
@@ -336,19 +336,19 @@
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.44616538286209106",
+              "score": "0.44611310958862305",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.33484727144241333",
+              "score": "0.33491188287734985",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.2776030898094177",
+              "score": "0.27772074937820435",
               "facet": "Content",
               "approximate": false
             },
@@ -360,7 +360,7 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.24873065948486328",
+              "score": "0.24877870082855225",
               "facet": "Content",
               "approximate": false
             },
@@ -372,25 +372,25 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.2150629162788391",
+              "score": "0.21505039930343628",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.21068936586380005",
+              "score": "0.21071380376815796",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.19656318426132202",
+              "score": "0.19656723737716675",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.19441711902618408",
+              "score": "0.1943691372871399",
               "facet": "Content",
               "approximate": false
             },
@@ -402,25 +402,25 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.17470598220825195",
+              "score": "0.1747179627418518",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.16847699880599976",
+              "score": "0.1684921383857727",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.13467693328857422",
+              "score": "0.1347222924232483",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.11651134490966797",
+              "score": "0.11656546592712402",
               "facet": "Content",
               "approximate": false
             }
@@ -429,17 +429,17 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.5538346171379089"
+              "distance": "0.553886890411377"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.6651527285575867"
+              "distance": "0.6650881171226501"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.7223969101905823"
+              "distance": "0.7222792506217957"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
@@ -449,7 +449,7 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.7512693405151367"
+              "distance": "0.7512212991714478"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
@@ -459,22 +459,22 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.7849370837211609"
+              "distance": "0.7849496006965637"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.7893106341362"
+              "distance": "0.789286196231842"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.803436815738678"
+              "distance": "0.8034327626228333"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.8055828809738159"
+              "distance": "0.8056308627128601"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -484,22 +484,22 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.825294017791748"
+              "distance": "0.8252820372581482"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.8315230011940002"
+              "distance": "0.8315078616142273"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.8653230667114258"
+              "distance": "0.8652777075767517"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.883488655090332"
+              "distance": "0.883434534072876"
             }
           ]
         },
@@ -509,13 +509,13 @@
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.4821605682373047",
+              "score": "0.4821968674659729",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.4467032551765442",
+              "score": "0.44667327404022217",
               "facet": "Content",
               "approximate": false
             },
@@ -527,13 +527,13 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.36014944314956665",
+              "score": "0.36003679037094116",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.3208214044570923",
+              "score": "0.3207685947418213",
               "facet": "Content",
               "approximate": false
             },
@@ -545,37 +545,37 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.27964138984680176",
+              "score": "0.2796534299850464",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.2757369875907898",
+              "score": "0.2758009433746338",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.21000999212265015",
+              "score": "0.21002984046936035",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.20711636543273926",
+              "score": "0.20705854892730713",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.20657163858413696",
+              "score": "0.2066085934638977",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.20618146657943726",
+              "score": "0.20616328716278076",
               "facet": "Content",
               "approximate": false
             },
@@ -587,13 +587,13 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.15086674690246582",
+              "score": "0.15091633796691895",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.12659788131713867",
+              "score": "0.12665778398513794",
               "facet": "Content",
               "approximate": false
             }
@@ -602,12 +602,12 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.5178394317626953"
+              "distance": "0.5178031325340271"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.5532967448234558"
+              "distance": "0.5533267259597778"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
@@ -617,12 +617,12 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.6398505568504333"
+              "distance": "0.6399632096290588"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.6791785955429077"
+              "distance": "0.6792314052581787"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
@@ -632,32 +632,32 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.7203586101531982"
+              "distance": "0.7203465700149536"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.7242630124092102"
+              "distance": "0.7241990566253662"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.7899900078773499"
+              "distance": "0.7899701595306396"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.7928836345672607"
+              "distance": "0.7929414510726929"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.793428361415863"
+              "distance": "0.7933914065361023"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.7938185334205627"
+              "distance": "0.7938367128372192"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -667,106 +667,106 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.8491332530975342"
+              "distance": "0.849083662033081"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.8734021186828613"
+              "distance": "0.8733422160148621"
             }
           ]
         },
         {
           "text": "how are returned items handled",
-          "vector_f32_le_hex": "0060233d0000863d00206f3c00c0b9bb00c0bfbb0000e83b00a032bc00a0a43c0040653c0000f73c0060e53c00200bbd0020edbc00e098bc00e0273b0040093d00c0463c0020a3bc008074bd0080393d0040a83b0060773d00e09b3c00a056bc002041bd00c0da3b00a02dbc002080bc0080763d00a0a8bb0060273d006018bd0080683c00e0afbb00e0173d00a0643d00c0763c0060933c0080323d00e087bc0020b5bc00c01d3c006028bb0040b2bc0020f63a0080c13d00c0a13c00a081bc0080043d0020823c00e06e3d00e0333d0060593c00a0bdbc00e098bb00a0d13c00201abc00e0dc3c004096bb0040d9ba00c0efbb00a0dbbc00c09e3c002065bc00e036bd0020873c00e047bd00a0863d0040a6bc008032bb00e0f5ba0000c4ba0040573b00e024bd00c0cebb0060ee3c00a0733d000007bc0080a63c0080763c004031bd00e031bd00603eb9004037b80040ecbc0060bfb9000041bd00c050bc0000cbbc00c09fbc000060bd00606d3d00001d3b0080633d00e0e43c00403bbc00000a3c0020b4bc00e057bd00c0553d0040443d0060debc002024bc00601bbc0040f63c00c029bd00607abd0080eb3b00604abc006045bd00000dbd000094bd0080043c0020c13c0080d0bb0060253d006000bd0080ab3b0000133c0060a93c00a0c2bc0040083d00e0d7bb00e0febc006018bd0080523b0040873c008087bd00600fbb0040e5bc00e0963d0000bebc00203b3d00a0c8bc00808fbd0060693d0000a83c0080b0bc00600fbd00c0f5bb0040063b008068bd0080c2bc00c00bbc00a07a3b00005dbc00a0a13c00006b3c00e01a3d00c0493c006015bd00e0af3c00a084bc0040ab3b00a030bd00c0b0bb00006f3d0020afba00e04a3c00c062bc006080bd0060853c0020fcbc00403a3b00e050bb0020fcbc0040903c0080ce3c00c0e7bc00c09ebc00c09abd00e0bd3c0040a1bc0000acbc002055bd00800dbb00601c3d00c004bd00e06b3c0060b3bc008029bc008068bd002081bc00608bbd00a053bc00e0113b0060dabc00e006ba00208ebd00600abd0060983a0080293d00601dbb00c0da3b000057bd00a04bbc00a008bc0060de3c00208b3b00c0d0b80060fbbc0060483b00206e3c0040583d008023bb0000c4bc00a05d3b00c0573d0040c43c00c038bc00201a3d00e0b8bc00c061bd00e04a3d0060f1bb0020e4bc00e01a3c00800b3d00607dbc00a0853c00e07bbc00c0163d00c00d3d0020833c0040ae3b00e0fa3c00e0d53c0080c7bc0080153800a0dbbd00e090bd0080803d00200cbb00e04cbc00a0eabb0020993d000072bb002024bd00203a3a00c064bc0040173a00602fbc0080213c0020f4bb0020b6ba00008fbc00007c3c00e0bdbc00a0363d0080debb00000bbc00a004bb0020bd3c000015bd00a050bc0060163c00201ebb0020943c0060973c008046bc00e0853c00e02dbd0020923c0040e23c000041bd0000cdbc0000583d002065bd0020223d0020633d004003bd0020b73c0080733d00c0bcbb0080ccbc00805cbc0080b63a0020003d00806a3d000047bc0040c8bc004004bc004041bc002008bd00c0353900e0e73c00e041bd0080543d00e0493d00c0443d00005dbb00000bbd00c0ecbb00e029bc0000b73c00e0f43c0020ecbc00e073bc0060d23b0060303c00c0753c0080673d00c032bc00005d3b0080dcbc004012bd00e00d3d0020983b00e0e8ba00803d3d0060a1bb00e0f7bc006054bd004055bd002065bb006015bd0060f63900c0bdbc00408a3d002049bd0040cd3c00e0dbbc00802b3d0040c63c0060183c00a0a0bb00a0f2bc00a02cbd0020b8bc0020323d00a006bd0080c8bc0040dcbb00a051bb00e0283d00a0693c0020b33c0080c3bc00e0c4bc004026bd00204e3c008011bd0040bd3c00a00c3c00604abb0000443c00808b3c00807e3d0040e9bc00a03a3c00802d3b002085bc00a0423c00a0e33c0020a93b0080d43c0020e23b00a02fbd00c0c9bc0060183c00c0eebc0000b73b00401c3d00e0b93b0040acbb0080073c000070bc00008abc00e0063d0080bebb00e08d3c0060553c00c08cbc00e00d3c002032bd00e0033a00a0253d00a0df3c00a0023d0020d73b00c0323d00600fbd00a028bd0080a43c0020873d0020823d00a0cdbc00e05b3c00c0073c002090bc0020febc00603dbd0040d03b0040073c00a0d43c00000dbd0080813b00000e3d0060cc3c000001bd0020c63b006098bc00e0473d0020b2bc00a014bc0020d13b0080d9bc00e05e3a0040843c002014bd0080b73b00e0b53c0020843d0000d2bb0080d0bc00006bbc00a0ec3c00e08c3c00208fbc0040bbbc00a0d7bb00c095bb0060e9bc00a0843c008049bd000060bd00a0ebbc00205c3c00400dbb00e074bd00e00fbd0040953c006026bd002072bc0000103b00a053bc0040dbbb00c049bb00c0fd3900c068bd0000433d0000f8ba0080fabb00c0e8bc00a0d1bb000068bc0000ccbc0000003d00a0743c00c001bd0040a2bc0080dabb0060babc0060043c00600fbd00601cbb00c05ebd00c06dbc00c0003a0080eabc00a0ed3c00a07abc0060803d00a0bc3c00e0043c00803f3c00e025bb0000343c00c08c3b00200cbd00e05d3c0080cbbb00206e3c00e0ebba00005c3b0040e2bb00406c3c0020163d00e00abc0020a7bc0080c7bc00808f3c00a040bd00a047bd00a0bf3c0020b73d00c0f0bb00206abb004081bd0020303c00a0f0bb00a0693d008040bc00e0b6bc004049bc008081bd0060013d00c021bd00004c3d00a0a0bc0080b2bc006065bc00a04b3d0000cb3a00608e3b00000e3d008078bd00e066bb00e0773d0060873c00a0453c0080103d00c0d9bc0080a9bc0080b1bc00e07e3a000029bd00007eba0040eabc00003ebb00c0623a00a0823c00e09ebc00a011bd00200c3d00a06bbc008069bc00c0cebc0060ebbc00001cbc006087bc00e019bc00c094bc0080173d00c00a3c000004bd0020613c00a02d3d00a0cc3c00a011bc0040703c0000bf3c008085bc00a009bd00a0093c000083bc0060f13c0060af3c00e0bc3c00a0983c00e0d63b00807bbc00406fbc008005bd0080ff3b00400cb900a0dab900803cbd0000a83c004055bc00604ebd0080123d0080273d00a0593c008077ba00a07c3c0000633a00208bbc00e07fbc0020e63c000005bd0060213d00e019bc00e0e3bc00404f3c00c0913c00c0ff3b00c03abd00e00a3a00a0803c0040b2bc0080c3bc00a0533c0040423c00e000bd0080433d00a0a9bc0040a8bc0040b23b00e038bb0080133b00c085bc0060483b002028bc0020ea3c00203c3d00e05fbc0060683c00c0503c00e0d33c002078bc00e06e3d0060c53c00c0bfbc0000723c00e0d13c0000883b0000cf3b00a0afbc0000c43c00e0c13c0020073c00e02e3d0060c53b00e0183900a0c5bc00c0753c0020e63c0080f7bc0060703c00e004bd0080f53b00601e3d00a0b33c0080f93a00009c3c0020b63b0060e1bc00a0bd3c0000ff3c008015bc00a02abb0020a83c00000f3d004064bc00a01f3d00c0a53b0000aa3c00a03d3c00c0ab3c0080b03c00c0da3b0060953c0020c3bc00c0ec3b00a0893c0040623c0060db3a0060f9bb00e0b03c002046bc008084bd00e007bb006008bd00e0c93c00c0cfbb0080cebc00e0a23c00c0f9bb00209d3b0020f43900602bbd00000cbd004078bc004098bc0040783c00a05bbc00c001bc0060773d00c02abd00c098bd00e0af3c00a0243d008031bd00c0a1bb00206ebc0020d13b00c0e93b00e074bc0000c73c008090ba00c090bc002027bd00402fbc00c02fbd000015bd00809bbb0000babc0000b7bc00e04c3d0080493b0080753c0080903c00208ebc00e0333c0040c2bc00a0ff3c00a00ebd0060933c008003bd0040b93b00a0e5bc0080c13c000060bd00a0b5bb0000ee3c00a0d23b0000453c0080ea3c008024bc0020353c002010bc000017bd0020b0bb00a005bd008014bc0080d23b000039bd00001e3c00e003bc0000ab3c0040063d00a0d0bc0000e83b004022bc0060273c00a019bd0040b7bc0000aabc0080023d00c0b5bc00c0b2bc00e0b5bc004032bc0020a4bc00c0373c0020c3bc00c0bfbc006021bd0080fb3b008089bc004093bc00c0863a00a0fc3c0000cbbc00c0a03a00c07d3c0020163c00c0f1bc008086bc0080bbbb00408e3c0000c4bc006049bb00a0823c004080bd0060e33b008033bc00c0263c0060293c0060913c006084bb00a09dbc0040633c00c00a3d00001b3c00e00fbd000002bc00008fbb00a0553b00a02f3c0080b9bc00e08fbb00805fbc0040f03c00e0313b0060b73b00e01fbd0080eebc000012bd002060bb00401c3c00e0bcbc00c06e3c00000ab900807bbb0000d3bc00e04c3c00e05abb0080beb90000863c004004bd00a0593c008048bd00a08ebc0080843b00a04ebc00408ebd00c0733b0040493d00c066bd0080d73c00a0643b000087bb0080943a0060bcbb008029bd0060663b000028bc00a0cbbc00a03ebd00c0a13c0020293c0040493d0000833b00e025bd00a048bd00c091bc0060ef3b00a0c1bc00e0183c00a0d93c0020e2bb0000363b00e0cebb00e0223c006024bd0020953c00a08ebc00606fbc0060a4bb0060a93a00e0f4bc00e0673b00c090bb000031bc00007f3c0040933c00a0483a0000a1bb000042bb006021bd00c0093c00205ebc00601bbb00c0933c000040bc00006ebc00c0dbbc006098bc00a0afbc0080d23c00a00e3d00809b3c0020d6ba0020a1bc00c06bbc0060fcbb002090bc0080b1bc0040143b00e0313c00e0eb3b00401bbd00a0ef3c00600d3c0020c83c0000603d00c0293b00405e3c0000933c00a0773c00a099bb00203bbc0020bbbc00007c3c0040973c0060deb80020063d0000af3b0020a63c0080d3b9008086bb000093bb0000743c00e024bc00803a3b0060053d00809cbc00a06ebc00409ebb00e0373c0020983c00e04ebc00a051bd0040b0bb0040b1bc00e0a03c00c03f3d00e0c0bb00a0b6bc00c0b43c00a0ecbc0000703c0040a13a0040143d00805f3c0000f3bc0060393a0040873c00001cbd0000a83c0020243d00a0cb3b0080683c0040d73c00a00bbc0080c13900608dbc00a0483d0040553c00a0703c00e0683c0020443c00e066ba00a0453c00a05d3b00c09a3c00a0e73c002028bc00a096bb00c00f3d00c0e63a0020d03c0000ae3c00c0f1bc0020e1bb0040483c000088bc002002bd00e0643c0060cf3b00e0553b00005d3b0060fab900c04ebd006088bc00c0cfbc00e0d5bc00004a3c00a069bc00e064bc00005d3d00207ebc0000883c002079bb00e0473c00e05ebc0040383d006090bc00a0c1bc0080ff3c00a0c23c00a0d13c00c0cf3c00a0633c0080973c00a01abd0060f0bc00e0963c00209a3c00a03dbb004051bb0040213d00400dbc00c0723c00c0943c002028ba00c0773c00e03b3b0040133c0020ca3c0040803b006000bd00e0d33b00c0883c0040f93c0000903c0060a43c0060983b00802d3d00e0993b002061ba008062bc00803aba0020c9bc00c01dbc00a018bd0080943b00a083bc004001bb00c0ab3c00402fbc0020aebb0020ca3c00e0e73c0040413b00403d3c006096bb004030bd0040213c00c0e03c0000493b002068bd00e07c3b00c04cbd00007e3c00c0513c00e01d3a00c058bc0000fd3c00a0cbbb008087bb0020d7bc00405f3c00000bbc0080f83c0060d83b0020193d008029bb00a0bd3b0080933c00a0debc00c08a3b0080c03b0040823c00a061bc00a096bb0040d6bc00a0003b00601bbd006098bb00204fbd0000d33b002061bc0080ccbc00c0e83c0020153c0020e33b00009d3b0060883b00a0fdbc0020cfbc004054ba00208bb90040e4bb00e09f3c00a0a03b00006bbd0000e63c0020633c0020aabc0000453c000095bc0040f4bb00401abd00c024bc00a02cbc00e089bc0000bbbc0000823c0060d33b00203c3d0020aabb0080eebc0080b73b00e0c1bc0040daba00c0ff3c008067bc0060c1bc0020363d00009fbc002056bc00a01c3c00e0ae3b004098bc0000033d0000cbbc0080333b00e0d1bc008067380000893c0000d83c00808ebc00a08b3c00603dbb002054bc00a0d63c00e0a03c00e013bd00e0ec3b00c064bb006031bc00a0b13a0040353c002055bb00e0113d008009b900c007bd0000ac3b0040f13a0000b0bc00803e3c0040113b0040adbc0040883c00607c3a00608dbc0000683c006086bd0080513c0080efbc002005bc004001bd00a0b0bc0060b73b0080953c0060793d00602dbc00c0dfbb0040fb3b00e0523c00800cbd00a02abc00e038bc00e0d3bb00a08c3c0000c6bb00601c3c0020653a00e0bf3c00a00a3c000028390080323b00e0113c0020bbbc0020f63d0000efbc00804dbc0080cbbc006087bc006075ba00800dbc008019ba00c04d3c00c011bc000066ba00a0fb3c00c000bc0000fbbc00401d3c00e0a23c0020933a00c0123d0060a2bb0040abbb00c0103c00c0443c0040103b00e02abc00804ebc008093bc00e0acbb0060c2bc0080e2bc00a0053d0040553b00a02cbc00e08abd00e08cbc002007bd0020dabc0000233c00a07c3b0060c73c00c0d9bb00800fbc0000a03c0080bebb00808c3c0080a33c0040af3c0000babc002002bc00200c3d0020dabc0040de3b0040ef3b00609dbc0000eeba0000853b00e0aeb900200d3c00c0613c0060253c0040fe3a00c0f73b0020e5bc00e0a4bc000018bd0000d43c0040d83c008026bd006012bd0020163d000037bd0080d53a0000f83c00c0d7bc0040cebc006047bc0040d23c00c0bdbc00c0e23b00a00ebb0060a53c0020033d00205f3c00a09e3c00a0193c00607e3b0020b3bc00e0063c0080dc3b0040213d0080aaba00c0843c00a0313c004001bd004062bd000072bb00c06f3c0040e4bb00e008bd00401c3c00208cbb006098bb00408eba0040c4bc0000033c00c0da3b002062bc00807fba00a0173c0040d2bc00a0c8bb0000363b00e0303c0000f73b0020ef3c00e034bd006007bd0020673c0060bebb00a05e3b00a0bf3c008099bc00a09bbc00e02cbb00a011bc00e0063c0000de3c00e0033c00e0a03c0020d23b00a0e33b00003bbc0060febb0040343b00a0cd3a00a040ba00c0c2bc0000e7bc00009abc00a045bb00a020bd0060503c00c09abc004092bc00206f3c00605abc0000513d0060cdbc00e010bc00407ebc0080a13c0060ba3b000090bb00c09fbc0040b93c0060fa3c0060f33a00a0593c000030bd0020853b0020403c002041bc008090bc00e058bd00005a3c0080aabc00c04dbb00e0373b00809c3c00a0ffbc00e010bc004014bd00007dbb004055ba0020383d0020a1bb0040c53c000030bc00a0263d00c049bd00c0d8bb004033bc002056bb0040ec3b00a037bb00609cbc00003e3b0000153c008021bc00e049bc0060303c00609d3a002015bc0000533d00003abc006066bc0060a93c0020ae3c0060cbbc008078bc00006dbb008023bb00a009bc0060d3bc0080fb3b00a0103c00e0f3bb004024bc00a06e3b0020a33c00e0cb3c006050bb00c0903c00c0fdbb00401a3d0000063d00207d3b0080433c00a0103d00e0083c00c05c3c00c064bd00405c3c0000d3bb0080d43b000000bc0060a93a00006cbb00800c3c00e0083c0080b73c0020b63c006039bd002061bc000088360040a93b00604abb00201ebd0000a4bb00a0bf3c00003a3d00e0fd3b0000a1bc00c092bc0020973c00c0dabc00a0113c00407d3c00808dbc00a013bd00e02cbc00802bbb008096ba00e0d83b00c0d6bc0080cd3c00c05fbc0000813b00a0bfbb00205d3c00a002bd0060ad3c00a0cdbc0000ccbc0060e0bb00c03fbc0040a63c000036ba00a0d9bb00a0f73c00608f3b00601f3a0020913c008051bb00a09e3c0040873b002066bc00a07abc0040e13c00c0e03c0080a43c00c0b5bc0040bd3c00a063bc0020f63b0000233c002081bb0060443c006031bd00003b3d0040063d00a0fdbc0020453c0020d5bb0040563c0040ab3c0000ed3b00a090bc000071bd0000e9bc0080f5bb00a0d53c00e0bfbc00a0f43c008038bd0040d6bc00a0b03800e02bbd006037bc0080b93b0020c6bb00c060bc00006dbc00204b3c008087bb00e090bc00a02dbc00c021bc002061bc00c0b23c00a0eaba00e0ce3b0020053d0000103b00e0c6bc00e0c2bc00e0983b0080523b000003ba00801bbd004048bc0060fcbc006088bc00603ebc0060083c00e0303c002090bc00c0ac3b00e0ecbc00a097bb00a0a9bc0020103d0020853b00a0e53b00c0963c0000d73c00e01b3d0020c53c0080b23c00c0a4bc00a07abc0040283c0060113b0000f2bc00c0d0bc0000833c00200d3b0040c2390000233b00c0523b00006abb00c05bbd0020bb3b00c0b63c00a05cbc0080c1bc00209e3a0020e43b0040dc3c006084bc000003bc00e083bb00a0333c0020c9bb00a0993c00a0fbbc0060b5bb00e041bb00c0e93a00c013bc00a093bc0040853c006095bc00209abc00008dbd0060653c00605b3c008087bb00a0743c002095bc",
+          "vector_f32_le_hex": "0040233d0000863d00206f3c0080b9bb0040c0bb00c0e73b008032bc00e0a43c0040653c0040f73c0060e53c00200bbd0040edbc00a098bc00a0283b0040093d0000473c0020a3bc008074bd0060393d0080a93b0080773d00c09b3c00a056bc004041bd00a0db3b00402dbc00e07fbc0060763d0000a9bb0080273d006018bd0000683c00a0afbb00e0173d00c0643d00e0763c0040933c0080323d00e087bc0040b5bc00a01d3c006028bb0060b2bc00e0f73a0080c13d00a0a13c008081bc0060043d0000823c00006f3d00e0333d00c0593c00e0bdbc006098bb0080d13c00001abc00e0dc3c008096bb00e0dcba0080f1bb0040dbbc00c09e3c00e065bc00e036bd0040873c00c047bd00a0863d0060a6bc004032bb0040f9ba00a0c6ba00a0573b000025bd0060cfbb0060ee3c00a0733d000007bc0060a63c0020773c004031bd00e031bd00601ab9008008b80040ecbc0060a3b9000041bd002050bc0060cbbc00a09fbc00e05fbd00406d3d00601c3b0080633d00a0e43c00a03bbc00c0093c0020b4bc00e057bd00a0553d0020443d0060debc006024bc00001bbc0060f63c00e029bd00407abd00a0ec3b00404abc006045bd00000dbd000094bd0080043c0000c13c00e0cfbb0060253d004000bd00c0ac3b00c0123c00a0a93c0080c2bc0040083d0000d8bb00e0febc00a018bd0080543b0020873c008087bd00200fbb0080e5bc0000973d0020bebc00203b3d00a0c8bc00a08fbd0080693d0020a83c00a0b0bc00600fbd0080f5bb00e0053b00a068bd0080c2bc00c00bbc00e07a3b00a05cbc00c0a13c00406b3c00001b3d00c0493c004015bd00c0af3c00c084bc0060ab3b00a030bd0060b1bb00006f3d0000b2ba00004b3c000063bc004080bd0040853c0040fcbc0060393b00a050bb00a0fbbc0020903c0080ce3c00c0e7bc00609ebc00c09abd0000be3c0000a1bc0040acbc002055bd00000cbb00401c3d00c004bd00a06c3c0080b3bc00a029bc008068bd00c080bc00808bbd00c053bc00c0113b0060dabc004000ba00208ebd00600abd00e09a3a00a0293d00401dbb0040db3b000057bd00604bbc006008bc0060de3c00e08a3b0080eeb80060fbbc00004b3b00c06d3c0060583d000024bb0000c4bc00605f3b00c0573d0060c43c00a038bc00001a3d0000b9bc00e061bd00e04a3d0000f2bb00e0e3bc00e01a3c00c00b3d00c07dbc00a0853c00407cbc00c0163d00e00d3d0020833c00c0ae3b00e0fa3c0000d63c00a0c7bc0040623800a0dbbd00e090bd0080803d002009bb00204cbc0020ecbb0020993d004072bb002024bd0040343a004065bc0000183a00c02fbc0060213c00a0f4bb0060b5ba00e08ebc00007c3c0000bebc00a0363d0000debb00200bbc008004bb0040bd3c000015bd002051bc0060163c00601dbb0000943c0060973c004046bc00e0853c00a02dbd0020923c0080e23c000041bd00e0ccbc0000583d004065bd0000223d0020633d004003bd0040b73c00a0733d0040bdbb00a0ccbc00a05cbc00a0b53a0020003d00806a3d006047bc0020c8bc006004bc000042bc002008bd00c04e390000e83c00c041bd0080543d00e0493d00a0443d00605fbb00e00abd0000edbb006029bc0020b73c0020f53c0040ecbc00e073bc00c0d13b0020303c0060753c0080673d00a032bc00e05c3b0080dcbc002012bd00000e3d0000993b00e0ebba00a03d3d0080a1bb00e0f7bc006054bd002055bd00c063bb006015bd0060ea3900c0bdbc00408a3d000049bd0020cd3c00e0dbbc00802b3d0000c63c0080183c0060a0bb0080f2bc00a02cbd00e0b7bc0020323d00c006bd0080c8bc0020dcbb008051bb0000293d0060693c0020b33c0080c3bc0000c5bc004026bd00404e3c008011bd0060bd3c00000d3c00404bbb00a0433c00008b3c00607e3d0040e9bc00403a3c00802b3b004085bc0080423c00c0e33c0080a93b0080d43c0060e03b00602fbd0020cabc0080173c0080eebc00c0b63b00401c3d0080b93b0080abbb0000083c00c06fbc00408abc00e0063d00e0bdbb00208e3c00a0553c00c08cbc00800d3c004032bd0020063a00a0253d00e0df3c00a0023d0000d73b00c0323d00800fbd00a028bd0060a43c0020873d0020823d0080cdbc00c05b3c0000073c004090bc0040febc00803dbd0040cf3b00c0073c0080d43c00000dbd0020823b00000e3d0020cc3c000001bd0040c63b00a098bc00e0473d0000b2bc00e014bc00e0d13b00a0d9bc00c05f3a0020843c002014bd0060b83b00c0b53c0020843d00a0d1bb0060d0bc00206bbc00a0ec3c00c08c3c00208fbc0020bbbc0020d6bb00c096bb0060e9bc00c0843c00a049bd000060bd00c0ebbc00405c3c00200dbb00e074bd00e00fbd0020953c006026bd004072bc0000123b00c053bc0060dcbb00a048bb00a0f83900c068bd0000433d0020f5ba00e0f9bb00a0e8bc0020d2bb00c067bc0000ccbc00e0ff3c00e0743c00e001bd0040a2bc00c0d9bb0080babc0000043c00600fbd00601ebb00e05ebd00c06dbc0080053a0060eabc00c0ed3c00407abc0060803d00c0bc3c0000043c00203f3c00e025bb0000343c00c08b3b00000cbd00005e3c00a0ccbb00206e3c00c0e7ba00e05a3b00a0e1bb00606c3c0020163d00c00abc0020a7bc00a0c7bc00808f3c00a040bd008047bd00a0bf3c0040b73d0080efbb00a069bb004081bd00e02f3c0000f1bb0080693d008040bc00e0b6bc006049bc008081bd0060013d000022bd00004c3d00a0a0bc00a0b2bc00a065bc00c04b3d0000c83a00008e3b00000e3d00a078bd002067bb00e0773d0080873c00c0453c0080103d0000dabc0060a9bc0080b1bc00c07c3a000029bd008083ba0020eabc00403bbb0000693a00a0823c00009fbc00a011bd00400c3d00806bbc006069bc00c0cebc0060ebbc00001cbc004087bc00401abc00c094bc0080173d00800a3c002004bd0000613c00a02d3d00a0cc3c002011bc00c06f3c00a0be3c00a085bc00a009bd0080093c00e082bc0040f13c0040af3c00e0bc3c00a0983c0060d63b00807bbc00006fbc008005bd00a0ff3b006006b90040d7b900a03cbd0000a83c006055bc00604ebd00c0123d0080273d00405a3c00c071ba00807c3c0080613a00208bbc00607fbc0040e63c000005bd0060213d00001abc00c0e3bc00204f3c00e0913c0020003c00c03abd0040103a00a0803c0040b2bc00c0c3bc0040533c00a0423c00e000bd0060433d0080a9bc0040a8bc0060b13b00003abb0020123b000086bc00c0493b000028bc0040ea3c00203c3d00e05fbc0040683c00e0503c00e0d33c00e077bc00e06e3d00a0c53c00c0bfbc0080713c0000d23c0080883b0060cf3b00a0afbc00c0c33c00e0c13c0060073c00c02e3d0080c43b000034390040c5bc00c0753c0020e63c0080f7bc0040703c00c004bd0040f53b00601e3d0060b33c0060f73a00009c3c0040b53b0080e1bc00a0bd3c0060ff3c008015bc00a02bbb0020a83c00200f3d006064bc00801f3d00e0a43b00e0a93c00803d3c00c0ab3c0060b03c00c0da3b00a0953c0040c3bc0040ec3b00c0893c0040623c00c0db3a0060fabb0000b13c002046bc008084bd006007bb006008bd00e0c93c0080cfbb00a0cebc0000a33c0080f9bb00209e3b0080fc3900402bbd00200cbd008078bc002098bc0000783c00c05bbc00c001bc0060773d00a02abd00e098bd00e0af3c0080243d008031bd0020a1bb00006ebc0000d13b00e0e93b00e074bc0000c73c004095ba00a090bc00e026bd00202fbc00c02fbd002015bd00209cbb00e0b9bc0000b7bc00e04c3d0080483b0040753c00c0903c00408ebc00a0333c0040c2bc0060ff3c00a00ebd0060933c002003bd0040b83b00e0e5bc00c0c13c000060bd00a0b5bb0020ee3c0060d23b0040453c0080ea3c006024bc0000353c000010bc000017bd0080b0bb008005bd00e014bc00a0d13b002039bd00201e3c002004bc0000ab3c0040063d0080d0bc00c0e73b00c022bc0020273c008019bd0040b7bc00c0a9bc0080023d00e0b5bc0000b3bc00c0b5bc00a032bc0040a4bc00c0373c0000c3bc0080bfbc008021bd00e0fa3b00c089bc004093bc0060883a00c0fc3c0000cbbc00209e3a00607d3c0060163c0060f1bc008086bc0040bbbb00208e3c0020c4bc00a047bb00a0823c006080bd0040e33b008033bc00c0263c0080293c0080913c000084bb00a09dbc0020633c00e00a3d00001b3c000010bd004002bc00208fbb00e0563b00a02f3c0060b9bc00e08fbb00a05fbc0020f03c0020303b00e0b63b00e01fbd00a0eebc000012bd00e062bb00001c3c00e0bcbc00c06e3c00a0fab800807abb0080d3bc00604d3c00405cbb00e0b5b900c0853c006004bd00a0593c00a048bd00808ebc0020843b00204ebc00408ebd0040723b0040493d00c066bd0080d73c00a0633b002086bb0080923a0020bdbb008029bd0040663b00c027bc0080cbbc00803ebd00a0a13c0020293c0020493d00a0833b00e025bd00c048bd00e091bc0000f03b00c0c1bc00c0183c0080d93c00c0e2bb0000373b0080cebb0020233c006024bd0040953c00a08ebc00006fbc0080a3bb0040a63a0020f5bc0080673b00c090bb004031bc00007f3c0020933c00a0483a0000a2bb008044bb004021bd0040093c00c05dbc00c01cbb00a0933c000040bc00c06dbc00c0dbbc006098bc00a0afbc00c0d23c00a00e3d00809b3c00c0d6ba0040a1bc00806bbc0080fbbb000090bc0060b1bc0000133b0060323c0020ec3b00401bbd0080ef3c00600d3c0040c83c00e05f3d00802a3b00805e3c0040933c0080773c00e098bb00203bbc00e0babc00807b3c0020973c0000e3b80020063d0020af3b0040a63c0060d8b9006086bb00c092bb0040743c006025bc00803b3b0060053d00c09cbc00606ebc00009fbb00e0373c0040983c00404fbc008051bd0080b0bb0060b1bc00a0a03c00c03f3d0060c1bb00a0b6bc00c0b43c00c0ecbc00c06f3c0000a23a0080143d00a05f3c0000f3bc00c0383a0080873c00001cbd0020a83c0000243d0060cc3b0060693c0020d73c00600bbc0040c53900408dbc00a0483d00e0543c0000713c00e0683c00a0433c004069ba00e0453c00605e3b00c09a3c0080e73c008028bc008097bb00c00f3d0020e63a00e0cf3c00e0ad3c00e0f1bc00e0e0bb0020483c00e087bc002002bd00a0643c0000d03b0020553b00405c3b0040eab900a04ebd008088bc0080cfbc0020d6bc00004a3c006069bc002065bc00005d3d00407ebc0020883c00807abb0000483c00a05ebc0040383d004090bc00a0c1bc0080ff3c0080c23c00c0d13c0080cf3c0040633c00e0973c00a01abd0040f0bc00e0963c00409a3c00003fbb00e051bb0040213d00800dbc0020733c00a0943c002026ba0080773c00c03a3b0040133c0020ca3c0080803b008000bd00a0d33b00e0883c0040f93c0020903c0040a43c0060973b00a02d3d00009a3b004056ba008062bc00c034ba0000c9bc00e01dbc00a018bd00e0943b00a083bc00c001bb00c0ab3c00c02fbc0060adbb0020ca3c0020e83c00e03f3b00403d3c00c096bb002030bd0060213c0080e03c00c0483b002068bd00e07b3b00c04cbd00207e3c00a0513c0040213a00c058bc0000fd3c0060cbbb008088bb0020d7bc00e05e3c00c00abc0080f83c00c0d83b0020193d00a027bb0060bd3b0060933c0080debc00208a3b0020c03b0020823c00e061bc008096bb0060d6bc0000013b00601bbd00e097bb00404fbd00e0d23b00c060bc00a0ccbc00e0e83c0040153c0020e33b00c09c3b00a0883b00c0fdbc0020cfbc002056ba006083b900a0e3bb0020a03c0000a03b00006bbd00e0e53c0040633c0040aabc0000453c000095bc0020f3bb00401abd00a024bc00802cbc00c089bc0020bbbc0020823c00e0d33b00203c3d0000aabb0060eebc00c0b73b0000c2bc0080dcba00c0ff3c00a067bc0060c1bc0000363d00409fbc000056bc00201d3c0020af3b006098bc0000033d00e0cabc00e0333b00a0d1bc00006b380000893c0000d83c00608ebc00c08b3c00e03cbb000055bc0060d63c00c0a03c000014bd00a0ec3b004066bb008031bc0040b43a0000353c006056bb0000123d000023b900c007bd00e0ab3b0020f23a0000b0bc00603e3c0000123b0060adbc0040883c0060753a00408dbc0040683c006086bd0040513c0080efbc002005bc004001bd00c0b0bc0020b83b0080953c0060793d00a02dbc0020dfbb0020fb3b0080523c00800cbd00a02abc00e038bc0000d3bb00e08c3c00c0c5bb00001c3c0000633a00e0bf3c00e00a3c00a043390080333b00c0113c0000bbbc0020f63d0020efbc00604dbc0080cbbc004087bc00a06bba00600dbc00a01bba00c04d3c00e011bc00e065ba0060fb3c00c000bc0000fbbc00601d3c00c0a23c0000943a00c0123d0040a2bb00a0abbb00a0103c00a0443c00200e3b00c02abc00804ebc006093bc00a0acbb00a0c2bc00a0e2bc00c0053d0040563b00e02cbc00e08abd00008dbc002007bd0020dabc0000233c00607c3b0020c73c0080d9bb00a00fbc0060a03c00a0bebb00808c3c0080a33c0040af3c0000babc006002bc00000c3d0020dabc0080de3b0020ef3b00609dbc00a0f0ba0040853b0080b1b900800d3c00c0613c0020253c0060003b0060f73b0020e5bc00c0a4bc000018bd0000d43c0000d83c008026bd004012bd0020163d002037bd0040d63a0000f83c00c0d7bc0040cebc008047bc0060d23c00a0bdbc0000e33b00c00ebb0060a53c0040033d00e05e3c00c09e3c00a0193c00a07f3b0040b3bc00c0063c00e0dc3b0040213d0000aaba00e0843c0040313c004001bd002062bd00e070bb0000703c0020e4bb00e008bd00801c3c00408cbb00e097bb00e08eba0040c4bc00a0023c00c0d93b00a062bc00807cba0060173c0000d2bc0000c8bb00c0363b0000313c0080f63b00e0ee3c000035bd006007bd0000673c00e0bebb00805f3b00c0bf3c00c099bc00c09bbc00402cbb00a011bc00e0063c0000de3c0000033c0000a13c0000d23b0020e43b00e03abc00e0ffbb0080333b0040cb3a000037ba00a0c2bc0000e7bc00c099bc004045bb00a020bd0080503c00a09abc004092bc00406f3c00c05abc0000513d0060cdbc00a010bc00e07dbc0080a13c00a0ba3b002090bb00c09fbc0020b93c00a0fa3c0080f23a0080593c00e02fbd0040853b0040403c006041bc00a090bc000059bd0080593c0080aabc00c04dbb0040393b00409c3c0080ffbc002011bc004014bd00607ebb00e05aba0020383d0080a1bb0020c53c000030bc00a0263d00c049bd00c0d8bb002033bc004057bb0020ec3b008038bb00609cbc00003f3b0040153c008021bc00a049bc0040303c00609c3a00c014bc0000533d00403abc008066bc0060a93c0020ae3c0060cbbc00e077bc00806dbb000024bb00c009bc0080d3bc00e0fa3b00e0103c00c0f3bb004024bc00206e3b0040a33c00c0cb3c00404fbb00a0903c0000febb00201a3d0000063d00e07c3b0080433c00c0103d0000093c00c05c3c00a064bd00605c3c00a0d3bb00a0d43b002000bc00c0a73a00a06cbb00400c3c0040093c0080b73c0000b63c004039bd002061bc0000a0b500c0a93b00604bbb00201ebd00c0a3bb00a0bf3c00003a3d0040fe3b00c0a0bc00c092bc0020973c0080dabc00c0113c00a07d3c00608dbc008013bd00002dbc00c02bbb002096ba0080d83b00c0d6bc0060cd3c00405fbc0060813b00c0bfbb00805d3c008002bd0020ad3c0060cdbc0000ccbc00e0e0bb00803fbc0020a63c00c035ba0060dabb00a0f73c00e08e3b00801d3a0040913c008052bb00609e3c0080873b00e065bc00607abc0040e13c0080e03c0080a43c00c0b5bc0040bd3c006063bc0060f53b0020233c00a081bb00a0443c006031bd00003b3d0060063d00a0fdbc00e0443c00a0d4bb00c0553c0000ab3c00a0ec3b00a090bc000071bd0000e9bc00e0f6bb00c0d53c00c0bfbc00e0f43c006038bd0020d6bc00e09a3800e02bbd008037bc0040b93b0040c6bb006060bc00206dbc00404b3c000088bb002091bc00a02dbc000022bc002061bc0040b33c00a0ebba0020cf3b0040053d00a0103b00a0c6bc0000c3bc0080993b00c0523b004003ba00801bbd000048bc0020fcbc008088bc00403ebc00e0083c00c0303c000090bc0040ac3b00e0ecbc006098bb00a0a9bc0040103d0040853b00c0e43b00a0963c0000d73c00e01b3d0040c53c00a0b23c00c0a4bc00a07abc0040283c00200f3b0020f2bc0060d0bc00e0823c00c00c3b00c0c3390000223b0020523b00006abb00c05bbd00e0ba3b00a0b63c00205dbc00a0c1bc00a09c3a0040e33b0040dc3c008084bc000003bc004084bb00a0333c00c0c8bb0020993c0080fbbc00a0b5bb004041bb00a0e83a000014bc00a093bc0040853c002095bc00609abc00008dbd0020653c00a05b3c002087bb00a0743c002095bc",
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.6808445453643799",
+              "score": "0.6808172464370728",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.4462745785713196",
+              "score": "0.44630056619644165",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
-              "score": "0.3074222803115845",
+              "score": "0.3074283003807068",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.2899824380874634",
+              "score": "0.29005300998687744",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.2864223122596741",
+              "score": "0.2865177392959595",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.28201788663864136",
+              "score": "0.2820734977722168",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.273894727230072",
+              "score": "0.273942232131958",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
-              "score": "0.27023714780807495",
+              "score": "0.2702553868293762",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-              "score": "0.22861701250076294",
+              "score": "0.22864025831222534",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.21288084983825684",
+              "score": "0.21293318271636963",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.17666953802108765",
+              "score": "0.17666304111480713",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.1549106240272522",
+              "score": "0.15483558177947998",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.14695829153060913",
+              "score": "0.14692562818527222",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.1393471360206604",
+              "score": "0.13937407732009888",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.13186395168304443",
+              "score": "0.13183069229125977",
               "facet": "Content",
               "approximate": false
             }
@@ -775,171 +775,171 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.31915542483329773"
+              "distance": "0.31918272376060486"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.5537254214286804"
+              "distance": "0.5536994338035583"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
               "facet": "content",
-              "distance": "0.6925777196884155"
+              "distance": "0.6925716996192932"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.7100175619125366"
+              "distance": "0.7099469900131226"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.7135776877403259"
+              "distance": "0.7134822607040405"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.7179821133613586"
+              "distance": "0.7179265022277832"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.726105272769928"
+              "distance": "0.726057767868042"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
               "facet": "content",
-              "distance": "0.729762852191925"
+              "distance": "0.7297446131706238"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
               "facet": "content",
-              "distance": "0.7713829874992371"
+              "distance": "0.7713597416877747"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.7871191501617432"
+              "distance": "0.7870668172836304"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.8233304619789124"
+              "distance": "0.8233369588851929"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.8450893759727478"
+              "distance": "0.84516441822052"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.8530417084693909"
+              "distance": "0.8530743718147278"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.8606528639793396"
+              "distance": "0.8606259226799011"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.8681360483169556"
+              "distance": "0.8681693077087402"
             }
           ]
         },
         {
           "text": "parse a product code",
-          "vector_f32_le_hex": "0040dabb00a027bc00c0f4bc00e0edba0060533b0080db3b004067bc0020e5bb00407e3c0000bdbc0060853d00e0adbc00a040bd00a0d73c00e0d53c00a0c9bb0020093d0080673b004079bd0000ab3c0040d03c00e03fbc00a0303c0000ad3c00c0cebc00403e3c00c070bd00a01c3c00c0013d00a095bc00a065bd00c0d8bc00c0ca3b0020e03c00c0633c00e040bd0080dfbc00e06e3c00202c3c00a062bc00200bbd00c074bb00e085bc000010bd0060383c00603a3d0060ecbc00a0ac3b00e03abc00e0ae3c0060c93c00403ebd00a066bb00e0763d00e062bc00e062bc00e0cb3c0040373d00c04a3d0000de3c00804a3d00c060bd00a00f3d002007bd0020273a00400b3d00608ebc00800d3d00e019bc0040103d00c0e3bc0020193d00809cbb004083bc00809f3b00007c3c00807abd0040c23b00e05f3d000089bc0080643c00a0c73c00c0d9bb00c049bd00800b3d000098bc0080d1bc0020473c0060c0bc0040c0bc000086bc00a014bd00805fbd00a03eba0060a03b0020273c00405cbd00406bbd00a04b3c0000a03c0020f43b00203d3c00402b3d00a0e93c006040ba00408d3c0000b2bb0020a63b0080c1bc00e04cbc00c0a1bc00206c3b0020f73c0080173d0020153d0060f03b0020ad3c00c08cbc004031bc00e0b8bc00e028bd00c0213d002018bc0020a0bc002064bc00c0ac3c000029bc00c099bd00c0473d00c0e4bc0000fd3b000030bd0020193d00e07c3c0040eebc00c0843b0080bebc002083bc002004bc0000513d00c01ebd00a078bc00a0973b002076bc00802abd00809cbd00c076bd0080d8bc002040bd006068bc00204b3c0060263c00c059bd000012bd00009b3c00a0dfbc00601a3d0000a1bc0000a3bc006098bc008079bc00e0133d00a0023c00e0923c0020d6bc0020b83c008054bc0020783c000015bd0000023d00a03ebd00c0083c004008bd000030bd006005bd00408abc00e09c3b0000f8bc0080abbd00a045bd0060babc0060d2bb00c0493c00e054bd00a00c3d0080213a00c025bc00e04d3c00e010bd00e03bba0060d5bc002035b900603d3d006000bd0060f03c0000dbbd0040e93c00a025bd00005a3c00a08ebb002041bc00601a3c0000623c0040ca3b0060f33c00003cbd00a0ecbc0060a6bc00607c3c0080d73c00403c3c00809ebb002007bd0000433d00a0e9bb00403f3d00c0603d00401f3d0000243d0020963b0000f1bc00004dba0060ce3c00e0cd3c0080efbc006091bb0060683d00a0a5bc00e08d3d00a0bbbc00a0dfbb00a0d23c0020803b00e00c3c0060133d0040893d00e0803c00606fbc00e0d0bc0080bcbc000033bd00a09b3b00a0ec3c00008e3c0020733c00e0753c00e0edbc002020bd006053bb00e098bc0080fa3c0060333d002096bb006044bd008086bb00405f3c0040f2bc0020fa3c00e084bc00a084bb0080aabb0080ea3c00e00cbd0060fbbc0060b93c00e0973c0040343d00a001bc0020f3bb00c086bc00a0323d004032bd0020343d0020d9bc00a0163c0080573b00803cbc00a0a43c00a0bd3a0080083d00607cbd0040d73b0060863b004015bd00c04e3c00a0253d0040583c0000803b00201dbd00e0babb0040003d00e0a8bb0000953c00a0eebc008090bb000066bc0080eb3b00c0333b0060a83c0020593c00c00dbc00009f3c00400b3d008091bd00c0bfbd0080393d0060b23c00a03bbd006056bb002067bc004057bc002052bc00c01b3c00201fbd00e05ebb00a01dbd0080bcbc0040a33900a001bd002056bd0020b83c00e06ebd0040bc3c00c0cdbc0020a73c00406b3c004067bd0080923c0060873d0060e5bc00000ebd006016bc00002dbb0040dcba0020b7bc000030bc0040ab3b006010ba008011bd0080ac3b000031ba00c007bd000098ba006087bb0020133c0040c43a00408e3c00c0e1bb0060a63c00600fbd0020b6ba00c0853c00e05e3d0000f0bc00c0043d00209d3b00001b3d00c0d8bc00802abd0080a7bb006013bd0040933b0080133d00a0c93c00c03fba00a098bc00009dbc0040fabc000030bb00a0cebc00e0663c00e009bc00e0fc3b00804cbd00403cbd002057bd00e0e3bc0000653d00c0d53c0040ce3800a02c3d00a0093d0020563b0060cc3c0000653d0080e3bb000026bc0020633c002042bd0080eebc00e08fbc006049bd00809f3c0080e8bb004081ba00e058bc0080953d00c0bdbc00c0febb00003ebb00005f3c00000cbc00a0693d0060c53c0000debc00e09bbc00e0633c000047bc00e0e33c0060e83c0040fa3b0060f0bc00e0673d0060ce3b0040db3c00401a3c004082bc0060163c0020b0bb0040fc3b00a0d2bb00a022bc00602bbd00e0d73b00e090bd00a0fdbc006099bb0060c2bc006040bd00a09e3c0040523c00204bbc0020293d00403cbd004081bb00801fbd00602ebd00403e3d0080003c00a006bc004075bc00406a3c0080e73b00402fbd002016bb0040dc3a0080a6bc0000333c0080173c0020f4bc00c0c3bc00a09dbd00e0f8bc0020ddbb00a0a1bc0080793d0080a6bc00401abd00c0c73b00407e3c006033bd0040093d0040a23c0080fe3a00007cbc00c01cbb00a02bbd00600f3d00201d3d0080b73c00e0e2bc000054bc00c041bd008048bd00a008bd000037bc0000af3c00a062bc00a009bd0020c5bc0040c3bc000020bd00e09fbc0000903c00c012bd0080183e00a0dabc0080903a00c057bd0000993b0020efbc000090bb0080ad3c00e071bc00e029bc0040ad3c0020443d00e0b8bc00c07fbb00e020bc0080db3c00c0e7ba00008fba00407abc0060e03c00c0193d0080d4bb00c06c3c00c0a0bc0080b5bc00a0e23c0000ff3c0040f5bc000004bd002034bd00400d3c008029bd004072bb00e08ebc00601abc00407a3c00e0a7bc0020a3bc0040103b0040bcbc00405abd00c0e1bc00a09fbd0040a1bd00a00fbd0020ad3c0080973b004020bc00c0033d000082bc00e03fbc0060c13b00000e3d0000cebc00c08cbc0040c8ba0080c0bc0080133c00c019bd00c021bc00e090bb00601d3c0060043c00e0fcbc0020ad3c00a0a03c00a0cb3b00a0e53c0000b2bc00c0f43c00e0cdbb00a00c3d00e0dabc00409fbc00a0e5bc0060503c0060afbc0080db3c00a0beb90020b8380080863c0080b0bc00a00fbd002067bc00a0e13c0060a0bc0020e03c0020abbc0080453c00c00a3c00e02b3c00e0f53c006017bd00c0b43b00e0633c00c0183c00a0d0bc00a0a23c0000cdbb0060cdbc00a075bc00206b3d00c0e5bc00a009bc0060e83b00e0ce3b00006e3c00a030bb00e0b8bc008006bd00c0453c004090bb00a0843c006038bd006060bc0060863c00204abb00801d3c00e0093d00201d3c00a0b73b0060003d0020253d0040d53c002058bb00a06cbc00c0673d0000a5bb0020bcbb0020e1bc0080ae3c00408bbc0000f23b00a0b23b0000c13c00e01c3c0080c8bc0080733c0060e9bb00e081bc00e0d43b00002dbb00402bbc006093bc00c0c1bb0040323c0060cfbb0020f33b006091bc0020043d0040dc3c00a0063d0080d3ba00a02fbd00e047bc00203dbb0020b63c00e0353d002009bc00a03a3d008016bc0060083d0080d43c00c001bd0040ee3b0060033d00e012bc00a0483c0020b63b002068bb00a01a3c00a093bc0020cdbb0060d33c00e0183b00c0c4bc006020bd0020163c00e0b8bc00a070bb0020fe3b00e00cbc006043bb00c043ba00e0873c0000b0bc0000fc3b0040f9bc0020953b00c07bb900a0123c00c087bc0020d8bb00a0aebb0000793c0020b43c00a0bd3c0000c5bc0000f0bc00604cbc00e0783c00e023bc00e0c73b0020673c00c0cb3c0020e5bc00c0d6bc00000d3c0040f53b00e0763b008048bd00a0233c0080e4bc0060b6bc0080cabc0060e23c0040f9bc00808a3c00800bbc0080b7bc00608ebc00a029bc002097ba0020a7bc00c0dc3c0080b23c00c0883c008011bd00809b3c0020a1bc0080c03a00a0613b00c0f2bc0080c23c0020d23c00e0a83b0000de3c00a08ebc00c037bc0040a83c00005b3b00c046bc00c0ebbc00400b3c00a0313d008057bc000012bd006069b900e0ba3a00a01b3a00c0f0bb00c098bc00a082bb00c012bd00c09dbc0060e2bc0080e7bc00c086bb00202e3d0060e4bc0020f0ba00409bbc0020853c0060aa3c00004cbd00000e3d0040223c000001bc006008bd00e0e23c00c0c5bc004039b900e0a93c004017bc00e02a3d0020c63c00e0eb3c0060643c0080083c00e084bc0080973c0040a4bc00a03dbc0060fc3c0000653c00408d3c00608eb80000afbb0060bc3a00a09a3c00802ebd002082bd00e0563d00e0013c00a0ba3c006007bd0080a63b0040583c004006b900406abb0040eebc00207e3900e0d43c00408dbc008003bd00409ebc00600b3d00e004bd00c0ec3c00206b3c0000703c00808ebb008022bd0080083d008048bc00c0343c00c04eba00202a3c0000b73c0020853d0040c7bc0040fa3a00201e3d0000f8bb00e0fcbc00c09abc00a0d33a0020e3bb00c01c3d002003bd00004bbd00c08c3c0060ad3c0000aabb0040103d000056bc0080983c0080b13a0060b8ba0040da3b00c09c3c0020763c00c045bb000030bc00e0c2bc00c0ddbc00c0ecbb00a016bd0040b03a0060313a00608a3c0080cabc0080cfbb00a065bb002012bd0080a13c00c064bb0000ffbb00a091bc00c0b33b002083bb00005e3c00e03ebb002091bc0040a03c004018bd00e0b5bc0040b6ba00a0d5bc00c026bd00a0353c00e01fbc000084bc0000d83a00a05e3b0000f2bc0060f73c0020f8bc00001bbd0020293c0080ad3b0080f73b00e03abd0020c63c0080923c00a0beba008099bd0060a9bc0080073c0040a23c004047bc002017bd0060bd3c00e098bc00402e3d0000573a00e0803b0000c9bc0020973c000094bb00e071bc0020b4bc0080793b00202a3d00a0b9bc00e0c83c00005abc0000433d00602c3d0060443c008054bb0060ccbc00a004bc00004d3d002034bb004009bd00004aba00200cbd00a08d3c00c0c0bc00a093bb0020ff3c00803b3c00c03c3a002068bc00a0873b0040d23c0000c43c00606d3c008013bc0060413c0080543b00a03bbc0020a73c0080003a0080063c00c050bc00403cbc00a083bc00e0c53c00a047bb0000b5bc004043bc00a0da3b004071bc0020913c00207e3d00601bbb00a09e3c00c03f3b008035bd004069bc00004f3b0080083d0020a2bc0060c13c008015bc0060ac3c00c061bd00806f3d00c084bc0000f13c00a0a7bc00001fbd00603abc004016bc0000c43b0000193d00c0bdbc0060f03b00a03b3d006087b8008075bc0000d83c0000093d008073bc00e071bc0080383c0000b5bb008067ba0000df3c004066bc002035bc0080523d0060533d00a0cfbc0060063d000035bd00c0fa3c00c0c13c0060233c00e0d4ba0000323c0080103d008023bb0080993d00008ebc0080863c0060243d00c0d2bc00c003ba00809c3c000098bc00c0233d0060ca3c00e0203c0040413d0060413d008035bc00c02e3c00a0fb3c0080943c00c08dbc00a019bd00005a3700402dbd0080b23b00e00bbd0000f83b00006dbb00c0503c0080793d0020b8ba00a006bd004066bb00002dbc00e0b13b000086bc00001fbc0020fa3c00a075bb0060e2bc00a078bb0000f43c0020f03b0020febb00202e3b00e0c73c00a011bc006070bc00c04e3c0020dd3c00e083bb0000de3c006026bc0080883c0000cb3c00e018bd00a018bd00e031ba0020ac3c00c0c83b0000c13c00a0403c00c0e5bc0080043d0060ca3c0060253b00204bbd00a0e2bb00a0f5bb00a0973b0060a93c00c0abbb00a03bbb0000a6bc00a08a3c0060b5bb00c0733c00c05cbc00a0373c006000bc0080dfbb00c073bc0020af3c00e0a8bc0060a83c00c09fbb000052bb000036ba00e031bc00c0d93c0020e43c00608fbc0020153c0080b3bc00c01e3d002085bc00003fbb0040fcbc00406bbb00e01fbd0040cabc004098bb0080a2bc00800f3d0000213d0020a4bb00a011bd00600fbb00a0953b006052bc00806b3c002087bd00608abb00e0923c00c029bc0000323c00a0eab900205cbb0000413d0020c73c0040e33b0060b23c00c0c13c0080663c0040fdbc0000033c00c0d7bc0000dfbc0020ec3b00004ebb0000af3c0060e93a0060c9bc00e0623c00a02c3d00a0ec3c00600f3c00c0b83c0020d33a00e0d1bc0000e13c0000ea3c00c03a3b00e03f3b00c0303c00a019bc002057bc00a0db3a0040b23c00002cbc00207e3c0040573c0020453d0040fc3b0060ddbc002064bb0040fc3b0060c23a00008abc00c083bc00c00abc00205dbc0080373c0000df3b0080eebc0000ae3c00c0c2bc0080e83b00a0953b00a055bd00e08d3d00a0123b00409a3c00c0a63b0000bf3c00c0a33a00203f3d002042bc0080993a00e028bc0020053d00a0ddbb0000213c0080aa3c0040debc008004bd008095ba00a01fbc0040eabc00a0c73b0060623c0040b13c0060dd3c0040febc0000623c0040c5bc00e016bd0020a8bc00e0ce3800c0053d0060543c00806e3c00a00c3c00c0ba3b00c09b3b002041bb0060683b000026bc00c0acb900a099bc00c0c33a0040253d008075bc00c07e3c0000bf3c002033ba00a0793b00406a3c0000a8ba002060bc00e0273d0020073b0060e03c0060a2bc00e0113c006016bd00a0c9bb0020d43c00e0173d00a0d0bc00409bbb00400cbd00e0633c0000783b002007bd006074bc00804c3b00e0f5380000ca3c0080aa3c0020983c00004e3c00a01dbd00a021bc002013bc00a0a73b0040233c0060b3bb00e0473b0000003d002028bb00e0243d0080be3c00e0a63b0060ed3b00203fbc004087bc00400a3d0060333d00e001bd00a0b0ba00e099ba0060d4bc00800abc0060603b0060133c00c0b63c0040a23b00a01e3d00e0493c00204abc00c07ebb0040cbbc0060863a00001fbd008001bd00c0b8bc00207abb00c096bb00e085bc0080d53c00e0823c00c003bd00a0923c0000333b00600f3c006087bc0000deba0020543b00a02fbd00e0f93b00c027bb0020463b0020c73c00c0323c00a03f3c008032bc00409bbc0020e73a000035bd00a088bb000061bc00c0083d006026bc0020003d00603cbb0040e33c002000bc0060993c00e009bc00e096bc004017bc002051bb00e00b3d0060cf3c00200e3d0080e6bb00c094bc00808ebc00406d3900c0e53c00c03a3c0000b23a00407dbc00604fbc0060713b002000bd00e0d03a00c093bc0000ae3b00e03cbc0000babb000061bd004012bd00e010bd00e0ea3b00c0bd3c004047bc0060603b00408f3c00400d3c0080b0bc0060113d00a0173d004036bc00e0c5bc00a025bb00e01a3d00a022bd00a09cbc0000b63c006057bc004048bb0020e3bc00a0f03c0000013d00c00a3d00a0db3b00e0943c0000a13c00c0213d0060b63c00a098bb0040f93c00805cbc00a09f3c00809dbc0040b8bb0060d0bc00c0553c0020883b0000c63c00a0213d0060243d00e0293d0020abbc006022bc00a038bd0080673b00e09a3c00609d3c0080e8bc00a05d3b00e0ee3c0020943c00605a3c0040e3bc0000553c0080e7bc00e03f3c00000c3d0060ffbb0020453c00c009bd006061bd0080df3c00a0a7bc00e0e63a00005fbb0080cdbb000012bb00e08dbc0080b9bc0040b9bc00a0903c0020d4bb00c0933a0020bfbc00c04b3c0060993c00e088bc00201ebc002023bd00c015bc00e01bbc00c055bc00601b3c00a00f3c00202a3c00c02dbd0060243c0040893c00605dbc0080e6bc0020833b0060153c0080febb00402d3b0060f0bb00a056bb0040c73c0000003d0080d83a00a0d43b0080c2bb00801a3d00e07d3c004083bb00a0bd3c00808bbc00e02abc00601bba0000e1bc00c0d13c0080a3bb00c0f63b00604abc00600c3d00e0ab3a0060893c00c0aa3b00e0673b0060973b002047bc008042bc008083bb00e0853b0000053b00e0e93b00c0923c00c01e3b00a0853c0040c1bb0060cdbc0060ed3b0000acbc004012bc00405bbc00a0df3b008037bb0060ca3c00c0103a0040de3b0060a13c00c032bb00c0e73c0060bf3c0060adbc0060f73c006000bd0060283d0040053c0080c53b002014bc00a0ab3c00e0bfbc00e04dbc00e0023c00c0bebc00a0153d00c0863c0060a03c00e007bc00a08fbc00a0fcba0040d8bc00a0003d0040693c0020703c00a0483c00c0943b00e0e6bc00806f3c0000d73c00a0613d004039bc00e092bc00a048bd0000563c004086bc008008bc00a0203d00609dbb0060743b002098ba00e0423d00802d3d008029bc00401fbc00e005bd00c0413c0020543c00e06e3a00a02e3c0080963c0040a1ba0020b9ba00e0a83c00806e3c00a08b3b00e08bbc0080583c00a0a03c00e0dfbb0080d93b00e0db3c00601fbc00c092bc000087bb00404d3c00204abc0040293d00602f3b00a09c3c00a07fbd006005bb00c018bd008054bc008000bd006031bd0060053d002041bb0060f0b80060883c00a04a3d00c0603c00a04e3a00c08e3c0080763c",
+          "vector_f32_le_hex": "00e0dabb00e027bc00a0f4bc0060f1ba0080543b0080db3b002067bc00e0e6bb00807e3c00c0bcbc0040853d00e0adbc00c040bd00c0d73c00e0d53c00c0c9bb0020093d0080663b008079bd0040ab3c0060d03c00a03fbc0020313c0080ad3c0060cfbc00a03d3c00a070bd00401c3c00c0013d002096bc00a065bd0040d8bc00a0ca3b0060e03c0020643c000041bd0000dfbc00206f3c00402c3c00e062bc00400bbd006074bb002086bc00e00fbd0060383c00803a3d00e0ebbc0000ae3b00603bbc0000af3c0080c93c00603ebd00a06abb00c0763d004063bc004062bc00e0cb3c0040373d00c04a3d0000de3c00a04a3d00c060bd00a00f3d002007bd0020233a00400b3d00608ebc00a00d3d004019bc0060103d0040e3bc0000193d00e09bbb006083bc0080a13b00c07b3c00807abd00c0c03b00e05f3d00c088bc0000653c00c0c73c00a0dabb00c049bd00600b3d002098bc0060d1bc0060473c0060c0bc0080c0bc00c085bc00a014bd00805fbd00c041ba00a09f3b0000273c00405cbd00406bbd00404b3c0060a03c0000f53b00003d3c00402b3d00a0e93c002043ba00808d3c00c0b2bb0060a63b0080c1bc00804cbc0060a2bc00c06b3b0020f73c0080173d0000153d0000f23b0040ad3c00c08cbc004031bc0000b9bc00c028bd00c0213d008017bc0060a0bc006064bc0040ad3c00e029bc00c099bd00c0473d00c0e4bc0000ff3b000030bd0020193d00607c3c0000eebc0080853b00a0bebc006083bc006004bc00e0503d00c01ebd00c077bc0000983b00e075bc00602abd00a09cbd00e076bd0080d8bc002040bd00e067bc00c04a3c0060263c00c059bd000012bd00e09a3c0080dfbc00601a3d00e0a0bc0020a3bc008098bc004079bc0000143d00a0023c00c0923c0020d6bc0020b83c00e054bc00c0773c002015bd0000023d00a03ebd0020083c004008bd000030bd006005bd00608abc00e09c3b0020f8bc0080abbd00a045bd00e0b9bc0080d2bb0080493c000055bd00a00c3d00e01b3a000026bc00e04d3c00a010bd002038ba0040d5bc002038b900403d3d006000bd0020f03c0000dbbd0060e93c00a025bd00005a3c00808ebb006041bc00801a3c0000623c0040c93b0080f33c00403cbd00c0ecbc00a0a6bc00607c3c0020d73c00003c3c00409dbb002007bd0000433d0040eabb00603f3d00c0603d00201f3d0040243d0040953b0000f1bc00e04bba0080ce3c0020ce3c0020f0bc006091bb0060683d0020a5bc00e08d3d0020bbbc0040dfbb0060d23c0020803b00400d3c0060133d0040893d0000813c00206fbc0080d1bc00a0bcbc002033bd00e09b3b00a0ec3c00208e3c00e0723c00e0753c0000eebc000020bd008054bb00c098bc0080fa3c0020333d00c096bb006044bd008086bb00405f3c0040f2bc0020fa3c00e084bc00a084bb0040adbb00a0ea3c00a00cbd0060fbbc0060b93c0040983c0040343d00c001bc0020f3bb008086bc00c0323d004032bd0020343d0080d9bc00c0153c00e0553b00e03bbc00a0a43c0040be3a00c0083d00407cbd0080d83b0000873b006015bd00404f3c00c0253d00e0583c00807d3b00001dbd00c0bbbb0020003d0040a9bb0000953c00a0eebc00e08fbb008066bc00e0eb3b0080353b0040a83c00c0583c00a00cbc00a09f3c00400b3d006091bd00c0bfbd0080393d0060b23c00803bbd008053bb008066bc002057bc000052bc00e01a3c00201fbd00e05cbb00c01dbd0060bcbc0040a73900c001bd002056bd0040b83c00a06ebd0020bc3c00c0cdbc0040a73c00e06a3c004067bd0040923c0040873d0000e5bc00000ebd00e016bc00a02dbb0020e7ba00e0b6bc008030bc0040ab3b00001fba008011bd0060ad3b00403aba00e007bd00c095ba000086bb0040123c00c0c73a00008e3c0060e2bb00a0a63c00600fbd00a0b5ba00c0853c00e05e3d0000f0bc00a0043d00a09d3b00001b3d00c0d8bc00802abd0000a8bb006013bd0040933b0060133d00a0c93c00a03bba008098bc00e09cbc0020fabc002030bb00c0cebc0080663c00c009bc0040fd3b00a04cbd00203cbd00e056bd00e0e3bc0020653d00c0d53c0020c73800c02c3d00e0093d00c0553b0060cc3c0000653d0040e2bb002026bc00a0623c000042bd0080eebc00c08fbc008049bd00a09f3c0040e9bb00007fba00c059bc00a0953d00e0bdbc004000bc00603cbb00a05f3c00200cbc00a0693d0020c53c0000debc00c09bbc0000653c004047bc00e0e33c0080e83c0000f93b0000f0bc00c0673d0060ce3b0000db3c00601a3c006082bc00c0163c0080b0bb0060fc3b0020d3bb000023bc00802bbd0080d83b00c090bd0020febc008099bb0060c2bc002040bd00c09e3c0020523c00004bbc0020293d00803cbd000081bb00801fbd00202ebd00003e3d00c0003c00a006bc00a075bc00a0693c0060e83b00402fbd00c015bb0040dc3a0020a6bc0000333c0020183c0020f4bc0080c3bc00a09dbd00e0f8bc0060debb00a0a1bc0080793d0080a6bc00201abd0020c83b00c07e3c006033bd0060093d0060a23c0040f93a00407cbc00401dbb00a02bbd00600f3d00601d3d0080b73c0060e2bc008054bc00c041bd008048bd008008bd004038bc0000af3c006062bc006009bd0040c5bc0060c3bc002020bd00a09fbc0000903c00c012bd0060183e00a0dabc00e08c3a00c057bd0040983b0060efbc000090bb00a0ad3c000072bc00e029bc0020ad3c0020443d0060b9bc00407ebb002020bc0080db3c0020f0ba00a08cba00c07abc0060e03c00c0193d00e0d2bb00606d3c0000a1bc00e0b4bc0040e23c0000ff3c0000f5bc00c003bd002034bd00200e3c008029bd00c070bb00408fbc00201abc00e0793c00e0a7bc0000a3bc00a00e3b00e0bbbc00405abd00a0e1bc00c09fbd0040a1bd00e00fbd0020ad3c0020973b000020bc00c0033d002082bc00e03fbc0020c13b00000e3d0000cebc00c08cbc0080c5ba0040c0bc00e0123c00a019bd008022bc000090bb00c01d3c00a0043c0040fdbc0040ad3c00e0a03c00a0ca3b00a0e53c0020b2bc0000f53c0080cebb00a00c3d00e0dabc00609fbc0060e5bc00a04f3c0060afbc00a0db3c00e0dbb900c0ac380040863c00a0b0bc00800fbd002067bc00c0e13c0060a0bc0060e03c0040abbc0020453c00e0093c00a02b3c00e0f53c006017bd00e0b43b0060643c00c0183c00a0d0bc00c0a23c00c0ccbb0020cdbc004075bc00206b3d0060e5bc008009bc0040e73b0040d03b00e06e3c004031bb00c0b8bc008006bd0000453c008090bb0000853c008038bd006060bc00a0863c00404cbb00201e3c00e0093d00001d3c0060b83b0040003d0020253d00a0d53c00e058bb00e06bbc00c0673d0080a5bb00a0bbbb00a0e1bc0080ae3c00808bbc00e0f13b00e0b23b0080c13c00401d3c0080c8bc0080733c0060e9bb000082bc0040d53b00402fbb00402bbc002093bc00c0c1bb0040323c00c0cfbb0060f33b006091bc0020043d0020dc3c0080063d00a0d3ba00c02fbd000048bc00403dbb0000b63c0000363d000009bc00c03a3d002016bc0080083d0060d43c00c001bd0000ed3b00a0033d006013bc00c0483c0040b83b00e067bb00201b3c006093bc00e0cdbb0080d33c0060193b00a0c4bc004020bd0060163c00e0b8bc00e06ebb0040fe3b00e00cbc00a042bb00c046ba00c0873c00e0afbc00a0fb3b0040f9bc00c0943b006080b90020123c006087bc0040d8bb00a0aebb0060783c0020b43c0060bd3c00a0c4bc0000f0bc00a04cbc00e0783c008023bc0020c83b00e0673c00e0cb3c0000e5bc00c0d6bc00000d3c0040f53b0020773b008048bd0080233c00c0e4bc00a0b6bc0020cabc0040e23c0040f9bc00408b3c00c00bbc00a0b7bc00208ebc008029bc00409aba0020a7bc0020dc3c0060b23c00c0883c008011bd00409b3c0040a1bc00c0bc3a0080603b00c0f2bc0060c23c0000d23c0000aa3b0040de3c00a08ebc006037bc00c0a73c00005e3b00e046bc00e0ebbc00e00b3c00a0313d000058bc002012bd00808cb90060bd3a00001c3a0040f1bb000099bc00c082bb00c012bd00e09dbc0060e2bc0040e7bc002087bb00402e3d0020e4bc00e0eaba00609bbc0020853c0040aa3c00e04bbd00000e3d0000223c000001bc000008bd00a0e23c00e0c5bc00c019b900e0a93c004017bc00e02a3d0000c63c00e0eb3c00c0643c0040093c004085bc0020973c00e0a3bc00c03dbc0040fc3c00c0643c00208d3c004098b800c0aebb0000c03a00e09a3c00802ebd000082bd00e0563d0020023c0040ba3c004007bd00a0a63b0020583c004031b900c06bbb0040eebc00604a3900c0d43c00208dbc00a003bd00e09ebc00600b3d00e004bd00c0ec3c00e06a3c00606f3c00208ebb008022bd00a0083d00a048bc0080343c00c053ba0040293c0000b73c0000853d0020c7bc0060ff3a00401e3d00c0f7bb00e0fcbc00a09abc0080d33a00a0e2bb00e01c3d006003bd00e04abd00008d3c0040ad3c00a0aabb0060103d00e055bc00a0983c00a0ad3a0080b6ba0060da3b00809c3c00e0753c006045bb00a030bc00c0c2bc00a0ddbc0060edbb00c016bd00e0b13a00a0333a00c08a3c0040cabc00c0cfbb00c064bb000012bd0080a13c008063bb00c0febb00c091bc00a0b43b00c083bb00a05d3c00003fbb000091bc0020a03c004018bd00c0b5bc0060b0ba00a0d5bc00c026bd0080353c00e01fbc000084bc00c0d93a0000613b0040f2bc0020f73c00c0f7bc00e01abd00c0283c0040ad3b00e0f63b00e03abd0000c63c00a0923c00e0beba008099bd0080a9bc0040073c0040a23c006047bc004017bd0040bd3c004099bc00202e3d00a04c3a00a0803b0000c9bc0040973c008093bb004072bc00e0b3bc00a0783b00602a3d00a0b9bc00c0c83c00005abc00e0423d00602c3d0040443c006056bb0060ccbc00c004bc00e04c3d006031bb004009bd00a04fba00600cbd00c08d3c0000c1bc00a093bb0020ff3c00403b3c0060403a004067bc0080883b0060d23c00c0c33c00406d3c004013bc00c0403c00c0563b00003cbc0020a73c0020003a00c0063c004050bc00403cbc00a083bc00c0c53c008046bb0020b5bc000043bc00e0da3b004072bc0040913c00207e3d00601dbb00609e3c00a03c3b006035bd006069bc00c0513b0060083d0060a2bc0020c13c004016bc00a0ac3c000062bd00806f3d00e084bc0000f13c00e0a7bc00201fbd00003abc006016bc00a0c43b0020193d00e0bdbc0060f13b00a03b3d00406eb800c074bc0020d83c0000093d00e072bc00e072bc00a0383c0020b4bb00405fba00e0de3c004066bc00c034bc0080523d0040533d00a0cfbc0060063d000035bd0080fa3c00c0c13c00a0233c0080d8ba00a0323c0080103d006025bb0080993d00008ebc0060863c0060243d00e0d2bc00c0feb900a09c3c006098bc00a0233d0080ca3c0020203c0040413d0020413d004036bc00a02e3c0060fb3c0060943c00a08dbc008019bd0000353700402dbd0000b23b00000cbd0020f73b00206cbb00a0503c0040793d00a0bcba00a006bd008066bb00002dbc00c0b23b00e085bc00601fbc0020fa3c002076bb0040e2bc00a078bb0080f33c0060f03b0080febb00602e3b00e0c73c006011bc004071bc00a04e3c00e0dc3c008082bb0000de3c008026bc0080883c0020cb3c00e018bd00a018bd00a031ba0000ac3c0060c73b0000c13c00e0403c00c0e5bc0060043d00e0ca3c0080243b00404bbd0000e2bb00e0f5bb0060983b0080a93c00a0aabb00c03abb00e0a5bc00c08a3c00a0b5bb00c0733c00805cbc00a0373c000000bc0040dfbb000074bc0000af3c0000a9bc0060a83c0000a0bb00e050bb000034ba00a031bc00c0d93c00e0e33c00008fbc0060153c00c0b3bc00801e3d000085bc00a03fbb0060fcbc00a06cbb00e01fbd0000cabc000099bb0040a2bc00400f3d0000213d0040a4bb00a011bd00800dbb00a0953b000052bc00206b3c000087bd00e089bb00c0923c00e029bc00e0313c00c0f3b900a05bbb0000413d0020c73c00c0e33b0040b23c00e0c13c0040663c0000fdbc0060023c00c0d7bc0040dfbc0060ec3b00a04cbb0040af3c0060ec3a0040c9bc00a0623c00802c3d00a0ec3c00a00f3c00c0b83c00e0d73a0000d2bc0000e13c0040ea3c00203d3b00a0403b0060303c004019bc002057bc00c0e03a0040b23c00602cbc00407e3c0060573c0040453d00e0fa3b0060ddbc000065bb0000fc3b00c0be3a00008abc00c083bc00200bbc00205dbc0080373c00a0df3b0000eebc0000ae3c00c0c2bc0080e83b00a0943b00a055bd00008e3d00e0113b00409a3c0040a73b00e0be3c00c09f3a00003f3d008042bc00c0953a002029bc0020053d00c0ddbb0060213c0020aa3c0040debc006004bd00a094ba00801fbc0000eabc00c0c73b0060623c0040b13c00a0dd3c0020febc0000623c0040c5bc00e016bd00e0a7bc00a0c33800c0053d0000553c00406e3c00600d3c0020bb3b00209c3b00403fbb0040693b006026bc00c09ab900009abc00c0c13a0040253d00a075bc00807d3c0040bf3c00a03bba0080773b00a06a3c0040a5ba00a05fbc00e0273d0020093b0060e03c0060a2bc00c0113c006016bd0060c9bb00a0d43c00c0173d00c0d0bc00009abb00a00cbd0020643c0020773b000007bd00c074bc00604c3b00a00c390040ca3c0080aa3c0020983c00004e3c00a01dbd000022bc00e012bc00e0a83b0040233c0060b3bb0040483b0020003d00e029bb00e0243d00c0be3c0020a73b0040ed3b00003fbc006087bc00200a3d0060333d00e001bd0060b3ba00409cba0040d4bc00000abc0000623b0060133c00e0b63c00a0a23b00a01e3d00e0493c00804abc00007dbb00c0cabc0060803a00e01ebd004001bd00c0b8bc00607bbb00e095bb000086bc00e0d43c00a0823c00c003bd00a0923c0060323b00a00f3c00a087bc0000e1ba00e0533b00a02fbd0020fb3b00c025bb00a0463b0020c73c00c0323c00003f3c006032bc00a09bbc00c0e53a002035bd00a087bb002061bc00c0083d00c026bc0000003d00403bbb0040e33c00c0ffbb0040993c00400abc000097bc000017bc00204fbb00000c3d0060cf3c00000e3d0000e6bb008094bc00208ebc00e089390000e63c00a03a3c00e0b43a00407dbc00a04fbc0060703b002000bd0000d23a00c093bc0000ad3b00c03cbc0080b9bb002061bd002012bd00c010bd0020ec3b0000be3c00e047bc0040623b00208f3c00c00c3c00a0b0bc0060113d0080173d00c036bc00e0c5bc000026bb00e01a3d008022bd00809cbc00e0b53c002058bc00c048bb0040e3bc0000f13c0000013d00c00a3d00a0db3b00c0943c0000a13c00c0213d0060b63c008098bb0080f93c00405cbc00a09f3c00409dbc00e0b7bb0020d0bc00e0553c00a0873b0020c63c0080213d0080243d00e0293d0040abbc00a022bc008038bd0020673b00809a3c00209d3c00c0e8bc00e05e3b0080ee3c00a0943c00a05a3c00e0e2bc00e0543c0040e7bc00403f3c00000c3d0020febb00a0443c00a009bd006061bd00a0df3c00a0a7bc0040e73a00405cbb0000cdbb00a010bb00208ebc00a0b9bc0040b9bc0080903c0040d4bb00408e3a0020bfbc00204c3c0080993c00a088bc00001ebc002023bd00a015bc00e01bbc006056bc00a01b3c00000f3c0060293c00c02dbd0040243c0080893c00c05dbc0080e6bc0060813b00c0153c00c0ffbb00002e3b00c0f0bb00005bbb00e0c73c0000003d0000d83a0080d43b0020c2bb00a01a3d00e07d3c008083bb0020be3c00c08bbc00402bbc008021ba0000e1bc00a0d13c0000a3bb0020f63b00e04abc00a00c3d00c0ab3a0080893c0040ab3b00e0673b0020963b006047bc00c042bc004084bb00a0853b0060043b0020eb3b0080923c0000223b00a0853c00c0c1bb00e0cdbc0040ed3b0000acbc008012bc00805bbc0020e03b002038bb0020ca3c00a00d3a0000df3b0080a13c00c034bb0080e73c0060bf3c0000adbc0080f73c006000bd0040283d0020053c0060c53b00c013bc00c0ab3c00c0bfbc00804dbc0040033c0080bebc00c0153d00e0863c00c0a03c004007bc00608fbc0060ffba0020d8bc00e0003d0000693c0000703c0000493c00e0943b0080e6bc00c06f3c0080d73c00a0613d000039bc000093bc00c048bd0020563c004086bc000009bc00c0203d00a09dbb00c0723b006091ba0000433d00802d3d002029bc00e01fbc002006bd00e0413c0060553c0000703a00802e3c0080963c0060a0ba0080b7ba0080a83c00406e3c00808b3b00208cbc0040583c00c0a03c0080dfbb00a0da3b0020dc3c00401fbc006092bc00c087bb00604d3c00604abc0080293d0000303b00c09c3c00607fbd002006bb00e018bd008054bc006000bd006031bd0060053d006040bb00c0e0b80040883c00804a3d00c0603c00004a3a00808e3c0080763c",
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.5054022073745728",
+              "score": "0.5054613351821899",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.2750292420387268",
+              "score": "0.2750399708747864",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
-              "score": "0.2732132077217102",
+              "score": "0.27328068017959595",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.2670351266860962",
+              "score": "0.26712101697921753",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.26170068979263306",
+              "score": "0.26201683282852173",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.25712817907333374",
+              "score": "0.25711649656295776",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
-              "score": "0.25208544731140137",
+              "score": "0.25213468074798584",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.241632878780365",
+              "score": "0.2416156530380249",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.22727447748184204",
+              "score": "0.22729134559631348",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.22207272052764893",
+              "score": "0.2220844030380249",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.2215765118598938",
+              "score": "0.22153842449188232",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-              "score": "0.2083858847618103",
+              "score": "0.20845168828964233",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.20541995763778687",
+              "score": "0.20545637607574463",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.20248067378997803",
+              "score": "0.20254451036453247",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.16830706596374512",
+              "score": "0.16838639974594116",
               "facet": "Content",
               "approximate": false
             }
@@ -948,77 +948,77 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.49459779262542725"
+              "distance": "0.49453869462013245"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.7249707579612732"
+              "distance": "0.7249600291252136"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
               "facet": "content",
-              "distance": "0.7267867922782898"
+              "distance": "0.726719319820404"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.7329648733139038"
+              "distance": "0.7328789830207825"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.7382993102073669"
+              "distance": "0.7379831671714783"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.7428718209266663"
+              "distance": "0.7428835034370422"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
               "facet": "content",
-              "distance": "0.7479145526885986"
+              "distance": "0.7478653192520142"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.758367121219635"
+              "distance": "0.7583843469619751"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.772725522518158"
+              "distance": "0.7727086544036865"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.7779272794723511"
+              "distance": "0.7779155969619751"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.7784234881401062"
+              "distance": "0.7784615755081177"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
               "facet": "content",
-              "distance": "0.7916141152381897"
+              "distance": "0.7915483117103577"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.7945800423622131"
+              "distance": "0.7945436239242554"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.797519326210022"
+              "distance": "0.7974554896354675"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.8316929340362549"
+              "distance": "0.8316136002540588"
             }
           ]
         }
@@ -1376,7 +1376,7 @@
           "version_start": 1000000,
           "version_end": 2000000,
           "bytes": 6144,
-          "sha256": "cc94f920240b6f899178f5acde9e292979b28250516342d86785f53da7030eac"
+          "sha256": "6e40f52ef2072c3437f51f0f221affd87711f9c27cf7f179ba5f7b08b6564517"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
@@ -1384,7 +1384,7 @@
           "version_start": 2000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "597a32aa06170d43f01b448df5532f470ab9a6bd25b58bbd8b1ebc93754dbbcc"
+          "sha256": "030a2f66112863edb19349d100b60619d8c75ab291b17cfb1c916e2467f59980"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
@@ -1400,7 +1400,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "39d002cfb7a65efb975393aac90c6973cc310dab0916e21c1d577852cb16cae2"
+          "sha256": "7d756e84905169410ce8f1b2b3dff5b79ead0908f0e3574b6226fba1b95776c6"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -1408,7 +1408,7 @@
           "version_start": 1000000,
           "version_end": 2000000,
           "bytes": 6144,
-          "sha256": "0ced99a7dced664d9166a2f6ebfe1e8e9a6aae9af9b8deae58d8566f000f8f9d"
+          "sha256": "26a431fda63df6db3195652407f66207da501a6b2fa0821ca30f3da39f46e1af"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -1424,7 +1424,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "03132471735165ccbedf8b66d572accfe96590f20c58124b235a77b8882516ac"
+          "sha256": "504bb992e7b6cc5725797718fb073160e054d90d14b3f7c2241bc5d810cb1084"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
@@ -1432,7 +1432,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "cfe9c95717de1208ef59fb9db2d49cdaa094152ba341e09e1d6ce4f4e6127e7c"
+          "sha256": "7cb24af78433b2164bc8d70bf568146fb229eac00a1a5161e398ab899245acb0"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
@@ -1440,7 +1440,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "c90f95a4c0a5e1a4de4af952b9897af779ef927ace173c4efea1c54ca29e43ab"
+          "sha256": "2bda8b66643232203ec102b2f46ab435b54a816b63266ee8aa99c220fa3bd0b4"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
@@ -1448,7 +1448,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "feb93d562bffcf0c0a1d4125fdd4cc85d41e8cfecd84be951b9e7f376d4fc3d7"
+          "sha256": "4650e7aa146ce0db895d6b50499d2740d095adc1978ea2faac3609e50cc1bf95"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
@@ -1456,7 +1456,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "2a4891f8b137ff00dcd118f8d22c700cb43c696993034ebedcbbac12d7acf53c"
+          "sha256": "515553ee7754304b743e55d03c81879cba7a9f298abb734559721beebe5640e4"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
@@ -1464,7 +1464,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "cd1262795525cfaae8d52efb08bbd593f208130e8afe4502fff72a0cde2465a3"
+          "sha256": "9aa049eb57c9bca0d7c09dfa4dc85baf957caab5eb2d4b95ad7d2b5aea72793d"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
@@ -1472,7 +1472,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "fcc6cc57e3c0c8257b9800bf6a5987f11e8b632f4e80ffe43034ddaf7ae084c4"
+          "sha256": "e933b6fefd87a9d3a985d1c17d3f0d354658d3f6c8966d2f1157a51692c45500"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
@@ -1488,7 +1488,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "aa7e025c4a0496d2442327cbd16f9462a563e9d7ee83e8e83bf85189ea4d7c63"
+          "sha256": "f793b51a61f53e0d2e163e413079689c4657e80c17142af13d672f78d9ca1b90"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
@@ -1496,7 +1496,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "c5ce1a744e8feba9ded259c3ed15a72759fb401e5f31de8b927ba8dc349d8c82"
+          "sha256": "c224c0d387ecc5a2f5a47ccac0faf3d50da3809be2edb88c27f2867e4439df39"
         },
         {
           "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
@@ -1504,7 +1504,7 @@
           "version_start": 1000000,
           "version_end": null,
           "bytes": 6144,
-          "sha256": "dedd41c6c9be35ff6970b57e6285fe966a249d456b896e40adb2c14ed65a4b99"
+          "sha256": "0061ff603f71b680cdcba2483c9818df70f443506f5a0e459b367990525da210"
         }
       ],
       "exact": [
@@ -1514,7 +1514,7 @@
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.5799334049224854",
+              "score": "0.5799841284751892",
               "facet": "Content",
               "approximate": false
             },
@@ -1526,13 +1526,13 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.46581947803497314",
+              "score": "0.46583622694015503",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.4457489252090454",
+              "score": "0.4457547068595886",
               "facet": "Content",
               "approximate": false
             },
@@ -1544,19 +1544,19 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.418351948261261",
+              "score": "0.418362021446228",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.4086216688156128",
+              "score": "0.40862756967544556",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.39388906955718994",
+              "score": "0.3938572406768799",
               "facet": "Content",
               "approximate": false
             },
@@ -1568,37 +1568,37 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.28395867347717285",
+              "score": "0.28386741876602173",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.2600628137588501",
+              "score": "0.2600383758544922",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.22735631465911865",
+              "score": "0.22740554809570313",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.20576584339141846",
+              "score": "0.2057427167892456",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.19427859783172607",
+              "score": "0.19424015283584595",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.12616807222366333",
+              "score": "0.1261947751045227",
               "facet": "Content",
               "approximate": false
             }
@@ -1607,7 +1607,7 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.42006656527519226"
+              "distance": "0.4200158715248108"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
@@ -1617,12 +1617,12 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.5341805219650269"
+              "distance": "0.534163773059845"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.5542510747909546"
+              "distance": "0.5542452931404114"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -1632,17 +1632,17 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.581648051738739"
+              "distance": "0.581637978553772"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.5913783311843872"
+              "distance": "0.5913724303245544"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.6061109304428101"
+              "distance": "0.6061427593231201"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
@@ -1652,32 +1652,32 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.7160413265228271"
+              "distance": "0.7161325812339783"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.7399371862411499"
+              "distance": "0.7399616241455078"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.7726436853408813"
+              "distance": "0.7725944519042969"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.7942341566085815"
+              "distance": "0.7942572832107544"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.8057214021682739"
+              "distance": "0.805759847164154"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.8738319277763367"
+              "distance": "0.8738052248954773"
             }
           ]
         },
@@ -1687,19 +1687,19 @@
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.44616538286209106",
+              "score": "0.44611310958862305",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.33484727144241333",
+              "score": "0.33491188287734985",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.2776030898094177",
+              "score": "0.27772074937820435",
               "facet": "Content",
               "approximate": false
             },
@@ -1711,7 +1711,7 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.24873065948486328",
+              "score": "0.24877870082855225",
               "facet": "Content",
               "approximate": false
             },
@@ -1723,25 +1723,25 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.2150629162788391",
+              "score": "0.21505039930343628",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.21068936586380005",
+              "score": "0.21071380376815796",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.19656318426132202",
+              "score": "0.19656723737716675",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.19441711902618408",
+              "score": "0.1943691372871399",
               "facet": "Content",
               "approximate": false
             },
@@ -1753,25 +1753,25 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.17470598220825195",
+              "score": "0.1747179627418518",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.16847699880599976",
+              "score": "0.1684921383857727",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.13467693328857422",
+              "score": "0.1347222924232483",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.11651134490966797",
+              "score": "0.11656546592712402",
               "facet": "Content",
               "approximate": false
             }
@@ -1780,17 +1780,17 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.5538346171379089"
+              "distance": "0.553886890411377"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.6651527285575867"
+              "distance": "0.6650881171226501"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.7223969101905823"
+              "distance": "0.7222792506217957"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
@@ -1800,7 +1800,7 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.7512693405151367"
+              "distance": "0.7512212991714478"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
@@ -1810,22 +1810,22 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.7849370837211609"
+              "distance": "0.7849496006965637"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.7893106341362"
+              "distance": "0.789286196231842"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.803436815738678"
+              "distance": "0.8034327626228333"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.8055828809738159"
+              "distance": "0.8056308627128601"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -1835,22 +1835,22 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.825294017791748"
+              "distance": "0.8252820372581482"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.8315230011940002"
+              "distance": "0.8315078616142273"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.8653230667114258"
+              "distance": "0.8652777075767517"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.883488655090332"
+              "distance": "0.883434534072876"
             }
           ]
         },
@@ -1860,13 +1860,13 @@
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.4821605682373047",
+              "score": "0.4821968674659729",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.4467032551765442",
+              "score": "0.44667327404022217",
               "facet": "Content",
               "approximate": false
             },
@@ -1878,13 +1878,13 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.36014944314956665",
+              "score": "0.36003679037094116",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.3208214044570923",
+              "score": "0.3207685947418213",
               "facet": "Content",
               "approximate": false
             },
@@ -1896,37 +1896,37 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.27964138984680176",
+              "score": "0.2796534299850464",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.2757369875907898",
+              "score": "0.2758009433746338",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.21000999212265015",
+              "score": "0.21002984046936035",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.20711636543273926",
+              "score": "0.20705854892730713",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.20657163858413696",
+              "score": "0.2066085934638977",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.20618146657943726",
+              "score": "0.20616328716278076",
               "facet": "Content",
               "approximate": false
             },
@@ -1938,13 +1938,13 @@
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.15086674690246582",
+              "score": "0.15091633796691895",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.12659788131713867",
+              "score": "0.12665778398513794",
               "facet": "Content",
               "approximate": false
             }
@@ -1953,12 +1953,12 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.5178394317626953"
+              "distance": "0.5178031325340271"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.5532967448234558"
+              "distance": "0.5533267259597778"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
@@ -1968,12 +1968,12 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.6398505568504333"
+              "distance": "0.6399632096290588"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.6791785955429077"
+              "distance": "0.6792314052581787"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
@@ -1983,32 +1983,32 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.7203586101531982"
+              "distance": "0.7203465700149536"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.7242630124092102"
+              "distance": "0.7241990566253662"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.7899900078773499"
+              "distance": "0.7899701595306396"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.7928836345672607"
+              "distance": "0.7929414510726929"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.793428361415863"
+              "distance": "0.7933914065361023"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.7938185334205627"
+              "distance": "0.7938367128372192"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
@@ -2018,106 +2018,106 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.8491332530975342"
+              "distance": "0.849083662033081"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.8734021186828613"
+              "distance": "0.8733422160148621"
             }
           ]
         },
         {
           "text": "how are returned items handled",
-          "vector_f32_le_hex": "0060233d0000863d00206f3c00c0b9bb00c0bfbb0000e83b00a032bc00a0a43c0040653c0000f73c0060e53c00200bbd0020edbc00e098bc00e0273b0040093d00c0463c0020a3bc008074bd0080393d0040a83b0060773d00e09b3c00a056bc002041bd00c0da3b00a02dbc002080bc0080763d00a0a8bb0060273d006018bd0080683c00e0afbb00e0173d00a0643d00c0763c0060933c0080323d00e087bc0020b5bc00c01d3c006028bb0040b2bc0020f63a0080c13d00c0a13c00a081bc0080043d0020823c00e06e3d00e0333d0060593c00a0bdbc00e098bb00a0d13c00201abc00e0dc3c004096bb0040d9ba00c0efbb00a0dbbc00c09e3c002065bc00e036bd0020873c00e047bd00a0863d0040a6bc008032bb00e0f5ba0000c4ba0040573b00e024bd00c0cebb0060ee3c00a0733d000007bc0080a63c0080763c004031bd00e031bd00603eb9004037b80040ecbc0060bfb9000041bd00c050bc0000cbbc00c09fbc000060bd00606d3d00001d3b0080633d00e0e43c00403bbc00000a3c0020b4bc00e057bd00c0553d0040443d0060debc002024bc00601bbc0040f63c00c029bd00607abd0080eb3b00604abc006045bd00000dbd000094bd0080043c0020c13c0080d0bb0060253d006000bd0080ab3b0000133c0060a93c00a0c2bc0040083d00e0d7bb00e0febc006018bd0080523b0040873c008087bd00600fbb0040e5bc00e0963d0000bebc00203b3d00a0c8bc00808fbd0060693d0000a83c0080b0bc00600fbd00c0f5bb0040063b008068bd0080c2bc00c00bbc00a07a3b00005dbc00a0a13c00006b3c00e01a3d00c0493c006015bd00e0af3c00a084bc0040ab3b00a030bd00c0b0bb00006f3d0020afba00e04a3c00c062bc006080bd0060853c0020fcbc00403a3b00e050bb0020fcbc0040903c0080ce3c00c0e7bc00c09ebc00c09abd00e0bd3c0040a1bc0000acbc002055bd00800dbb00601c3d00c004bd00e06b3c0060b3bc008029bc008068bd002081bc00608bbd00a053bc00e0113b0060dabc00e006ba00208ebd00600abd0060983a0080293d00601dbb00c0da3b000057bd00a04bbc00a008bc0060de3c00208b3b00c0d0b80060fbbc0060483b00206e3c0040583d008023bb0000c4bc00a05d3b00c0573d0040c43c00c038bc00201a3d00e0b8bc00c061bd00e04a3d0060f1bb0020e4bc00e01a3c00800b3d00607dbc00a0853c00e07bbc00c0163d00c00d3d0020833c0040ae3b00e0fa3c00e0d53c0080c7bc0080153800a0dbbd00e090bd0080803d00200cbb00e04cbc00a0eabb0020993d000072bb002024bd00203a3a00c064bc0040173a00602fbc0080213c0020f4bb0020b6ba00008fbc00007c3c00e0bdbc00a0363d0080debb00000bbc00a004bb0020bd3c000015bd00a050bc0060163c00201ebb0020943c0060973c008046bc00e0853c00e02dbd0020923c0040e23c000041bd0000cdbc0000583d002065bd0020223d0020633d004003bd0020b73c0080733d00c0bcbb0080ccbc00805cbc0080b63a0020003d00806a3d000047bc0040c8bc004004bc004041bc002008bd00c0353900e0e73c00e041bd0080543d00e0493d00c0443d00005dbb00000bbd00c0ecbb00e029bc0000b73c00e0f43c0020ecbc00e073bc0060d23b0060303c00c0753c0080673d00c032bc00005d3b0080dcbc004012bd00e00d3d0020983b00e0e8ba00803d3d0060a1bb00e0f7bc006054bd004055bd002065bb006015bd0060f63900c0bdbc00408a3d002049bd0040cd3c00e0dbbc00802b3d0040c63c0060183c00a0a0bb00a0f2bc00a02cbd0020b8bc0020323d00a006bd0080c8bc0040dcbb00a051bb00e0283d00a0693c0020b33c0080c3bc00e0c4bc004026bd00204e3c008011bd0040bd3c00a00c3c00604abb0000443c00808b3c00807e3d0040e9bc00a03a3c00802d3b002085bc00a0423c00a0e33c0020a93b0080d43c0020e23b00a02fbd00c0c9bc0060183c00c0eebc0000b73b00401c3d00e0b93b0040acbb0080073c000070bc00008abc00e0063d0080bebb00e08d3c0060553c00c08cbc00e00d3c002032bd00e0033a00a0253d00a0df3c00a0023d0020d73b00c0323d00600fbd00a028bd0080a43c0020873d0020823d00a0cdbc00e05b3c00c0073c002090bc0020febc00603dbd0040d03b0040073c00a0d43c00000dbd0080813b00000e3d0060cc3c000001bd0020c63b006098bc00e0473d0020b2bc00a014bc0020d13b0080d9bc00e05e3a0040843c002014bd0080b73b00e0b53c0020843d0000d2bb0080d0bc00006bbc00a0ec3c00e08c3c00208fbc0040bbbc00a0d7bb00c095bb0060e9bc00a0843c008049bd000060bd00a0ebbc00205c3c00400dbb00e074bd00e00fbd0040953c006026bd002072bc0000103b00a053bc0040dbbb00c049bb00c0fd3900c068bd0000433d0000f8ba0080fabb00c0e8bc00a0d1bb000068bc0000ccbc0000003d00a0743c00c001bd0040a2bc0080dabb0060babc0060043c00600fbd00601cbb00c05ebd00c06dbc00c0003a0080eabc00a0ed3c00a07abc0060803d00a0bc3c00e0043c00803f3c00e025bb0000343c00c08c3b00200cbd00e05d3c0080cbbb00206e3c00e0ebba00005c3b0040e2bb00406c3c0020163d00e00abc0020a7bc0080c7bc00808f3c00a040bd00a047bd00a0bf3c0020b73d00c0f0bb00206abb004081bd0020303c00a0f0bb00a0693d008040bc00e0b6bc004049bc008081bd0060013d00c021bd00004c3d00a0a0bc0080b2bc006065bc00a04b3d0000cb3a00608e3b00000e3d008078bd00e066bb00e0773d0060873c00a0453c0080103d00c0d9bc0080a9bc0080b1bc00e07e3a000029bd00007eba0040eabc00003ebb00c0623a00a0823c00e09ebc00a011bd00200c3d00a06bbc008069bc00c0cebc0060ebbc00001cbc006087bc00e019bc00c094bc0080173d00c00a3c000004bd0020613c00a02d3d00a0cc3c00a011bc0040703c0000bf3c008085bc00a009bd00a0093c000083bc0060f13c0060af3c00e0bc3c00a0983c00e0d63b00807bbc00406fbc008005bd0080ff3b00400cb900a0dab900803cbd0000a83c004055bc00604ebd0080123d0080273d00a0593c008077ba00a07c3c0000633a00208bbc00e07fbc0020e63c000005bd0060213d00e019bc00e0e3bc00404f3c00c0913c00c0ff3b00c03abd00e00a3a00a0803c0040b2bc0080c3bc00a0533c0040423c00e000bd0080433d00a0a9bc0040a8bc0040b23b00e038bb0080133b00c085bc0060483b002028bc0020ea3c00203c3d00e05fbc0060683c00c0503c00e0d33c002078bc00e06e3d0060c53c00c0bfbc0000723c00e0d13c0000883b0000cf3b00a0afbc0000c43c00e0c13c0020073c00e02e3d0060c53b00e0183900a0c5bc00c0753c0020e63c0080f7bc0060703c00e004bd0080f53b00601e3d00a0b33c0080f93a00009c3c0020b63b0060e1bc00a0bd3c0000ff3c008015bc00a02abb0020a83c00000f3d004064bc00a01f3d00c0a53b0000aa3c00a03d3c00c0ab3c0080b03c00c0da3b0060953c0020c3bc00c0ec3b00a0893c0040623c0060db3a0060f9bb00e0b03c002046bc008084bd00e007bb006008bd00e0c93c00c0cfbb0080cebc00e0a23c00c0f9bb00209d3b0020f43900602bbd00000cbd004078bc004098bc0040783c00a05bbc00c001bc0060773d00c02abd00c098bd00e0af3c00a0243d008031bd00c0a1bb00206ebc0020d13b00c0e93b00e074bc0000c73c008090ba00c090bc002027bd00402fbc00c02fbd000015bd00809bbb0000babc0000b7bc00e04c3d0080493b0080753c0080903c00208ebc00e0333c0040c2bc00a0ff3c00a00ebd0060933c008003bd0040b93b00a0e5bc0080c13c000060bd00a0b5bb0000ee3c00a0d23b0000453c0080ea3c008024bc0020353c002010bc000017bd0020b0bb00a005bd008014bc0080d23b000039bd00001e3c00e003bc0000ab3c0040063d00a0d0bc0000e83b004022bc0060273c00a019bd0040b7bc0000aabc0080023d00c0b5bc00c0b2bc00e0b5bc004032bc0020a4bc00c0373c0020c3bc00c0bfbc006021bd0080fb3b008089bc004093bc00c0863a00a0fc3c0000cbbc00c0a03a00c07d3c0020163c00c0f1bc008086bc0080bbbb00408e3c0000c4bc006049bb00a0823c004080bd0060e33b008033bc00c0263c0060293c0060913c006084bb00a09dbc0040633c00c00a3d00001b3c00e00fbd000002bc00008fbb00a0553b00a02f3c0080b9bc00e08fbb00805fbc0040f03c00e0313b0060b73b00e01fbd0080eebc000012bd002060bb00401c3c00e0bcbc00c06e3c00000ab900807bbb0000d3bc00e04c3c00e05abb0080beb90000863c004004bd00a0593c008048bd00a08ebc0080843b00a04ebc00408ebd00c0733b0040493d00c066bd0080d73c00a0643b000087bb0080943a0060bcbb008029bd0060663b000028bc00a0cbbc00a03ebd00c0a13c0020293c0040493d0000833b00e025bd00a048bd00c091bc0060ef3b00a0c1bc00e0183c00a0d93c0020e2bb0000363b00e0cebb00e0223c006024bd0020953c00a08ebc00606fbc0060a4bb0060a93a00e0f4bc00e0673b00c090bb000031bc00007f3c0040933c00a0483a0000a1bb000042bb006021bd00c0093c00205ebc00601bbb00c0933c000040bc00006ebc00c0dbbc006098bc00a0afbc0080d23c00a00e3d00809b3c0020d6ba0020a1bc00c06bbc0060fcbb002090bc0080b1bc0040143b00e0313c00e0eb3b00401bbd00a0ef3c00600d3c0020c83c0000603d00c0293b00405e3c0000933c00a0773c00a099bb00203bbc0020bbbc00007c3c0040973c0060deb80020063d0000af3b0020a63c0080d3b9008086bb000093bb0000743c00e024bc00803a3b0060053d00809cbc00a06ebc00409ebb00e0373c0020983c00e04ebc00a051bd0040b0bb0040b1bc00e0a03c00c03f3d00e0c0bb00a0b6bc00c0b43c00a0ecbc0000703c0040a13a0040143d00805f3c0000f3bc0060393a0040873c00001cbd0000a83c0020243d00a0cb3b0080683c0040d73c00a00bbc0080c13900608dbc00a0483d0040553c00a0703c00e0683c0020443c00e066ba00a0453c00a05d3b00c09a3c00a0e73c002028bc00a096bb00c00f3d00c0e63a0020d03c0000ae3c00c0f1bc0020e1bb0040483c000088bc002002bd00e0643c0060cf3b00e0553b00005d3b0060fab900c04ebd006088bc00c0cfbc00e0d5bc00004a3c00a069bc00e064bc00005d3d00207ebc0000883c002079bb00e0473c00e05ebc0040383d006090bc00a0c1bc0080ff3c00a0c23c00a0d13c00c0cf3c00a0633c0080973c00a01abd0060f0bc00e0963c00209a3c00a03dbb004051bb0040213d00400dbc00c0723c00c0943c002028ba00c0773c00e03b3b0040133c0020ca3c0040803b006000bd00e0d33b00c0883c0040f93c0000903c0060a43c0060983b00802d3d00e0993b002061ba008062bc00803aba0020c9bc00c01dbc00a018bd0080943b00a083bc004001bb00c0ab3c00402fbc0020aebb0020ca3c00e0e73c0040413b00403d3c006096bb004030bd0040213c00c0e03c0000493b002068bd00e07c3b00c04cbd00007e3c00c0513c00e01d3a00c058bc0000fd3c00a0cbbb008087bb0020d7bc00405f3c00000bbc0080f83c0060d83b0020193d008029bb00a0bd3b0080933c00a0debc00c08a3b0080c03b0040823c00a061bc00a096bb0040d6bc00a0003b00601bbd006098bb00204fbd0000d33b002061bc0080ccbc00c0e83c0020153c0020e33b00009d3b0060883b00a0fdbc0020cfbc004054ba00208bb90040e4bb00e09f3c00a0a03b00006bbd0000e63c0020633c0020aabc0000453c000095bc0040f4bb00401abd00c024bc00a02cbc00e089bc0000bbbc0000823c0060d33b00203c3d0020aabb0080eebc0080b73b00e0c1bc0040daba00c0ff3c008067bc0060c1bc0020363d00009fbc002056bc00a01c3c00e0ae3b004098bc0000033d0000cbbc0080333b00e0d1bc008067380000893c0000d83c00808ebc00a08b3c00603dbb002054bc00a0d63c00e0a03c00e013bd00e0ec3b00c064bb006031bc00a0b13a0040353c002055bb00e0113d008009b900c007bd0000ac3b0040f13a0000b0bc00803e3c0040113b0040adbc0040883c00607c3a00608dbc0000683c006086bd0080513c0080efbc002005bc004001bd00a0b0bc0060b73b0080953c0060793d00602dbc00c0dfbb0040fb3b00e0523c00800cbd00a02abc00e038bc00e0d3bb00a08c3c0000c6bb00601c3c0020653a00e0bf3c00a00a3c000028390080323b00e0113c0020bbbc0020f63d0000efbc00804dbc0080cbbc006087bc006075ba00800dbc008019ba00c04d3c00c011bc000066ba00a0fb3c00c000bc0000fbbc00401d3c00e0a23c0020933a00c0123d0060a2bb0040abbb00c0103c00c0443c0040103b00e02abc00804ebc008093bc00e0acbb0060c2bc0080e2bc00a0053d0040553b00a02cbc00e08abd00e08cbc002007bd0020dabc0000233c00a07c3b0060c73c00c0d9bb00800fbc0000a03c0080bebb00808c3c0080a33c0040af3c0000babc002002bc00200c3d0020dabc0040de3b0040ef3b00609dbc0000eeba0000853b00e0aeb900200d3c00c0613c0060253c0040fe3a00c0f73b0020e5bc00e0a4bc000018bd0000d43c0040d83c008026bd006012bd0020163d000037bd0080d53a0000f83c00c0d7bc0040cebc006047bc0040d23c00c0bdbc00c0e23b00a00ebb0060a53c0020033d00205f3c00a09e3c00a0193c00607e3b0020b3bc00e0063c0080dc3b0040213d0080aaba00c0843c00a0313c004001bd004062bd000072bb00c06f3c0040e4bb00e008bd00401c3c00208cbb006098bb00408eba0040c4bc0000033c00c0da3b002062bc00807fba00a0173c0040d2bc00a0c8bb0000363b00e0303c0000f73b0020ef3c00e034bd006007bd0020673c0060bebb00a05e3b00a0bf3c008099bc00a09bbc00e02cbb00a011bc00e0063c0000de3c00e0033c00e0a03c0020d23b00a0e33b00003bbc0060febb0040343b00a0cd3a00a040ba00c0c2bc0000e7bc00009abc00a045bb00a020bd0060503c00c09abc004092bc00206f3c00605abc0000513d0060cdbc00e010bc00407ebc0080a13c0060ba3b000090bb00c09fbc0040b93c0060fa3c0060f33a00a0593c000030bd0020853b0020403c002041bc008090bc00e058bd00005a3c0080aabc00c04dbb00e0373b00809c3c00a0ffbc00e010bc004014bd00007dbb004055ba0020383d0020a1bb0040c53c000030bc00a0263d00c049bd00c0d8bb004033bc002056bb0040ec3b00a037bb00609cbc00003e3b0000153c008021bc00e049bc0060303c00609d3a002015bc0000533d00003abc006066bc0060a93c0020ae3c0060cbbc008078bc00006dbb008023bb00a009bc0060d3bc0080fb3b00a0103c00e0f3bb004024bc00a06e3b0020a33c00e0cb3c006050bb00c0903c00c0fdbb00401a3d0000063d00207d3b0080433c00a0103d00e0083c00c05c3c00c064bd00405c3c0000d3bb0080d43b000000bc0060a93a00006cbb00800c3c00e0083c0080b73c0020b63c006039bd002061bc000088360040a93b00604abb00201ebd0000a4bb00a0bf3c00003a3d00e0fd3b0000a1bc00c092bc0020973c00c0dabc00a0113c00407d3c00808dbc00a013bd00e02cbc00802bbb008096ba00e0d83b00c0d6bc0080cd3c00c05fbc0000813b00a0bfbb00205d3c00a002bd0060ad3c00a0cdbc0000ccbc0060e0bb00c03fbc0040a63c000036ba00a0d9bb00a0f73c00608f3b00601f3a0020913c008051bb00a09e3c0040873b002066bc00a07abc0040e13c00c0e03c0080a43c00c0b5bc0040bd3c00a063bc0020f63b0000233c002081bb0060443c006031bd00003b3d0040063d00a0fdbc0020453c0020d5bb0040563c0040ab3c0000ed3b00a090bc000071bd0000e9bc0080f5bb00a0d53c00e0bfbc00a0f43c008038bd0040d6bc00a0b03800e02bbd006037bc0080b93b0020c6bb00c060bc00006dbc00204b3c008087bb00e090bc00a02dbc00c021bc002061bc00c0b23c00a0eaba00e0ce3b0020053d0000103b00e0c6bc00e0c2bc00e0983b0080523b000003ba00801bbd004048bc0060fcbc006088bc00603ebc0060083c00e0303c002090bc00c0ac3b00e0ecbc00a097bb00a0a9bc0020103d0020853b00a0e53b00c0963c0000d73c00e01b3d0020c53c0080b23c00c0a4bc00a07abc0040283c0060113b0000f2bc00c0d0bc0000833c00200d3b0040c2390000233b00c0523b00006abb00c05bbd0020bb3b00c0b63c00a05cbc0080c1bc00209e3a0020e43b0040dc3c006084bc000003bc00e083bb00a0333c0020c9bb00a0993c00a0fbbc0060b5bb00e041bb00c0e93a00c013bc00a093bc0040853c006095bc00209abc00008dbd0060653c00605b3c008087bb00a0743c002095bc",
+          "vector_f32_le_hex": "0040233d0000863d00206f3c0080b9bb0040c0bb00c0e73b008032bc00e0a43c0040653c0040f73c0060e53c00200bbd0040edbc00a098bc00a0283b0040093d0000473c0020a3bc008074bd0060393d0080a93b0080773d00c09b3c00a056bc004041bd00a0db3b00402dbc00e07fbc0060763d0000a9bb0080273d006018bd0000683c00a0afbb00e0173d00c0643d00e0763c0040933c0080323d00e087bc0040b5bc00a01d3c006028bb0060b2bc00e0f73a0080c13d00a0a13c008081bc0060043d0000823c00006f3d00e0333d00c0593c00e0bdbc006098bb0080d13c00001abc00e0dc3c008096bb00e0dcba0080f1bb0040dbbc00c09e3c00e065bc00e036bd0040873c00c047bd00a0863d0060a6bc004032bb0040f9ba00a0c6ba00a0573b000025bd0060cfbb0060ee3c00a0733d000007bc0060a63c0020773c004031bd00e031bd00601ab9008008b80040ecbc0060a3b9000041bd002050bc0060cbbc00a09fbc00e05fbd00406d3d00601c3b0080633d00a0e43c00a03bbc00c0093c0020b4bc00e057bd00a0553d0020443d0060debc006024bc00001bbc0060f63c00e029bd00407abd00a0ec3b00404abc006045bd00000dbd000094bd0080043c0000c13c00e0cfbb0060253d004000bd00c0ac3b00c0123c00a0a93c0080c2bc0040083d0000d8bb00e0febc00a018bd0080543b0020873c008087bd00200fbb0080e5bc0000973d0020bebc00203b3d00a0c8bc00a08fbd0080693d0020a83c00a0b0bc00600fbd0080f5bb00e0053b00a068bd0080c2bc00c00bbc00e07a3b00a05cbc00c0a13c00406b3c00001b3d00c0493c004015bd00c0af3c00c084bc0060ab3b00a030bd0060b1bb00006f3d0000b2ba00004b3c000063bc004080bd0040853c0040fcbc0060393b00a050bb00a0fbbc0020903c0080ce3c00c0e7bc00609ebc00c09abd0000be3c0000a1bc0040acbc002055bd00000cbb00401c3d00c004bd00a06c3c0080b3bc00a029bc008068bd00c080bc00808bbd00c053bc00c0113b0060dabc004000ba00208ebd00600abd00e09a3a00a0293d00401dbb0040db3b000057bd00604bbc006008bc0060de3c00e08a3b0080eeb80060fbbc00004b3b00c06d3c0060583d000024bb0000c4bc00605f3b00c0573d0060c43c00a038bc00001a3d0000b9bc00e061bd00e04a3d0000f2bb00e0e3bc00e01a3c00c00b3d00c07dbc00a0853c00407cbc00c0163d00e00d3d0020833c00c0ae3b00e0fa3c0000d63c00a0c7bc0040623800a0dbbd00e090bd0080803d002009bb00204cbc0020ecbb0020993d004072bb002024bd0040343a004065bc0000183a00c02fbc0060213c00a0f4bb0060b5ba00e08ebc00007c3c0000bebc00a0363d0000debb00200bbc008004bb0040bd3c000015bd002051bc0060163c00601dbb0000943c0060973c004046bc00e0853c00a02dbd0020923c0080e23c000041bd00e0ccbc0000583d004065bd0000223d0020633d004003bd0040b73c00a0733d0040bdbb00a0ccbc00a05cbc00a0b53a0020003d00806a3d006047bc0020c8bc006004bc000042bc002008bd00c04e390000e83c00c041bd0080543d00e0493d00a0443d00605fbb00e00abd0000edbb006029bc0020b73c0020f53c0040ecbc00e073bc00c0d13b0020303c0060753c0080673d00a032bc00e05c3b0080dcbc002012bd00000e3d0000993b00e0ebba00a03d3d0080a1bb00e0f7bc006054bd002055bd00c063bb006015bd0060ea3900c0bdbc00408a3d000049bd0020cd3c00e0dbbc00802b3d0000c63c0080183c0060a0bb0080f2bc00a02cbd00e0b7bc0020323d00c006bd0080c8bc0020dcbb008051bb0000293d0060693c0020b33c0080c3bc0000c5bc004026bd00404e3c008011bd0060bd3c00000d3c00404bbb00a0433c00008b3c00607e3d0040e9bc00403a3c00802b3b004085bc0080423c00c0e33c0080a93b0080d43c0060e03b00602fbd0020cabc0080173c0080eebc00c0b63b00401c3d0080b93b0080abbb0000083c00c06fbc00408abc00e0063d00e0bdbb00208e3c00a0553c00c08cbc00800d3c004032bd0020063a00a0253d00e0df3c00a0023d0000d73b00c0323d00800fbd00a028bd0060a43c0020873d0020823d0080cdbc00c05b3c0000073c004090bc0040febc00803dbd0040cf3b00c0073c0080d43c00000dbd0020823b00000e3d0020cc3c000001bd0040c63b00a098bc00e0473d0000b2bc00e014bc00e0d13b00a0d9bc00c05f3a0020843c002014bd0060b83b00c0b53c0020843d00a0d1bb0060d0bc00206bbc00a0ec3c00c08c3c00208fbc0020bbbc0020d6bb00c096bb0060e9bc00c0843c00a049bd000060bd00c0ebbc00405c3c00200dbb00e074bd00e00fbd0020953c006026bd004072bc0000123b00c053bc0060dcbb00a048bb00a0f83900c068bd0000433d0020f5ba00e0f9bb00a0e8bc0020d2bb00c067bc0000ccbc00e0ff3c00e0743c00e001bd0040a2bc00c0d9bb0080babc0000043c00600fbd00601ebb00e05ebd00c06dbc0080053a0060eabc00c0ed3c00407abc0060803d00c0bc3c0000043c00203f3c00e025bb0000343c00c08b3b00000cbd00005e3c00a0ccbb00206e3c00c0e7ba00e05a3b00a0e1bb00606c3c0020163d00c00abc0020a7bc00a0c7bc00808f3c00a040bd008047bd00a0bf3c0040b73d0080efbb00a069bb004081bd00e02f3c0000f1bb0080693d008040bc00e0b6bc006049bc008081bd0060013d000022bd00004c3d00a0a0bc00a0b2bc00a065bc00c04b3d0000c83a00008e3b00000e3d00a078bd002067bb00e0773d0080873c00c0453c0080103d0000dabc0060a9bc0080b1bc00c07c3a000029bd008083ba0020eabc00403bbb0000693a00a0823c00009fbc00a011bd00400c3d00806bbc006069bc00c0cebc0060ebbc00001cbc004087bc00401abc00c094bc0080173d00800a3c002004bd0000613c00a02d3d00a0cc3c002011bc00c06f3c00a0be3c00a085bc00a009bd0080093c00e082bc0040f13c0040af3c00e0bc3c00a0983c0060d63b00807bbc00006fbc008005bd00a0ff3b006006b90040d7b900a03cbd0000a83c006055bc00604ebd00c0123d0080273d00405a3c00c071ba00807c3c0080613a00208bbc00607fbc0040e63c000005bd0060213d00001abc00c0e3bc00204f3c00e0913c0020003c00c03abd0040103a00a0803c0040b2bc00c0c3bc0040533c00a0423c00e000bd0060433d0080a9bc0040a8bc0060b13b00003abb0020123b000086bc00c0493b000028bc0040ea3c00203c3d00e05fbc0040683c00e0503c00e0d33c00e077bc00e06e3d00a0c53c00c0bfbc0080713c0000d23c0080883b0060cf3b00a0afbc00c0c33c00e0c13c0060073c00c02e3d0080c43b000034390040c5bc00c0753c0020e63c0080f7bc0040703c00c004bd0040f53b00601e3d0060b33c0060f73a00009c3c0040b53b0080e1bc00a0bd3c0060ff3c008015bc00a02bbb0020a83c00200f3d006064bc00801f3d00e0a43b00e0a93c00803d3c00c0ab3c0060b03c00c0da3b00a0953c0040c3bc0040ec3b00c0893c0040623c00c0db3a0060fabb0000b13c002046bc008084bd006007bb006008bd00e0c93c0080cfbb00a0cebc0000a33c0080f9bb00209e3b0080fc3900402bbd00200cbd008078bc002098bc0000783c00c05bbc00c001bc0060773d00a02abd00e098bd00e0af3c0080243d008031bd0020a1bb00006ebc0000d13b00e0e93b00e074bc0000c73c004095ba00a090bc00e026bd00202fbc00c02fbd002015bd00209cbb00e0b9bc0000b7bc00e04c3d0080483b0040753c00c0903c00408ebc00a0333c0040c2bc0060ff3c00a00ebd0060933c002003bd0040b83b00e0e5bc00c0c13c000060bd00a0b5bb0020ee3c0060d23b0040453c0080ea3c006024bc0000353c000010bc000017bd0080b0bb008005bd00e014bc00a0d13b002039bd00201e3c002004bc0000ab3c0040063d0080d0bc00c0e73b00c022bc0020273c008019bd0040b7bc00c0a9bc0080023d00e0b5bc0000b3bc00c0b5bc00a032bc0040a4bc00c0373c0000c3bc0080bfbc008021bd00e0fa3b00c089bc004093bc0060883a00c0fc3c0000cbbc00209e3a00607d3c0060163c0060f1bc008086bc0040bbbb00208e3c0020c4bc00a047bb00a0823c006080bd0040e33b008033bc00c0263c0080293c0080913c000084bb00a09dbc0020633c00e00a3d00001b3c000010bd004002bc00208fbb00e0563b00a02f3c0060b9bc00e08fbb00a05fbc0020f03c0020303b00e0b63b00e01fbd00a0eebc000012bd00e062bb00001c3c00e0bcbc00c06e3c00a0fab800807abb0080d3bc00604d3c00405cbb00e0b5b900c0853c006004bd00a0593c00a048bd00808ebc0020843b00204ebc00408ebd0040723b0040493d00c066bd0080d73c00a0633b002086bb0080923a0020bdbb008029bd0040663b00c027bc0080cbbc00803ebd00a0a13c0020293c0020493d00a0833b00e025bd00c048bd00e091bc0000f03b00c0c1bc00c0183c0080d93c00c0e2bb0000373b0080cebb0020233c006024bd0040953c00a08ebc00006fbc0080a3bb0040a63a0020f5bc0080673b00c090bb004031bc00007f3c0020933c00a0483a0000a2bb008044bb004021bd0040093c00c05dbc00c01cbb00a0933c000040bc00c06dbc00c0dbbc006098bc00a0afbc00c0d23c00a00e3d00809b3c00c0d6ba0040a1bc00806bbc0080fbbb000090bc0060b1bc0000133b0060323c0020ec3b00401bbd0080ef3c00600d3c0040c83c00e05f3d00802a3b00805e3c0040933c0080773c00e098bb00203bbc00e0babc00807b3c0020973c0000e3b80020063d0020af3b0040a63c0060d8b9006086bb00c092bb0040743c006025bc00803b3b0060053d00c09cbc00606ebc00009fbb00e0373c0040983c00404fbc008051bd0080b0bb0060b1bc00a0a03c00c03f3d0060c1bb00a0b6bc00c0b43c00c0ecbc00c06f3c0000a23a0080143d00a05f3c0000f3bc00c0383a0080873c00001cbd0020a83c0000243d0060cc3b0060693c0020d73c00600bbc0040c53900408dbc00a0483d00e0543c0000713c00e0683c00a0433c004069ba00e0453c00605e3b00c09a3c0080e73c008028bc008097bb00c00f3d0020e63a00e0cf3c00e0ad3c00e0f1bc00e0e0bb0020483c00e087bc002002bd00a0643c0000d03b0020553b00405c3b0040eab900a04ebd008088bc0080cfbc0020d6bc00004a3c006069bc002065bc00005d3d00407ebc0020883c00807abb0000483c00a05ebc0040383d004090bc00a0c1bc0080ff3c0080c23c00c0d13c0080cf3c0040633c00e0973c00a01abd0040f0bc00e0963c00409a3c00003fbb00e051bb0040213d00800dbc0020733c00a0943c002026ba0080773c00c03a3b0040133c0020ca3c0080803b008000bd00a0d33b00e0883c0040f93c0020903c0040a43c0060973b00a02d3d00009a3b004056ba008062bc00c034ba0000c9bc00e01dbc00a018bd00e0943b00a083bc00c001bb00c0ab3c00c02fbc0060adbb0020ca3c0020e83c00e03f3b00403d3c00c096bb002030bd0060213c0080e03c00c0483b002068bd00e07b3b00c04cbd00207e3c00a0513c0040213a00c058bc0000fd3c0060cbbb008088bb0020d7bc00e05e3c00c00abc0080f83c00c0d83b0020193d00a027bb0060bd3b0060933c0080debc00208a3b0020c03b0020823c00e061bc008096bb0060d6bc0000013b00601bbd00e097bb00404fbd00e0d23b00c060bc00a0ccbc00e0e83c0040153c0020e33b00c09c3b00a0883b00c0fdbc0020cfbc002056ba006083b900a0e3bb0020a03c0000a03b00006bbd00e0e53c0040633c0040aabc0000453c000095bc0020f3bb00401abd00a024bc00802cbc00c089bc0020bbbc0020823c00e0d33b00203c3d0000aabb0060eebc00c0b73b0000c2bc0080dcba00c0ff3c00a067bc0060c1bc0000363d00409fbc000056bc00201d3c0020af3b006098bc0000033d00e0cabc00e0333b00a0d1bc00006b380000893c0000d83c00608ebc00c08b3c00e03cbb000055bc0060d63c00c0a03c000014bd00a0ec3b004066bb008031bc0040b43a0000353c006056bb0000123d000023b900c007bd00e0ab3b0020f23a0000b0bc00603e3c0000123b0060adbc0040883c0060753a00408dbc0040683c006086bd0040513c0080efbc002005bc004001bd00c0b0bc0020b83b0080953c0060793d00a02dbc0020dfbb0020fb3b0080523c00800cbd00a02abc00e038bc0000d3bb00e08c3c00c0c5bb00001c3c0000633a00e0bf3c00e00a3c00a043390080333b00c0113c0000bbbc0020f63d0020efbc00604dbc0080cbbc004087bc00a06bba00600dbc00a01bba00c04d3c00e011bc00e065ba0060fb3c00c000bc0000fbbc00601d3c00c0a23c0000943a00c0123d0040a2bb00a0abbb00a0103c00a0443c00200e3b00c02abc00804ebc006093bc00a0acbb00a0c2bc00a0e2bc00c0053d0040563b00e02cbc00e08abd00008dbc002007bd0020dabc0000233c00607c3b0020c73c0080d9bb00a00fbc0060a03c00a0bebb00808c3c0080a33c0040af3c0000babc006002bc00000c3d0020dabc0080de3b0020ef3b00609dbc00a0f0ba0040853b0080b1b900800d3c00c0613c0020253c0060003b0060f73b0020e5bc00c0a4bc000018bd0000d43c0000d83c008026bd004012bd0020163d002037bd0040d63a0000f83c00c0d7bc0040cebc008047bc0060d23c00a0bdbc0000e33b00c00ebb0060a53c0040033d00e05e3c00c09e3c00a0193c00a07f3b0040b3bc00c0063c00e0dc3b0040213d0000aaba00e0843c0040313c004001bd002062bd00e070bb0000703c0020e4bb00e008bd00801c3c00408cbb00e097bb00e08eba0040c4bc00a0023c00c0d93b00a062bc00807cba0060173c0000d2bc0000c8bb00c0363b0000313c0080f63b00e0ee3c000035bd006007bd0000673c00e0bebb00805f3b00c0bf3c00c099bc00c09bbc00402cbb00a011bc00e0063c0000de3c0000033c0000a13c0000d23b0020e43b00e03abc00e0ffbb0080333b0040cb3a000037ba00a0c2bc0000e7bc00c099bc004045bb00a020bd0080503c00a09abc004092bc00406f3c00c05abc0000513d0060cdbc00a010bc00e07dbc0080a13c00a0ba3b002090bb00c09fbc0020b93c00a0fa3c0080f23a0080593c00e02fbd0040853b0040403c006041bc00a090bc000059bd0080593c0080aabc00c04dbb0040393b00409c3c0080ffbc002011bc004014bd00607ebb00e05aba0020383d0080a1bb0020c53c000030bc00a0263d00c049bd00c0d8bb002033bc004057bb0020ec3b008038bb00609cbc00003f3b0040153c008021bc00a049bc0040303c00609c3a00c014bc0000533d00403abc008066bc0060a93c0020ae3c0060cbbc00e077bc00806dbb000024bb00c009bc0080d3bc00e0fa3b00e0103c00c0f3bb004024bc00206e3b0040a33c00c0cb3c00404fbb00a0903c0000febb00201a3d0000063d00e07c3b0080433c00c0103d0000093c00c05c3c00a064bd00605c3c00a0d3bb00a0d43b002000bc00c0a73a00a06cbb00400c3c0040093c0080b73c0000b63c004039bd002061bc0000a0b500c0a93b00604bbb00201ebd00c0a3bb00a0bf3c00003a3d0040fe3b00c0a0bc00c092bc0020973c0080dabc00c0113c00a07d3c00608dbc008013bd00002dbc00c02bbb002096ba0080d83b00c0d6bc0060cd3c00405fbc0060813b00c0bfbb00805d3c008002bd0020ad3c0060cdbc0000ccbc00e0e0bb00803fbc0020a63c00c035ba0060dabb00a0f73c00e08e3b00801d3a0040913c008052bb00609e3c0080873b00e065bc00607abc0040e13c0080e03c0080a43c00c0b5bc0040bd3c006063bc0060f53b0020233c00a081bb00a0443c006031bd00003b3d0060063d00a0fdbc00e0443c00a0d4bb00c0553c0000ab3c00a0ec3b00a090bc000071bd0000e9bc00e0f6bb00c0d53c00c0bfbc00e0f43c006038bd0020d6bc00e09a3800e02bbd008037bc0040b93b0040c6bb006060bc00206dbc00404b3c000088bb002091bc00a02dbc000022bc002061bc0040b33c00a0ebba0020cf3b0040053d00a0103b00a0c6bc0000c3bc0080993b00c0523b004003ba00801bbd000048bc0020fcbc008088bc00403ebc00e0083c00c0303c000090bc0040ac3b00e0ecbc006098bb00a0a9bc0040103d0040853b00c0e43b00a0963c0000d73c00e01b3d0040c53c00a0b23c00c0a4bc00a07abc0040283c00200f3b0020f2bc0060d0bc00e0823c00c00c3b00c0c3390000223b0020523b00006abb00c05bbd00e0ba3b00a0b63c00205dbc00a0c1bc00a09c3a0040e33b0040dc3c008084bc000003bc004084bb00a0333c00c0c8bb0020993c0080fbbc00a0b5bb004041bb00a0e83a000014bc00a093bc0040853c002095bc00609abc00008dbd0020653c00a05b3c002087bb00a0743c002095bc",
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.6808445453643799",
+              "score": "0.6808172464370728",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.4462745785713196",
+              "score": "0.44630056619644165",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
-              "score": "0.3074222803115845",
+              "score": "0.3074283003807068",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.2899824380874634",
+              "score": "0.29005300998687744",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.2864223122596741",
+              "score": "0.2865177392959595",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.28201788663864136",
+              "score": "0.2820734977722168",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.273894727230072",
+              "score": "0.273942232131958",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
-              "score": "0.27023714780807495",
+              "score": "0.2702553868293762",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-              "score": "0.22861701250076294",
+              "score": "0.22864025831222534",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.21288084983825684",
+              "score": "0.21293318271636963",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.17666953802108765",
+              "score": "0.17666304111480713",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.1549106240272522",
+              "score": "0.15483558177947998",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.14695829153060913",
+              "score": "0.14692562818527222",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.1393471360206604",
+              "score": "0.13937407732009888",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.13186395168304443",
+              "score": "0.13183069229125977",
               "facet": "Content",
               "approximate": false
             }
@@ -2126,171 +2126,171 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.31915542483329773"
+              "distance": "0.31918272376060486"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.5537254214286804"
+              "distance": "0.5536994338035583"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
               "facet": "content",
-              "distance": "0.6925777196884155"
+              "distance": "0.6925716996192932"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.7100175619125366"
+              "distance": "0.7099469900131226"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.7135776877403259"
+              "distance": "0.7134822607040405"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.7179821133613586"
+              "distance": "0.7179265022277832"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.726105272769928"
+              "distance": "0.726057767868042"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
               "facet": "content",
-              "distance": "0.729762852191925"
+              "distance": "0.7297446131706238"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
               "facet": "content",
-              "distance": "0.7713829874992371"
+              "distance": "0.7713597416877747"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.7871191501617432"
+              "distance": "0.7870668172836304"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.8233304619789124"
+              "distance": "0.8233369588851929"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.8450893759727478"
+              "distance": "0.84516441822052"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.8530417084693909"
+              "distance": "0.8530743718147278"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.8606528639793396"
+              "distance": "0.8606259226799011"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.8681360483169556"
+              "distance": "0.8681693077087402"
             }
           ]
         },
         {
           "text": "parse a product code",
-          "vector_f32_le_hex": "0040dabb00a027bc00c0f4bc00e0edba0060533b0080db3b004067bc0020e5bb00407e3c0000bdbc0060853d00e0adbc00a040bd00a0d73c00e0d53c00a0c9bb0020093d0080673b004079bd0000ab3c0040d03c00e03fbc00a0303c0000ad3c00c0cebc00403e3c00c070bd00a01c3c00c0013d00a095bc00a065bd00c0d8bc00c0ca3b0020e03c00c0633c00e040bd0080dfbc00e06e3c00202c3c00a062bc00200bbd00c074bb00e085bc000010bd0060383c00603a3d0060ecbc00a0ac3b00e03abc00e0ae3c0060c93c00403ebd00a066bb00e0763d00e062bc00e062bc00e0cb3c0040373d00c04a3d0000de3c00804a3d00c060bd00a00f3d002007bd0020273a00400b3d00608ebc00800d3d00e019bc0040103d00c0e3bc0020193d00809cbb004083bc00809f3b00007c3c00807abd0040c23b00e05f3d000089bc0080643c00a0c73c00c0d9bb00c049bd00800b3d000098bc0080d1bc0020473c0060c0bc0040c0bc000086bc00a014bd00805fbd00a03eba0060a03b0020273c00405cbd00406bbd00a04b3c0000a03c0020f43b00203d3c00402b3d00a0e93c006040ba00408d3c0000b2bb0020a63b0080c1bc00e04cbc00c0a1bc00206c3b0020f73c0080173d0020153d0060f03b0020ad3c00c08cbc004031bc00e0b8bc00e028bd00c0213d002018bc0020a0bc002064bc00c0ac3c000029bc00c099bd00c0473d00c0e4bc0000fd3b000030bd0020193d00e07c3c0040eebc00c0843b0080bebc002083bc002004bc0000513d00c01ebd00a078bc00a0973b002076bc00802abd00809cbd00c076bd0080d8bc002040bd006068bc00204b3c0060263c00c059bd000012bd00009b3c00a0dfbc00601a3d0000a1bc0000a3bc006098bc008079bc00e0133d00a0023c00e0923c0020d6bc0020b83c008054bc0020783c000015bd0000023d00a03ebd00c0083c004008bd000030bd006005bd00408abc00e09c3b0000f8bc0080abbd00a045bd0060babc0060d2bb00c0493c00e054bd00a00c3d0080213a00c025bc00e04d3c00e010bd00e03bba0060d5bc002035b900603d3d006000bd0060f03c0000dbbd0040e93c00a025bd00005a3c00a08ebb002041bc00601a3c0000623c0040ca3b0060f33c00003cbd00a0ecbc0060a6bc00607c3c0080d73c00403c3c00809ebb002007bd0000433d00a0e9bb00403f3d00c0603d00401f3d0000243d0020963b0000f1bc00004dba0060ce3c00e0cd3c0080efbc006091bb0060683d00a0a5bc00e08d3d00a0bbbc00a0dfbb00a0d23c0020803b00e00c3c0060133d0040893d00e0803c00606fbc00e0d0bc0080bcbc000033bd00a09b3b00a0ec3c00008e3c0020733c00e0753c00e0edbc002020bd006053bb00e098bc0080fa3c0060333d002096bb006044bd008086bb00405f3c0040f2bc0020fa3c00e084bc00a084bb0080aabb0080ea3c00e00cbd0060fbbc0060b93c00e0973c0040343d00a001bc0020f3bb00c086bc00a0323d004032bd0020343d0020d9bc00a0163c0080573b00803cbc00a0a43c00a0bd3a0080083d00607cbd0040d73b0060863b004015bd00c04e3c00a0253d0040583c0000803b00201dbd00e0babb0040003d00e0a8bb0000953c00a0eebc008090bb000066bc0080eb3b00c0333b0060a83c0020593c00c00dbc00009f3c00400b3d008091bd00c0bfbd0080393d0060b23c00a03bbd006056bb002067bc004057bc002052bc00c01b3c00201fbd00e05ebb00a01dbd0080bcbc0040a33900a001bd002056bd0020b83c00e06ebd0040bc3c00c0cdbc0020a73c00406b3c004067bd0080923c0060873d0060e5bc00000ebd006016bc00002dbb0040dcba0020b7bc000030bc0040ab3b006010ba008011bd0080ac3b000031ba00c007bd000098ba006087bb0020133c0040c43a00408e3c00c0e1bb0060a63c00600fbd0020b6ba00c0853c00e05e3d0000f0bc00c0043d00209d3b00001b3d00c0d8bc00802abd0080a7bb006013bd0040933b0080133d00a0c93c00c03fba00a098bc00009dbc0040fabc000030bb00a0cebc00e0663c00e009bc00e0fc3b00804cbd00403cbd002057bd00e0e3bc0000653d00c0d53c0040ce3800a02c3d00a0093d0020563b0060cc3c0000653d0080e3bb000026bc0020633c002042bd0080eebc00e08fbc006049bd00809f3c0080e8bb004081ba00e058bc0080953d00c0bdbc00c0febb00003ebb00005f3c00000cbc00a0693d0060c53c0000debc00e09bbc00e0633c000047bc00e0e33c0060e83c0040fa3b0060f0bc00e0673d0060ce3b0040db3c00401a3c004082bc0060163c0020b0bb0040fc3b00a0d2bb00a022bc00602bbd00e0d73b00e090bd00a0fdbc006099bb0060c2bc006040bd00a09e3c0040523c00204bbc0020293d00403cbd004081bb00801fbd00602ebd00403e3d0080003c00a006bc004075bc00406a3c0080e73b00402fbd002016bb0040dc3a0080a6bc0000333c0080173c0020f4bc00c0c3bc00a09dbd00e0f8bc0020ddbb00a0a1bc0080793d0080a6bc00401abd00c0c73b00407e3c006033bd0040093d0040a23c0080fe3a00007cbc00c01cbb00a02bbd00600f3d00201d3d0080b73c00e0e2bc000054bc00c041bd008048bd00a008bd000037bc0000af3c00a062bc00a009bd0020c5bc0040c3bc000020bd00e09fbc0000903c00c012bd0080183e00a0dabc0080903a00c057bd0000993b0020efbc000090bb0080ad3c00e071bc00e029bc0040ad3c0020443d00e0b8bc00c07fbb00e020bc0080db3c00c0e7ba00008fba00407abc0060e03c00c0193d0080d4bb00c06c3c00c0a0bc0080b5bc00a0e23c0000ff3c0040f5bc000004bd002034bd00400d3c008029bd004072bb00e08ebc00601abc00407a3c00e0a7bc0020a3bc0040103b0040bcbc00405abd00c0e1bc00a09fbd0040a1bd00a00fbd0020ad3c0080973b004020bc00c0033d000082bc00e03fbc0060c13b00000e3d0000cebc00c08cbc0040c8ba0080c0bc0080133c00c019bd00c021bc00e090bb00601d3c0060043c00e0fcbc0020ad3c00a0a03c00a0cb3b00a0e53c0000b2bc00c0f43c00e0cdbb00a00c3d00e0dabc00409fbc00a0e5bc0060503c0060afbc0080db3c00a0beb90020b8380080863c0080b0bc00a00fbd002067bc00a0e13c0060a0bc0020e03c0020abbc0080453c00c00a3c00e02b3c00e0f53c006017bd00c0b43b00e0633c00c0183c00a0d0bc00a0a23c0000cdbb0060cdbc00a075bc00206b3d00c0e5bc00a009bc0060e83b00e0ce3b00006e3c00a030bb00e0b8bc008006bd00c0453c004090bb00a0843c006038bd006060bc0060863c00204abb00801d3c00e0093d00201d3c00a0b73b0060003d0020253d0040d53c002058bb00a06cbc00c0673d0000a5bb0020bcbb0020e1bc0080ae3c00408bbc0000f23b00a0b23b0000c13c00e01c3c0080c8bc0080733c0060e9bb00e081bc00e0d43b00002dbb00402bbc006093bc00c0c1bb0040323c0060cfbb0020f33b006091bc0020043d0040dc3c00a0063d0080d3ba00a02fbd00e047bc00203dbb0020b63c00e0353d002009bc00a03a3d008016bc0060083d0080d43c00c001bd0040ee3b0060033d00e012bc00a0483c0020b63b002068bb00a01a3c00a093bc0020cdbb0060d33c00e0183b00c0c4bc006020bd0020163c00e0b8bc00a070bb0020fe3b00e00cbc006043bb00c043ba00e0873c0000b0bc0000fc3b0040f9bc0020953b00c07bb900a0123c00c087bc0020d8bb00a0aebb0000793c0020b43c00a0bd3c0000c5bc0000f0bc00604cbc00e0783c00e023bc00e0c73b0020673c00c0cb3c0020e5bc00c0d6bc00000d3c0040f53b00e0763b008048bd00a0233c0080e4bc0060b6bc0080cabc0060e23c0040f9bc00808a3c00800bbc0080b7bc00608ebc00a029bc002097ba0020a7bc00c0dc3c0080b23c00c0883c008011bd00809b3c0020a1bc0080c03a00a0613b00c0f2bc0080c23c0020d23c00e0a83b0000de3c00a08ebc00c037bc0040a83c00005b3b00c046bc00c0ebbc00400b3c00a0313d008057bc000012bd006069b900e0ba3a00a01b3a00c0f0bb00c098bc00a082bb00c012bd00c09dbc0060e2bc0080e7bc00c086bb00202e3d0060e4bc0020f0ba00409bbc0020853c0060aa3c00004cbd00000e3d0040223c000001bc006008bd00e0e23c00c0c5bc004039b900e0a93c004017bc00e02a3d0020c63c00e0eb3c0060643c0080083c00e084bc0080973c0040a4bc00a03dbc0060fc3c0000653c00408d3c00608eb80000afbb0060bc3a00a09a3c00802ebd002082bd00e0563d00e0013c00a0ba3c006007bd0080a63b0040583c004006b900406abb0040eebc00207e3900e0d43c00408dbc008003bd00409ebc00600b3d00e004bd00c0ec3c00206b3c0000703c00808ebb008022bd0080083d008048bc00c0343c00c04eba00202a3c0000b73c0020853d0040c7bc0040fa3a00201e3d0000f8bb00e0fcbc00c09abc00a0d33a0020e3bb00c01c3d002003bd00004bbd00c08c3c0060ad3c0000aabb0040103d000056bc0080983c0080b13a0060b8ba0040da3b00c09c3c0020763c00c045bb000030bc00e0c2bc00c0ddbc00c0ecbb00a016bd0040b03a0060313a00608a3c0080cabc0080cfbb00a065bb002012bd0080a13c00c064bb0000ffbb00a091bc00c0b33b002083bb00005e3c00e03ebb002091bc0040a03c004018bd00e0b5bc0040b6ba00a0d5bc00c026bd00a0353c00e01fbc000084bc0000d83a00a05e3b0000f2bc0060f73c0020f8bc00001bbd0020293c0080ad3b0080f73b00e03abd0020c63c0080923c00a0beba008099bd0060a9bc0080073c0040a23c004047bc002017bd0060bd3c00e098bc00402e3d0000573a00e0803b0000c9bc0020973c000094bb00e071bc0020b4bc0080793b00202a3d00a0b9bc00e0c83c00005abc0000433d00602c3d0060443c008054bb0060ccbc00a004bc00004d3d002034bb004009bd00004aba00200cbd00a08d3c00c0c0bc00a093bb0020ff3c00803b3c00c03c3a002068bc00a0873b0040d23c0000c43c00606d3c008013bc0060413c0080543b00a03bbc0020a73c0080003a0080063c00c050bc00403cbc00a083bc00e0c53c00a047bb0000b5bc004043bc00a0da3b004071bc0020913c00207e3d00601bbb00a09e3c00c03f3b008035bd004069bc00004f3b0080083d0020a2bc0060c13c008015bc0060ac3c00c061bd00806f3d00c084bc0000f13c00a0a7bc00001fbd00603abc004016bc0000c43b0000193d00c0bdbc0060f03b00a03b3d006087b8008075bc0000d83c0000093d008073bc00e071bc0080383c0000b5bb008067ba0000df3c004066bc002035bc0080523d0060533d00a0cfbc0060063d000035bd00c0fa3c00c0c13c0060233c00e0d4ba0000323c0080103d008023bb0080993d00008ebc0080863c0060243d00c0d2bc00c003ba00809c3c000098bc00c0233d0060ca3c00e0203c0040413d0060413d008035bc00c02e3c00a0fb3c0080943c00c08dbc00a019bd00005a3700402dbd0080b23b00e00bbd0000f83b00006dbb00c0503c0080793d0020b8ba00a006bd004066bb00002dbc00e0b13b000086bc00001fbc0020fa3c00a075bb0060e2bc00a078bb0000f43c0020f03b0020febb00202e3b00e0c73c00a011bc006070bc00c04e3c0020dd3c00e083bb0000de3c006026bc0080883c0000cb3c00e018bd00a018bd00e031ba0020ac3c00c0c83b0000c13c00a0403c00c0e5bc0080043d0060ca3c0060253b00204bbd00a0e2bb00a0f5bb00a0973b0060a93c00c0abbb00a03bbb0000a6bc00a08a3c0060b5bb00c0733c00c05cbc00a0373c006000bc0080dfbb00c073bc0020af3c00e0a8bc0060a83c00c09fbb000052bb000036ba00e031bc00c0d93c0020e43c00608fbc0020153c0080b3bc00c01e3d002085bc00003fbb0040fcbc00406bbb00e01fbd0040cabc004098bb0080a2bc00800f3d0000213d0020a4bb00a011bd00600fbb00a0953b006052bc00806b3c002087bd00608abb00e0923c00c029bc0000323c00a0eab900205cbb0000413d0020c73c0040e33b0060b23c00c0c13c0080663c0040fdbc0000033c00c0d7bc0000dfbc0020ec3b00004ebb0000af3c0060e93a0060c9bc00e0623c00a02c3d00a0ec3c00600f3c00c0b83c0020d33a00e0d1bc0000e13c0000ea3c00c03a3b00e03f3b00c0303c00a019bc002057bc00a0db3a0040b23c00002cbc00207e3c0040573c0020453d0040fc3b0060ddbc002064bb0040fc3b0060c23a00008abc00c083bc00c00abc00205dbc0080373c0000df3b0080eebc0000ae3c00c0c2bc0080e83b00a0953b00a055bd00e08d3d00a0123b00409a3c00c0a63b0000bf3c00c0a33a00203f3d002042bc0080993a00e028bc0020053d00a0ddbb0000213c0080aa3c0040debc008004bd008095ba00a01fbc0040eabc00a0c73b0060623c0040b13c0060dd3c0040febc0000623c0040c5bc00e016bd0020a8bc00e0ce3800c0053d0060543c00806e3c00a00c3c00c0ba3b00c09b3b002041bb0060683b000026bc00c0acb900a099bc00c0c33a0040253d008075bc00c07e3c0000bf3c002033ba00a0793b00406a3c0000a8ba002060bc00e0273d0020073b0060e03c0060a2bc00e0113c006016bd00a0c9bb0020d43c00e0173d00a0d0bc00409bbb00400cbd00e0633c0000783b002007bd006074bc00804c3b00e0f5380000ca3c0080aa3c0020983c00004e3c00a01dbd00a021bc002013bc00a0a73b0040233c0060b3bb00e0473b0000003d002028bb00e0243d0080be3c00e0a63b0060ed3b00203fbc004087bc00400a3d0060333d00e001bd00a0b0ba00e099ba0060d4bc00800abc0060603b0060133c00c0b63c0040a23b00a01e3d00e0493c00204abc00c07ebb0040cbbc0060863a00001fbd008001bd00c0b8bc00207abb00c096bb00e085bc0080d53c00e0823c00c003bd00a0923c0000333b00600f3c006087bc0000deba0020543b00a02fbd00e0f93b00c027bb0020463b0020c73c00c0323c00a03f3c008032bc00409bbc0020e73a000035bd00a088bb000061bc00c0083d006026bc0020003d00603cbb0040e33c002000bc0060993c00e009bc00e096bc004017bc002051bb00e00b3d0060cf3c00200e3d0080e6bb00c094bc00808ebc00406d3900c0e53c00c03a3c0000b23a00407dbc00604fbc0060713b002000bd00e0d03a00c093bc0000ae3b00e03cbc0000babb000061bd004012bd00e010bd00e0ea3b00c0bd3c004047bc0060603b00408f3c00400d3c0080b0bc0060113d00a0173d004036bc00e0c5bc00a025bb00e01a3d00a022bd00a09cbc0000b63c006057bc004048bb0020e3bc00a0f03c0000013d00c00a3d00a0db3b00e0943c0000a13c00c0213d0060b63c00a098bb0040f93c00805cbc00a09f3c00809dbc0040b8bb0060d0bc00c0553c0020883b0000c63c00a0213d0060243d00e0293d0020abbc006022bc00a038bd0080673b00e09a3c00609d3c0080e8bc00a05d3b00e0ee3c0020943c00605a3c0040e3bc0000553c0080e7bc00e03f3c00000c3d0060ffbb0020453c00c009bd006061bd0080df3c00a0a7bc00e0e63a00005fbb0080cdbb000012bb00e08dbc0080b9bc0040b9bc00a0903c0020d4bb00c0933a0020bfbc00c04b3c0060993c00e088bc00201ebc002023bd00c015bc00e01bbc00c055bc00601b3c00a00f3c00202a3c00c02dbd0060243c0040893c00605dbc0080e6bc0020833b0060153c0080febb00402d3b0060f0bb00a056bb0040c73c0000003d0080d83a00a0d43b0080c2bb00801a3d00e07d3c004083bb00a0bd3c00808bbc00e02abc00601bba0000e1bc00c0d13c0080a3bb00c0f63b00604abc00600c3d00e0ab3a0060893c00c0aa3b00e0673b0060973b002047bc008042bc008083bb00e0853b0000053b00e0e93b00c0923c00c01e3b00a0853c0040c1bb0060cdbc0060ed3b0000acbc004012bc00405bbc00a0df3b008037bb0060ca3c00c0103a0040de3b0060a13c00c032bb00c0e73c0060bf3c0060adbc0060f73c006000bd0060283d0040053c0080c53b002014bc00a0ab3c00e0bfbc00e04dbc00e0023c00c0bebc00a0153d00c0863c0060a03c00e007bc00a08fbc00a0fcba0040d8bc00a0003d0040693c0020703c00a0483c00c0943b00e0e6bc00806f3c0000d73c00a0613d004039bc00e092bc00a048bd0000563c004086bc008008bc00a0203d00609dbb0060743b002098ba00e0423d00802d3d008029bc00401fbc00e005bd00c0413c0020543c00e06e3a00a02e3c0080963c0040a1ba0020b9ba00e0a83c00806e3c00a08b3b00e08bbc0080583c00a0a03c00e0dfbb0080d93b00e0db3c00601fbc00c092bc000087bb00404d3c00204abc0040293d00602f3b00a09c3c00a07fbd006005bb00c018bd008054bc008000bd006031bd0060053d002041bb0060f0b80060883c00a04a3d00c0603c00a04e3a00c08e3c0080763c",
+          "vector_f32_le_hex": "00e0dabb00e027bc00a0f4bc0060f1ba0080543b0080db3b002067bc00e0e6bb00807e3c00c0bcbc0040853d00e0adbc00c040bd00c0d73c00e0d53c00c0c9bb0020093d0080663b008079bd0040ab3c0060d03c00a03fbc0020313c0080ad3c0060cfbc00a03d3c00a070bd00401c3c00c0013d002096bc00a065bd0040d8bc00a0ca3b0060e03c0020643c000041bd0000dfbc00206f3c00402c3c00e062bc00400bbd006074bb002086bc00e00fbd0060383c00803a3d00e0ebbc0000ae3b00603bbc0000af3c0080c93c00603ebd00a06abb00c0763d004063bc004062bc00e0cb3c0040373d00c04a3d0000de3c00a04a3d00c060bd00a00f3d002007bd0020233a00400b3d00608ebc00a00d3d004019bc0060103d0040e3bc0000193d00e09bbb006083bc0080a13b00c07b3c00807abd00c0c03b00e05f3d00c088bc0000653c00c0c73c00a0dabb00c049bd00600b3d002098bc0060d1bc0060473c0060c0bc0080c0bc00c085bc00a014bd00805fbd00c041ba00a09f3b0000273c00405cbd00406bbd00404b3c0060a03c0000f53b00003d3c00402b3d00a0e93c002043ba00808d3c00c0b2bb0060a63b0080c1bc00804cbc0060a2bc00c06b3b0020f73c0080173d0000153d0000f23b0040ad3c00c08cbc004031bc0000b9bc00c028bd00c0213d008017bc0060a0bc006064bc0040ad3c00e029bc00c099bd00c0473d00c0e4bc0000ff3b000030bd0020193d00607c3c0000eebc0080853b00a0bebc006083bc006004bc00e0503d00c01ebd00c077bc0000983b00e075bc00602abd00a09cbd00e076bd0080d8bc002040bd00e067bc00c04a3c0060263c00c059bd000012bd00e09a3c0080dfbc00601a3d00e0a0bc0020a3bc008098bc004079bc0000143d00a0023c00c0923c0020d6bc0020b83c00e054bc00c0773c002015bd0000023d00a03ebd0020083c004008bd000030bd006005bd00608abc00e09c3b0020f8bc0080abbd00a045bd00e0b9bc0080d2bb0080493c000055bd00a00c3d00e01b3a000026bc00e04d3c00a010bd002038ba0040d5bc002038b900403d3d006000bd0020f03c0000dbbd0060e93c00a025bd00005a3c00808ebb006041bc00801a3c0000623c0040c93b0080f33c00403cbd00c0ecbc00a0a6bc00607c3c0020d73c00003c3c00409dbb002007bd0000433d0040eabb00603f3d00c0603d00201f3d0040243d0040953b0000f1bc00e04bba0080ce3c0020ce3c0020f0bc006091bb0060683d0020a5bc00e08d3d0020bbbc0040dfbb0060d23c0020803b00400d3c0060133d0040893d0000813c00206fbc0080d1bc00a0bcbc002033bd00e09b3b00a0ec3c00208e3c00e0723c00e0753c0000eebc000020bd008054bb00c098bc0080fa3c0020333d00c096bb006044bd008086bb00405f3c0040f2bc0020fa3c00e084bc00a084bb0040adbb00a0ea3c00a00cbd0060fbbc0060b93c0040983c0040343d00c001bc0020f3bb008086bc00c0323d004032bd0020343d0080d9bc00c0153c00e0553b00e03bbc00a0a43c0040be3a00c0083d00407cbd0080d83b0000873b006015bd00404f3c00c0253d00e0583c00807d3b00001dbd00c0bbbb0020003d0040a9bb0000953c00a0eebc00e08fbb008066bc00e0eb3b0080353b0040a83c00c0583c00a00cbc00a09f3c00400b3d006091bd00c0bfbd0080393d0060b23c00803bbd008053bb008066bc002057bc000052bc00e01a3c00201fbd00e05cbb00c01dbd0060bcbc0040a73900c001bd002056bd0040b83c00a06ebd0020bc3c00c0cdbc0040a73c00e06a3c004067bd0040923c0040873d0000e5bc00000ebd00e016bc00a02dbb0020e7ba00e0b6bc008030bc0040ab3b00001fba008011bd0060ad3b00403aba00e007bd00c095ba000086bb0040123c00c0c73a00008e3c0060e2bb00a0a63c00600fbd00a0b5ba00c0853c00e05e3d0000f0bc00a0043d00a09d3b00001b3d00c0d8bc00802abd0000a8bb006013bd0040933b0060133d00a0c93c00a03bba008098bc00e09cbc0020fabc002030bb00c0cebc0080663c00c009bc0040fd3b00a04cbd00203cbd00e056bd00e0e3bc0020653d00c0d53c0020c73800c02c3d00e0093d00c0553b0060cc3c0000653d0040e2bb002026bc00a0623c000042bd0080eebc00c08fbc008049bd00a09f3c0040e9bb00007fba00c059bc00a0953d00e0bdbc004000bc00603cbb00a05f3c00200cbc00a0693d0020c53c0000debc00c09bbc0000653c004047bc00e0e33c0080e83c0000f93b0000f0bc00c0673d0060ce3b0000db3c00601a3c006082bc00c0163c0080b0bb0060fc3b0020d3bb000023bc00802bbd0080d83b00c090bd0020febc008099bb0060c2bc002040bd00c09e3c0020523c00004bbc0020293d00803cbd000081bb00801fbd00202ebd00003e3d00c0003c00a006bc00a075bc00a0693c0060e83b00402fbd00c015bb0040dc3a0020a6bc0000333c0020183c0020f4bc0080c3bc00a09dbd00e0f8bc0060debb00a0a1bc0080793d0080a6bc00201abd0020c83b00c07e3c006033bd0060093d0060a23c0040f93a00407cbc00401dbb00a02bbd00600f3d00601d3d0080b73c0060e2bc008054bc00c041bd008048bd008008bd004038bc0000af3c006062bc006009bd0040c5bc0060c3bc002020bd00a09fbc0000903c00c012bd0060183e00a0dabc00e08c3a00c057bd0040983b0060efbc000090bb00a0ad3c000072bc00e029bc0020ad3c0020443d0060b9bc00407ebb002020bc0080db3c0020f0ba00a08cba00c07abc0060e03c00c0193d00e0d2bb00606d3c0000a1bc00e0b4bc0040e23c0000ff3c0000f5bc00c003bd002034bd00200e3c008029bd00c070bb00408fbc00201abc00e0793c00e0a7bc0000a3bc00a00e3b00e0bbbc00405abd00a0e1bc00c09fbd0040a1bd00e00fbd0020ad3c0020973b000020bc00c0033d002082bc00e03fbc0020c13b00000e3d0000cebc00c08cbc0080c5ba0040c0bc00e0123c00a019bd008022bc000090bb00c01d3c00a0043c0040fdbc0040ad3c00e0a03c00a0ca3b00a0e53c0020b2bc0000f53c0080cebb00a00c3d00e0dabc00609fbc0060e5bc00a04f3c0060afbc00a0db3c00e0dbb900c0ac380040863c00a0b0bc00800fbd002067bc00c0e13c0060a0bc0060e03c0040abbc0020453c00e0093c00a02b3c00e0f53c006017bd00e0b43b0060643c00c0183c00a0d0bc00c0a23c00c0ccbb0020cdbc004075bc00206b3d0060e5bc008009bc0040e73b0040d03b00e06e3c004031bb00c0b8bc008006bd0000453c008090bb0000853c008038bd006060bc00a0863c00404cbb00201e3c00e0093d00001d3c0060b83b0040003d0020253d00a0d53c00e058bb00e06bbc00c0673d0080a5bb00a0bbbb00a0e1bc0080ae3c00808bbc00e0f13b00e0b23b0080c13c00401d3c0080c8bc0080733c0060e9bb000082bc0040d53b00402fbb00402bbc002093bc00c0c1bb0040323c00c0cfbb0060f33b006091bc0020043d0020dc3c0080063d00a0d3ba00c02fbd000048bc00403dbb0000b63c0000363d000009bc00c03a3d002016bc0080083d0060d43c00c001bd0000ed3b00a0033d006013bc00c0483c0040b83b00e067bb00201b3c006093bc00e0cdbb0080d33c0060193b00a0c4bc004020bd0060163c00e0b8bc00e06ebb0040fe3b00e00cbc00a042bb00c046ba00c0873c00e0afbc00a0fb3b0040f9bc00c0943b006080b90020123c006087bc0040d8bb00a0aebb0060783c0020b43c0060bd3c00a0c4bc0000f0bc00a04cbc00e0783c008023bc0020c83b00e0673c00e0cb3c0000e5bc00c0d6bc00000d3c0040f53b0020773b008048bd0080233c00c0e4bc00a0b6bc0020cabc0040e23c0040f9bc00408b3c00c00bbc00a0b7bc00208ebc008029bc00409aba0020a7bc0020dc3c0060b23c00c0883c008011bd00409b3c0040a1bc00c0bc3a0080603b00c0f2bc0060c23c0000d23c0000aa3b0040de3c00a08ebc006037bc00c0a73c00005e3b00e046bc00e0ebbc00e00b3c00a0313d000058bc002012bd00808cb90060bd3a00001c3a0040f1bb000099bc00c082bb00c012bd00e09dbc0060e2bc0040e7bc002087bb00402e3d0020e4bc00e0eaba00609bbc0020853c0040aa3c00e04bbd00000e3d0000223c000001bc000008bd00a0e23c00e0c5bc00c019b900e0a93c004017bc00e02a3d0000c63c00e0eb3c00c0643c0040093c004085bc0020973c00e0a3bc00c03dbc0040fc3c00c0643c00208d3c004098b800c0aebb0000c03a00e09a3c00802ebd000082bd00e0563d0020023c0040ba3c004007bd00a0a63b0020583c004031b900c06bbb0040eebc00604a3900c0d43c00208dbc00a003bd00e09ebc00600b3d00e004bd00c0ec3c00e06a3c00606f3c00208ebb008022bd00a0083d00a048bc0080343c00c053ba0040293c0000b73c0000853d0020c7bc0060ff3a00401e3d00c0f7bb00e0fcbc00a09abc0080d33a00a0e2bb00e01c3d006003bd00e04abd00008d3c0040ad3c00a0aabb0060103d00e055bc00a0983c00a0ad3a0080b6ba0060da3b00809c3c00e0753c006045bb00a030bc00c0c2bc00a0ddbc0060edbb00c016bd00e0b13a00a0333a00c08a3c0040cabc00c0cfbb00c064bb000012bd0080a13c008063bb00c0febb00c091bc00a0b43b00c083bb00a05d3c00003fbb000091bc0020a03c004018bd00c0b5bc0060b0ba00a0d5bc00c026bd0080353c00e01fbc000084bc00c0d93a0000613b0040f2bc0020f73c00c0f7bc00e01abd00c0283c0040ad3b00e0f63b00e03abd0000c63c00a0923c00e0beba008099bd0080a9bc0040073c0040a23c006047bc004017bd0040bd3c004099bc00202e3d00a04c3a00a0803b0000c9bc0040973c008093bb004072bc00e0b3bc00a0783b00602a3d00a0b9bc00c0c83c00005abc00e0423d00602c3d0040443c006056bb0060ccbc00c004bc00e04c3d006031bb004009bd00a04fba00600cbd00c08d3c0000c1bc00a093bb0020ff3c00403b3c0060403a004067bc0080883b0060d23c00c0c33c00406d3c004013bc00c0403c00c0563b00003cbc0020a73c0020003a00c0063c004050bc00403cbc00a083bc00c0c53c008046bb0020b5bc000043bc00e0da3b004072bc0040913c00207e3d00601dbb00609e3c00a03c3b006035bd006069bc00c0513b0060083d0060a2bc0020c13c004016bc00a0ac3c000062bd00806f3d00e084bc0000f13c00e0a7bc00201fbd00003abc006016bc00a0c43b0020193d00e0bdbc0060f13b00a03b3d00406eb800c074bc0020d83c0000093d00e072bc00e072bc00a0383c0020b4bb00405fba00e0de3c004066bc00c034bc0080523d0040533d00a0cfbc0060063d000035bd0080fa3c00c0c13c00a0233c0080d8ba00a0323c0080103d006025bb0080993d00008ebc0060863c0060243d00e0d2bc00c0feb900a09c3c006098bc00a0233d0080ca3c0020203c0040413d0020413d004036bc00a02e3c0060fb3c0060943c00a08dbc008019bd0000353700402dbd0000b23b00000cbd0020f73b00206cbb00a0503c0040793d00a0bcba00a006bd008066bb00002dbc00c0b23b00e085bc00601fbc0020fa3c002076bb0040e2bc00a078bb0080f33c0060f03b0080febb00602e3b00e0c73c006011bc004071bc00a04e3c00e0dc3c008082bb0000de3c008026bc0080883c0020cb3c00e018bd00a018bd00a031ba0000ac3c0060c73b0000c13c00e0403c00c0e5bc0060043d00e0ca3c0080243b00404bbd0000e2bb00e0f5bb0060983b0080a93c00a0aabb00c03abb00e0a5bc00c08a3c00a0b5bb00c0733c00805cbc00a0373c000000bc0040dfbb000074bc0000af3c0000a9bc0060a83c0000a0bb00e050bb000034ba00a031bc00c0d93c00e0e33c00008fbc0060153c00c0b3bc00801e3d000085bc00a03fbb0060fcbc00a06cbb00e01fbd0000cabc000099bb0040a2bc00400f3d0000213d0040a4bb00a011bd00800dbb00a0953b000052bc00206b3c000087bd00e089bb00c0923c00e029bc00e0313c00c0f3b900a05bbb0000413d0020c73c00c0e33b0040b23c00e0c13c0040663c0000fdbc0060023c00c0d7bc0040dfbc0060ec3b00a04cbb0040af3c0060ec3a0040c9bc00a0623c00802c3d00a0ec3c00a00f3c00c0b83c00e0d73a0000d2bc0000e13c0040ea3c00203d3b00a0403b0060303c004019bc002057bc00c0e03a0040b23c00602cbc00407e3c0060573c0040453d00e0fa3b0060ddbc000065bb0000fc3b00c0be3a00008abc00c083bc00200bbc00205dbc0080373c00a0df3b0000eebc0000ae3c00c0c2bc0080e83b00a0943b00a055bd00008e3d00e0113b00409a3c0040a73b00e0be3c00c09f3a00003f3d008042bc00c0953a002029bc0020053d00c0ddbb0060213c0020aa3c0040debc006004bd00a094ba00801fbc0000eabc00c0c73b0060623c0040b13c00a0dd3c0020febc0000623c0040c5bc00e016bd00e0a7bc00a0c33800c0053d0000553c00406e3c00600d3c0020bb3b00209c3b00403fbb0040693b006026bc00c09ab900009abc00c0c13a0040253d00a075bc00807d3c0040bf3c00a03bba0080773b00a06a3c0040a5ba00a05fbc00e0273d0020093b0060e03c0060a2bc00c0113c006016bd0060c9bb00a0d43c00c0173d00c0d0bc00009abb00a00cbd0020643c0020773b000007bd00c074bc00604c3b00a00c390040ca3c0080aa3c0020983c00004e3c00a01dbd000022bc00e012bc00e0a83b0040233c0060b3bb0040483b0020003d00e029bb00e0243d00c0be3c0020a73b0040ed3b00003fbc006087bc00200a3d0060333d00e001bd0060b3ba00409cba0040d4bc00000abc0000623b0060133c00e0b63c00a0a23b00a01e3d00e0493c00804abc00007dbb00c0cabc0060803a00e01ebd004001bd00c0b8bc00607bbb00e095bb000086bc00e0d43c00a0823c00c003bd00a0923c0060323b00a00f3c00a087bc0000e1ba00e0533b00a02fbd0020fb3b00c025bb00a0463b0020c73c00c0323c00003f3c006032bc00a09bbc00c0e53a002035bd00a087bb002061bc00c0083d00c026bc0000003d00403bbb0040e33c00c0ffbb0040993c00400abc000097bc000017bc00204fbb00000c3d0060cf3c00000e3d0000e6bb008094bc00208ebc00e089390000e63c00a03a3c00e0b43a00407dbc00a04fbc0060703b002000bd0000d23a00c093bc0000ad3b00c03cbc0080b9bb002061bd002012bd00c010bd0020ec3b0000be3c00e047bc0040623b00208f3c00c00c3c00a0b0bc0060113d0080173d00c036bc00e0c5bc000026bb00e01a3d008022bd00809cbc00e0b53c002058bc00c048bb0040e3bc0000f13c0000013d00c00a3d00a0db3b00c0943c0000a13c00c0213d0060b63c008098bb0080f93c00405cbc00a09f3c00409dbc00e0b7bb0020d0bc00e0553c00a0873b0020c63c0080213d0080243d00e0293d0040abbc00a022bc008038bd0020673b00809a3c00209d3c00c0e8bc00e05e3b0080ee3c00a0943c00a05a3c00e0e2bc00e0543c0040e7bc00403f3c00000c3d0020febb00a0443c00a009bd006061bd00a0df3c00a0a7bc0040e73a00405cbb0000cdbb00a010bb00208ebc00a0b9bc0040b9bc0080903c0040d4bb00408e3a0020bfbc00204c3c0080993c00a088bc00001ebc002023bd00a015bc00e01bbc006056bc00a01b3c00000f3c0060293c00c02dbd0040243c0080893c00c05dbc0080e6bc0060813b00c0153c00c0ffbb00002e3b00c0f0bb00005bbb00e0c73c0000003d0000d83a0080d43b0020c2bb00a01a3d00e07d3c008083bb0020be3c00c08bbc00402bbc008021ba0000e1bc00a0d13c0000a3bb0020f63b00e04abc00a00c3d00c0ab3a0080893c0040ab3b00e0673b0020963b006047bc00c042bc004084bb00a0853b0060043b0020eb3b0080923c0000223b00a0853c00c0c1bb00e0cdbc0040ed3b0000acbc008012bc00805bbc0020e03b002038bb0020ca3c00a00d3a0000df3b0080a13c00c034bb0080e73c0060bf3c0000adbc0080f73c006000bd0040283d0020053c0060c53b00c013bc00c0ab3c00c0bfbc00804dbc0040033c0080bebc00c0153d00e0863c00c0a03c004007bc00608fbc0060ffba0020d8bc00e0003d0000693c0000703c0000493c00e0943b0080e6bc00c06f3c0080d73c00a0613d000039bc000093bc00c048bd0020563c004086bc000009bc00c0203d00a09dbb00c0723b006091ba0000433d00802d3d002029bc00e01fbc002006bd00e0413c0060553c0000703a00802e3c0080963c0060a0ba0080b7ba0080a83c00406e3c00808b3b00208cbc0040583c00c0a03c0080dfbb00a0da3b0020dc3c00401fbc006092bc00c087bb00604d3c00604abc0080293d0000303b00c09c3c00607fbd002006bb00e018bd008054bc006000bd006031bd0060053d006040bb00c0e0b80040883c00804a3d00c0603c00004a3a00808e3c0080763c",
           "top_k": [
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
-              "score": "0.5054022073745728",
+              "score": "0.5054613351821899",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
-              "score": "0.2750292420387268",
+              "score": "0.2750399708747864",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
-              "score": "0.2732132077217102",
+              "score": "0.27328068017959595",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
-              "score": "0.2670351266860962",
+              "score": "0.26712101697921753",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
-              "score": "0.26170068979263306",
+              "score": "0.26201683282852173",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
-              "score": "0.25712817907333374",
+              "score": "0.25711649656295776",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
-              "score": "0.25208544731140137",
+              "score": "0.25213468074798584",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
-              "score": "0.241632878780365",
+              "score": "0.2416156530380249",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
-              "score": "0.22727447748184204",
+              "score": "0.22729134559631348",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
-              "score": "0.22207272052764893",
+              "score": "0.2220844030380249",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
-              "score": "0.2215765118598938",
+              "score": "0.22153842449188232",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
-              "score": "0.2083858847618103",
+              "score": "0.20845168828964233",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
-              "score": "0.20541995763778687",
+              "score": "0.20545637607574463",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
-              "score": "0.20248067378997803",
+              "score": "0.20254451036453247",
               "facet": "Content",
               "approximate": false
             },
             {
               "id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
-              "score": "0.16830706596374512",
+              "score": "0.16838639974594116",
               "facet": "Content",
               "approximate": false
             }
@@ -2299,77 +2299,77 @@
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/parse_sku",
               "facet": "content",
-              "distance": "0.49459779262542725"
+              "distance": "0.49453869462013245"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reserve_for_order",
               "facet": "content",
-              "distance": "0.7249707579612732"
+              "distance": "0.7249600291252136"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restock_item",
               "facet": "content",
-              "distance": "0.7267867922782898"
+              "distance": "0.726719319820404"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/read_ledger",
               "facet": "content",
-              "distance": "0.7329648733139038"
+              "distance": "0.7328789830207825"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/reconcile_counts",
               "facet": "content",
-              "distance": "0.7382993102073669"
+              "distance": "0.7379831671714783"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/write_ledger_entry",
               "facet": "content",
-              "distance": "0.7428718209266663"
+              "distance": "0.7428835034370422"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/inventory",
               "facet": "content",
-              "distance": "0.7479145526885986"
+              "distance": "0.7478653192520142"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/returns_handling",
               "facet": "content",
-              "distance": "0.758367121219635"
+              "distance": "0.7583843469619751"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/apply_discount",
               "facet": "content",
-              "distance": "0.772725522518158"
+              "distance": "0.7727086544036865"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/restocking_policy",
               "facet": "content",
-              "distance": "0.7779272794723511"
+              "distance": "0.7779155969619751"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/price_with_tax",
               "facet": "content",
-              "distance": "0.7784234881401062"
+              "distance": "0.7784615755081177"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/low_stock_report",
               "facet": "content",
-              "distance": "0.7916141152381897"
+              "distance": "0.7915483117103577"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/load_warehouse_config",
               "facet": "content",
-              "distance": "0.7945800423622131"
+              "distance": "0.7945436239242554"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/remove_item",
               "facet": "content",
-              "distance": "0.797519326210022"
+              "distance": "0.7974554896354675"
             },
             {
               "node_id": "github.com/hylla-fixture/legacy-inventory@main/release_reservation",
               "facet": "content",
-              "distance": "0.8316929340362549"
+              "distance": "0.8316136002540588"
             }
           ]
         }
