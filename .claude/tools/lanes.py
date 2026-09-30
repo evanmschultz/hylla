@@ -4,6 +4,7 @@
     python3 -B lanes.py seed refresh [--set S]... [--steps a,b] [--base main]
     python3 -B lanes.py new <job> [--set S]... [--allow-stale-seed] [--no-pnpm] [--owner-pid P]
     python3 -B lanes.py env <job>
+    python3 -B lanes.py graph <job>                    rebuild the lane's own graphify graph
     python3 -B lanes.py cli <job>                      build the lane's `hylla`; print how to run it
     python3 -B lanes.py app <job> [--no-launch] [--wdio] [--env K=V]...
                                                        build + launch the lane's desktop app
@@ -62,6 +63,10 @@ WHY REFRESH IS SAFE WHILE LANES RUN: lanes hold clones, never the seed. A refres
 from a detached worktree of <base>, and swaps it in under an exclusive lock that every clone takes
 shared. A failed build leaves the current seed untouched.
 
+EVERY LANE GETS ITS OWN GRAPHIFY GRAPH OF ITS OWN BRANCH (`lanegraph.rebuild`), built last in
+`new`; `new` and `env` print the line an agent in the lane queries it with. A failed build is a
+failed `new`.
+
 `seed refresh` and `new` write git state (`worktree add`); only the orchestrator runs them.
 """
 
@@ -80,6 +85,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import focus  # noqa: E402
+import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import reap  # noqa: E402
 import worktrees  # noqa: E402
@@ -600,10 +606,26 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                 secs = _run(["pnpm", "install", "--frozen-lockfile"], os.path.join(lane, sub),
                             cargo_env(os.devnull))
                 _say(f"ok pnpm install {sub} ({secs:.1f}s)")
+    build_graph(lane, job)
     return lane, targets
 
 
-def env_lines(job, root=None):
+def build_graph(lane, job):
+    """The lane's own graphify graph of its own branch, built before any agent works in it.
+
+    Without it an agent's query reaches main's graph, or a partial one the post-commit hook made
+    from a single commit's files. Last in `new`, so a failure here leaves a lane that is complete
+    except for the graph, and the error names the one command that finishes it.
+    """
+    try:
+        nodes, secs = lanegraph.rebuild(lane)
+    except lanegraph.GraphError as e:
+        raise LaneError(f"lane {lane} minted WITHOUT a graph: {e}\n"
+                        f"finish it with `lanes.py graph {job}`") from None
+    _say(f"ok graph: {nodes} nodes in {secs:.0f}s")
+
+
+def env_lines(job, root=None, repo=None):
     root = reap._root(root)
     shared = " ".join(f"{k}={v}" for k, v in lane_env().items())
     lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')} "
@@ -611,6 +633,7 @@ def env_lines(job, root=None):
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: CARGO_TARGET_DIR={lane_target(root, job, s)} {shared}")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
+    lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
     return lines
 
 
@@ -806,7 +829,7 @@ def main(argv):
     n.add_argument("--no-pnpm", action="store_true")
     n.add_argument("--base", default="main")
     n.add_argument("--owner-pid", type=int)
-    for verb in ("env", "cli", "release"):
+    for verb in ("env", "cli", "release", "graph"):
         sub.add_parser(verb).add_argument("job")
     a = sub.add_parser("app")
     a.add_argument("job")
@@ -846,10 +869,17 @@ def main(argv):
         lane, _ = new(repo, args.job, args.sets or sorted(SETS), allow_stale=args.allow_stale_seed,
                       pnpm=not args.no_pnpm, base=args.base, owner=args.owner_pid)
         print(f"lane {lane}")
-        print("\n".join(env_lines(args.job)))
+        print("\n".join(env_lines(args.job, repo=repo)))
         return 0
     if args.cmd == "env":
-        print("\n".join(env_lines(args.job)))
+        print("\n".join(env_lines(args.job, repo=repo)))
+        return 0
+    if args.cmd == "graph":
+        lane = _lane_path(repo, args.job)
+        if not os.path.isdir(lane):
+            raise LaneError(f"no lane at {lane}")
+        build_graph(lane, args.job)
+        print(lanegraph.query_line(lane))
         return 0
     if args.cmd == "cli":
         exe, data, secs = build_cli(repo, args.job)
