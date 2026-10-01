@@ -82,7 +82,8 @@
       "questions": [],
       "attachments": [
         "../mobile/src-tauri/icons/128x128.png",
-        "../app/tests/e2e/README.md"
+        "../app/tests/e2e/README.md",
+        "../app/tests/e2e/fixtures/twelve-pages.pdf"
       ]
     },
     {
@@ -93,7 +94,8 @@
       "questions": [],
       "attachments": [
         "../mobile/src-tauri/icons/128x128.png",
-        "../app/tests/e2e/README.md"
+        "../app/tests/e2e/README.md",
+        "../app/tests/e2e/fixtures/twelve-pages.pdf"
       ]
     },
     {
@@ -104,7 +106,8 @@
       "questions": [],
       "attachments": [
         "../mobile/src-tauri/icons/128x128.png",
-        "../app/tests/e2e/README.md"
+        "../app/tests/e2e/README.md",
+        "../app/tests/e2e/fixtures/twelve-pages.pdf"
       ]
     },
     {

@@ -54,6 +54,7 @@ const LINK_OFF = {
   problem: null,
   shipped: SHIPPED,
   fullAppCommands: ["pty_spawn", "pty_write", "pty_resize"],
+  missingShipped: [],
   suggestedPort: 47823,
   alwaysAllowed: [],
 };

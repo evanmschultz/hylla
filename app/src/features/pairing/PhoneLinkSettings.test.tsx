@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -20,6 +26,8 @@ const SHIPPED: PhoneLinkSettings = {
   tuning: { origins: ["tauri://localhost"] },
 };
 
+const FULL_APP = ["pty_open", "shell_run_command"];
+
 /** Listening whenever the row asks for it, unless `problem` says otherwise. */
 function view(
   settings: PhoneLinkSettings | null,
@@ -34,7 +42,12 @@ function view(
     stopped: false,
     problem,
     shipped: SHIPPED,
-    fullAppCommands: ["pty_open", "shell_run_command"],
+    fullAppCommands: FULL_APP,
+    // As the backend computes it: nothing while the phone may start nothing.
+    missingShipped:
+      settings === null || settings.commands.length === 0
+        ? []
+        : FULL_APP.filter((c) => !settings.commands.includes(c)),
     suggestedPort,
     alwaysAllowed: ["remote_sessions"],
   };
@@ -1002,6 +1015,80 @@ describe("PhoneLinkSettingsForm", () => {
       tone: "error",
       checked: "false",
       reread: 0,
+    });
+  });
+});
+
+describe("PhoneLinkSettingsForm: a list that leaves out what the app ships", () => {
+  const ON = { ...SHIPPED, enabled: true, listen: "100.101.102.103:4960" };
+
+  it("names the command the list leaves out, and one press allows it and nothing else", async () => {
+    const client = accepting({ ...ON, commands: ["pty_open", "my_own"] });
+    await mount(client);
+
+    const notice = screen.getByTestId("phone-link-missing");
+    expect({
+      says: notice.querySelector("p")?.textContent,
+      names: screen.getByTestId("phone-link-missing-names").textContent,
+      folded: screen.getByTestId("pairing-more").hasAttribute("open"),
+    }).toEqual({
+      says: "The phone can't use 1 thing this app does.Your list of what the phone may start leaves it out, so Hylla kept your list as it is.",
+      names: "shell_run_command",
+      folded: false,
+    });
+
+    await act(async () => {
+      fireEvent.click(within(notice).getByRole("button", { name: "Allow it" }));
+    });
+
+    expect({
+      saved: client.saveSettings.mock.calls.map(([s]) => s.commands),
+      notice: screen.queryByTestId("phone-link-missing"),
+      said: screen.getByTestId("phone-link-missing-allowed").textContent,
+      role: screen
+        .getByTestId("phone-link-missing-allowed")
+        .getAttribute("role"),
+      focused: document.activeElement,
+    }).toEqual({
+      // The user's own entry stays; only the missing command is added.
+      saved: [["pty_open", "my_own", "shell_run_command"]],
+      notice: null,
+      said: "Allowed. The phone can use it now.",
+      role: "status",
+      focused: screen.getByRole("switch", { name: "Pairing" }),
+    });
+  });
+
+  it("stays quiet for the whole app, and for a phone that may start nothing", async () => {
+    await mount(accepting({ ...ON, commands: FULL_APP }));
+    const whole = screen.queryByTestId("phone-link-missing");
+    cleanup();
+    await mount(accepting(ON));
+
+    expect({
+      whole,
+      nothing: screen.queryByTestId("phone-link-missing"),
+    }).toEqual({ whole: null, nothing: null });
+  });
+
+  it("a refused save says why and keeps the notice", async () => {
+    const client = accepting({ ...ON, commands: ["pty_open"] });
+    client.saveSettings.mockRejectedValueOnce({
+      errors: ["commands: could not be saved"],
+    });
+    await mount(client);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow it" }));
+    });
+
+    expect({
+      alert: screen.getByRole("alert").textContent,
+      tone: screen.getByRole("alert").getAttribute("data-tone"),
+      notice: screen.queryByTestId("phone-link-missing") !== null,
+    }).toEqual({
+      alert: "commands: could not be saved",
+      tone: "error",
+      notice: true,
     });
   });
 });

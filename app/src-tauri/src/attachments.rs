@@ -6,12 +6,11 @@
 //! a byte is read; and the bytes are served only while they still hash to what
 //! was attached.
 //!
-//! Only a verified PDF is ever handed to another app, and only as a fresh copy
-//! named `.pdf`: opening the original by its own name could run a script or an
-//! installer that merely starts with `%PDF-`.
+//! No file is handed to another app, and none is copied: the viewer in Hylla
+//! shows the bytes read here, on the desktop and on the phone.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,8 +19,7 @@ use hylla_fe_api::work_board::{
 };
 use hylla_fe_api::WorkError;
 use hylla_settings::{AttachmentLimits, SettingsDb};
-use tauri::{AppHandle, Runtime, State};
-use tauri_plugin_opener::OpenerExt;
+use tauri::State;
 
 use crate::hylla::HyllaState;
 
@@ -221,99 +219,19 @@ pub async fn hylla_attachment_read(
         .map(tauri::ipc::Response::new)
 }
 
-/// Empties the folder of PDF copies. Run at launch: a viewer opened in an
-/// earlier session has long since read its copy.
+/// Removes the folder of PDF copies. Nothing writes one: a PDF is read from
+/// the linked file and shown in Hylla. A release that opened PDFs in another
+/// app left copies of the user's files there, so each launch removes them.
 pub(crate) fn clear_copies(dir: &Path) {
     match std::fs::remove_dir_all(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        // A copy left behind costs disk, never correctness: each open writes a
-        // fresh folder of its own.
+        // A copy left behind costs disk, never correctness: nothing reads it.
         Err(e) => log::warn!(
-            "hylla: could not empty the PDF copies at {}: {e}",
+            "hylla: could not remove the PDF copies at {}: {e}",
             dir.display()
         ),
     }
-}
-
-/// A file name that is safe on every file system and ends in `.pdf`.
-fn pdf_name(file_name: &str) -> String {
-    let stem = Path::new(file_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    let safe: String = stem
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let safe = safe.trim_matches(|c| c == '.' || c == ' ');
-    if safe.is_empty() {
-        "attachment.pdf".to_owned()
-    } else {
-        format!("{safe}.pdf")
-    }
-}
-
-/// Verifies attachment `attachment_id` is a PDF by its recorded type AND its
-/// own bytes, then writes those exact bytes to a new, read-only file in its
-/// own folder under `copies`. Returns the copy's path.
-pub(crate) async fn pdf_copy(
-    state: &HyllaState,
-    attachment_id: &str,
-    copies: &Path,
-) -> Result<PathBuf, AttachmentRefusal> {
-    let (meta, bytes) = attachment_read(state.work(), state.settings(), attachment_id)
-        .await
-        .map_err(|e| attachment_refusal(&e))?;
-    if meta.media_type != "application/pdf" || !bytes.starts_with(b"%PDF-") {
-        return Err(AttachmentRefusal::plain(format!(
-            "The file {} is not a PDF, so Hylla will not open it in another app.",
-            meta.file_name
-        )));
-    }
-    let dir = copies.join(uuid::Uuid::new_v4().to_string());
-    let path = dir.join(pdf_name(&meta.file_name));
-    let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(&dir)?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o400);
-        std::io::Write::write_all(&mut options.open(&path)?, &bytes)
-    };
-    write().map_err(|e| {
-        AttachmentRefusal::with_detail(
-            "Hylla could not get the PDF ready to open.",
-            format!("File: {}\nError: {e}", path.display()),
-        )
-    })?;
-    Ok(path)
-}
-
-/// Opens a verified PDF attachment in the system's PDF viewer, from a copy.
-/// Hylla never shows a PDF in its own window: a PDF frame there would run
-/// outside the page's sandbox.
-#[tauri::command]
-pub async fn hylla_attachment_open_pdf<R: Runtime>(
-    app: AppHandle<R>,
-    state: State<'_, HyllaState>,
-    attachment_id: String,
-) -> Result<(), AttachmentRefusal> {
-    let path = pdf_copy(&state, &attachment_id, state.attachment_copies()).await?;
-    app.opener()
-        .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(|e| {
-            AttachmentRefusal::with_detail(
-                "Hylla could not open your PDF viewer.",
-                format!("File: {}\nError: {e}", path.display()),
-            )
-        })
 }
 
 /// The attachment size limit on the wire.
@@ -392,25 +310,22 @@ mod tests {
         );
     }
 
+    /// Copies an earlier release left behind go at launch, with their
+    /// folder; a folder that was never there is not an error.
     #[test]
-    fn a_copy_is_always_named_pdf_and_safe() {
-        assert_eq!(pdf_name("report.pdf"), "report.pdf");
-        assert_eq!(pdf_name("evil.command"), "evil.pdf");
-        assert_eq!(pdf_name("b\\c:d.PDF"), "b_c_d.pdf");
-        assert_eq!(pdf_name(".."), "attachment.pdf");
-        assert_eq!(pdf_name(""), "attachment.pdf");
+    fn copies_an_earlier_release_left_are_removed() {
+        let root = tempfile::tempdir().expect("root");
+        let copies = root.path().join("attachment-copies");
+        std::fs::create_dir_all(copies.join("one")).expect("folder");
+        std::fs::write(copies.join("one").join("paper.pdf"), b"%PDF-1.7").expect("copy");
+        clear_copies(&copies);
+        assert!(!copies.exists());
+        clear_copies(&copies);
+        assert!(!copies.exists());
     }
 
+    /// Attaches `path` to a new card.
     async fn attach(state: &HyllaState, path: &Path) -> hylla_fe_api::WorkNode {
-        attach_as(state, path, None).await
-    }
-
-    /// Attaches `path`, with the media type the caller declares when given.
-    async fn attach_as(
-        state: &HyllaState,
-        path: &Path,
-        media_type: Option<&str>,
-    ) -> hylla_fe_api::WorkNode {
         let author = || hylla_fe_api::Author::new("orchestrator").expect("author");
         let card = state
             .work()
@@ -436,72 +351,61 @@ mod tests {
             .attach(
                 &card.id,
                 author(),
-                hylla_fe_api::AttachmentFile::probe(path, media_type, &policy).expect("probe"),
+                hylla_fe_api::AttachmentFile::probe(path, None, &policy).expect("probe"),
             )
             .await
             .expect("attach")
     }
 
-    /// A PDF is copied, byte for byte, to a read-only `.pdf` file in a fresh
-    /// folder; a file whose bytes are not a PDF is refused, whatever its name,
-    /// and nothing is written.
+    /// A PDF reaches the viewer as the linked file's own bytes, on the desktop
+    /// in one answer and on the phone in parts, and reading it writes nothing
+    /// under Hylla's data folder.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn only_a_verified_pdf_is_copied_for_the_viewer() {
+    async fn a_pdf_is_read_from_the_linked_file_and_never_copied() {
         let root = tempfile::tempdir().expect("root");
         let (state, _storage) = crate::hylla::test_state(root.path()).await;
         let files = tempfile::tempdir().expect("files");
-        let copies = root.path().join("copies");
-
-        let pdf = files.path().join("notes.command");
-        std::fs::write(&pdf, b"%PDF-1.7\nbody").expect("pdf");
+        let pdf = files.path().join("paper.pdf");
+        let bytes: Vec<u8> = b"%PDF-1.7\n"
+            .iter()
+            .copied()
+            .chain((0..5000u32).map(|i| (i % 251) as u8))
+            .collect();
+        std::fs::write(&pdf, &bytes).expect("pdf");
         let node = attach(&state, &pdf).await;
-        let copy = pdf_copy(&state, node.id.as_str(), &copies)
-            .await
-            .expect("a PDF is copied");
-        assert_eq!(copy.file_name().and_then(|n| n.to_str()), Some("notes.pdf"));
-        assert!(copy.starts_with(&copies));
-        assert_eq!(std::fs::read(&copy).expect("copy"), b"%PDF-1.7\nbody");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&copy).expect("meta").permissions().mode();
-            assert_eq!(mode & 0o777, 0o400);
-        }
+        let pdfs_under_root = || {
+            walk(root.path())
+                .into_iter()
+                .filter(|p| std::fs::read(p).is_ok_and(|b| b.starts_with(b"%PDF-")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pdfs_under_root(), Vec::<std::path::PathBuf>::new());
 
-        // A copy that cannot be written is refused in short words, the path
-        // behind "More" on a labelled line like every other refusal.
-        let blocked = root.path().join("blocked");
-        std::fs::write(&blocked, b"a file, not a folder").expect("blocker");
-        let err = pdf_copy(&state, node.id.as_str(), &blocked)
-            .await
-            .expect_err("no folder to copy into");
-        assert_eq!(err.error, "Hylla could not get the PDF ready to open.");
-        let detail = err.detail.expect("the path waits behind More");
-        assert!(detail.starts_with("File: "), "{detail}");
-        assert!(detail.contains("\nError: "), "{detail}");
-
-        let named = files.path().join("fake.pdf");
-        std::fs::write(&named, b"#!/bin/sh\necho hi\n").expect("script");
-        let node = attach(&state, &named).await;
-        let before = std::fs::read_dir(&copies).expect("copies").count();
-        let err = pdf_copy(&state, node.id.as_str(), &copies)
-            .await
-            .expect_err("not a PDF");
         assert_eq!(
-            err.error,
-            "The file fake.pdf is not a PDF, so Hylla will not open it in another app."
+            attachment_bytes(&state, node.id.as_str())
+                .await
+                .expect("whole"),
+            bytes
         );
-        assert_eq!(std::fs::read_dir(&copies).expect("copies").count(), before);
+        assert_eq!(
+            phone_parts(&state, node.id.as_str(), 2048).await.concat(),
+            bytes
+        );
+        assert_eq!(pdfs_under_root(), Vec::<std::path::PathBuf>::new());
+    }
 
-        // A caller may declare the type; the bytes must still say PDF.
-        let declared = files.path().join("declared.pdf");
-        std::fs::write(&declared, b"#!/bin/sh\necho hi\n").expect("script");
-        let node = attach_as(&state, &declared, Some("application/pdf")).await;
-        let err = pdf_copy(&state, node.id.as_str(), &copies)
-            .await
-            .expect_err("declared a PDF, but its bytes are not one");
-        assert!(err.error.contains("is not a PDF"), "{err:?}");
-        assert_eq!(std::fs::read_dir(&copies).expect("copies").count(), before);
+    /// Every file under `dir`, at any depth.
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out
     }
 
     /// The whole file as the desktop viewer asks for it.

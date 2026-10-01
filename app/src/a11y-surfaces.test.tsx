@@ -234,6 +234,7 @@ const VIEW: PhoneLinkSettingsView = {
   problem: null,
   shipped: { ...ROW, enabled: false, listen: null },
   fullAppCommands: ["pty_spawn"],
+  missingShipped: [],
   suggestedPort: 47823,
   alwaysAllowed: [],
 };

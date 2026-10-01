@@ -120,8 +120,6 @@ pub struct HyllaState {
     /// The desktop hosts the starter too: the developer begins a declared run here, presenting a
     /// capability minted on the CLI.
     workflow_start: WorkflowStarter,
-    /// Where a verified PDF attachment is copied for the system viewer.
-    attachment_copies: std::path::PathBuf,
     /// Verified attachment bytes while a reader asks for them in parts.
     part_reads: crate::attachments::PartReads,
 }
@@ -135,11 +133,6 @@ impl HyllaState {
     /// Borrows the starter a declared run begins through.
     pub(crate) fn workflow_start(&self) -> &WorkflowStarter {
         &self.workflow_start
-    }
-
-    /// The folder verified PDF copies are written to for the system viewer.
-    pub(crate) fn attachment_copies(&self) -> &std::path::Path {
-        &self.attachment_copies
     }
 
     /// The attachment reads being served in parts.
@@ -701,8 +694,7 @@ async fn build_state_from(
         .await
         .map_err(|e| StoreOpenError::at(&audit_path, e))?;
     let gate = own_gate()?;
-    let attachment_copies = dirs.attachment_copies().path.into_std_path_buf();
-    crate::attachments::clear_copies(&attachment_copies);
+    crate::attachments::clear_copies(dirs.attachment_copies().path.as_std_path());
     let workflow_start = WorkflowStarter::new(
         settings.clone(),
         audit.clone(),
@@ -729,7 +721,6 @@ async fn build_state_from(
         work,
         card_answer,
         workflow_start,
-        attachment_copies,
         part_reads: crate::attachments::PartReads::default(),
     })
 }
@@ -809,6 +800,23 @@ async fn seed_and_capture_donor(
         .chain(ingest.edited_kept)
         .collect();
     settings.seed_default_phone_link().await?;
+    // A phone given the whole app must gain a command this release adds, or
+    // the screen that needs it is refused on the phone alone.
+    match settings.phone_link_follow_full_app().await? {
+        hylla_settings::FullAppFollow::Updated { added } => log::info!(
+            "hylla: the phone's whole-app list gained what this release ships: {}",
+            added.join(", ")
+        ),
+        hylla_settings::FullAppFollow::EditedKept { missing } if !missing.is_empty() => {
+            log::warn!(
+                "hylla: your list of what the phone may start is kept; it leaves out {} shipped \
+                 command(s): {}. Allow them in Settings > Pairing.",
+                missing.len(),
+                missing.join(", ")
+            );
+        }
+        _ => {}
+    }
     settings.seed_default_address_order().await?;
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
@@ -956,7 +964,6 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
     assert!(dirs.root.path.as_std_path().starts_with(root));
     std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
-    let attachment_copies = dirs.attachment_copies().path.into_std_path_buf();
     let audit = AuditDb::open_in_memory().await.expect("audit");
     let gate = own_gate().expect("the test binary is the gate");
     let workflow_start = WorkflowStarter::new(
@@ -990,7 +997,6 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
             .expect("work schema"),
             card_answer,
             workflow_start,
-            attachment_copies,
             part_reads: crate::attachments::PartReads::default(),
         },
         storage,

@@ -1021,6 +1021,9 @@ struct PhoneLinkSettingsView {
     /// Every command the desktop app itself uses: one choice, never applied
     /// unless picked.
     full_app_commands: Vec<String>,
+    /// The shipped commands the saved list leaves out. Empty while the phone
+    /// may start nothing, which is the shipped choice, and for the whole app.
+    missing_shipped: Vec<String>,
     /// The port an address choice carries when none is typed yet.
     suggested_port: u16,
     /// What a paired phone may do whatever `commands` holds.
@@ -1089,8 +1092,13 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             self.fault()
                 .unwrap_or_else(|| if stopped { STOPPED_FIX } else { NOT_YET }.to_owned())
         });
+        let missing_shipped = match &settings {
+            Some(s) => hylla_settings::full_app_missing(&s.commands).map_err(SaveRefused::one)?,
+            None => Vec::new(),
+        };
         Ok(PhoneLinkSettingsView {
             settings,
+            missing_shipped,
             unreadable,
             listening,
             stopped,
@@ -1771,7 +1779,6 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_workflow_events,
         settings_cmds::hylla_kanban_board,
         attachments::hylla_attachment_read,
-        attachments::hylla_attachment_open_pdf,
         attachments::hylla_attachment_limits_get,
         attachments::hylla_attachment_limits_set,
         settings_cmds::hylla_card_delete,

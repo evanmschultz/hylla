@@ -41,6 +41,9 @@ export interface PhoneLinkSettingsView {
   problem: string | null;
   shipped: PhoneLinkSettings;
   fullAppCommands: string[];
+  /** The app's own commands the saved list leaves out. Empty while the phone
+   * may start nothing, and for the whole app. */
+  missingShipped: string[];
   /** The port an address choice carries when none is typed yet. */
   suggestedPort: number;
   alwaysAllowed: string[];
@@ -227,6 +230,8 @@ export function PhoneLinkSettingsForm({
   const found = useRef<Promise<AddressChoice[]>>(Promise.resolve([]));
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  /** How many commands the last "Allow" added; `null` until one is pressed. */
+  const [allowed, setAllowed] = useState<number | null>(null);
   const filled = useRef<Filled>({ listen: "", commands: "" });
   const addressRef = useRef<HTMLInputElement>(null);
   const switchRef = useRef<HTMLButtonElement>(null);
@@ -388,6 +393,41 @@ export function PhoneLinkSettingsForm({
     }
   };
 
+  /** Adds the app's own commands the saved list leaves out, and nothing else:
+   * the list stays the user's, with what they typed but did not save untouched. */
+  const allowMissing = async () => {
+    if (busy !== null || inFlight.current) return;
+    inFlight.current = true;
+    setBusy("save");
+    refuse([], false);
+    try {
+      const fresh = await client.settings();
+      const row = fresh.settings;
+      if (row === null || fresh.missingShipped.length === 0) {
+        setView(fresh);
+        return;
+      }
+      const typed = commands === filled.current.commands ? null : commands;
+      adopt(
+        await client.saveSettings({
+          ...row,
+          commands: [...row.commands, ...fresh.missingShipped],
+        }),
+      );
+      if (typed !== null) setCommands(typed);
+      setAllowed(fresh.missingShipped.length);
+      onSaved?.();
+      // The button leaves with the notice; focus goes to the switch.
+      switchRef.current?.focus();
+    } catch (e) {
+      refuse(refusal(e), false);
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  };
+
+  const missing = view?.missingShipped ?? [];
   const enabled = view?.settings?.enabled ?? false;
   const listening = view?.listening ?? false;
   const failed = enabled && !listening;
@@ -542,6 +582,63 @@ export function PhoneLinkSettingsForm({
             Choose what it may start
           </Button>
         </div>
+      ) : null}
+      {missing.length > 0 ? (
+        <div
+          data-testid="phone-link-missing"
+          data-tone="warning"
+          className="flex flex-col items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-[0.75rem]"
+        >
+          <p className="flex flex-col">
+            <span className="font-medium">
+              {missing.length === 1
+                ? "The phone can't use 1 thing this app does."
+                : `The phone can't use ${missing.length} things this app does.`}
+            </span>
+            <span className="text-muted-foreground">
+              Your list of what the phone may start leaves{" "}
+              {missing.length === 1 ? "it" : "them"} out, so Hylla kept your
+              list as it is.
+            </span>
+          </p>
+          {missing.length <= 3 ? (
+            <code
+              data-testid="phone-link-missing-names"
+              className="select-text break-all font-mono text-[0.6875rem]"
+            >
+              {missing.join(", ")}
+            </code>
+          ) : (
+            <details className="text-[0.6875rem] text-muted-foreground">
+              <summary className="cursor-pointer">Show them</summary>
+              <code
+                data-testid="phone-link-missing-names"
+                className="select-text break-all font-mono"
+              >
+                {missing.join(", ")}
+              </code>
+            </details>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            aria-disabled={switching || undefined}
+            onClick={() => void allowMissing()}
+            className="min-h-11 aria-disabled:cursor-progress aria-disabled:opacity-50"
+          >
+            {missing.length === 1 ? "Allow it" : "Allow them"}
+          </Button>
+        </div>
+      ) : allowed !== null ? (
+        <p
+          role="status"
+          data-testid="phone-link-missing-allowed"
+          className="text-[0.75rem] text-muted-foreground"
+        >
+          {allowed === 1
+            ? "Allowed. The phone can use it now."
+            : "Allowed. The phone can use them now."}
+        </p>
       ) : null}
       {view?.unreadable ? (
         <div
