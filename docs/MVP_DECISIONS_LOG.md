@@ -15350,3 +15350,20 @@ Open: where a node comment is stored and how authority per level is declared.
 
 Broken if: a GDD node cannot take a comment from the user or the orchestrator; a release-blocking
 card is closed as accepted without the developer's own test recorded on it.
+
+## DL-416 · NO STRUCTURAL INGEST UNTIL THE LANGUAGE SERVER HAS LOADED; ITS FAILURE IS THE USER'S ERROR TO SEE (dev-ruled 2026-09-30, board a7710442)
+
+1. The structural phase of a code ingest never runs before the language server has loaded the
+   whole project. Without the server there are no proper code edges, so there is no ingest.
+2. Each server is handled the way that server really works; readiness comes from the server, never
+   from a time Hylla picks.
+3. A server that fails to load (malformed code, a syntax error, anything) refuses the ingest loudly.
+   The error carries the exact location, the server's own message and every piece of context Hylla
+   holds, so the user can fix the cause.
+4. "Edges may be missing" is not an outcome. An ingest either has the server's answers or refuses.
+   This retires the report field and warning added in `50cab3c0b`.
+
+Open, asked on the board: what bounds a server that never answers and never fails.
+
+Broken if: an ingest publishes code edges from a server that had not finished loading; a server
+load failure ends as a warning, a partial graph or an error with no location.
