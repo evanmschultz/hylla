@@ -15505,3 +15505,18 @@ ingest); whether corpus query scoping is today as strict as item 6 assumes.
 
 Broken if: external documentation is persisted on a node; a block receives documentation for a
 dependency it does not use; a board search returns content from outside its scope.
+
+## DL-424 · BLOCKERS GATE A CARD, AND THE BOARD GRAPH VIEW IS BUILT WITH THEM (dev-ruled 2026-10-01, board d0926-owed-work-graph-view-with-blocker-navigation)
+
+1. A card can be blocked by another card. That is a link in the work graph, as Tillsyn had.
+2. A blocked card cannot move forward at all, not even into in-progress, while a card that blocks
+   it is unfinished. Hylla refuses the move and names the blocker.
+3. Which columns count as started and as finished is declared on the column, never compiled.
+4. The read-only view of the work graph in the app's graph viewer (DL-336 item 1) is built in the
+   same piece of work as blockers, in the simplest form that can be proven.
+
+Open: whether a parent card is refused "finished" while a child is open; changing a card's parent
+after creation (both wait for the projects talk).
+
+Broken if: a card with an unfinished blocker moves into a started or finished column; the refusal
+does not name the blocker; the started/finished meaning of a column is compiled.
