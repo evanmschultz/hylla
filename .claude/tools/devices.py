@@ -12,6 +12,7 @@ gone. A stopped workflow's device therefore becomes reapable the moment its agen
 having run at shutdown.
 
     simulator  cas-sim-<job>-<pid>     created here, deleted when <pid> is gone
+    companion  idb_companion --udid X  started by idb; stopped when simulator X no longer exists
     container  act-*                   created by act; act removes its own ONLY on success
     volume     act-*                   created by act; act never removes these
 
@@ -223,6 +224,77 @@ def unavailable_report(runner=None, devices=None):
             for d in (list_devices(runner) if devices is None else devices) if not d["available"]]
 
 
+# ----------------------------------------------------------- idb companions
+
+# idb starts one `idb_companion --udid <udid> ...` per simulator it drives and reparents it to
+# launchd, so it outlives both the agent and the simulator. The udid is the only ownership it has:
+# a companion whose device no longer exists serves nothing and can be claimed by nobody.
+_COMPANION = "idb_companion"
+_UDID_ARG = re.compile(r"--udid[ =](?P<udid>[0-9A-Fa-f-]{8,})")
+
+
+def list_companions(runner=None):
+    """[{pid, udid}] for every live idb_companion; udid is "" when its argv names none."""
+    code, out, err = _run(["ps", "-Ao", "pid=,args="], runner)
+    if code != 0:
+        raise DeviceError(f"ps: {(err or out).strip()}")
+    found = []
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        argv = parts[1].split()
+        if not argv or os.path.basename(argv[0]) != _COMPANION:
+            continue
+        m = _UDID_ARG.search(parts[1])
+        found.append({"pid": int(parts[0]), "udid": m.group("udid") if m else ""})
+    return found
+
+
+def companion_verdict(companion, udids):
+    """(action, why). Only a companion whose simulator is gone is reaped."""
+    if not companion["udid"]:
+        return ("keep", f"names no simulator: {NOT_OURS}")
+    if companion["udid"] in udids:
+        return ("keep", "its simulator still exists")
+    return ("reap", "its simulator no longer exists")
+
+
+def _terminate(pid):
+    """Plain TERM. A process already gone is the outcome wanted, not an error."""
+    try:
+        os.kill(pid, 15)
+    except ProcessLookupError:
+        return
+    except PermissionError as e:
+        raise DeviceError(f"kill {pid}: {e}") from None
+
+
+def companion_sweep(dry_run=False, runner=None, companions=None, devices=None, kill=_terminate):
+    """Stop every idb_companion bound to a simulator that no longer exists. Returns a report.
+
+    The device list is read AFTER the process list: a simulator created in between then reads as
+    existing, so the race keeps a companion and never reaps a live one.
+    """
+    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run}
+    found = list_companions(runner) if companions is None else companions
+    udids = {d["udid"] for d in (list_devices(runner) if devices is None else devices)}
+    for c in found:
+        label = f"{_COMPANION} pid {c['pid']} ({c['udid'] or 'no udid'})"
+        action, why = companion_verdict(c, udids)
+        if action == "keep":
+            report["kept"].append((label, why))
+            continue
+        if not dry_run:
+            try:
+                kill(c["pid"])
+            except DeviceError as e:
+                report["failed"].append((label, str(e)))
+                continue
+        report["deleted"].append((label, why))
+    return report
+
+
 # ------------------------------------------------------------ act containers
 
 
@@ -361,6 +433,12 @@ def sweep(dry_run=False):
     except DeviceError as e:
         print(f"FAILED [sim] {e}")
         code = 1
+    # After the simulator arm: a device it just deleted leaves its companion reapable in this run.
+    try:
+        code = max(code, _print("idb", companion_sweep(dry_run=dry_run)))
+    except DeviceError as e:
+        print(f"FAILED [idb] {e}")
+        code = 1
     try:
         code = max(code, _print("act", container_sweep(dry_run=dry_run)))
     except DeviceError as e:
@@ -388,7 +466,9 @@ def main(argv):
         print(sim_create(job, **kw))
         return 0
     if argv[:2] == ["sim", "release"] and len(argv) == 3:
-        return _print("sim", sim_sweep(only_job=check_job(argv[2])))
+        code = _print("sim", sim_sweep(only_job=check_job(argv[2])))
+        # The released devices are gone now, so their companions are reapable at once.
+        return max(code, _print("idb", companion_sweep()))
     if argv == ["sim", "ls"]:
         for d in list_devices():
             action, why = sim_verdict(d)
