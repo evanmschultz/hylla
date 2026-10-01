@@ -111,6 +111,36 @@
       ]
     },
     {
+      "key": "e2e-trust-mobile-375x667",
+      "title": "Ask first (phone)",
+      "column": "backlog",
+      "body": "A card that links to a file nobody has been asked about.",
+      "questions": [],
+      "attachments": [
+        "../app/tests/e2e/fixtures/ask-first-mobile-375x667.pdf"
+      ]
+    },
+    {
+      "key": "e2e-trust-tablet-768x1024",
+      "title": "Ask first (tablet)",
+      "column": "backlog",
+      "body": "A card that links to a file nobody has been asked about.",
+      "questions": [],
+      "attachments": [
+        "../app/tests/e2e/fixtures/ask-first-tablet-768x1024.pdf"
+      ]
+    },
+    {
+      "key": "e2e-trust-desktop-1280x800",
+      "title": "Ask first (desktop)",
+      "column": "backlog",
+      "body": "A card that links to a file nobody has been asked about.",
+      "questions": [],
+      "attachments": [
+        "../app/tests/e2e/fixtures/ask-first-desktop-1280x800.pdf"
+      ]
+    },
+    {
       "key": "e2e-shorttall-mobile-375x667",
       "title": "Pick the name the next release build ships under",
       "column": "waiting_on_human",
