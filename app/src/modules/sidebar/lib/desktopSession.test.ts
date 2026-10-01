@@ -125,7 +125,7 @@ function linkNotice(): string | null {
 }
 
 /** A drop the link caused: said where the link is, and never in the grid. */
-const LINK_DROP = `Typing in desktop ${PTY} was not sent: the link was away longer than`;
+const LINK_DROP = `Typing in Terminal ${PTY} was not sent: the link was away longer than`;
 
 /** Phone copy carries no raw setting key: a reader cannot act on one. */
 const RAW_KEY = /typing_wait_limit|remote_terminal\.|`/;
@@ -159,6 +159,54 @@ describe("desktop session over the phone's link", () => {
 
     connection.sendInput("ls\r");
     expect(writes()).toHaveLength(1);
+  });
+
+  // A view says whether its screen is the terminal as it is now. The link
+  // being up is not that: until the attach over a NEW link has answered,
+  // nothing the desktop prints reaches this view, and a pane that read the
+  // link dot alone would look live over a screen from the link before.
+  it("says it is streaming only while its own attach over the live link has answered", async () => {
+    let answer: (v: unknown) => void = () => {};
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const said: boolean[] = [];
+    connection.onStreaming?.((s) => said.push(s));
+    expect(connection.streaming).toBe(false);
+
+    connection.attach(PTY);
+    await settle();
+    // Asked, not yet answered.
+    expect([connection.streaming, said]).toEqual([false, []]);
+    answer(mine());
+    await settle();
+    expect([connection.streaming, said]).toEqual([true, [true]]);
+
+    setLinkStatus("lost");
+    stream()({ end: true, index: 0 });
+    expect([connection.streaming, said]).toEqual([false, [true, false]]);
+
+    // The link is back and the dot says so; this view is still not live until
+    // its own attach lands.
+    setLinkStatus("live");
+    await settle();
+    expect(attaches()).toHaveLength(2);
+    expect([connection.streaming, said]).toEqual([false, [true, false]]);
+    // A frame can overtake the reply, and is just as much the stream arriving.
+    stream()({ message: { size: { cols: 80, rows: 24 } }, index: 0 });
+    expect([connection.streaming, said]).toEqual([true, [true, false, true]]);
+
+    // An ended view is not "streaming" either, and says so once.
+    connection.close();
+    expect([connection.streaming, said]).toEqual([
+      false,
+      [true, false, true, false],
+    ]);
   });
 
   // The phone can hold several desktop terminals at once, and a drop takes the
@@ -264,7 +312,7 @@ describe("desktop session over the phone's link", () => {
     ]).toEqual([
       ["", null],
       "",
-      `Typing in desktop ${PTY} was not sent: the link was away longer than the 10s the desktop holds typing for.`,
+      `Typing in Terminal ${PTY} was not sent: the link was away longer than the 10s the desktop holds typing for.`,
       [],
       "attached",
     ]);
@@ -293,7 +341,7 @@ describe("desktop session over the phone's link", () => {
 
     expect([painted.join(""), linkNotice()]).toEqual([
       "",
-      `Typing in desktop ${PTY} was not sent: the link went away, and the desktop sets no time to hold typing for.`,
+      `Typing in Terminal ${PTY} was not sent: the link went away, and the desktop sets no time to hold typing for.`,
     ]);
   });
 
@@ -328,7 +376,7 @@ describe("desktop session over the phone's link", () => {
     expect([beforeAnswer, painted.join(""), linkNotice()]).toEqual([
       0,
       "",
-      `Typing in desktop ${PTY} was not sent: the link went away before the desktop said how long to hold typing.`,
+      `Typing in Terminal ${PTY} was not sent: the link went away before the desktop said how long to hold typing.`,
     ]);
     expect(answer).not.toBe(null);
   });
@@ -377,8 +425,8 @@ describe("desktop session over the phone's link", () => {
     await settle();
 
     expect(linkNotices()).toEqual([
-      "Typing in desktop 3 was not sent: the link went away, and the desktop sets no time to hold typing for.",
-      "Typing in desktop 11 was not sent: the link went away, and the desktop sets no time to hold typing for.",
+      "Typing in Terminal 3 was not sent: the link went away, and the desktop sets no time to hold typing for.",
+      "Typing in Terminal 11 was not sent: the link went away, and the desktop sets no time to hold typing for.",
     ]);
   });
 
@@ -561,6 +609,25 @@ describe("desktop session over the phone's link", () => {
    * reader's own name. A line telling you your own phone holds the terminal is
    * worse than one that names nobody.
    */
+  // An iPad asks for desktop pages by calling itself a Mac, and the computer's
+  // owner was asked to allow a phone named "MacIntel".
+  it("names an iPad an iPad, and a Mac's own platform stays as it is", () => {
+    const set = (platform: string, touches: number) => {
+      vi.stubGlobal("navigator", { platform, maxTouchPoints: touches });
+      return thisDevice();
+    };
+    try {
+      expect([
+        set("MacIntel", 5),
+        set("MacIntel", 0),
+        set("iPhone", 5),
+        set("  ", 0),
+      ]).toEqual(["iPad", "MacIntel", "iPhone", "phone"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("never names this reader's own device as the holder", async () => {
     const own = thisDevice();
     const byMe = `session_held: pty ${PTY} is being typed on by ${JSON.stringify(own)} (connection 4); retry_after_ms=9`;

@@ -260,6 +260,13 @@ html[data-chrome="borderless"] #settings-root {
 .xterm-viewport {
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
+  /*
+   * xterm's stylesheet paints this layer black and its own theme colour goes
+   * on the layer in front. Where a scaled page leaves that front layer a
+   * fraction of a pixel short, the black shows as a hairline down the
+   * terminal's right edge.
+   */
+  background-color: transparent !important;
 }
 .xterm .xterm-viewport::-webkit-scrollbar,
 .xterm-viewport::-webkit-scrollbar {

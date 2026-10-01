@@ -93,7 +93,11 @@ afterEach(() => {
  */
 describe("TerminalPane touch scrolling", () => {
   it("a drag on a mirrored pane scrolls the terminal's history", async () => {
-    const root = await pane({ sessionId: 7 } as unknown as RemoteTarget);
+    // A connection that cannot outlive its link: it has no stream to report.
+    const root = await pane({
+      sessionId: 7,
+      connection: { state: "attached", on: () => () => {} },
+    } as unknown as RemoteTarget);
     const scroller = root.querySelector("[data-mirror-scroll]");
     expect(scroller).not.toBeNull();
     // A pane already at its top, as a browser holds it: it cannot go further,

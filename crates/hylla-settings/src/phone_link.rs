@@ -765,7 +765,12 @@ mod tests {
                 earlier.contains(&shipped),
                 added,
             ),
-            (5, true, false, vec![&"desktop_platform".to_owned()])
+            (
+                5,
+                true,
+                false,
+                vec![&"desktop_name".to_owned(), &"desktop_platform".to_owned()]
+            )
         );
     }
 

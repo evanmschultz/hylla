@@ -241,6 +241,56 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
   }
 
   /*
+   * With the keyboard up the strip under the terminal costs two more of those
+   * rows, and all it must offer there is the terminal's two buttons. They
+   * float over the terminal's bottom-right corner and the strip gives its
+   * height back. Only a strip that holds those buttons: an editor's strip
+   * carries Save, and keeps its row.
+   */
+  html[data-keyboard="open"] [data-phone-status]:has([data-keys-slot] > *) {
+    position: absolute;
+    /* Full width, ended right: the strip is a size container, so it has no
+       width of its own to shrink to and its buttons would hang off its edge. */
+    left: 0;
+    right: 0;
+    justify-content: flex-end;
+    bottom: 0;
+    z-index: 30;
+    height: auto;
+    padding: 0 0.25rem 0.25rem 0;
+    border: 0;
+    background: transparent;
+    /* Only the buttons take a finger; the terminal under the rest still does. */
+    pointer-events: none;
+  }
+
+  html[data-keyboard="open"]
+    [data-phone-status]:has([data-keys-slot] > *)
+    > :not([data-keys-slot]) {
+    display: none;
+  }
+
+  html[data-keyboard="open"] [data-phone-status] > [data-keys-slot] {
+    pointer-events: auto;
+  }
+
+  /* Over terminal text, a see-through button reads as part of the text. */
+  html[data-keyboard="open"]
+    [data-phone-status]:has([data-keys-slot] > *)
+    [data-keys-slot]
+    button {
+    background: var(--background);
+  }
+
+  /*
+   * A link that is up has nothing to say that is worth a row here. Every other
+   * state keeps its line: a link that is down is exactly what must be read.
+   */
+  html[data-keyboard="open"] [data-link-row][data-link-tone="live"] {
+    display: none;
+  }
+
+  /*
    * The tab bar as an iPhone draws its own sideways: each word beside its
    * icon, one line tall. Still 44 pt on the glass, which a zoomed page reaches
    * in fewer px.

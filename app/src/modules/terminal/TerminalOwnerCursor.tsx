@@ -7,7 +7,7 @@ import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   heldBy,
   heldByOther,
-  thisDevice,
+  whoHasIt,
 } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
 import { createPortal } from "react-dom";
@@ -34,14 +34,7 @@ export function refusalText(refusal: unknown): string {
   return `${who === DESKTOP_DEVICE ? DESKTOP_NAME : who} is typing. Try again.`;
 }
 
-/**
- * The holder, never under a name this reader also answers to: the desktop
- * labels connections, not devices, so a phone that reconnected carries the
- * label of the phone reading this.
- */
-export function whoHasIt(device: string): string {
-  return device === thisDevice() ? "Someone else" : device;
-}
+export { whoHasIt };
 
 /**
  * Who has this terminal, drawn over the terminal and nothing else: every other
@@ -104,10 +97,10 @@ export function TerminalOwnerCursor({
               className="pointer-events-none inline-flex shrink-0 items-center gap-1.5 text-muted-foreground"
             >
               {dot}
-              {/* A strip too narrow for the word keeps the terminal's name
-                  whole and the word for a screen reader: under a big zoom the
-                  two together cut the name to its first letters. */}
-              <span className="@max-[22rem]:sr-only">Yours</span>
+              {/* Always the word: a dot alone says nothing to a reader who
+                  does not already know what it stands for. A narrow strip
+                  puts it on a line of its own under the name. */}
+              <span>Yours</span>
             </span>,
             strip,
           )

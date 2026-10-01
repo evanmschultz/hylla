@@ -14,6 +14,7 @@ import { drawnRowHeight, ROW_CUT_VAR, useMirrorFit } from "./lib/mirrorFit";
 import type { RemoteTarget } from "./lib/remote-bridge";
 import { getLiveSlotForLeaf } from "./lib/rendererPool";
 import { trackTouchScroll } from "./lib/touchScroll";
+import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 import {
   focusLeafInput,
@@ -189,11 +190,15 @@ export const TerminalPane = memo(
           >
             <div ref={containerRef} className="h-full w-full" />
           </div>
-          <TerminalOwnerCursor
-            pty={remote.sessionId}
-            onTap={() => session.focus()}
-            inStrip={visible}
-          />
+          {/* Who has control is said only of a live screen: one that is not
+              the terminal as it is now has no control to take. */}
+          <MirrorLiveCover connection={remote.connection}>
+            <TerminalOwnerCursor
+              pty={remote.sessionId}
+              onTap={() => session.focus()}
+              inStrip={visible}
+            />
+          </MirrorLiveCover>
         </div>
       );
     }
@@ -205,11 +210,21 @@ export const TerminalPane = memo(
           className="h-full w-full"
           style={touch ? { touchAction: "none" } : undefined}
         />
-        <LeafOwnerCursor
-          leafId={leafId}
-          onTap={() => session.focus()}
-          inStrip={visible && focused}
-        />
+        {isPhoneBuild() ? (
+          <LinkLiveCover>
+            <LeafOwnerCursor
+              leafId={leafId}
+              onTap={() => session.focus()}
+              inStrip={visible && focused}
+            />
+          </LinkLiveCover>
+        ) : (
+          <LeafOwnerCursor
+            leafId={leafId}
+            onTap={() => session.focus()}
+            inStrip={visible && focused}
+          />
+        )}
       </div>
     );
   }),

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // timeout runs. Cold, it costs seconds under load inside the first spec's 5 s,
 // and a spec timed out inside `act` leaves React's act queue open for the next.
 import "./useTabs";
-import "@/modules/sidebar/DesktopSessions";
+import "@/modules/phoneNav/TerminalsList";
 import "@/modules/sidebar/lib/desktopSession";
 import "@/modules/terminal/lib/remote-bridge";
 
@@ -162,21 +162,27 @@ describe("desktop sessions in the drawer", () => {
       return null;
     });
     const { useTabs } = await load();
-    const { DesktopSessions } = await import(
-      "@/modules/sidebar/DesktopSessions"
-    );
+    const { TerminalsList } = await import("@/modules/phoneNav/TerminalsList");
     const { attachRemote } = await import(
       "@/modules/terminal/lib/remote-bridge"
     );
     const tabs = renderHook(() => useTabs());
     render(
-      createElement(DesktopSessions, {
-        device: "iPhone",
-        onAttach: tabs.result.current.attachDesktopSessionTab,
+      createElement(TerminalsList, {
+        terminals: [],
+        activeId: 0,
+        onPick: () => {},
+        onNew: () => {},
+        desktop: {
+          device: "iPhone",
+          onAttach: tabs.result.current.attachDesktopSessionTab,
+        },
+        shells: { of: () => null, subscribe: () => () => {} },
       }),
     );
 
-    const row = await screen.findByRole("button", { name: /desktop 7/ });
+    const row = await screen.findByRole("button", { name: /^Terminal 7/ });
+    const named = row.firstElementChild;
     fireEvent.click(row);
     const attached = tabs.result.current.tabs.find(
       (t) => t.kind === "terminal" && t.remote !== undefined,
@@ -185,7 +191,8 @@ describe("desktop sessions in the drawer", () => {
       throw new Error("no attached terminal tab");
     }
     // One shell, one name: the row it was picked from and the tab it opens.
-    expect(attached.customTitle).toBe(row.textContent);
+    expect(attached.customTitle).toBe(named?.textContent);
+    expect(attached.customTitle).toBe("Terminal 7");
     expect(tabs.result.current.activeId).toBe(attached.id);
     expect(attached.remote.sessionId).toBe(7);
 

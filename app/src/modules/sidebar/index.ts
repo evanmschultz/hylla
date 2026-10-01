@@ -1,4 +1,4 @@
-export { DesktopSessions } from "./DesktopSessions";
+export { useDesktopSessions } from "./DesktopSessions";
 export { FeatureLaunchPanel } from "./FeatureLaunchPanel";
 export {
   LEGACY_LAYOUT_KEYS,

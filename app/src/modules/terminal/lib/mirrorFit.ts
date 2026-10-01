@@ -170,6 +170,10 @@ export function useMirrorFit(
     view.addEventListener("touchmove", onReader, { passive: true });
     // Where the view actually landed the last time it was pinned, clamped or not.
     let pinnedAt: number | null = null;
+    // The same sideways: where the pan last put the view, and whether the
+    // reader has since panned it by hand.
+    let pannedAt: number | null = null;
+    let readerPanned = false;
     // The box and font the screen was last measured for. The cell a renderer
     // measures moves with the font drawn at, because it rounds to device
     // pixels, and the font drawn at moves with the grid the screen asked for:
@@ -337,6 +341,7 @@ export function useMirrorFit(
       // scroll offset too, when the view is briefly taller than the grid on
       // its way between two sizes, and that offset is nobody looking back.
       following = readerMoved ? pins : following || pins;
+      const touched = readerMoved;
       readerMoved = false;
       if (following) {
         view.scrollTop = top;
@@ -352,13 +357,28 @@ export function useMirrorFit(
         over > 0.5 && rowHeight - over > 0.5 ? `${rowHeight - over}px` : "0px",
       );
       if (gridPans(width, term.cols, ratio.advance, size)) {
+        // Only a finger moves the view sideways off where it was last put. It
+        // stays the reader's until they bring it back to the left edge.
+        if (
+          touched &&
+          pannedAt !== null &&
+          Math.abs(view.scrollLeft - pannedAt) > 1
+        ) {
+          readerPanned = true;
+        }
+        if (view.scrollLeft < colWidth) readerPanned = false;
         view.scrollLeft = panScrollLeft(
           term.buffer.active.cursorX,
           colWidth,
           term.cols * colWidth,
           width,
           view.scrollLeft,
+          !readerPanned,
         );
+        pannedAt = view.scrollLeft;
+      } else {
+        pannedAt = null;
+        readerPanned = false;
       }
     };
 

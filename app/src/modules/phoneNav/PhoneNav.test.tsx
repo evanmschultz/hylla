@@ -34,11 +34,7 @@ const terminal = (id: number, title: string): Tab =>
 const feature = (id: number, kind: "kanban" | "graph"): Tab =>
   ({ id, kind, spaceId: "s", title: kind }) as Tab;
 
-const TABS = [
-  terminal(1, "shell"),
-  feature(2, "kanban"),
-  terminal(3, "desktop 1"),
-];
+const TABS = [terminal(1, "shell"), feature(2, "kanban"), terminal(3, "build")];
 
 const panel = (
   id: string,
@@ -91,6 +87,7 @@ function Host(props: {
                 }),
                 onNew: after(() => props.created?.()),
                 desktop: null,
+                shells: { of: () => null, subscribe: () => () => {} },
               }),
             ]}
             ctx={{} as SidebarPanelContext}
@@ -131,14 +128,12 @@ describe("what the phone's tab bar does in the app", () => {
     tap("Terminals");
 
     const list = within(drawer() as HTMLElement).getByTestId("terminals-list");
-    const here = within(list).getByRole("region", {
-      name: "Open on this phone",
-    });
+    const here = within(list).getByTestId("terminal-rows");
     expect(
       within(here)
         .getAllByRole("button")
-        .map((b) => b.textContent),
-    ).toEqual(["shell", "desktop 1"]);
+        .map((b) => b.firstElementChild?.textContent),
+    ).toEqual(["shell", "build"]);
     // The drawer's own rail says the terminals are what it shows.
     expect(
       within(drawer() as HTMLElement)
@@ -153,7 +148,7 @@ describe("what the phone's tab bar does in the app", () => {
     // Opening the list is not a jump: nothing moves until a pick.
     expect(jumped).not.toHaveBeenCalled();
 
-    fireEvent.click(within(here).getByRole("button", { name: "desktop 1" }));
+    fireEvent.click(within(here).getByRole("button", { name: /^build/ }));
     expect(jumped).toHaveBeenCalledWith(3);
     expect(drawer()).toBeNull();
     expect(

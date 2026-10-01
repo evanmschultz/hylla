@@ -324,19 +324,6 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await page.keyboard.type(" More.");
     await expectLineShown(page, "typing after scrolling up to read");
 
-    // Return adds a line here and the app draws no bar over the keyboard, so
-    // the form itself puts the keyboard away: beside Send while one is up,
-    // and gone with it.
-    const hide = box
-      .locator("xpath=ancestor::form")
-      .getByRole("button", { name: "Hide keyboard" });
-    await expect(hide).toBeVisible();
-    await hide.click();
-    await expect(box).not.toBeFocused();
-    await expect(box).toHaveValue(`${LINES.join("\n")} More.`);
-    await showKeyboard(page, 0);
-    await expect(hide).toBeHidden();
-
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

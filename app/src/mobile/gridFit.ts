@@ -116,6 +116,11 @@ export function pinScrollTop(
 /**
  * scrollLeft that keeps the cursor's column in view, moving as little as it
  * can: a pan that re-centred on every keystroke would be unusable.
+ *
+ * `home` is a view the reader has not panned by hand. It goes back to the
+ * grid's left edge whenever the cursor fits there, because that is where text
+ * starts: a view left panned right by one long line shows the blank end of
+ * every shorter line after it, and reads as a terminal that stopped drawing.
  */
 export function panScrollLeft(
   cursorCol: number,
@@ -123,11 +128,13 @@ export function panScrollLeft(
   gridWidth: number,
   viewWidth: number,
   scrollLeft: number,
+  home = false,
 ): number {
   const max = Math.max(0, gridWidth - viewWidth);
   const at = Math.min(max, Math.max(0, scrollLeft));
   const left = cursorCol * colWidth;
   const right = left + colWidth;
+  if (home && right <= viewWidth) return 0;
   if (left < at) return Math.min(max, left);
   if (right > at + viewWidth) return Math.min(max, right - viewWidth);
   return at;

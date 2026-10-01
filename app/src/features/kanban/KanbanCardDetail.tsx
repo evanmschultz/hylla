@@ -32,7 +32,6 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Label } from "@/components/ui/label";
 import { clampSize, ResizeHandle } from "@/components/ui/resize-handle";
 import {
@@ -573,24 +572,6 @@ function AnswerForm({
             : state.kind === "sending"
               ? "Sending…"
               : "Send answer"}
-        </Button>
-        {/* A phone's Return adds a line here, and the app draws no bar over
-            its keyboard, so nothing else puts the keyboard away. Shown only
-            while one is up: a desktop page never says so. */}
-        <Button
-          type="button"
-          variant="outline"
-          aria-label="Hide keyboard"
-          title="Hide keyboard"
-          // Send's own height: a taller button would grow the row and push
-          // Send under the keyboard on a zoomed phone.
-          className="hidden w-11 px-0 [[data-keyboard=open]_&]:inline-flex"
-          onClick={() => {
-            const held = document.activeElement;
-            if (held instanceof HTMLElement) held.blur();
-          }}
-        >
-          <KeyboardDownGlyph />
         </Button>
         <p id={`${boxId}-hint`} className="text-xs text-muted-foreground">
           Ctrl+Enter or ⌘+Enter sends.

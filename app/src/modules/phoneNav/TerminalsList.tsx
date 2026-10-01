@@ -1,30 +1,44 @@
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { useDesktopSessions } from "@/modules/sidebar/DesktopSessions";
+import { desktopSession } from "@/modules/sidebar/lib/desktopSession";
 import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
-import { PhoneDrawerSection } from "@/modules/sidebar/PhoneDrawerSection";
-import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
-import { labelFor } from "@/modules/tabs/lib/tabLabel";
+import {
+  PhoneDrawerSection,
+  terminalRows,
+} from "@/modules/sidebar/PhoneDrawerSection";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { runsOn, useDesktopName } from "@/modules/terminal/lib/desktopName";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { Add01Icon, ComputerTerminal02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useSyncExternalStore } from "react";
 import { TERMINALS_VIEW } from "./usePhoneDrawer";
 
 type Props = {
-  /** This phone's terminal tabs, in tab order. */
+  /** The tabs on this phone that show a terminal, in tab order. */
   terminals: readonly Tab[];
   activeId: number;
   onPick: (id: number) => void;
+  /** Starts a terminal on the paired computer. */
   onNew: () => void;
   /** The paired computer, or null where none is paired. */
   desktop: { device: string; onAttach: (target: RemoteTarget) => void } | null;
+  /**
+   * The shell a pane runs, or null before one starts, and a way to hear that
+   * any pane's shell changed. Handed in, so the list stays free of the
+   * terminal engine.
+   */
+  shells: {
+    of: (leafId: number) => number | null;
+    subscribe: (changed: () => void) => () => void;
+  };
 };
 
 /**
- * Every terminal in one list, in words: the ones open here first, then the
- * ones running on the computer. A terminal is found by what it is, never by
- * which desktop session number a drawer footer happened to list it under, and
- * each has one row: a computer terminal open here is listed here only.
+ * Every running terminal in ONE list. A terminal never runs on the phone: it
+ * runs on the paired computer and the phone shows it, so there is no list of
+ * "the phone's" terminals beside "the computer's". Each terminal is one row,
+ * named by its number there and by the computer it runs on.
  */
 export function TerminalsList({
   terminals,
@@ -32,7 +46,26 @@ export function TerminalsList({
   onPick,
   onNew,
   desktop,
+  shells,
 }: Props) {
+  const computer = useDesktopName();
+  // A shell gets its number after its tab is drawn, so the rows are made
+  // again whenever any pane is bound. A string, so an unchanged read is equal.
+  const bound = useSyncExternalStore(shells.subscribe, () =>
+    terminals
+      .map((t) => (t.kind === "terminal" ? shells.of(t.activeLeafId) : null))
+      .join(","),
+  );
+  const { listing, refresh } = useDesktopSessions(
+    desktop !== null,
+    `${terminals.length}|${bound}`,
+  );
+  const rows = terminalRows(
+    terminals,
+    listing.kind === "ready" ? listing.sessions : [],
+    shells.of,
+  );
+
   return (
     <section
       aria-labelledby="terminals-title"
@@ -55,47 +88,51 @@ export function TerminalsList({
           New
         </Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <section aria-labelledby="terminals-here" className="py-1">
-          <h3
-            id="terminals-here"
-            className="px-4 pt-2 pb-1 text-sm font-medium text-muted-foreground"
+      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+        {rows.length > 0 ? (
+          <PhoneDrawerSection
+            rows={rows}
+            activeId={activeId}
+            computer={computer}
+            onPick={onPick}
+            onOpen={(s) =>
+              desktop?.onAttach({
+                ...desktopSession(desktop.device),
+                sessionId: s.id,
+                shellPid: s.shell_pid,
+              })
+            }
+          />
+        ) : desktop !== null && listing.kind === "loading" ? null : (
+          <p className="px-4 py-2 text-sm text-muted-foreground">
+            No terminals yet. New starts one {runsOn(computer)}.
+          </p>
+        )}
+        {desktop === null ? null : listing.kind === "loading" ? (
+          <p role="status" className="px-4 py-2 text-sm text-muted-foreground">
+            Loading...
+          </p>
+        ) : listing.kind === "failed" ? (
+          <p
+            role="alert"
+            data-tone="error"
+            className="px-4 py-2 text-sm text-destructive"
           >
-            Open on this phone
-          </h3>
-          {terminals.length === 0 ? (
-            <p className="px-4 py-2 text-sm text-muted-foreground">None yet.</p>
-          ) : (
-            <ul>
-              {terminals.map((t) => (
-                <li key={t.id}>
-                  <button
-                    type="button"
-                    onClick={() => onPick(t.id)}
-                    aria-current={t.id === activeId ? "page" : undefined}
-                    className={cn(
-                      "flex min-h-11 w-full items-center px-4 py-2 text-left text-base outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
-                      t.id === activeId
-                        ? "bg-foreground/[0.07] font-medium text-foreground"
-                        : "text-foreground/90",
-                    )}
-                  >
-                    <span className="min-w-0 break-words">{labelFor(t)}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <PhoneDrawerSection
-          desktop={desktop}
-          isOpenHere={(s) =>
-            tabMirroring(terminals, {
-              sessionId: s.id,
-              shellPid: s.shell_pid,
-            }) !== null
-          }
-        />
+            Could not list the terminals {runsOn(computer)}: {listing.reason}
+          </p>
+        ) : null}
+        {desktop === null ? null : (
+          <div className="px-2 pt-1">
+            {/* 44 pt: the smallest target a finger hits reliably. */}
+            <button
+              type="button"
+              onClick={refresh}
+              className="min-h-11 rounded-md px-2 text-sm text-muted-foreground hover:text-foreground"
+            >
+              Refresh
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

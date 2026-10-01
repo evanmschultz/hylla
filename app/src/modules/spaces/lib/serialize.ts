@@ -1,4 +1,5 @@
 import { VIEW_NAME } from "@/lib/viewNames";
+import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
 import type {
   EditorTab,
@@ -120,15 +121,16 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
     case "terminal":
       // A mirrored session saved as a pane tree would restore as a local shell.
       if (tab.remote) {
+        // Only a name the reader typed is saved. The terminal's own name is
+        // made again from its number, in whatever words this build uses.
+        const given = givenTitle(tab.customTitle, tab.remote.sessionId);
         return {
           kind: "desktop-session",
           sessionId: tab.remote.sessionId,
           ...(tab.remote.shellPid !== undefined && {
             shellPid: tab.remote.shellPid,
           }),
-          ...(tab.customTitle !== undefined && {
-            customTitle: tab.customTitle,
-          }),
+          ...(given !== undefined && { customTitle: given }),
         };
       }
       return {
@@ -226,7 +228,8 @@ function hydrateTab(
       );
       if (!remote) return null;
       const leafId = allocId();
-      const title = s.customTitle ?? `desktop ${s.sessionId}`;
+      const title =
+        givenTitle(s.customTitle, s.sessionId) ?? sessionName(s.sessionId);
       // Cold: the attach runs on activation, and a session the desktop has
       // since closed reports its failure inside the tab.
       return {

@@ -712,6 +712,53 @@ describe("useMirrorFit opens on the latest output", () => {
   });
 
   /**
+   * The computer's grid is wider than the phone, so the view pans. One long
+   * line took it right; the short lines after it then showed only their blank
+   * ends with the cursor at the view's left edge, for as long as nothing wide
+   * was printed again: output arriving every second on a screen that looked
+   * dead. Seen on a simulator as a full-screen program's first rows missing.
+   */
+  it("pans back to the left edge once the cursor fits there, and leaves a reader's pan alone", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.cols = 145;
+    pool.term.rows = 55;
+    const { el, box } = scroller(390, 700);
+    box.reach = 10_000;
+    Object.defineProperty(el, "scrollLeft", { value: 0, writable: true });
+    renderHook(() => useMirrorFit(16, true, { current: el }));
+    await frame();
+    const col = 0.6 * pool.term.options.fontSize;
+    expect(145 * col).toBeGreaterThan(390);
+
+    // A long command line: the cursor is far past the right edge.
+    pool.term.buffer.active.cursorX = 140;
+    await cursorMoves();
+    expect(el.scrollLeft).toBeCloseTo(141 * col - 390);
+
+    // Then a short line. The whole of it must be on screen again.
+    pool.term.buffer.active.cursorX = 24;
+    await cursorMoves();
+    expect(el.scrollLeft).toBe(0);
+
+    // A reader who drags the view sideways keeps it there.
+    fireEvent.touchMove(el);
+    el.scrollLeft = 120;
+    pool.term.buffer.active.cursorX = 30;
+    await cursorMoves();
+    expect(el.scrollLeft).toBe(120);
+
+    // And gets the following pan back by returning to the left edge.
+    fireEvent.touchMove(el);
+    el.scrollLeft = 0;
+    pool.term.buffer.active.cursorX = 140;
+    await cursorMoves();
+    pool.term.buffer.active.cursorX = 24;
+    await cursorMoves();
+    expect(el.scrollLeft).toBe(0);
+    pool.term.buffer.active.cursorX = 0;
+  });
+
+  /**
    * With the keyboard up the view is pinned by its bottom edge and holds a
    * row and a part: the part showed at the top as a line of text cut in half.
    */

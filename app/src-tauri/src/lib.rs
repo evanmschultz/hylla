@@ -38,6 +38,58 @@ fn desktop_platform() -> &'static str {
     std::env::consts::OS
 }
 
+/// This computer's own name, as its owner set it. A paired phone lists every
+/// terminal under it, because a terminal runs here and never on the phone.
+#[tauri::command]
+fn desktop_name() -> String {
+    owner_given_name().unwrap_or_else(|| computer_name(&tauri_plugin_os::hostname()))
+}
+
+/// The name the owner gave this Mac in System Settings. Its host name is not
+/// that: a network hands one out, and it reads as `Mac-38.lan`.
+#[cfg(target_os = "macos")]
+fn owner_given_name() -> Option<String> {
+    let out = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let name = String::from_utf8(out.stdout).ok()?;
+    let name = name.trim();
+    (!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned())
+}
+
+/// Elsewhere the host name is the name the owner set.
+#[cfg(not(target_os = "macos"))]
+fn owner_given_name() -> Option<String> {
+    None
+}
+
+/// The host name without the `.local` a Mac adds for its own network: the
+/// suffix names a lookup rule, not the machine.
+fn computer_name(host: &str) -> String {
+    let name = host.trim();
+    name.strip_suffix(".local").unwrap_or(name).to_owned()
+}
+
+#[cfg(test)]
+mod computer_name_tests {
+    use super::computer_name;
+
+    #[test]
+    fn a_macs_local_suffix_is_dropped_and_any_other_name_is_kept_whole() {
+        assert_eq!(
+            computer_name("Evans-MacBook-Pro.local\n"),
+            "Evans-MacBook-Pro"
+        );
+        assert_eq!(computer_name("build-box"), "build-box");
+        assert_eq!(computer_name("host.example.com"), "host.example.com");
+        assert_eq!(computer_name("local"), "local");
+    }
+}
+
 fn parse_launch_dir() -> Option<String> {
     for arg in std::env::args().skip(1) {
         if arg.starts_with('-') {
@@ -1711,6 +1763,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         workspace::workspace_current_dir,
         get_launch_dir,
         desktop_platform,
+        desktop_name,
         open_settings_window,
         remote_pairing_show,
         remote_device_revoke,

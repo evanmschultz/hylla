@@ -212,6 +212,21 @@ describe("horizontal pan", () => {
     expect(panScrollLeft(5, CW, GRID, VIEW, 300)).toBeCloseTo(5 * CW);
   });
 
+  // One long line pans the view right. Every shorter line after it then shows
+  // only its blank end, with the cursor at the view's left edge: a terminal
+  // that reads as having stopped drawing while its output goes on arriving.
+  it("a view the reader has not panned goes home when the cursor fits there", () => {
+    // Left where a long line put it, the short line's text is all off screen.
+    expect(panScrollLeft(24, CW, GRID, VIEW, 145)).toBe(145);
+    expect(panScrollLeft(24, CW, GRID, VIEW, 145, true)).toBe(0);
+    // A cursor that does not fit at the left edge still gets the least move.
+    expect(panScrollLeft(80, CW, GRID, VIEW, 0, true)).toBeCloseTo(
+      81 * CW - VIEW,
+    );
+    // The reader's own pan is kept while the cursor stays in it.
+    expect(panScrollLeft(20, CW, GRID, VIEW, 100, false)).toBe(100);
+  });
+
   it("never scrolls past the grid's edges", () => {
     expect(panScrollLeft(119, CW, GRID, VIEW, 0)).toBe(GRID - VIEW);
     expect(panScrollLeft(10, CW, 200, VIEW, 0)).toBe(0);
